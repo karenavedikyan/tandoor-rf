@@ -8,7 +8,7 @@ export async function resolveClaimClientGuid(db: Db, inn: string): Promise<strin
   const r = await db.query<{ guid_client: string }>(
     `SELECT guid_client::text FROM onec_v3_legal_entities
       WHERE NULLIF(TRIM(inn), '') = $1
-      ORDER BY updated_at DESC NULLS LAST, guid_client
+      ORDER BY last_imported_at DESC NULLS LAST, guid_client
       LIMIT 1`,
     [trimmed],
   );

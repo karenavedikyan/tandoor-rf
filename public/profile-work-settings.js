@@ -68,7 +68,7 @@
       '<label class="field profile-toggle-row"><span class="field__label">Я отсутствую</span>' +
       '<input id="pw-absent" type="checkbox"' + (state.absent ? " checked" : "") + "></label>" +
       '<p class="profile-muted">Пока вы отсутствуете, задачи и согласования получает заместитель</p>' +
-      '<p id="pw-status" class="profile-muted" role="status"></p>";
+      '<p id="pw-status" class="profile-muted" role="status"></p>';
     root.querySelector("#pw-work-start").addEventListener("change", savePatch);
     root.querySelector("#pw-work-end").addEventListener("change", savePatch);
     root.querySelector("#pw-deputy").addEventListener("change", savePatch);

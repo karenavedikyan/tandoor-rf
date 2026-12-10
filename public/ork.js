@@ -175,6 +175,7 @@
       el.classList.toggle("clients-hidden", el.getAttribute("data-ork-panel") !== name);
     });
     var titles = { approvals: "Согласования", claims: "Рекламации", agents: "Агенты", settings: "Настройка согласований" };
+    document.title = (titles[name] || "Согласования") + " | Тандор";
     var titleEl = document.getElementById("ork-page-title");
     if (titleEl && titleEl.firstChild) titleEl.firstChild.textContent = (titles[name] || "Согласования") + " ";
   }
@@ -202,11 +203,22 @@
     } else {
       el.innerHTML = tabs + items.map(function (a, i) {
         var open = i === 0 && tab === "waiting_me" ? " open" : "";
+        var stage = esc(a.stage_name || a.stage || "—");
+        var cat = esc(CATEGORY_LABELS[a.category] || a.category || "");
+        var typ = esc(TYPE_LABELS[a.claim_type] || a.claim_type || "");
+        var second = a.has_second && a.awaiting_second
+          ? '<p class="ork-muted">Нужен второй ответ: ' + esc(REASON_LABELS[a.reason] || a.reason || "—") + "</p>"
+          : (a.has_second ? '<p class="ork-muted">Нужен второй ответ</p>' : "");
+        var summary = "№" + esc(a.claim_no) + " · " + esc(a.client_name || "—") + " · срок " + fmtDate(a.due_at);
         return '<details class="ork-approval-card"' + open + ">" +
-          "<summary>" + esc(a.question) + "</summary>" +
-          '<div class="ork-row__meta">Этап · №' + esc(a.claim_no) + " · " + esc(a.client_name || "—") + " · " + fmtRub(a.amount) + "</div>" +
+          "<summary>" + summary + "</summary>" +
+          '<div class="ork-row__meta">' + stage + " · №" + esc(a.claim_no) + " · " + esc(a.client_name || "—") +
+          " · " + cat + (typ ? " · " + typ : "") + " · " + fmtRub(a.amount) + "</div>" +
+          '<div class="ork-row__meta">Срок ответа: ' + fmtDate(a.due_at) + "</div>" +
+          '<div class="ork-row__q">' + esc(a.question) + "</div>" +
+          second +
           decisionControls(a, !!a.draft_text) +
-          '<p><a class="pc-link" href="/ork/claims/' + esc(a.claim_id) + '">Открыть рекламацию</a></p></details>";
+          '<p><a class="pc-link" href="/ork/claims/' + esc(a.claim_id) + '">Открыть рекламацию</a></p></details>';
       }).join("");
       bindDecisions(el, function () { setTimeout(function () { loadApprovals(tab); }, 800); });
     }
@@ -265,7 +277,13 @@
       appEl.classList.remove("clients-hidden");
       if (currentSection === "claims") return request("/api/ork/claims").then(function (r) { renderClaimsList(r.items); });
       if (currentSection === "agents") return request("/api/ork/agents").then(renderAgents);
-      if (currentSection === "settings") return request("/api/ork/settings/approvals").then(renderSettings);
+      if (currentSection === "settings") {
+        if (!me.menu.settings) {
+          window.location.replace("/ork/approvals");
+          return null;
+        }
+        return request("/api/ork/settings/approvals").then(renderSettings);
+      }
       return loadApprovals("waiting_me");
     }).catch(handleLoadError);
   }
