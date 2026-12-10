@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { Pool } from "pg";
+import { linkUserToEmployee } from "../helpers/access-db-fixtures";
 import { createTestUser } from "../helpers/test-db";
 import { startBrowserHttpFixture, stopBrowserHttpFixture, type BrowserHttpFixture } from "./helpers/http-integration-browser";
 
@@ -166,6 +167,11 @@ describe("ORK claim card (browser)", { concurrency: false }, () => {
     const text = await page.locator("#ork-claim").innerText();
     assert.match(text, /Нужно ваше решение/);
     assert.match(text, /Ход работы/);
+    assert.match(text, /Запрошено ваше решение/);
+    assert.match(text, /Координатор/);
+    assert.ok(!text.includes("ИИ-агент ОРК"), text.slice(0, 400));
+    assert.ok(!(await page.locator(".ork-events").innerText()).includes("—"));
+    assert.ok(await page.locator(".ork-event").count() >= 1);
     assert.match(text, /Обращение/);
     assert.match(text, /Видит менеджер/);
     assert.equal(await page.locator("#ork-comment-text[placeholder=\"Написать агенту\"]").count(), 1);
@@ -192,5 +198,109 @@ describe("ORK claim card (browser)", { concurrency: false }, () => {
   it("phone 375 light and dark", async () => {
     await visit("light", 375, 812, "/opt/cursor/artifacts/ork-claim-card-phone-light.png");
     await visit("dark", 375, 812, "/opt/cursor/artifacts/ork-claim-card-phone-dark.png");
+  });
+});
+
+describe("ORK claim card manager view (browser)", { concurrency: false }, () => {
+  const CLIENT_GUID = "b2000000-0000-4000-8000-000000009901";
+  const EMPLOYEE_GUID = "e2000000-0000-4000-8000-000000009901";
+  let fx: BrowserHttpFixture;
+  let managerCookie: string;
+  let claimUrl: string;
+
+  before(async () => {
+    fx = await startBrowserHttpFixture({
+      attachmentsDir: "test/browser/.attachments-ork-claim-manager",
+      extraEnv: {
+        ORK_ENABLED: "true",
+        ORK_AGENT_API_KEY: AGENT_KEY,
+        ORK_MESSENGER_DELIVERY_ENABLED: "false",
+        TANBOT_MAX_ENABLED: "false",
+        TANBOT_TELEGRAM_ENABLED: "false",
+      },
+    });
+    const pool = new Pool({ connectionString: fx.databaseUrl, max: 2 });
+    const admin = await createTestUser({
+      databaseUrl: fx.databaseUrl,
+      email: "ork-claim-mgr-admin@test.local",
+      password: fx.password,
+      fullName: "Админ Тандор",
+      role: "admin",
+    });
+    const manager = await createTestUser({
+      databaseUrl: fx.databaseUrl,
+      email: "ork-claim-mgr@test.local",
+      password: fx.password,
+      fullName: "Морозов Алексей",
+      role: "manager",
+    });
+    await pool.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active) VALUES ($1::uuid, 'ork_head', 111318, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET active=TRUE`,
+      [admin.id],
+    );
+    await pool.query(
+      `INSERT INTO onec_wholesale_employee_roster (guid_manager, name_manager, raw_json)
+       VALUES ($1::uuid, 'Морозов Алексей', '{}'::jsonb) ON CONFLICT DO NOTHING`,
+      [EMPLOYEE_GUID],
+    );
+    await pool.query(
+      `INSERT INTO onec_clients (guid_client, name_client, guid_manager, name_manager, source_sha256, manager_roster_state)
+       VALUES ($1::uuid, 'ООО «СтройДом»', $2::uuid, 'Морозов Алексей', $3, 'in_wholesale_roster')
+       ON CONFLICT (guid_client) DO NOTHING`,
+      [CLIENT_GUID, EMPLOYEE_GUID, "0".repeat(64)],
+    );
+    await pool.query(
+      `INSERT INTO onec_v3_legal_entities (guid_client, name_client, inn, type_category, managers, other_fields, last_source_sha256)
+       VALUES ($1::uuid, $2, $3, $4::json, $5::json, $6::json, 'synthetic')
+       ON CONFLICT (guid_client) DO NOTHING`,
+      [
+        CLIENT_GUID,
+        "ООО «СтройДом»",
+        "231234567890",
+        JSON.stringify({ nameCategory: "Опт" }),
+        JSON.stringify({ guidManager: EMPLOYEE_GUID, nameManager: "Морозов Алексей" }),
+        JSON.stringify({}),
+      ],
+    );
+    const taskId = await seedClaimCard(fx.baseUrl, admin.id, pool);
+    const row = await pool.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=$1", [taskId]);
+    await pool.query(`UPDATE ork_claims SET lk_client_guid = $2::uuid WHERE b24_task_id = $1`, [taskId, CLIENT_GUID]);
+    claimUrl = `${fx.baseUrl}/ork/claims/${row.rows[0]!.id}`;
+    await linkUserToEmployee({
+      databaseUrl: fx.databaseUrl,
+      userId: manager.id,
+      employeeId: EMPLOYEE_GUID,
+      confirmedByUserId: admin.id,
+    });
+    await pool.end();
+    const login = await fetch(`${fx.baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: fx.baseUrl },
+      body: JSON.stringify({ email: "ork-claim-mgr@test.local", password: fx.password }),
+    });
+    assert.equal(login.status, 200);
+    managerCookie = login.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+  });
+
+  after(async () => {
+    await stopBrowserHttpFixture(fx);
+  });
+
+  it("manager sees appeal and published summary only", async () => {
+    const page = await fx.browser.newPage({
+      viewport: { width: 1160, height: 900 },
+      extraHTTPHeaders: { Cookie: managerCookie },
+    });
+    await page.goto(claimUrl, { waitUntil: "networkidle" });
+    await page.waitForSelector("#ork-app:not(.clients-hidden)", { timeout: 15_000 });
+    const text = await page.locator("#ork-claim").innerText();
+    assert.match(text, /Обращение/);
+    assert.match(text, /Видит менеджер/);
+    assert.ok(!/Ход работы/.test(text));
+    assert.ok(!/Нужно ваше решение/.test(text));
+    assert.equal(await page.locator("#ork-comment-text").count(), 0);
+    assert.equal(await page.locator(".ork-decision").count(), 0);
+    await page.close();
   });
 });

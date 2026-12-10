@@ -14,7 +14,17 @@ import { buildClaimVisibilitySql, canViewClaim } from "./claim-access";
 import { attemptAgentDelivery } from "./agent-webhook";
 import { writeOrkAudit } from "./audit";
 import { loadOrkConfig } from "./config";
-import { ORK_AGENT_STATE_LABELS, ORK_CATEGORIES, ORK_CLAIM_UI_STAGES, ORK_ROLES, ORK_ROLE_LABELS, ORK_STAGES, ORK_TYPES, shortPersonName } from "./format";
+import {
+  ORK_AGENT_STATE_LABELS,
+  ORK_CATEGORIES,
+  ORK_CLAIM_UI_STAGES,
+  ORK_ROLES,
+  ORK_ROLE_LABELS,
+  ORK_STAGES,
+  ORK_TYPES,
+  shortPersonName,
+  stageAgentTitleFromCatalog,
+} from "./format";
 import {
   listApprovalRulesForAgent,
   listApprovalSettings,
@@ -313,6 +323,10 @@ export function createOrkLkRouter(): express.Router {
     } else if (tab === "overdue") {
       filters.push(`(c.sla->>'decision_due') IS NOT NULL AND (c.sla->>'decision_due')::timestamptz < NOW()`);
     }
+    const catalogRes = await pool.query<{ code: string; title: string; responsibility: string }>(
+      `SELECT code, title, responsibility FROM ork_agents WHERE section = 'ork' AND active ORDER BY sort_order, code`,
+    );
+    const stageAgents = catalogRes.rows;
     const r = await pool.query(
       `SELECT c.id::text, c.claim_no, c.b24_task_id::text, c.b24_url, c.client_name, c.manager_name, c.stage, c.category,
               c.claim_type, c.fields->>'product' AS product, c.amount_estimate::float8 AS amount_estimate, c.test_mode,
@@ -340,7 +354,7 @@ export function createOrkLkRouter(): express.Router {
     );
     return {
       items: r.rows.map((row) => {
-        const stageName = row.stage ? ORK_STAGES[row.stage as string] ?? row.stage : "—";
+        const stageName = row.stage ? ORK_STAGES[row.stage as string] ?? row.stage : "";
         const cat = row.category ? ORK_CATEGORIES[row.category as string] ?? row.category : "";
         const typ = row.claim_type ? ORK_TYPES[row.claim_type as string] ?? row.claim_type : "";
         const idx = ORK_CLAIM_UI_STAGES.indexOf(row.stage as typeof ORK_CLAIM_UI_STAGES[number]);
@@ -351,7 +365,10 @@ export function createOrkLkRouter(): express.Router {
         else if (row.waiting_second) listStatus = "Ждёт второго";
         else if (overdue && !row.closed_at) listStatus = "Просрочена";
         const stageAgentCode = row.current_agent_code as string | null;
-        const stageAgentTitle = (row.stage_agent_title as string | null) ?? null;
+        let stageAgentTitle = (row.stage_agent_title as string | null) ?? null;
+        if (!stageAgentTitle) {
+          stageAgentTitle = stageAgentTitleFromCatalog(row.stage as string | null, stageAgents);
+        }
         return {
           ...row,
           stage_name: stageName,
@@ -398,16 +415,25 @@ export function createOrkLkRouter(): express.Router {
       [id],
     );
     const events = await pool.query(
-      `SELECT id::text, kind, text, approval_id, actor_label, payload, created_at FROM ork_claim_events
+      `SELECT id::text, kind, text, approval_id, actor_label, payload, agent_code, created_at FROM ork_claim_events
         WHERE claim_id=$1::uuid ORDER BY created_at DESC, id DESC LIMIT 300`,
       [id],
     );
     await writeOrkAudit(pool, { channel: "lk", action: "claim.view", actorUserId: actor.userId, target: id });
     const uiStages = ORK_CLAIM_UI_STAGES.map((code) => ({ code, name: ORK_STAGES[code] ?? code }));
     const stageIdx = ORK_CLAIM_UI_STAGES.indexOf(claim.stage as typeof ORK_CLAIM_UI_STAGES[number]);
-    const agentTitle = claim.current_agent_code
-      ? (await pool.query<{ title: string }>("SELECT title FROM ork_agents WHERE code=$1", [claim.current_agent_code])).rows[0]?.title
-      : null;
+    const catalogRes = await pool.query<{ code: string; title: string; responsibility: string }>(
+      `SELECT code, title, responsibility FROM ork_agents WHERE section = 'ork' AND active ORDER BY sort_order, code`,
+    );
+    let agentTitle: string | null = null;
+    if (claim.current_agent_code) {
+      agentTitle =
+        (await pool.query<{ title: string }>("SELECT title FROM ork_agents WHERE code=$1", [claim.current_agent_code])).rows[0]
+          ?.title ?? null;
+    }
+    if (!agentTitle) {
+      agentTitle = stageAgentTitleFromCatalog(claim.stage as string | null, catalogRes.rows);
+    }
     const approvalRows = approvals.rows.map((a) => ({
       ...a,
       mine: (a.approvers as Array<{ userId: string; decision: string | null }>).some((x) => x.userId === actor.userId && !x.decision) && a.status === "pending",
@@ -436,7 +462,18 @@ export function createOrkLkRouter(): express.Router {
     if (cardMode === "manager_only") {
       return {
         card_mode: cardMode,
-        claim: { id: claim.id, claim_no: claim.claim_no, client_name: claim.client_name },
+        claim: {
+          id: claim.id,
+          claim_no: claim.claim_no,
+          client_name: claim.client_name,
+          manager_name: claim.manager_name,
+          category_label: claim.category ? ORK_CATEGORIES[claim.category as string] ?? claim.category : null,
+          type_label: claim.claim_type ? ORK_TYPES[claim.claim_type as string] ?? claim.claim_type : null,
+          amount_estimate: claim.amount_estimate,
+          fields: claim.fields,
+          appeal_created_at: claim.appeal_created_at,
+          b24_url: claim.b24_url,
+        },
         manager_view: managerView,
         approvals: [],
         events: [],

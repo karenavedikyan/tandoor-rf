@@ -117,6 +117,16 @@ async function seedOrkClaims(baseUrl: string) {
         sla: { decision_due: "2026-12-11T18:00:00+03:00" },
       },
     },
+    {
+      taskId: 1066220,
+      over: {
+        client: { name: "ИП Сидоренко", inn: "231444444444", phone: "+7 918 333-33-33", is_top: false, is_key: false },
+        stage: "P5",
+        current_agent_code: null,
+        agent_blocks: [],
+        sla: { decision_due: "2026-12-14T12:00:00+03:00" },
+      },
+    },
   ];
   for (const s of seeds) {
     const put = await fetch(`${baseUrl}/api/ork/v1/claims/${s.taskId}`, {
@@ -174,10 +184,10 @@ describe("ORK claims list screen (browser)", { concurrency: false }, () => {
     );
     await pool.query(
       `INSERT INTO ork_agents (code, section, title, responsibility, sort_order, active) VALUES
-        ('coordinator', 'ork', 'Координатор', '', 1, TRUE),
-        ('factory_agent', 'ork', 'Агент фабрики', '', 2, TRUE),
-        ('mechanics_agent', 'ork', 'Агент механики', '', 3, TRUE)
-       ON CONFLICT (code) DO UPDATE SET title = EXCLUDED.title, active = TRUE`,
+        ('coordinator', 'ork', 'Координатор', 'Приём, классификация, решение, исполнение, закрытие', 1, TRUE),
+        ('factory_agent', 'ork', 'Агент фабрики', 'Запрос, ответ и рекламация фабрике', 2, TRUE),
+        ('mechanics_agent', 'ork', 'Агент механики', 'Где повредили, запросы внутри, чья вина', 3, TRUE)
+       ON CONFLICT (code) DO UPDATE SET title = EXCLUDED.title, responsibility = EXCLUDED.responsibility, active = TRUE`,
     );
     await pool.end();
     await seedOrkClaims(fx.baseUrl);
@@ -227,6 +237,8 @@ describe("ORK claims list screen (browser)", { concurrency: false }, () => {
     assert.match(bodyText, /ТОП/);
     assert.match(bodyText, /Координатор/);
     assert.match(bodyText, /Агент фабрики/);
+    assert.match(bodyText, /№6220/);
+    assert.match(bodyText, /Координатор/);
     assert.ok(await page.locator(".ork-tab-count").count() >= 1, "tab counters expected");
     const overflow = await page.evaluate(() => {
       const doc = document.documentElement;
