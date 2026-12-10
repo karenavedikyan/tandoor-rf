@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E" />
+    <script src="/brand/theme-init.js"></script>
+    <title>Согласования | Тандор</title>
+    <link rel="stylesheet" href="/fonts/exo-2/fonts.css" />
+    <link rel="stylesheet" href="/brand/legacy-shell.css" />
+    <link rel="stylesheet" href="/clients.css" />
+    <link rel="stylesheet" href="/client-card-prototype.css" />
+    <link rel="stylesheet" href="/work.css" />
+    <link rel="stylesheet" href="/brand/cabinet.css" />
+    <link rel="stylesheet" href="/ork.css" />
+  </head>
+  <body class="legacy-body work-page client-card-page ork-page" data-ork-view="hub">
+    <div class="legacy-app">
+      <div id="workspace-sidebar"></div>
+      <button type="button" class="legacy-backdrop" id="legacy-backdrop" hidden aria-label="Закрыть меню"></button>
+      <div class="legacy-frame">
+        <div id="workspace-topbar"></div>
+        <main class="legacy-content">
+          <header class="clients-page-header work-page-header">
+            <h1 class="clients-page-title" id="ork-page-title">Согласования <span class="ork-test-badge" id="ork-test-badge" hidden>ТЕСТ</span></h1>
+            <p class="ork-page-subtitle clients-hidden" id="ork-page-subtitle"></p>
+          </header>
+          <div id="ork-agent-banner" class="ork-agent-banner clients-hidden" role="status"></div>
+          <div id="ork-state" class="clients-hidden" role="alert"></div>
+          <div id="ork-app" class="clients-hidden">
+            <section class="ork-panel" data-ork-panel="approvals">
+              <div id="ork-approvals"></div>
+            </section>
+            <section class="ork-panel clients-hidden" data-ork-panel="claims">
+              <div id="ork-claims"></div>
+            </section>
+            <section class="ork-panel clients-hidden" data-ork-panel="agents">
+              <div id="ork-agents"></div>
+            </section>
+            <section class="ork-panel clients-hidden" data-ork-panel="settings">
+              <div id="ork-settings"></div>
+            </section>
+          </div>
+        </main>
+      </div>
+    </div>
+    <script src="/common.js" defer></script>
+    <script src="/client-detail-sections.js" defer></script>
+    <script src="/brand/shell-icons.js" defer></script>
+    <script src="/clients-shell.js" defer></script>
+    <script src="/ork.js" defer></script>
+  </body>
+</html>

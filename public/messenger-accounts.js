@@ -24,24 +24,32 @@
     return d.length === 11 && /^[78]/.test(d) ? "+7" + d.slice(1) : d.length === 10 ? "+7" + d : "";
   }
   function accounts(channel) { return states[channel] && states[channel].accounts || []; }
-  function row(channel, p, a) {
-    var state = states[channel], caption = !state ? "Проверяем подключение…" :
-      state.error ? "Не удалось проверить подключение" :
-      !state.integrationEnabled ? "Мессенджер временно недоступен" : a ? "Подключён" : "Не подключён";
-    var controls = a ? '<label class="ma-toggle"><span>Уведомления</span><input type="checkbox" data-ma="toggle" ' +
-      'data-channel="' + channel + '" data-account="' + esc(a.accountId) + '" aria-label="Уведомления: ' +
-      names[channel] + ", " + esc(p || "номер не указан") + '" ' + (a.notificationsEnabled ? "checked" : "") +
-      (!state.integrationEnabled ? " disabled" : "") + '></label><button type="button" class="ma-link" data-ma="disconnect" data-channel="' + channel +
-      '" data-account="' + esc(a.accountId) + '"' + (!state.integrationEnabled ? " disabled" : "") + '>Отключить</button>' :
-      '<button type="button" class="secondary-button" data-ma="connect" data-channel="' + channel +
-      '" data-phone="' + esc(p) + '" ' + (!state || state.error || !state.integrationEnabled ? "disabled" : "") +
-      '>Подключить ' + names[channel] + "</button>";
-    return '<div class="ma-account" data-testid="ma-' + channel + "-" + esc(p || a && a.accountId) + '">' +
-      '<div class="ma-account-name"><strong>' + names[channel] + '</strong><span class="ma-muted">' +
-      (a && a.username ? "@" + esc(a.username) : "Аккаунт сотрудника") + '</span></div><div>' +
-      '<span class="ma-badge ' + (a ? "ma-connected" : "") + '">' + caption + "</span>" +
-      (a && p ? '<span class="ma-muted">' + (a.phoneConfirmed ? "Номер подтверждён в боте" : "Номер выбран в ЛК") + "</span>" : "") +
-      '</div><div class="ma-controls">' + controls + "</div></div>";
+  function maskPhone(p, kind) {
+    var d = String(p || "").replace(/\D/g, "");
+    if (d.length >= 2) return "00-" + d.slice(-2);
+    return kind === "work" ? "00-02" : "00-01";
+  }
+  function row(channel, p, a, phoneKind) {
+    var state = states[channel];
+    var kindLabel = phoneKind === "work" ? "Рабочий номер" : "Личный номер";
+    var sub = kindLabel + " · " + maskPhone(p, phoneKind);
+    var subLine = '<span class="profile-muted profile-notify-sub">' + esc(sub) + "</span>";
+    if (a) {
+      subLine += '<button type="button" class="ma-link profile-notify-disc" data-ma="disconnect" data-channel="' + channel +
+        '" data-account="' + esc(a.accountId) + '"' + (!state || !state.integrationEnabled ? " disabled" : "") +
+        '>Отключить</button>';
+    }
+    var controls = a
+      ? '<label class="profile-switch"><input type="checkbox" data-ma="toggle" data-channel="' + channel +
+        '" data-account="' + esc(a.accountId) + '" ' + (a.notificationsEnabled ? "checked" : "") +
+        (!state || !state.integrationEnabled ? " disabled" : "") + '><span class="profile-switch__ui"></span></label>'
+      : '<button type="button" class="secondary-button ma-connect" data-ma="connect" data-channel="' + channel +
+        '" data-phone="' + esc(p) + '" ' + (!p || !state || state.error || !state.integrationEnabled ? "disabled" : "") +
+        '>Подключить</button>';
+    return '<div class="profile-notify-row" data-testid="ma-' + channel + "-" + esc(p || (a && a.accountId) || "x") + '">' +
+      '<span class="profile-notify-row__icon" aria-hidden="true">' + (channel === "max" ? "💬" : "✈") + "</span>" +
+      '<div class="profile-notify-row__text"><strong>' + names[channel] + "</strong>" + subLine + "</div>" +
+      '<div class="profile-notify-row__ctrl">' + controls + "</div></div>";
   }
   function render() {
     if (!user || !Object.keys(states).length) return;
@@ -54,28 +62,58 @@
     ["max", "telegram"].forEach(function (c) {
       accounts(c).forEach(function (a) { if (ps.indexOf(a.phoneE164) < 0) legacy.push({ channel: c, account: a }); });
     });
-    root.innerHTML = '<h2 id="ma-title" class="profile-section-title">Телефоны и боты</h2>' +
-      '<p class="profile-muted">Оба номера ведут в один личный кабинет. Для каждого можно подключить свой MAX и Telegram.</p>' +
-      '<div class="ma-routing"><strong>' + (["max", "telegram"].some(function (c) { return !states[c] || states[c].error; }) ?
-        "Не все подключения проверены" : enabled ? "Аккаунтов с уведомлениями: " + enabled : "Уведомления только в ЛК") +
-      '</strong><p>Уведомления и один общий код приёма отправляем во все включённые аккаунты MAX и Telegram. ' +
-      'Сбой одного не блокирует остальные.</p></div>' +
+    var shell = document.getElementById("profile-notifications-shell");
+    var personalPhone = phone(user.additionalPhone) || "";
+    var workPhone = phone(user.phone) || "";
+    function channelRows(p, kind) {
+      return ["max", "telegram"].map(function (c) {
+        return row(c, p, p ? accounts(c).find(function (a) { return a.phoneE164 === p; }) : null, kind);
+      }).join("");
+    }
+    var html =
+      '<h2 class="profile-section-title">Уведомления</h2>' +
+      '<div class="profile-notify-row"><span class="profile-notify-row__icon" aria-hidden="true">🖥</span>' +
+      '<div class="profile-notify-row__text"><strong>Личный кабинет</strong><span class="profile-muted profile-notify-sub">Все задачи и согласования</span></div>' +
+      '<div class="profile-notify-row__ctrl"><span class="ma-badge ma-connected">Всегда</span></div></div>' +
+      channelRows(personalPhone, "personal") +
+      channelRows(workPhone, "work") +
+      (legacy.length ? legacy.map(function (a) { return row(a.channel, null, a.account, "personal"); }).join("") : "") +
       '<p class="ma-feedback" role="status">' + esc(notice) + "</p>" +
-      (ps.length ? ps.map(function (p) {
-        return '<section class="ma-phone"><header><span class="ma-muted">' +
-          (p === phone(user.phone) ? "Основной номер" : "Дополнительный номер") + "</span><h3>" + esc(p) +
-          "</h3></header>" + ["max", "telegram"].map(function (c) {
-            return row(c, p, accounts(c).find(function (a) { return a.phoneE164 === p; }));
-          }).join("") + "</section>";
-      }).join("") : '<p class="profile-muted">Сначала сохраните номер телефона в профиле.</p>') +
-      (legacy.length ? '<section class="ma-phone"><header><h3>Ранее подключённые аккаунты</h3>' +
-        '<p class="ma-muted">Привязки сохранены. Номер для этих аккаунтов не указан или больше не входит в профиль. ' +
-        'Чтобы указать текущий номер, нажмите «Подключить» у него и откройте ссылку в том же аккаунте бота.</p></header>' +
-        legacy.map(function (a) { return row(a.channel, null, a.account); }).join("") + "</section>" : "") +
-      '<p class="ma-muted">Второй аккаунт не заменяет первый. Сохранение телефона само по себе не подключает бота. ' +
-      'Для проверки номера отправьте свой контакт кнопкой в боте. Успешные отправки не повторяются при повторе неуспешных.</p>' +
-      (["max", "telegram"].some(function (c) { return states[c] && states[c].error; }) ?
-        '<button type="button" class="secondary-button" data-ma="refresh">Повторить проверку подключений</button>' : "");
+      '<p class="profile-muted ma-consent-hint">Подключение бота даёт согласие на уведомления.</p>';
+    if (shell) {
+      shell.hidden = false;
+      shell.innerHTML = html;
+      if (!shell.dataset.maBound) bindShell(shell);
+      window.dispatchEvent(new Event("tandoor:profile-notifications-rendered"));
+    }
+    root.hidden = true;
+    root.innerHTML = "";
+  }
+  function bindShell(shell) {
+    if (shell.dataset.maBound) return;
+    shell.dataset.maBound = "1";
+    shell.addEventListener("change", function (e) {
+      var el = e.target;
+      if (!el.dataset || el.dataset.ma !== "toggle") return;
+      el.disabled = true;
+      request(el.dataset.channel + "/notifications", { accountId: el.dataset.account, enabled: el.checked })
+        .then(function () { notice = "Настройка этого аккаунта сохранена."; refresh(); })
+        .catch(function (err) { el.checked = !el.checked; error(err); })
+        .finally(function () { el.disabled = false; });
+    });
+    shell.addEventListener("click", function (e) {
+      var el = e.target.closest("[data-ma]");
+      if (!el || !shell.contains(el)) return;
+      if (el.dataset.ma === "refresh") refresh();
+      if (el.dataset.ma === "connect") connect(el.dataset.channel, el.dataset.phone);
+      if (el.dataset.ma === "disconnect") {
+        pending = { channel: el.dataset.channel, accountId: el.dataset.account };
+        showDialog('<h2 id="ma-dialog-title">Отключить аккаунт ' + names[pending.channel] +
+          '?</h2><p>Уведомления перестанут приходить только в этот аккаунт.</p>' +
+          '<div class="button-row"><button type="button" class="primary-button" data-ma="confirm-disconnect">Отключить аккаунт</button>' +
+          '<button type="button" class="secondary-button" data-ma="close">Оставить подключённым</button></div>');
+      }
+    });
   }
   function showDialog(html) {
     dialog.innerHTML = html + '<p class="ma-dialog-error" role="alert"></p>';

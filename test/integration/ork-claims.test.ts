@@ -1,0 +1,538 @@
+import assert from "node:assert/strict";
+import { after, before, beforeEach, describe, it } from "node:test";
+import request from "supertest";
+import { Pool } from "pg";
+import type express from "express";
+import { resetPoolForTests } from "../../src/db/pool";
+import { createTestUser, getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
+import { setTanbotMaxMessageApiForTests, type TanbotMaxMessageApi } from "../../src/ork/messenger/tanbot-message-api";
+import { processTanbotMaxNotificationOutbox } from "../../src/tanbot-max/outbox-worker";
+import { loadTanbotMaxStage2Config } from "../../src/tanbot-max/stage2-config";
+import { deliverDueAgentEvents, setOrkWebhookFetchForTests } from "../../src/ork/agent-webhook";
+import { getPool } from "../../src/db/pool";
+
+const ORIGIN = "http://127.0.0.1:3000";
+const PASSWORD = "StrongPass123!";
+const AGENT_KEY = "test-agent-key-0123456789abcdef-XYZ";
+const TANBOT_MAX_SECRET = "test-max-webhook-secret-min-16";
+const AGENT_TOKEN = "agent-webhook-token-123";
+
+type MaxCall = { kind: "send" | "edit" | "answer"; userId?: string; messageId?: string; text: string; buttons?: unknown };
+type HookCall = { url: string; headers: Record<string, string>; body: Record<string, unknown> };
+
+const maxCalls: MaxCall[] = [];
+const hookCalls: HookCall[] = [];
+let hookStatus = 200;
+let midSeq = 0;
+
+const mockMax: TanbotMaxMessageApi = {
+  async sendMessage({ userId, text, buttons }) {
+    midSeq += 1;
+    maxCalls.push({ kind: "send", userId: userId.toString(), messageId: `mid.${midSeq}`, text, buttons });
+    return { ok: true, messageId: `mid.${midSeq}`, chatId: userId };
+  },
+  async editMessage({ messageId, text, buttons }) {
+    maxCalls.push({ kind: "edit", messageId, text, buttons });
+    return { ok: true };
+  },
+  async answerCallback({ notification }) {
+    maxCalls.push({ kind: "answer", text: notification });
+    return { ok: true };
+  },
+};
+
+const mockFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+  const headers = Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
+  hookCalls.push({ url: String(url), headers, body: JSON.parse(String(init?.body)) });
+  return new Response("{}", { status: hookStatus });
+}) as typeof fetch;
+
+let db: Pool;
+let app: express.Application;
+const users: Record<string, { id: string; email: string }> = {};
+const cookies: Record<string, string> = {};
+
+function agent(method: "put" | "post" | "get", path: string, key = AGENT_KEY) {
+  const r = request(app)[method](`/api/ork/v1${path}`).set("Content-Type", "application/json");
+  return key ? r.set("Authorization", `Bearer ${key}`) : r;
+}
+
+function lk(method: "get" | "post" | "put" | "patch", path: string, who: string) {
+  return request(app)[method](`/api/ork${path}`).set({ Origin: ORIGIN, "Content-Type": "application/json", Cookie: cookies[who]! });
+}
+
+function maxUpdate(body: Record<string, unknown>) {
+  return request(app).post("/api/tanbot-max/webhook").set({ "Content-Type": "application/json", "x-max-bot-api-secret": TANBOT_MAX_SECRET }).send(body);
+}
+
+async function flushOrkMaxOutbox() {
+  const loaded = loadTanbotMaxStage2Config();
+  if (!loaded.ok) throw new Error(loaded.message);
+  const transport = async (input: Parameters<typeof mockMax.sendMessage>[0] & { inlineButtons?: unknown }) => {
+    const sent = await mockMax.sendMessage({ userId: input.userId, text: input.text, buttons: input.inlineButtons as never });
+    return sent.ok ? { ok: true as const, result: { message: { body: { mid: sent.messageId } } } } : { ok: false as const, code: sent.code ?? "ERR", message: "fail", retryable: false };
+  };
+  await processTanbotMaxNotificationOutbox(db, loaded.config, transport as never, { deliveryEnabled: true, limit: 50 });
+}
+
+async function linkTanbotMax(lkUserId: string, maxUserId: number) {
+  await db.query(
+    `INSERT INTO tanbot_max_accounts (user_id, max_user_id, max_chat_id, max_username, notifications_enabled, linked_at)
+     VALUES ($1::uuid, $2, $2, 'orktest', TRUE, NOW())
+     ON CONFLICT (max_user_id) DO UPDATE SET user_id = EXCLUDED.user_id, notifications_enabled = TRUE, stopped_at = NULL`,
+    [lkUserId, maxUserId],
+  );
+}
+
+function callback(maxUserId: number, payload: string, callbackId: string) {
+  return maxUpdate({ update_type: "message_callback", timestamp: Date.now(), callback: { callback_id: callbackId, payload, user: { user_id: maxUserId } }, message: { recipient: { chat_id: maxUserId, chat_type: "dialog" } } });
+}
+
+function textMsg(maxUserId: number, text: string, mid: string) {
+  return maxUpdate({ update_type: "message_created", timestamp: Date.now(), message: { sender: { user_id: maxUserId }, recipient: { chat_id: maxUserId, chat_type: "dialog" }, body: { mid, text } } });
+}
+
+async function waitFor<T>(fn: () => Promise<T | null | undefined | false>, ms = 8000): Promise<T> {
+  const start = Date.now();
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() - start > ms) throw new Error("waitFor timeout");
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+function claimBody(taskId: number, over: Record<string, unknown> = {}) {
+  return {
+    b24_task_id: taskId,
+    claim_no: String(taskId).slice(-4),
+    b24_url: `https://optovik.bitrix24.ru/company/personal/user/111318/tasks/task/view/${taskId}/`,
+    created_at: "2026-12-10T11:51:00+03:00",
+    client: { name: `ИП Бабич Э.Ю. ${taskId}`, inn: "231234567890", phone: "+7 918 123-45-67", is_top: false, is_key: false },
+    manager: { name: "Скляров", b24_id: 501 },
+    fields: {
+      realization_no: "Р-77", realization_date: "2026-12-01", appeal_date: "2026-12-10",
+      product: `Пантеон термо295 860 лев. ${taskId}`, qty: 1,
+      defect_reason: "Сердцевина нижнего замка залита клеем", client_requirement: "Замена",
+      media: [{ name: "IMG_01.jpg", url: "https://optovik.bitrix24.ru/disk/IMG_01.jpg" }],
+    },
+    category: "VH", type: "defect", stage: "P4",
+    sla: { client_reply_due: "2026-12-11T12:00:00+03:00", materials_due: "...", decision_due: "2026-12-11T18:00:00+03:00" },
+    amount_estimate: 0, repeat_of: [],
+    agent_blocks: [
+      { agent: "intake", title: "Приёмщик", text: "Полнота: все поля есть", updated_at: "2026-12-10T12:00:00+03:00" },
+      { agent: "classifier", title: "Классификатор", text: "ВХ, брак" },
+    ],
+    drafts: [{ kind: "client_reply", text: "Здравствуйте! Заменим сердцевину." }, { kind: "manager_task", text: "Отгрузить сердцевину" }],
+    test_mode: true,
+    ...over,
+  };
+}
+
+function approvalBody(taskId: number, over: Record<string, unknown> = {}) {
+  return {
+    claim_b24_task_id: taskId, stage: "P4", approver_roles: ["ork_head"], approver_b24_ids: [111318],
+    question: "Заменить сердцевину замка со склада после видео, брак вернуть? Тел. клиента +7 918 123-45-67",
+    options: ["ok", "no", "edit"], amount: 0, draft_kind: "client_reply", draft_text: "Здравствуйте! Заменим сердцевину.",
+    due_at: "2026-12-11T12:00:00+03:00", priority: "normal", ...over,
+  };
+}
+
+async function decidedEvents(approvalId: string) {
+  return hookCalls.filter((c) => c.body.event === "approval.decided" && c.body.approval_id === approvalId);
+}
+
+describe("ORK claims MVP", () => {
+  before(async () => {
+    const url = getIntegrationDatabaseUrl();
+    setIntegrationEnv(url, ORIGIN);
+    Object.assign(process.env, {
+      ORK_ENABLED: "true", ORK_AGENT_API_KEY: AGENT_KEY, AGENT_WEBHOOK_URL: "http://127.0.0.1:9/agent-hook",
+      AGENT_WEBHOOK_TOKEN: AGENT_TOKEN, ORK_MESSENGER_DELIVERY_ENABLED: "true", ORK_PUBLIC_ORIGIN: "https://lk.tandoor.ru",
+      TANBOT_MAX_ENABLED: "true", TANBOT_MAX_WEBHOOK_ENABLED: "true",
+      TANBOT_MAX_BOT_TOKEN: "test-max-bot-token-32chars-minimum",
+      TANBOT_MAX_WEBHOOK_SECRET: TANBOT_MAX_SECRET, TANBOT_MAX_BOT_USERNAME: "tandoor_test_bot",
+      TANBOT_MAX_EXPECTED_USERNAME: "tandoor_test_bot",
+      TANBOT_MAX_LINK_TOKEN_PEPPER: "test-max-link-pepper-min-16-chars",
+    });
+    await prepareDatabase(url);
+    db = new Pool({ connectionString: url, max: 2 });
+    const people: Array<[string, string, string]> = [
+      ["ork", "Облучкова Ксения Михайловна", "manager"], ["rop", "Гончаренко Дмитрий", "rop"],
+      ["mgrA", "Скляров Иван", "manager"], ["mgrB", "Петров Пётр", "manager"], ["admin", "Админ Тандор", "admin"],
+      ["outsider", "Посторонний Сотрудник", "manager"],
+    ];
+    for (const [key, name, role] of people) {
+      const email = `${key.toLowerCase()}@ork.test`;
+      const u = await createTestUser({ databaseUrl: url, email, password: PASSWORD, fullName: name, role });
+      users[key] = { id: u.id, email };
+    }
+    await resetPoolForTests();
+    const { createApp } = await import("../../src/server");
+    app = createApp();
+    for (const key of Object.keys(users)) {
+      const res = await request(app).post("/api/auth/login").set({ Origin: ORIGIN, "Content-Type": "application/json" }).send({ email: users[key]!.email, password: PASSWORD });
+      assert.equal(res.status, 200, `login ${key}`);
+      cookies[key] = res.headers["set-cookie"]![0]!.split(";")[0]!;
+    }
+    // Profiles through the admin API (roles + B24 ids).
+    for (const [key, role, b24] of [["ork", "ork_head", 111318], ["rop", "sales_head", 12], ["mgrA", "client_manager", 501], ["mgrB", "client_manager", 502]] as const) {
+      const r = await lk("put", `/admin/profiles/${users[key]!.id}`, "admin").send({ ork_role: role, b24_user_id: b24 });
+      assert.equal(r.status, 200, `profile ${key}: ${JSON.stringify(r.body)}`);
+    }
+    setTanbotMaxMessageApiForTests(mockMax);
+    await linkTanbotMax(users.ork!.id, 7001);
+    await linkTanbotMax(users.rop!.id, 7002);
+    setOrkWebhookFetchForTests(mockFetch);
+  });
+
+  after(async () => {
+    setTanbotMaxMessageApiForTests(undefined);
+    setOrkWebhookFetchForTests(undefined);
+    await db.end();
+    await resetPoolForTests();
+  });
+
+  beforeEach(() => {
+    hookStatus = 200;
+  });
+
+  it("rejects missing or wrong Bearer key and non-admin profile management", async () => {
+    assert.equal((await agent("get", "/approvals", "")).status, 401);
+    const wrong = await agent("get", "/approvals", "wrong-key-wrong-key-wrong-key-wrong");
+    assert.equal(wrong.status, 401);
+    assert.equal(wrong.body.error.code, "UNAUTHORIZED");
+    const r = await lk("put", `/admin/profiles/${users.outsider!.id}`, "ork").send({ ork_role: "ork_admin" });
+    assert.equal(r.status, 403);
+    assert.equal((await lk("get", "/inbox", "outsider")).status, 403);
+  });
+
+  it("uses tanbot MAX accounts from profile bindings", async () => {
+    const row = await db.query("SELECT 1 FROM tanbot_max_accounts WHERE user_id = $1::uuid AND max_user_id = 7001", [users.ork!.id]);
+    assert.equal(row.rowCount, 1);
+  });
+
+  it("criteria 1-4: claim card, MAX message, Ок → webhook once, Правка → comment", async () => {
+    const put = await agent("put", "/claims/1056231").set("Idempotency-Key", "claim-1056231-v1").send(claimBody(1056231));
+    assert.equal(put.status, 201, JSON.stringify(put.body));
+    assert.match(put.body.lk_url, /^https:\/\/lk\.tandoor\.ru\/ork\/claims\/[0-9a-f-]{36}$/);
+    const replay = await agent("put", "/claims/1056231").set("Idempotency-Key", "claim-1056231-v1").send(claimBody(1056231));
+    assert.equal(replay.headers["idempotent-replayed"], "true");
+    assert.deepEqual(replay.body, put.body);
+    const conflict = await agent("put", "/claims/1056231").set("Idempotency-Key", "claim-1056231-v1").send(claimBody(1056231, { stage: "P5" }));
+    assert.equal(conflict.status, 409);
+    const claimId = put.body.claim_id as string;
+
+    const card = await lk("get", `/claims/${claimId}`, "ork");
+    assert.equal(card.status, 200);
+    const f = card.body.claim.fields;
+    for (const k of ["realization_no", "realization_date", "appeal_date", "product", "qty", "defect_reason", "client_requirement", "media"]) {
+      assert.ok(k in f, `field ${k}`);
+    }
+    assert.equal(card.body.claim.agent_blocks.length, 2);
+    assert.equal(card.body.claim.drafts.length, 2);
+    assert.equal(card.body.claim.effective_test_mode, true);
+
+    const t0 = Date.now();
+    const created = await agent("post", "/approvals").set("Idempotency-Key", "apr-1056231-p4").send(approvalBody(1056231));
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.equal(created.body.status, "pending");
+    const aprId = created.body.approval_id as string;
+    const again = await agent("post", "/approvals").set("Idempotency-Key", "apr-1056231-p4").send(approvalBody(1056231));
+    assert.equal(again.body.approval_id, aprId);
+    await flushOrkMaxOutbox();
+    const sent = maxCalls.filter((c) => c.kind === "send" && c.userId === "7001" && JSON.stringify(c.buttons ?? null).includes(aprId));
+    assert.equal(sent.length, 1);
+    assert.ok(Date.now() - t0 < 10_000);
+    const msg = sent[0]!;
+    assert.match(msg.text, /\[ТЕСТ\].*№6231 · ИП Бабич/s);
+    assert.match(msg.text, /Этап: Решение/);
+    assert.ok(!msg.text.includes("918"), "no phone in MAX");
+    assert.ok(!msg.text.includes("231234567890"), "no INN in MAX");
+    const payloads = JSON.stringify(msg.buttons);
+    for (const d of ["ok", "no", "edit"]) assert.ok(payloads.includes(`ork:${aprId}:${d}`));
+    assert.ok(payloads.includes(`/ork/claims/${claimId}`));
+
+    const inbox = await lk("get", "/inbox", "ork");
+    assert.equal(inbox.body.items.length, 1);
+
+    const tOk = Date.now();
+    const cbOk = await callback(7001, `ork:${aprId}:ok`, "cb-1");
+    assert.equal(cbOk.status, 200, JSON.stringify(cbOk.body));
+    const events = await waitFor(async () => {
+      const e = await decidedEvents(aprId);
+      return e.length ? e : null;
+    });
+    assert.ok(Date.now() - tOk < 5_000);
+    const ev = events[0]!;
+    assert.equal(ev.headers["x-pplx-automation-webhook-token"], AGENT_TOKEN);
+    assert.match(ev.headers["x-pplx-webhook-delivery-id"]!, /^[A-Za-z0-9._:-]{1,128}$/);
+    assert.equal(ev.headers["content-type"], "application/json");
+    assert.equal(ev.body.decision, "ok");
+    assert.equal(ev.body.channel, "max");
+    assert.equal(ev.body.claim_b24_task_id, 1056231);
+    assert.equal(ev.body.claim_no, "6231");
+    assert.equal(ev.body.stage, "P4");
+    assert.equal(ev.body.comment, "");
+    assert.equal(ev.body.edited_draft_text, null);
+    assert.deepEqual(ev.body.decided_by, { name: "Облучкова Ксения Михайловна", b24_id: 111318, role: "ork_head" });
+    assert.match(String(ev.body.decided_at), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+03:00$/);
+    const edit = maxCalls.find((c) => c.kind === "edit" && c.messageId === msg.messageId);
+    assert.ok(edit, "MAX message edited");
+    assert.match(edit!.text, /✔ Согласовано: Облучкова К\. М\. · \d{2}\.\d{2} \d{2}:\d{2}/);
+    assert.equal(edit!.buttons, undefined, "buttons removed");
+
+    // Repeated press: no second event, user informed.
+    await callback(7001, `ork:${aprId}:ok`, "cb-2");
+    await callback(7001, `ork:${aprId}:ok`, "cb-1"); // MAX redelivery of the same callback
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal((await decidedEvents(aprId)).length, 1);
+    assert.equal(maxCalls.filter((c) => c.kind === "answer").at(-1)!.text, "Решение по этому запросу уже принято.");
+
+    // Criterion 4: «Правка» → next text message becomes comment.
+    const c2 = await agent("post", "/approvals").send(approvalBody(1056231, { question: "Вариант письма клиенту ок?" }));
+    const apr2 = c2.body.approval_id as string;
+    await flushOrkMaxOutbox();
+    await callback(7001, `ork:${apr2}:edit`, "cb-3");
+    assert.equal(maxCalls.filter((c) => c.kind === "send").at(-1)!.text, "Напишите правку одним сообщением.");
+    await textMsg(7001, "Добавьте срок замены — 3 дня", "mid-text-1");
+    const e2 = await waitFor(async () => (await decidedEvents(apr2))[0]);
+    assert.equal(e2.body.decision, "edit");
+    assert.equal(e2.body.comment, "Добавьте срок замены — 3 дня");
+    assert.equal(e2.body.channel, "max");
+
+    // «Нет» without a comment via "Без комментария".
+    const c3 = await agent("post", "/approvals").send(approvalBody(1056231, { question: "Отказать?" }));
+    const apr3 = c3.body.approval_id as string;
+    await flushOrkMaxOutbox();
+    await callback(7001, `ork:${apr3}:no`, "cb-4");
+    await callback(7001, `ork:${apr3}:skip`, "cb-5");
+    const e3 = await waitFor(async () => (await decidedEvents(apr3))[0]);
+    assert.equal(e3.body.decision, "no");
+    assert.equal(e3.body.comment, "");
+  });
+
+  it("criterion 5: decision from LK gives the same event with channel lk and edited draft", async () => {
+    await agent("put", "/claims/1056232").send(claimBody(1056232));
+    const c = await agent("post", "/approvals").send(approvalBody(1056232));
+    const aprId = c.body.approval_id as string;
+    const notMine = await lk("post", `/approvals/${aprId}/decision`, "rop").send({ decision: "ok" });
+    assert.equal(notMine.status, 404);
+    const r = await lk("post", `/approvals/${aprId}/decision`, "ork").send({ decision: "ok", edited_draft_text: "Здравствуйте! Заменим сердцевину за 3 дня." });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.result, "final");
+    const ev = await waitFor(async () => (await decidedEvents(aprId))[0]);
+    assert.equal(ev.body.channel, "lk");
+    assert.equal(ev.body.decision, "ok");
+    assert.equal(ev.body.edited_draft_text, "Здравствуйте! Заменим сердцевину за 3 дня.");
+    const twice = await lk("post", `/approvals/${aprId}/decision`, "ork").send({ decision: "ok" });
+    assert.equal(twice.status, 409);
+    assert.equal((await decidedEvents(aprId)).length, 1);
+  });
+
+  it("criterion 6: unavailable agent → retries 1/5/15/60 min, then visible as failed", async () => {
+    hookStatus = 503;
+    await agent("put", "/claims/1056233").send(claimBody(1056233));
+    const c = await agent("post", "/approvals").send(approvalBody(1056233));
+    const aprId = c.body.approval_id as string;
+    await lk("post", `/approvals/${aprId}/decision`, "ork").send({ decision: "no", comment: "Нет видео" });
+    const row = () => db.query<{ id: string; status: string; attempts: number; mins: number; delivery_id: string }>(
+      `SELECT id::text, status, attempts, ROUND(EXTRACT(EPOCH FROM (next_attempt_at - updated_at)) / 60)::int AS mins, delivery_id
+         FROM ork_agent_webhook_outbox WHERE payload->>'approval_id' = $1`, [aprId]).then((r) => r.rows[0]!);
+    await waitFor(async () => (await row()).attempts === 1);
+    const delays: number[] = [(await row()).mins];
+    const pool = getPool()!;
+    for (let i = 0; i < 4; i += 1) {
+      await db.query("UPDATE ork_agent_webhook_outbox SET next_attempt_at = NOW() - INTERVAL '1 second' WHERE payload->>'approval_id' = $1", [aprId]);
+      await deliverDueAgentEvents(pool);
+      const r = await row();
+      if (r.status === "pending") delays.push(r.mins);
+    }
+    assert.deepEqual(delays, [1, 5, 15, 60]);
+    const final = await row();
+    assert.equal(final.status, "failed");
+    assert.equal(final.attempts, 5);
+    const ids = new Set(hookCalls.filter((h) => h.body.approval_id === aprId).map((h) => h.headers["x-pplx-webhook-delivery-id"]));
+    assert.equal(ids.size, 1, "same delivery id on every retry");
+    const admin = await lk("get", "/admin/webhooks?status=failed", "admin");
+    assert.equal(admin.status, 200);
+    assert.ok(admin.body.items.some((i: { delivery_id: string }) => i.delivery_id === final.delivery_id));
+    hookStatus = 200;
+    const retry = await lk("post", `/admin/webhooks/${final.id}/retry`, "admin").send({});
+    assert.equal(retry.body.status, "delivered");
+  });
+
+  it("criterion 7: amount above threshold adds РОП; decided only after two Ок", async () => {
+    await agent("put", "/claims/1056234").send(claimBody(1056234));
+    const c = await agent("post", "/approvals").send(approvalBody(1056234, { amount: 35000 }));
+    assert.equal(c.status, 201, JSON.stringify(c.body));
+    const aprId = c.body.approval_id as string;
+    const approvers = await db.query<{ approver_slot: number; reason: string }>(
+      "SELECT approver_slot, reason FROM ork_approval_approvers WHERE approval_id=$1 ORDER BY approver_slot",
+      [aprId],
+    );
+    assert.equal(approvers.rows.length, 2);
+    assert.equal(approvers.rows[0]?.approver_slot, 1);
+    assert.equal(approvers.rows[1]?.approver_slot, 2);
+    assert.equal(approvers.rows[1]?.reason, "threshold");
+    await flushOrkMaxOutbox();
+    assert.ok(maxCalls.some((m) => m.kind === "send" && m.userId === "7002" && /Нужен второй ответ:.*порога/.test(m.text)));
+    await callback(7001, `ork:${aprId}:ok`, "cb-7a");
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal((await decidedEvents(aprId)).length, 0, "no event after first Ок");
+    const st = await agent("get", "/approvals?status=pending");
+    assert.ok(st.body.items.some((i: { approval_id: string }) => i.approval_id === aprId));
+    await lk("post", `/approvals/${aprId}/decision`, "rop").send({ decision: "ok" });
+    const ev = await waitFor(async () => (await decidedEvents(aprId))[0]);
+    assert.equal(ev.body.decision, "ok");
+    assert.equal((ev.body.approvals as unknown[]).length, 2);
+
+    // Two approvers: any first answer leaves request open; after second, disagreement → second wins.
+    await agent("put", "/claims/1056235").send(claimBody(1056235, { client: { name: "ТОП-клиент", is_top: true } }));
+    const c2 = await agent("post", "/approvals").send(approvalBody(1056235));
+    const apr2 = c2.body.approval_id as string;
+    const second = await db.query("SELECT reason FROM ork_approval_approvers WHERE approval_id=$1 AND approver_slot=2", [apr2]);
+    assert.equal(second.rows[0]?.reason, "top_key");
+  await lk("post", `/approvals/${apr2}/decision`, "ork").send({ decision: "ok" });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal((await decidedEvents(apr2)).length, 0);
+    await lk("post", `/approvals/${apr2}/decision`, "rop").send({ decision: "no", comment: "Не согласен" });
+    const e2 = await waitFor(async () => (await decidedEvents(apr2))[0]);
+    assert.equal(e2.body.decision, "no");
+  });
+
+  it("criterion 8: client_manager without approval role cannot browse claims; sees assigned approval only", async () => {
+    await agent("put", "/claims/1056240").send(claimBody(1056240, { manager: { name: "Петров", b24_id: 502 } }));
+    const own = await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1056231");
+    const foreign = await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1056240");
+    assert.equal((await lk("get", "/claims", "mgrA")).status, 403);
+    assert.equal((await lk("get", `/claims/${foreign.rows[0]!.id}`, "mgrA")).status, 404);
+    assert.equal((await lk("get", `/claims/${own.rows[0]!.id}`, "mgrA")).status, 404);
+    const aprForMgr = await agent("post", "/approvals").send(approvalBody(1056240, { stage: "P4" }));
+    const aprId = aprForMgr.body.approval_id as string;
+    await db.query(
+      `UPDATE ork_approval_approvers SET user_id = $2::uuid WHERE approval_id = $1 AND approver_slot = 1`,
+      [aprId, users.mgrA!.id],
+    );
+    assert.equal((await lk("get", `/claims/${foreign.rows[0]!.id}`, "mgrA")).status, 200);
+    assert.equal((await lk("get", "/claims", "mgrB")).status, 403);
+  });
+
+  it("cancel, notify, log and claim.comment", async () => {
+    await agent("put", "/claims/1056241").send(claimBody(1056241));
+    const c = await agent("post", "/approvals").send(approvalBody(1056241));
+    const aprId = c.body.approval_id as string;
+    await flushOrkMaxOutbox();
+    const cancel = await agent("post", `/approvals/${aprId}/cancel`).send({});
+    assert.equal(cancel.body.status, "cancelled");
+    assert.ok(maxCalls.some((m) => m.kind === "edit" && m.text.endsWith("Отменено")));
+    await callback(7001, `ork:${aprId}:ok`, "cb-cancelled");
+    assert.equal((await decidedEvents(aprId)).length, 0);
+
+    const n = await agent("post", "/notify").send({ b24_user_id: 12, text: "Овчарову предложить замену створки, тел. 89181234567", claim_b24_task_id: 1056241 });
+    assert.equal(n.body.status, "sent");
+    const note = maxCalls.filter((m) => m.kind === "send" && m.userId === "7002").at(-1)!;
+    assert.ok(!note.text.includes("89181234567"));
+    assert.ok(note.text.startsWith("[ТЕСТ]"));
+
+    const log = await agent("post", "/claims/1056241/log").send({ text: "Запрошено видео у клиента" });
+    assert.equal(log.status, 201);
+    const claimId = (await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1056241")).rows[0]!.id;
+    const com = await lk("post", `/claims/${claimId}/comments`, "rop").send({ text: "Овчарову предложить замену створки" });
+    assert.equal(com.status, 200);
+    const ev = await waitFor(async () => hookCalls.find((h) => h.body.event === "claim.comment" && h.body.claim_b24_task_id === 1056241));
+    assert.deepEqual(ev.body.author, { name: "Гончаренко Дмитрий", b24_id: 12 });
+    const card = await lk("get", `/claims/${claimId}`, "ork");
+    const kinds = card.body.events.map((e: { kind: string }) => e.kind);
+    for (const k of ["comment", "agent_log", "approval_cancelled", "approval_created", "claim_upsert"]) assert.ok(kinds.includes(k), k);
+
+    const validation = await agent("post", "/approvals").send({ claim_b24_task_id: 1056241, stage: "ZZ", question: "?" });
+    assert.equal(validation.status, 422);
+    assert.ok(validation.body.error.code && validation.body.error.message);
+  });
+
+  it("criterion 2/11: two approvers — Ждёт второго, расхождение → побеждает второй", async () => {
+    await agent("put", "/claims/1056250").send(claimBody(1056250));
+    const c = await agent("post", "/approvals").send(approvalBody(1056250, { amount: 35000 }));
+    const aprId = c.body.approval_id as string;
+    await lk("post", `/approvals/${aprId}/decision`, "ork").send({ decision: "ok" });
+    const partial = await lk("get", "/approvals?tab=waiting_second", "ork");
+    assert.ok(partial.body.items.some((i: { id: string }) => i.id === aprId));
+    await lk("post", `/approvals/${aprId}/decision`, "rop").send({ decision: "no", comment: "Не согласен" });
+    const ev = await waitFor(async () => (await decidedEvents(aprId))[0]);
+    assert.equal(ev.body.decision, "no");
+  });
+
+  it("criterion 5/8/9: deputy label in LK and закрытие держателя должности", async () => {
+    const dep = users.rop!;
+    const principal = users.ork!;
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active)
+       VALUES ($1::uuid, 'ork_executor', 111319, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET ork_role='ork_executor', b24_user_id=111319, active=TRUE`,
+      [users.outsider!.id],
+    );
+    await db.query(
+      `INSERT INTO user_work_settings (user_id, work_start, work_end, deputy_user_id, absent, urgent_outside_hours)
+       VALUES ($1::uuid, '09:00', '18:00', $2::uuid, TRUE, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET deputy_user_id=$2::uuid, absent=TRUE`,
+      [principal.id, dep.id],
+    );
+    await agent("put", "/claims/1056251").send(claimBody(1056251));
+    const c1 = await agent("post", "/approvals").send(approvalBody(1056251, { question: "Заместитель решает вместо отсутствующего?" }));
+    const aprDep = c1.body.approval_id as string;
+    await lk("post", `/approvals/${aprDep}/decision`, "rop").send({ decision: "ok" });
+    const claimId = (await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1056251")).rows[0]!.id;
+    const card = await lk("get", `/claims/${claimId}`, "ork");
+    const labels = card.body.events.map((e: { actor_label: string }) => e.actor_label);
+    assert.ok(labels.some((l: string) => /за/.test(l)), labels.join("|"));
+
+    await agent("put", "/claims/1056252").send(claimBody(1056252));
+    const c2 = await agent("post", "/approvals").send(approvalBody(1056252, { question: "Параллельные ОРК?" }));
+    const aprPar = c2.body.approval_id as string;
+    await db.query(
+      `INSERT INTO ork_approval_approvers (approval_id, user_id, ork_role, reason, approver_slot)
+       VALUES ($1, $2::uuid, 'ork_executor', 'requested', 1)
+       ON CONFLICT DO NOTHING`,
+      [aprPar, users.outsider!.id],
+    );
+    await lk("post", `/approvals/${aprPar}/decision`, "ork").send({ decision: "ok" });
+    const peer = await db.query(
+      `SELECT closed_without_decision, closed_note FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid`,
+      [aprPar, users.outsider!.id],
+    );
+    assert.equal(peer.rows[0]?.closed_without_decision, true);
+    assert.match(String(peer.rows[0]?.closed_note), /Ответил/);
+    await db.query(`UPDATE user_work_settings SET absent=FALSE, deputy_user_id=NULL WHERE user_id=$1::uuid`, [principal.id]);
+  });
+
+  it("criteria 9–11: settings audit and approver options", async () => {
+    const opts = await lk("get", "/settings/approver-options", "admin");
+    assert.equal(opts.status, 200);
+    assert.ok(opts.body.positions.some((p: { label: string }) => p.label.includes("ОРК")));
+    const before = await lk("get", "/settings/approvals-audit", "admin");
+    const n0 = before.body.items.length;
+    await lk("put", "/settings/approvals/P4", "admin").send({ approver_kind: "role", approver_role: "ork_specialist" });
+    const after = await lk("get", "/settings/approvals-audit", "admin");
+    assert.ok(after.body.items.length >= n0);
+    assert.ok(after.body.items.some((r: { target: string }) => r.target === "P4"));
+  });
+
+  it("criterion 11a: client zone — two managers, unknown client hidden", async () => {
+    await agent("put", "/claims/1056260").send(claimBody(1056260, { manager: { name: "A", b24_id: 501 } }));
+    await agent("put", "/claims/1056261").send(claimBody(1056261, { manager: { name: "B", b24_id: 502 } }));
+    const idA = (await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1056260")).rows[0]!.id;
+    const idB = (await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1056261")).rows[0]!.id;
+    assert.equal((await lk("get", `/claims/${idB}`, "mgrA")).status, 404);
+    assert.equal((await lk("get", `/claims/${idA}`, "mgrA")).status, 404);
+    const listMgr = await lk("get", "/claims", "mgrB");
+    assert.equal(listMgr.status, 403);
+  });
+
+  it("audit log stores calls without secrets", async () => {
+    const r = await db.query<{ details: unknown; target: string | null }>("SELECT details, target FROM ork_audit_log");
+    assert.ok(r.rowCount! > 10);
+    const dump = JSON.stringify(r.rows);
+    for (const secret of [AGENT_KEY, AGENT_TOKEN, TANBOT_MAX_SECRET, "231234567890", "918 123"]) assert.ok(!dump.includes(secret));
+  });
+});

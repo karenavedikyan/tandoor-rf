@@ -147,9 +147,11 @@
     );
   }
 
-  function navLink(href, label, iconKey, active, activeKey) {
+  function navLink(href, label, iconKey, active, activeKey, extras) {
+    extras = extras || {};
     var isActive = active === activeKey;
     var icon = ICONS[iconKey] || "";
+    var badge = extras.badgeHtml || "";
     return (
       '<a class="legacy-nav-link' +
       (isActive ? " is-active" : "") +
@@ -157,6 +159,7 @@
       href +
       '" aria-label="' +
       escapeHtml(label) +
+      (extras.badgeCount ? " (" + extras.badgeCount + ")" : "") +
       '" title="' +
       escapeHtml(label) +
       '">' +
@@ -165,9 +168,19 @@
       "</span>" +
       '<span class="legacy-nav-link__text">' +
       escapeHtml(label) +
+      badge +
       "</span>" +
       "</a>"
     );
+  }
+
+  function orkSidebarActiveKey() {
+    var p = window.location.pathname;
+    if (p.indexOf("/ork/claims") === 0) return "ork-claims";
+    if (p.indexOf("/ork/agents") === 0) return "ork-agents";
+    if (p.indexOf("/ork/settings") === 0) return "ork-settings";
+    if (p.indexOf("/ork") === 0) return "ork-approvals";
+    return "";
   }
 
   function canReadClients(user) {
@@ -201,6 +214,8 @@
       showTanTracker && (!launch || launch.navigation.tanTracker !== false)
         ? navLink("/tan-tracker", "Тан-трекер", "tanTracker", active, "tan-tracker")
         : "";
+    // Rendered only after /api/ork/me confirms access (server remains authoritative).
+    var orkLink = '<span id="ork-nav-slot" data-active="' + (active === "ork" ? "1" : "") + '" hidden></span>';
     var workspaceLink = showAccessWorkspace && (!launch || launch.navigation.substitution)
       ? navLink("/access", "Назначения ассистентам", "substitution", active, "access-workspace")
       : "";
@@ -221,6 +236,7 @@
       internalCatalogLink +
       workLink +
       tanTrackerLink +
+      orkLink +
       workspaceLink +
       "</nav>" +
       '<div class="legacy-sidebar__footer">' +
@@ -764,6 +780,31 @@
     });
   }
 
+  function syncOrkNav() {
+    var slot = document.getElementById("ork-nav-slot");
+    if (!slot || !api || typeof fetch !== "function") return;
+    api.apiRequest("/api/ork/me").then(function (r) {
+      if (!r.response.ok || !r.data || !slot.parentNode) return;
+      var wrap = document.createElement("div");
+      var active = orkSidebarActiveKey();
+      var menu = r.data.menu || {};
+      var links = [];
+      if (menu.approvals) {
+        var pending = Number(r.data.pendingCount);
+        links.push(navLink("/ork/approvals", "Согласования", "orkApprovals", active, "ork-approvals", {
+          badgeHtml: pending > 0 ? '<span class="ork-nav-count">' + pending + "</span>" : "",
+          badgeCount: pending > 0 ? pending : 0,
+        }));
+      }
+      if (menu.claims) links.push(navLink("/ork/claims", "Рекламации", "orkClaims", active, "ork-claims"));
+      if (menu.agents) links.push(navLink("/ork/agents", "Агенты", "orkAgents", active, "ork-agents"));
+      if (menu.settings) links.push(navLink("/ork/settings", "Настройка", "orkSettings", active, "ork-settings"));
+      if (menu.profile !== false) links.push(navLink("/profile", "Мой профиль", "profile", active, "profile"));
+      wrap.innerHTML = links.join("");
+      slot.parentNode.replaceChild(wrap, slot);
+    }).catch(function () { /* section unavailable: keep hidden */ });
+  }
+
   function mountShellParts(active, showClients, showAdminAccess, showAccessWorkspace, clientsHref) {
     var sidebarMount = document.getElementById("workspace-sidebar");
     var topbarMount = document.getElementById("workspace-topbar");
@@ -789,6 +830,7 @@
     bindViewportSync();
     syncSidebarLayout();
     syncPreviewBanner();
+    syncOrkNav();
     function mountHeaderNotifications() {
       if (window.mountAssignmentNotifications) window.mountAssignmentNotifications(getEffectiveUser(actorUser));
       if (window.mountMessengerNotificationBell) window.mountMessengerNotificationBell(document.getElementById("assignment-notifications-mount"));

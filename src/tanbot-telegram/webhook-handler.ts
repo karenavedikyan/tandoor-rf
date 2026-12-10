@@ -36,6 +36,8 @@ import { menuReplyKeyboard } from "../tanbot/native-create/keyboards";
 import { isCatalogRequest } from "../tanbot/catalog";
 import { loadCachedCatalogBotView } from "../tanbot/catalog-view-cache";
 import { readCatalogBrowseInput, buildCatalogBrowseReply } from "../tanbot/catalog-browse";
+import { isOrkApprovalCallbackPayload } from "../ork/messenger/update-parse";
+import { firstOrkMessengerDedup, handleOrkTelegramCallback, handleOrkTelegramPendingText } from "../ork/messenger/handlers";
 
 export type WebhookReply = {
   chatId: bigint;
@@ -267,6 +269,23 @@ async function processParsedUpdate(
         const result=await handleAutomaticReceiptCallback(client,{payload:update.callbackData,channel:"telegram",
           userId:update.telegramUserId,chatId:update.chatId});
         reply={chatId:update.chatId,text:result.text};
+      } else if (isOrkApprovalCallbackPayload(update.callbackData)) {
+        const account = await findAccountByTelegramUserId(client, update.telegramUserId);
+        if (account && (await firstOrkMessengerDedup(pool, `tg:${update.updateId}`))) {
+          const ork = await handleOrkTelegramCallback(pool, {
+            telegramUserId: update.telegramUserId.toString(),
+            payload: update.callbackData!,
+            lkUserId: account.user_id,
+          });
+          if (ork) {
+            reply = {
+              chatId: update.chatId,
+              text: ork.text,
+              replyMarkup: ork.replyMarkup,
+              answerCallbackQueryId: update.callbackQueryId,
+            };
+          }
+        }
       } else if (isNativeCreateCallback(update.callbackData)) {
         const native = await tryNativeCreateTelegramCallback(client, {
           chatId: update.chatId,
@@ -480,6 +499,16 @@ async function processParsedUpdate(
     } else if (isExternalMessengerFeatureEnabled()) {
       const linkedStaff = await findAccountByTelegramUserId(client, update.telegramUserId);
       if (linkedStaff) {
+        const pending = await handleOrkTelegramPendingText(pool, {
+          telegramUserId: update.telegramUserId.toString(),
+          text: update.text,
+          lkUserId: linkedStaff.user_id,
+        });
+        if (pending) {
+          reply = { chatId: update.chatId, text: pending };
+        }
+      }
+      if (!reply && linkedStaff) {
         const { tryNativeCreateTelegramMessage } = await import("../tanbot/native-create/adapters");
         const native = await tryNativeCreateTelegramMessage(client, {
           chatId: update.chatId,

@@ -7,6 +7,9 @@ import { transferStillExists } from "../tan-tracker/registry-cleanup/cancel-tran
 import { isTanTrackerStaffOutboxEvent } from "../tan-tracker/tan-tracker-outbox-messages";
 import { isStaffExternalIntakeOutboxStillPending } from "../tan-tracker/staff-outbox-shared";
 import { buildTanTrackerStaffTelegramOutboxSendBody } from "../tan-tracker/staff-telegram-outbox-presentation";
+import { buildOrkApprovalTelegramOutboxSendBody, isOrkApprovalOutboxEvent } from "../ork/messenger/outbox-presentation";
+import { recordOrkOutboxSent } from "../ork/messenger/delivery";
+import { orkApprovalMessengerStillDue } from "../ork/messenger/outbox-guard";
 
 const MAX_ATTEMPTS = 8;
 
@@ -25,8 +28,9 @@ async function loadPending(client: PoolClient, limit: number) {
     payload: Record<string, unknown>;
     attempt_count: number;
     target_messenger_user_id: string | null;
+    idempotency_key: string;
   }>(
-    `SELECT target_messenger_user_id::text,id::text, user_id::text, event_type, payload, attempt_count
+    `SELECT target_messenger_user_id::text,id::text, user_id::text, event_type, payload, attempt_count, idempotency_key
      FROM tanbot_notification_outbox
      WHERE channel = 'telegram' AND status = 'pending' AND next_attempt_at <= NOW()
      ORDER BY created_at
@@ -130,9 +134,25 @@ export async function processTanbotNotificationOutbox(
         }
       }
 
-      const presentation = isTanTrackerStaffOutboxEvent(row.event_type)
-        ? buildTanTrackerStaffTelegramOutboxSendBody(row.event_type, row.payload, config.appOrigin)
-        : { text: "Уведомление Тандор.", disable_web_page_preview: true as const };
+      if (isOrkApprovalOutboxEvent(row.event_type)) {
+        const approvalId = String(row.payload.approvalId ?? "");
+        const approverUserId = String(row.payload.approverUserId ?? row.user_id);
+        const stillDue = await orkApprovalMessengerStillDue(client, approvalId, approverUserId);
+        if (!stillDue) {
+          await client.query(
+            `UPDATE tanbot_notification_outbox SET status='cancelled', last_error_code='STALE_ORK_APPROVAL' WHERE id=$1::uuid`,
+            [row.id],
+          );
+          result.cancelled += 1;
+          continue;
+        }
+      }
+
+      const presentation = isOrkApprovalOutboxEvent(row.event_type)
+        ? await buildOrkApprovalTelegramOutboxSendBody(client, row.payload, config.appOrigin)
+        : isTanTrackerStaffOutboxEvent(row.event_type)
+          ? buildTanTrackerStaffTelegramOutboxSendBody(row.event_type, row.payload, config.appOrigin)
+          : { text: "Уведомление Тандор.", disable_web_page_preview: true as const };
 
       const body: Record<string, unknown> = {
         chat_id: account.telegram_user_id,
@@ -159,6 +179,22 @@ export async function processTanbotNotificationOutbox(
           `UPDATE tanbot_notification_outbox SET status = 'sent', sent_at = NOW(), attempt_count = attempt_count + 1 WHERE id = $1::uuid`,
           [row.id],
         );
+        if (isOrkApprovalOutboxEvent(row.event_type) && account) {
+          const messageId =
+            send.result && typeof send.result === "object"
+              ? String((send.result as { result?: { message_id?: number } }).result?.message_id ?? "")
+              : "";
+          await recordOrkOutboxSent(client, {
+            approvalId: String(row.payload.approvalId ?? ""),
+            approverUserId: String(row.payload.approverUserId ?? row.user_id),
+            notifyUserId: String(row.payload.notifyUserId ?? row.user_id),
+            channel: "telegram",
+            messengerUserId: account.telegram_user_id,
+            messageRef: messageId || null,
+            chatRef: account.telegram_user_id,
+            idempotencyKey: row.idempotency_key,
+          });
+        }
         result.sent += 1;
         continue;
       }

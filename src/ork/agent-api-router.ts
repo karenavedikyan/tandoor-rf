@@ -1,0 +1,206 @@
+import crypto from "crypto";
+import express, { type NextFunction, type Request, type Response } from "express";
+import { getPool } from "../db/pool";
+import { setNoStore } from "../http/no-store";
+import { apiError } from "../shared/errors";
+import { writeOrkAudit } from "./audit";
+import { constantTimeEqual, loadOrkConfig, ORK_AGENT_JSON_LIMIT } from "./config";
+import { syncAgentCatalog, type AgentCatalogItem } from "./agents-catalog";
+import { listApprovalRulesForAgent } from "./approval-settings";
+import {
+  addClaimLog,
+  cancelApproval,
+  claimLkUrl,
+  createApproval,
+  listApprovalsForAgent,
+  notifyUser,
+  OrkError,
+  upsertClaim,
+} from "./service";
+import { OrkValidationError, parseApprovalInput, parseB24Id, parseClaimInput, parseText } from "./validate";
+import type { Pool } from "pg";
+
+type Handler = (pool: Pool, req: Request) => Promise<{ status: number; body: unknown }>;
+
+const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
+
+function sendError(res: Response, status: number, code: string, message: string): void {
+  setNoStore(res);
+  res.status(status).json(apiError(code, message));
+}
+
+function requestHash(req: Request): string {
+  return crypto.createHash("sha256").update(`${req.method} ${req.originalUrl.split("?")[0]}\n${JSON.stringify(req.body ?? null)}`).digest("hex");
+}
+
+function run(route: string, handler: Handler) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    void (async () => {
+      const pool = getPool();
+      if (!pool) return sendError(res, 503, "SERVICE_UNAVAILABLE", "База данных недоступна.");
+      const key = req.header("idempotency-key")?.trim() ?? "";
+      const mutating = req.method !== "GET";
+      if (key && !IDEMPOTENCY_KEY.test(key)) {
+        return sendError(res, 400, "VALIDATION_ERROR", "Idempotency-Key: латиница, цифры, ._:- до 128 символов.");
+      }
+      const scopedRoute = `${req.method} ${req.originalUrl.split("?")[0]}`;
+      const hash = requestHash(req);
+      if (key && mutating) {
+        const prior = await pool.query<{ request_hash: string; response_status: number; response_body: unknown }>(
+          "SELECT request_hash, response_status, response_body FROM ork_api_idempotency WHERE idempotency_key=$1 AND route=$2",
+          [key, scopedRoute],
+        );
+        const row = prior.rows[0];
+        if (row) {
+          if (row.request_hash !== hash) {
+            return sendError(res, 409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key уже использован с другим телом запроса.");
+          }
+          setNoStore(res);
+          res.set("Idempotent-Replayed", "true");
+          res.status(row.response_status).json(row.response_body);
+          await writeOrkAudit(pool, { channel: "agent_api", action: `${route}.replay`, statusCode: row.response_status, details: { idempotency: true } });
+          return;
+        }
+      }
+      let status: number;
+      let body: unknown;
+      try {
+        ({ status, body } = await handler(pool, req));
+      } catch (error) {
+        if (error instanceof OrkValidationError) {
+          status = 422;
+          body = apiError("VALIDATION_ERROR", error.message);
+        } else if (error instanceof OrkError) {
+          status = error.status;
+          body = apiError(error.code, error.message);
+        } else {
+          throw error;
+        }
+      }
+      if (key && mutating && status < 500) {
+        await pool.query(
+          `INSERT INTO ork_api_idempotency (idempotency_key, route, request_hash, response_status, response_body)
+           VALUES ($1,$2,$3,$4,$5::jsonb) ON CONFLICT DO NOTHING`,
+          [key, scopedRoute, hash, status, JSON.stringify(body)],
+        );
+      }
+      await writeOrkAudit(pool, {
+        channel: "agent_api",
+        action: route,
+        target: typeof req.params.id === "string" ? req.params.id : typeof req.params.taskId === "string" ? req.params.taskId : null,
+        statusCode: status,
+        details: { idempotency: Boolean(key) },
+      });
+      setNoStore(res);
+      res.status(status).json(body);
+    })().catch(next);
+  };
+}
+
+function requireAgentKey(req: Request, res: Response, next: NextFunction): void {
+  const config = loadOrkConfig();
+  if (!config.enabled) return sendError(res, 404, "NOT_FOUND", "Not found");
+  if (!config.agentApiKey) return sendError(res, 503, "SERVICE_UNAVAILABLE", "API агента не настроено.");
+  const header = req.header("authorization") ?? "";
+  const match = /^Bearer\s+(\S+)$/i.exec(header);
+  if (!match || !constantTimeEqual(match[1]!, config.agentApiKey)) {
+    const pool = getPool();
+    if (pool) void writeOrkAudit(pool, { channel: "agent_api", action: "auth.rejected", statusCode: 401 });
+    return sendError(res, 401, "UNAUTHORIZED", "Неверный ключ API.");
+  }
+  next();
+}
+
+/** REST API for the ORK AI agent: /api/ork/v1. Only the claims section, separate Bearer key. */
+export function createOrkAgentApiRouter(): express.Router {
+  const router = express.Router();
+  router.use(requireAgentKey);
+  router.use(express.json({ limit: ORK_AGENT_JSON_LIMIT }));
+  router.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    const e = err as { type?: string; status?: number };
+    if (err instanceof SyntaxError || e.type === "entity.parse.failed") return sendError(res, 400, "VALIDATION_ERROR", "Некорректный JSON.");
+    if (e.type === "entity.too.large" || e.status === 413) return sendError(res, 413, "VALIDATION_ERROR", "Слишком большой запрос.");
+    next(err);
+  });
+
+  router.put("/claims/:taskId", run("claims.put", async (pool, req) => {
+    const input = parseClaimInput(String(req.params.taskId), req.body);
+    const { claimId, created } = await upsertClaim(pool, input);
+    return { status: created ? 201 : 200, body: { claim_id: claimId, lk_url: claimLkUrl(claimId) } };
+  }));
+
+  router.post("/claims/:taskId/log", run("claims.log", async (pool, req) => {
+    const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const { eventId } = await addClaimLog(pool, taskId!, parseText(body.text, "text", 20000));
+    return { status: 201, body: { event_id: eventId } };
+  }));
+
+  router.post("/approvals", run("approvals.create", async (pool, req) => {
+    const input = parseApprovalInput(req.body);
+    const created = await createApproval(pool, input);
+    return { status: 201, body: { approval_id: created.approvalId, status: created.status } };
+  }));
+
+  router.get("/approvals", run("approvals.list", async (pool, req) => {
+    const statusRaw = typeof req.query.status === "string" ? req.query.status : "";
+    if (statusRaw && !["pending", "decided", "cancelled"].includes(statusRaw)) {
+      throw new OrkValidationError("status: pending | decided | cancelled.");
+    }
+    const sinceRaw = typeof req.query.since === "string" ? req.query.since.trim() : "";
+    let since: string | null = null;
+    if (sinceRaw) {
+      const t = Date.parse(sinceRaw);
+      if (!Number.isFinite(t)) throw new OrkValidationError("since: ожидается дата ISO 8601.");
+      since = new Date(t).toISOString();
+    }
+    const items = await listApprovalsForAgent(pool, (statusRaw || null) as "pending" | null, since);
+    return { status: 200, body: { items } };
+  }));
+
+  router.post("/approvals/:id/cancel", run("approvals.cancel", async (pool, req) => {
+    const id = String(req.params.id);
+    if (!/^apr_[A-Za-z0-9]{8,40}$/.test(id)) throw new OrkError(404, "NOT_FOUND", "Запрос не найден.");
+    const r = await cancelApproval(pool, id);
+    return { status: 200, body: { approval_id: id, status: r.status } };
+  }));
+
+  router.put("/agents", run("agents.sync", async (pool, req) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const raw = body.items ?? body.agents;
+    if (!Array.isArray(raw)) throw new OrkValidationError("Ожидается массив agents/items.");
+    const items: AgentCatalogItem[] = raw.map((row, i) => {
+      if (!row || typeof row !== "object") throw new OrkValidationError(`agents[${i}] должен быть объектом.`);
+      const o = row as Record<string, unknown>;
+      const code = String(o.code ?? "").trim();
+      if (!/^[a-z][a-z0-9_]{1,31}$/.test(code)) throw new OrkValidationError(`agents[${i}].code: латиница.`);
+      return {
+        code,
+        section: String(o.section ?? "ork"),
+        title: String(o.title ?? code),
+        responsibility: String(o.responsibility ?? o.zone ?? ""),
+        sort_order: Number(o.sort_order ?? i + 1),
+        active: o.active !== false,
+      };
+    });
+    const r = await syncAgentCatalog(pool, items);
+    return { status: 200, body: { ok: true, ...r } };
+  }));
+
+  router.get("/approval-rules", run("approval_rules.list", async (pool) => ({
+    status: 200,
+    body: { items: await listApprovalRulesForAgent(pool) },
+  })));
+
+  router.post("/notify", run("notify", async (pool, req) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const b24 = parseB24Id(body.b24_user_id, "b24_user_id");
+    if (!b24) throw new OrkValidationError("Поле b24_user_id обязательно.");
+    const claim = parseB24Id(body.claim_b24_task_id, "claim_b24_task_id");
+    const r = await notifyUser(pool, b24, parseText(body.text, "text", 3000), claim);
+    return { status: 200, body: { status: r.status } };
+  }));
+
+  router.use((_req: Request, res: Response) => sendError(res, 404, "NOT_FOUND", "Not found"));
+  return router;
+}

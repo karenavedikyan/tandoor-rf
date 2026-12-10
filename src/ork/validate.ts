@@ -1,0 +1,299 @@
+import { ORK_ROLES, ORK_STAGES } from "./format";
+
+export class OrkValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "OrkValidationError";
+  }
+}
+
+type Obj = Record<string, unknown>;
+
+function isObj(v: unknown): v is Obj {
+  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+
+function str(v: unknown, field: string, max: number, opts: { required?: boolean } = {}): string {
+  if (v === undefined || v === null) {
+    if (opts.required) throw new OrkValidationError(`Поле ${field} обязательно.`);
+    return "";
+  }
+  if (typeof v !== "string") throw new OrkValidationError(`Поле ${field} должно быть строкой.`);
+  const t = v.trim();
+  if (opts.required && !t) throw new OrkValidationError(`Поле ${field} обязательно.`);
+  if (t.length > max) throw new OrkValidationError(`Поле ${field} длиннее ${max} символов.`);
+  return t;
+}
+
+function optStr(v: unknown, field: string, max: number): string | null {
+  const s = str(v, field, max);
+  return s ? s : null;
+}
+
+function bool(v: unknown, field: string, fallback: boolean): boolean {
+  if (v === undefined || v === null) return fallback;
+  if (typeof v !== "boolean") throw new OrkValidationError(`Поле ${field} должно быть true/false.`);
+  return v;
+}
+
+function num(v: unknown, field: string): number | null {
+  if (v === undefined || v === null || v === "") return null;
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 1e12) {
+    throw new OrkValidationError(`Поле ${field} должно быть неотрицательным числом.`);
+  }
+  return Math.round(v * 100) / 100;
+}
+
+export function parseB24Id(v: unknown, field: string, opts: { allowZero?: boolean } = {}): number | null {
+  if (v === undefined || v === null) return null;
+  const n = typeof v === "string" && /^\d{1,15}$/.test(v) ? Number(v) : v;
+  if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) {
+    throw new OrkValidationError(`Поле ${field} должно быть целым ID Битрикс24.`);
+  }
+  if (n === 0) {
+    if (opts.allowZero) return null;
+    throw new OrkValidationError(`Поле ${field} должно быть положительным.`);
+  }
+  return n;
+}
+
+function dateTime(v: unknown, field: string): string | null {
+  const s = optStr(v, field, 40);
+  if (!s) return null;
+  if (!/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(s)) {
+    throw new OrkValidationError(`Поле ${field}: ожидается дата ISO 8601.`);
+  }
+  const t = Date.parse(/T| /.test(s) && !/(Z|[+-]\d{2}:?\d{2})$/.test(s) ? `${s}+03:00` : s);
+  if (!Number.isFinite(t)) throw new OrkValidationError(`Поле ${field}: некорректная дата.`);
+  return new Date(t).toISOString();
+}
+
+function stage(v: unknown, field: string, required: boolean): string | null {
+  const s = str(v, field, 4, { required });
+  if (!s) return null;
+  if (!ORK_STAGES[s]) throw new OrkValidationError(`Неизвестный этап ${field}: ${s}.`);
+  return s;
+}
+
+function safeUrl(v: unknown, field: string): string | null {
+  const s = optStr(v, field, 2000);
+  if (!s) return null;
+  try {
+    const u = new URL(s);
+    if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("scheme");
+    return u.toString();
+  } catch {
+    throw new OrkValidationError(`Поле ${field}: ожидается ссылка http(s).`);
+  }
+}
+
+export type ClaimInput = {
+  b24TaskId: number;
+  claimNo: string;
+  b24Url: string | null;
+  appealCreatedAt: string | null;
+  client: { name: string; inn: string; phone: string; isTop: boolean; isKey: boolean };
+  manager: { name: string; b24Id: number | null };
+  fields: {
+    realization_no: string;
+    realization_date: string;
+    appeal_date: string;
+    product: string;
+    qty: number | null;
+    defect_reason: string;
+    organization: string;
+    client_requirement: string;
+    media: Array<{ name: string; url: string }>;
+  };
+  category: string | null;
+  type: string | null;
+  stage: string | null;
+  sla: Record<string, string | null>;
+  amountEstimate: number | null;
+  repeatOf: number[];
+  agentBlocks: Array<{ agent: string; title: string; text: string; updated_at: string | null }>;
+  drafts: Array<{ kind: string; text: string }>;
+  testMode: boolean | null;
+  currentAgentCode: string | null;
+  agentStatus: string | null;
+  agentStatusLabel: string | null;
+};
+
+const AGENT_KEYS = /^[a-z_]{2,32}$/;
+const DRAFT_KINDS = /^[a-z_]{2,32}$/;
+
+export function parseClaimInput(pathTaskId: string, body: unknown): ClaimInput {
+  if (!isObj(body)) throw new OrkValidationError("Ожидается JSON-объект.");
+  const b24TaskId = parseB24Id(pathTaskId, "b24_task_id");
+  if (!b24TaskId) throw new OrkValidationError("Некорректный b24_task_id.");
+  if (body.b24_task_id !== undefined && parseB24Id(body.b24_task_id, "b24_task_id") !== b24TaskId) {
+    throw new OrkValidationError("b24_task_id в теле не совпадает с адресом.");
+  }
+  const client = isObj(body.client) ? body.client : {};
+  const manager = isObj(body.manager) ? body.manager : {};
+  const fields = isObj(body.fields) ? body.fields : {};
+  const mediaRaw = fields.media === undefined ? [] : fields.media;
+  if (!Array.isArray(mediaRaw) || mediaRaw.length > 50) throw new OrkValidationError("fields.media: до 50 ссылок.");
+  const media = mediaRaw.map((m, i) => {
+    if (!isObj(m)) throw new OrkValidationError(`fields.media[${i}] должен быть объектом.`);
+    return { name: str(m.name, `fields.media[${i}].name`, 255), url: safeUrl(m.url, `fields.media[${i}].url`) ?? "" };
+  }).filter((m) => m.url);
+  let qty: number | null = null;
+  if (fields.qty !== undefined && fields.qty !== null && fields.qty !== "") {
+    qty = num(fields.qty, "fields.qty");
+  }
+  const slaRaw = isObj(body.sla) ? body.sla : {};
+  const sla: Record<string, string | null> = {};
+  for (const key of ["client_reply_due", "materials_due", "decision_due"]) {
+    const value = slaRaw[key];
+    sla[key] = typeof value === "string" && value.trim() && value.trim() !== "..." ? dateTime(value, `sla.${key}`) : null;
+  }
+  const repeatRaw = body.repeat_of === undefined || body.repeat_of === null ? [] : body.repeat_of;
+  if (!Array.isArray(repeatRaw) || repeatRaw.length > 50) throw new OrkValidationError("repeat_of: массив ID.");
+  const repeatOf = repeatRaw.map((v, i) => parseB24Id(v, `repeat_of[${i}]`)!).filter((v) => v !== b24TaskId);
+  const blocksRaw = body.agent_blocks === undefined ? [] : body.agent_blocks;
+  if (!Array.isArray(blocksRaw) || blocksRaw.length > 30) throw new OrkValidationError("agent_blocks: до 30 блоков.");
+  const agentBlocks = blocksRaw.map((b, i) => {
+    if (!isObj(b)) throw new OrkValidationError(`agent_blocks[${i}] должен быть объектом.`);
+    const agent = str(b.agent, `agent_blocks[${i}].agent`, 32, { required: true });
+    if (!AGENT_KEYS.test(agent)) throw new OrkValidationError(`agent_blocks[${i}].agent: латиница и _.`);
+    const updated = b.updated_at;
+    return {
+      agent,
+      title: str(b.title, `agent_blocks[${i}].title`, 120),
+      text: str(b.text, `agent_blocks[${i}].text`, 20000),
+      updated_at: typeof updated === "string" && updated.trim() && updated.trim() !== "..."
+        ? dateTime(updated, `agent_blocks[${i}].updated_at`) : null,
+    };
+  });
+  const draftsRaw = body.drafts === undefined ? [] : body.drafts;
+  if (!Array.isArray(draftsRaw) || draftsRaw.length > 20) throw new OrkValidationError("drafts: до 20 черновиков.");
+  const drafts = draftsRaw.map((d, i) => {
+    if (!isObj(d)) throw new OrkValidationError(`drafts[${i}] должен быть объектом.`);
+    const kind = str(d.kind, `drafts[${i}].kind`, 32, { required: true });
+    if (!DRAFT_KINDS.test(kind)) throw new OrkValidationError(`drafts[${i}].kind: латиница и _.`);
+    return { kind, text: str(d.text, `drafts[${i}].text`, 20000) };
+  });
+  const category = optStr(body.category, "category", 8);
+  if (category && !["VH", "MK", "HW", "NP"].includes(category)) {
+    throw new OrkValidationError("category: VH | MK | HW | NP.");
+  }
+  const type = optStr(body.type, "type", 16);
+  if (type && !["defect", "mechanical", "unclear"].includes(type)) {
+    throw new OrkValidationError("type: defect | mechanical | unclear.");
+  }
+  return {
+    b24TaskId,
+    claimNo: str(body.claim_no, "claim_no", 64, { required: true }),
+    b24Url: safeUrl(body.b24_url, "b24_url"),
+    appealCreatedAt: dateTime(body.created_at, "created_at"),
+    client: {
+      name: str(client.name, "client.name", 300),
+      inn: str(client.inn, "client.inn", 20),
+      phone: str(client.phone, "client.phone", 40),
+      isTop: bool(client.is_top, "client.is_top", false),
+      isKey: bool(client.is_key, "client.is_key", false),
+    },
+    manager: {
+      name: str(manager.name, "manager.name", 200),
+      b24Id: parseB24Id(manager.b24_id, "manager.b24_id", { allowZero: true }),
+    },
+    fields: {
+      realization_no: str(fields.realization_no, "fields.realization_no", 100),
+      realization_date: str(fields.realization_date, "fields.realization_date", 40),
+      appeal_date: str(fields.appeal_date, "fields.appeal_date", 40),
+      product: str(fields.product, "fields.product", 500),
+      qty,
+      defect_reason: str(fields.defect_reason, "fields.defect_reason", 5000),
+      organization: str(fields.organization, "fields.organization", 300),
+      client_requirement: str(fields.client_requirement, "fields.client_requirement", 2000),
+      media,
+    },
+    category,
+    type,
+    stage: stage(body.stage, "stage", false),
+    sla,
+    amountEstimate: num(body.amount_estimate, "amount_estimate"),
+    repeatOf,
+    agentBlocks,
+    drafts,
+    testMode: body.test_mode === undefined || body.test_mode === null ? null : bool(body.test_mode, "test_mode", true),
+    currentAgentCode: (() => {
+      const code = optStr(body.current_agent_code, "current_agent_code", 32);
+      if (code && !AGENT_KEYS.test(code)) throw new OrkValidationError("current_agent_code: латиница и _.");
+      return code;
+    })(),
+    agentStatus: optStr(body.agent_status, "agent_status", 64),
+    agentStatusLabel: optStr(body.agent_status_label, "agent_status_label", 120),
+  };
+}
+
+export type ApprovalInput = {
+  claimB24TaskId: number;
+  stage: string;
+  section: string;
+  objectType: string;
+  approverRoles: string[];
+  approverB24Ids: number[];
+  question: string;
+  options: string[];
+  amount: number | null;
+  draftKind: string | null;
+  draftText: string | null;
+  dueAt: string | null;
+  priority: "low" | "normal" | "high" | "urgent";
+};
+
+export function parseApprovalInput(body: unknown): ApprovalInput {
+  if (!isObj(body)) throw new OrkValidationError("Ожидается JSON-объект.");
+  const claimB24TaskId = parseB24Id(body.claim_b24_task_id, "claim_b24_task_id");
+  if (!claimB24TaskId) throw new OrkValidationError("Поле claim_b24_task_id обязательно.");
+  const rolesRaw = body.approver_roles ?? [];
+  if (!Array.isArray(rolesRaw) || rolesRaw.length > 5) throw new OrkValidationError("approver_roles: массив ролей.");
+  const approverRoles = rolesRaw.map((r, i) => {
+    const role = str(r, `approver_roles[${i}]`, 32, { required: true });
+    const normalized = role === "rop" ? "sales_head" : role;
+    if (!(ORK_ROLES as readonly string[]).includes(normalized)) {
+      throw new OrkValidationError(`Неизвестная роль approver_roles[${i}]: ${role}.`);
+    }
+    return normalized;
+  });
+  const idsRaw = body.approver_b24_ids ?? [];
+  if (!Array.isArray(idsRaw) || idsRaw.length > 5) throw new OrkValidationError("approver_b24_ids: массив ID.");
+  const approverB24Ids = idsRaw.map((v, i) => parseB24Id(v, `approver_b24_ids[${i}]`)!);
+  const section = optStr(body.section, "section", 32) ?? "ork";
+  const objectType = optStr(body.object_type, "object_type", 32) ?? "claim";
+  if (section !== "ork") throw new OrkValidationError("section: в релизе 1 поддерживается только ork.");
+  if (objectType !== "claim") throw new OrkValidationError("object_type: в релизе 1 поддерживается только claim.");
+  const optionsRaw = body.options ?? ["ok", "no", "edit"];
+  if (!Array.isArray(optionsRaw) || !optionsRaw.length) throw new OrkValidationError("options: массив.");
+  const options = [...new Set(optionsRaw.map((o) => String(o)))];
+  if (options.some((o) => !["ok", "no", "edit"].includes(o)) || !options.includes("ok")) {
+    throw new OrkValidationError("options: ok | no | edit (ok обязательно).");
+  }
+  const priority = (optStr(body.priority, "priority", 10) ?? "normal") as ApprovalInput["priority"];
+  if (!["low", "normal", "high", "urgent"].includes(priority)) {
+    throw new OrkValidationError("priority: low | normal | high | urgent.");
+  }
+  const draftKind = optStr(body.draft_kind, "draft_kind", 32);
+  if (draftKind && !DRAFT_KINDS.test(draftKind)) throw new OrkValidationError("draft_kind: латиница и _.");
+  return {
+    claimB24TaskId,
+    stage: stage(body.stage, "stage", true)!,
+    section,
+    objectType,
+    approverRoles: [...new Set(approverRoles)],
+    approverB24Ids: [...new Set(approverB24Ids)],
+    question: str(body.question, "question", 2000, { required: true }),
+    options,
+    amount: num(body.amount, "amount"),
+    draftKind,
+    draftText: optStr(body.draft_text, "draft_text", 20000),
+    dueAt: dateTime(body.due_at, "due_at"),
+    priority,
+  };
+}
+
+export function parseText(v: unknown, field: string, max: number, required = true): string {
+  return str(v, field, max, { required });
+}

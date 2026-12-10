@@ -36,6 +36,10 @@ import { deliverMaxWebhookReply } from "./webhook-reply-delivery";
 import { isCatalogRequest } from "../tanbot/catalog";
 import { loadCachedCatalogBotView } from "../tanbot/catalog-view-cache";
 import { readCatalogBrowseInput, buildCatalogBrowseReply } from "../tanbot/catalog-browse";
+import { isOrkApprovalCallbackPayload } from "../ork/messenger/update-parse";
+import { firstOrkMessengerDedup, handleOrkMaxCallback, handleOrkMaxPendingText } from "../ork/messenger/handlers";
+import { resolveTanbotMaxMessageApi } from "../ork/messenger/tanbot-message-api";
+import { loadOrkConfig } from "../ork/config";
 
 export type WebhookReply = {
   userId: bigint;
@@ -113,6 +117,26 @@ async function processUpdateInTransaction(
       }
       await commitMaxUpdateReply(client, update.dedupKey, reply);
       return reply;
+    }
+    if (
+      recipientChatType === "dialog" &&
+      update.updateType === "message_callback" &&
+      isOrkApprovalCallbackPayload(callbackPayload)
+    ) {
+      const account = await findAccountByMaxUserId(client, update.maxUserId);
+      if (account) {
+        const api = resolveTanbotMaxMessageApi(config.botToken, loadOrkConfig().messengerDeliveryEnabled);
+        if (api && (await firstOrkMessengerDedup(pool, `max:${update.dedupKey}`))) {
+          await handleOrkMaxCallback(pool, api, {
+            maxUserId: update.maxUserId,
+            callbackId: String(update.callbackId ?? `${update.maxUserId}:${update.dedupKey}`),
+            payload: callbackPayload!,
+            lkUserId: account.user_id,
+          });
+        }
+        await commitMaxUpdateReply(client, update.dedupKey, null);
+        return null;
+      }
     }
     if (unsignedVcfInfo !== undefined) {
       const { tryNativeCreateMaxRecipientContact } = await import("../tanbot/native-create/adapters");
@@ -514,8 +538,22 @@ async function processUpdateInTransaction(
         }
       }
     } else if (commandText) {
+      const linkedStaff = await findAccountByMaxUserId(client, update.maxUserId);
+      if (linkedStaff) {
+        const api = resolveTanbotMaxMessageApi(config.botToken, loadOrkConfig().messengerDeliveryEnabled);
+        if (api && commandText && !commandText.trim().startsWith("/")) {
+          const handled = await handleOrkMaxPendingText(pool, api, {
+            maxUserId: update.maxUserId,
+            text: commandText,
+            lkUserId: linkedStaff.user_id,
+          });
+          if (handled) {
+            await commitMaxUpdateReply(client, update.dedupKey, null);
+            return null;
+          }
+        }
+      }
       if (isExternalMessengerFeatureEnabled()) {
-        const linkedStaff = await findAccountByMaxUserId(client, update.maxUserId);
         if (linkedStaff) {
           const { tryNativeCreateMaxMessage } = await import("../tanbot/native-create/adapters");
           const native = await tryNativeCreateMaxMessage(client, {

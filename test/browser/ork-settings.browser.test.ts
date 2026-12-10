@@ -1,0 +1,221 @@
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import { Pool } from "pg";
+import { createTestUser } from "../helpers/test-db";
+import { startBrowserHttpFixture, stopBrowserHttpFixture, type BrowserHttpFixture } from "./helpers/http-integration-browser";
+
+function allowHttpFail(u: string, status: number): boolean {
+  return status === 403 && (u.includes("/api/clients/presentation") || u.includes("/api/profile/tanbot"));
+}
+
+function allowConsoleError(text: string): boolean {
+  return /\/api\/clients\/presentation.*403/i.test(text) || /favicon/i.test(text);
+}
+
+describe("ORK approval settings screen (browser)", { concurrency: false }, () => {
+  let fx: BrowserHttpFixture;
+  let adminCookie: string;
+  let specialistCookie: string;
+  let ropCookie: string;
+
+  before(async () => {
+    fx = await startBrowserHttpFixture({
+      attachmentsDir: "test/browser/.attachments-ork-settings",
+      extraEnv: {
+        ORK_ENABLED: "true",
+        ORK_AGENT_API_KEY: "test-agent-key-0123456789abcdef-XYZ",
+        ORK_MESSENGER_DELIVERY_ENABLED: "false",
+        TANBOT_MAX_ENABLED: "false",
+        TANBOT_TELEGRAM_ENABLED: "false",
+      },
+    });
+    const pool = new Pool({ connectionString: fx.databaseUrl, max: 2 });
+    const admin = await createTestUser({
+      databaseUrl: fx.databaseUrl,
+      email: "ork-settings-admin@test.local",
+      password: fx.password,
+      fullName: "Админ Тандор",
+      role: "admin",
+    });
+    const specialist = await createTestUser({
+      databaseUrl: fx.databaseUrl,
+      email: "ork-settings-spec@test.local",
+      password: fx.password,
+      fullName: "Исполнитель ОРК",
+      role: "manager",
+    });
+    const rop = await createTestUser({
+      databaseUrl: fx.databaseUrl,
+      email: "ork-settings-rop@test.local",
+      password: fx.password,
+      fullName: "Гончаренко Дмитрий",
+      role: "rop",
+    });
+    await pool.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active) VALUES
+        ($1::uuid, 'ork_head', 111318, TRUE),
+        ($2::uuid, 'ork_executor', 111319, TRUE),
+        ($3::uuid, 'sales_head', 12, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET ork_role = EXCLUDED.ork_role, active = TRUE`,
+      [admin.id, specialist.id, rop.id],
+    );
+    await pool.end();
+
+    async function login(email: string) {
+      const login = await fetch(`${fx.baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: fx.baseUrl },
+        body: JSON.stringify({ email, password: fx.password }),
+      });
+      assert.equal(login.status, 200);
+      return login.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+    }
+    adminCookie = await login("ork-settings-admin@test.local");
+    specialistCookie = await login("ork-settings-spec@test.local");
+    ropCookie = await login("ork-settings-rop@test.local");
+  });
+
+  after(async () => {
+    await stopBrowserHttpFixture(fx);
+  });
+
+  async function visitSettings(cookie: string, theme: "light" | "dark", width: number, height: number, saveAs?: string) {
+    const page = await fx.browser.newPage({
+      viewport: { width, height },
+      extraHTTPHeaders: { Cookie: cookie },
+    });
+    const errors: string[] = [];
+    const warns: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error" && !allowConsoleError(msg.text())) errors.push(msg.text());
+      if (msg.type() === "warning") warns.push(msg.text());
+    });
+    const httpFails: string[] = [];
+    page.on("response", (r) => {
+      const u = r.url();
+      if (!u.startsWith(fx.baseUrl) || r.ok()) return;
+      if (allowHttpFail(u.replace(fx.baseUrl, ""), r.status())) return;
+      httpFails.push(`${r.status()} ${u.replace(fx.baseUrl, "")}`);
+    });
+    await page.goto(`${fx.baseUrl}/ork/settings`, { waitUntil: "networkidle" });
+    await page.waitForSelector("#ork-app:not(.clients-hidden)", { timeout: 15_000 });
+    await Promise.race([
+      page.waitForSelector("#ork-settings .ork-settings-table", { state: "visible", timeout: 15_000 }),
+      page.waitForSelector("#ork-state:not(.clients-hidden)", { timeout: 15_000 }),
+    ]);
+    await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+    await page.waitForTimeout(400);
+    return { page, errors, warns, httpFails, saveAs };
+  }
+
+  it("admin: settings table, Russian labels, journal — 1160 light/dark", async () => {
+    for (const theme of ["light", "dark"] as const) {
+      const { page, errors, warns, httpFails, saveAs } = await visitSettings(
+        adminCookie,
+        theme,
+        1160,
+        900,
+        theme === "dark" ? "/opt/cursor/artifacts/ork-settings-1160-dark.png" : "/opt/cursor/artifacts/ork-settings-1160-light.png",
+      );
+      const text = await page.locator("#ork-settings").innerText();
+      assert.match(text, /Приём/);
+      assert.match(text, /Специалист ОРК|Ксения|Админ/);
+      assert.match(text, /Второй ответ на «Решении»/);
+      assert.match(text, /Журнал изменений/);
+      assert.match(text, /Как приходит запрос/);
+      assert.match(text, /Без подтверждения/);
+      assert.ok(await page.locator(".ork-picker__chev").count() >= 2);
+      assert.ok(await page.locator(".ork-settings-none__chev").count() >= 1);
+      assert.ok(!text.includes("<span"), `raw HTML: ${text.slice(0, 120)}`);
+      assert.match(await page.locator("#ork-page-subtitle").innerText(), /Когда агент спрашивает человека/);
+      const overflow = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }));
+      assert.ok(overflow.sw <= overflow.cw + 1);
+      assert.equal(errors.length, 0, errors.join("; "));
+      assert.equal(warns.length, 0, warns.join("; "));
+      assert.equal(httpFails.length, 0, httpFails.join("; "));
+      if (saveAs) await page.screenshot({ path: saveAs, fullPage: true });
+      await page.close();
+    }
+  });
+
+  it("admin: picker panel and journal entry after save", async () => {
+    const page = await fx.browser.newPage({
+      viewport: { width: 1160, height: 900 },
+      extraHTTPHeaders: { Cookie: adminCookie },
+    });
+    await page.goto(`${fx.baseUrl}/ork/settings`, { waitUntil: "networkidle" });
+    await page.waitForSelector(".ork-settings-table", { timeout: 15_000 });
+    const beforeJournal = await page.locator("#ork-settings").innerText();
+    assert.match(beforeJournal, /Изменений пока нет|Журнал изменений/);
+    await page.locator('[data-action="P1"]').click();
+    await page.waitForSelector("#ork-settings-pick[open]", { timeout: 5000 });
+    await page.locator("#ork-settings-pick .ork-picker-item[data-kind='role'][data-role='rop']").click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-action="P1"] .ork-picker__label')?.textContent?.includes("РОП"),
+      { timeout: 15_000 },
+    );
+    await page.waitForFunction(
+      () => {
+        const t = document.querySelector(".ork-audit")?.textContent || "";
+        return t.length > 0 && !t.includes("Изменений пока нет");
+      },
+      { timeout: 15_000 },
+    );
+    const after = await page.locator(".ork-audit").innerText();
+    assert.match(after, /Приём|второй ответ/);
+    assert.match(after, /Админ/);
+    await page.close();
+  });
+
+  it("admin: phone 375 light/dark", async () => {
+    for (const theme of ["light", "dark"] as const) {
+      const { page, errors, warns, httpFails } = await visitSettings(
+        adminCookie,
+        theme,
+        375,
+        812,
+        theme === "dark" ? "/opt/cursor/artifacts/ork-settings-phone-dark.png" : undefined,
+      );
+      await page.waitForSelector(".ork-settings-table", { timeout: 10_000 });
+      const pickBox = await page.locator(".ork-settings-row__pick").first().boundingBox();
+      const actionBox = await page.locator(".ork-settings-row__action").first().boundingBox();
+      assert.ok(pickBox && actionBox);
+      assert.ok(pickBox.y > actionBox.y, "picker must be below action title on phone");
+      assert.ok(Math.abs(pickBox.width - actionBox.width) < 4, "picker should be full width on phone");
+      assert.equal(errors.length, 0, errors.join("; "));
+      assert.equal(warns.length, 0, warns.join("; "));
+      assert.equal(httpFails.length, 0, httpFails.join("; "));
+      await page.close();
+    }
+  });
+
+  it("specialist: no settings nav; direct URL shows forbidden, not approvals list", async () => {
+    const page = await fx.browser.newPage({
+      viewport: { width: 1160, height: 900 },
+      extraHTTPHeaders: { Cookie: specialistCookie },
+    });
+    await page.goto(`${fx.baseUrl}/ork/approvals`, { waitUntil: "networkidle" });
+    await page.waitForSelector("#workspace-sidebar", { timeout: 15_000 });
+    const nav = await page.locator("#workspace-sidebar").innerText();
+    assert.ok(!nav.includes("Настройка"), `settings nav must be hidden: ${nav}`);
+    await page.goto(`${fx.baseUrl}/ork/settings`, { waitUntil: "networkidle" });
+    await page.waitForSelector("#ork-state:not(.clients-hidden)", { timeout: 15_000 });
+    const stateText = await page.locator("#ork-state").innerText();
+    assert.match(stateText, /Нет доступа/);
+    assert.match(stateText, /Настройка согласований/);
+    assert.equal(await page.locator(".ork-approval-card").count(), 0);
+    await page.close();
+  });
+
+  it("ROP: settings screen loads", async () => {
+    const page = await fx.browser.newPage({
+      viewport: { width: 1160, height: 900 },
+      extraHTTPHeaders: { Cookie: ropCookie },
+    });
+    await page.goto(`${fx.baseUrl}/ork/settings`, { waitUntil: "networkidle" });
+    await page.waitForSelector(".ork-settings-table", { timeout: 15_000 });
+    const nav = await page.locator("#workspace-sidebar").innerText();
+    assert.match(nav, /Настройка/);
+    await page.close();
+  });
+});
