@@ -104,6 +104,37 @@ export const ORK_AGENT_STATE_LABELS: Readonly<Record<string, string>> = {
   disabled: "Нет связи",
 };
 
+type StageAgentCatalogRow = { code: string; title: string; responsibility: string };
+
+/** Fallback agent title for list UI when current_agent_code is not set on the claim. */
+export function stageAgentTitleFromCatalog(
+  stage: string | null | undefined,
+  agents: readonly StageAgentCatalogRow[],
+): string | null {
+  if (!stage || !agents.length) return null;
+  const stageName = ORK_STAGES[stage]?.trim();
+  if (stageName) {
+    const needle = stageName.toLowerCase();
+    for (const ag of agents) {
+      const title = ag.title?.trim();
+      if (!title) continue;
+      if (ag.responsibility.toLowerCase().includes(needle)) return title;
+    }
+  }
+  const codeHint =
+    stage === "P3"
+      ? "expert"
+      : stage === "P6"
+        ? "deadline_control"
+        : stage.startsWith("F")
+          ? "factory_agent"
+          : stage.startsWith("M")
+            ? "mechanics_agent"
+            : "coordinator";
+  const byCode = agents.find((a) => a.code === codeHint);
+  return byCode?.title?.trim() || null;
+}
+
 export function formatRub(amount: number | null): string {
   if (amount === null || !Number.isFinite(amount) || amount <= 0) return "—";
   return `${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(amount)} ₽`.replace(/\u00a0/g, " ");

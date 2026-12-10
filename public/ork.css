@@ -171,7 +171,13 @@
 .ork-stage--done { background: var(--rf-surface-muted); color: var(--rf-text); }
 .ork-stage--current { background: var(--rf-primary-hover, #507f22); color: #fff; border-color: transparent; }
 .ork-events { list-style: none; padding: 0; margin: 12px 0 0; font-size: 14px; }
-.ork-events li { padding: 6px 0; border-top: 1px solid var(--rf-border); overflow-wrap: anywhere; }
+.ork-events li { padding: 10px 0; border-top: 1px solid var(--rf-border); overflow-wrap: anywhere; }
+.ork-event { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 4px 12px; align-items: start; }
+.ork-event-time { color: var(--rf-text-muted); font-size: 13px; line-height: 1.35; padding-top: 2px; }
+.ork-event-body { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.ork-event-title { font-size: 14px; line-height: 1.35; }
+.ork-event-text { color: var(--rf-text-muted); font-size: 14px; line-height: 1.4; white-space: pre-wrap; }
+.ork-claim-layout--manager { grid-template-columns: 1fr; max-width: 36rem; }
 .ork-comment-form .workspace-button { margin-top: 8px; }
 .ork-card-head .clients-page-title { margin: 0 0 6px; }
 .ork-agents-list { display: flex; flex-direction: column; gap: 0; border: 1px solid var(--rf-border); border-radius: var(--rf-radius); overflow: hidden; background: var(--rf-surface); }
