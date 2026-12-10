@@ -33,18 +33,22 @@
     var state = states[channel];
     var kindLabel = phoneKind === "work" ? "Рабочий номер" : "Личный номер";
     var sub = kindLabel + " · " + maskPhone(p, phoneKind);
-    var controls = a
-      ? '<span class="ma-muted"><button type="button" class="ma-link" data-ma="disconnect" data-channel="' + channel +
+    var subLine = '<span class="profile-muted profile-notify-sub">' + esc(sub) + "</span>";
+    if (a) {
+      subLine += '<button type="button" class="ma-link profile-notify-disc" data-ma="disconnect" data-channel="' + channel +
         '" data-account="' + esc(a.accountId) + '"' + (!state || !state.integrationEnabled ? " disabled" : "") +
-        '>Отключить</button></span><label class="profile-switch"><input type="checkbox" data-ma="toggle" data-channel="' + channel +
+        '>Отключить</button>';
+    }
+    var controls = a
+      ? '<label class="profile-switch"><input type="checkbox" data-ma="toggle" data-channel="' + channel +
         '" data-account="' + esc(a.accountId) + '" ' + (a.notificationsEnabled ? "checked" : "") +
         (!state || !state.integrationEnabled ? " disabled" : "") + '><span class="profile-switch__ui"></span></label>'
       : '<button type="button" class="secondary-button ma-connect" data-ma="connect" data-channel="' + channel +
         '" data-phone="' + esc(p) + '" ' + (!p || !state || state.error || !state.integrationEnabled ? "disabled" : "") +
         '>+ Подключить</button>';
     return '<div class="profile-notify-row" data-testid="ma-' + channel + "-" + esc(p || (a && a.accountId) || "x") + '">' +
-      '<span class="profile-notify-row__icon">' + (channel === "max" ? "💬" : "✈") + "</span>" +
-      '<div class="profile-notify-row__text"><strong>' + names[channel] + "</strong><span class=\"profile-muted\">" + esc(sub) + "</span></div>" +
+      '<span class="profile-notify-row__icon" aria-hidden="true">' + (channel === "max" ? "💬" : "✈") + "</span>" +
+      '<div class="profile-notify-row__text"><strong>' + names[channel] + "</strong>" + subLine + "</div>" +
       '<div class="profile-notify-row__ctrl">' + controls + "</div></div>";
   }
   function render() {
@@ -68,9 +72,9 @@
     }
     var html =
       '<h2 class="profile-section-title">Уведомления</h2>' +
-      '<div class="profile-notify-row"><span class="profile-notify-row__icon">🖥</span>' +
-      '<div class="profile-notify-row__text"><strong>Личный кабинет</strong><span class="profile-muted">Все задачи и согласования</span></div>' +
-      '<span class="ma-badge ma-connected">Всегда</span></div>' +
+      '<div class="profile-notify-row"><span class="profile-notify-row__icon" aria-hidden="true">🖥</span>' +
+      '<div class="profile-notify-row__text"><strong>Личный кабинет</strong><span class="profile-muted profile-notify-sub">Все задачи и согласования</span></div>' +
+      '<div class="profile-notify-row__ctrl"><span class="ma-badge ma-connected">Всегда</span></div></div>' +
       channelRows(personalPhone, "personal") +
       channelRows(workPhone, "work") +
       (legacy.length ? legacy.map(function (a) { return row(a.channel, null, a.account, "personal"); }).join("") : "") +

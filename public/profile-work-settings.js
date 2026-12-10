@@ -48,25 +48,25 @@
     root.hidden = false;
     root.innerHTML =
       '<h2 class="profile-section-title">Работа</h2>' +
-      '<label class="field"><span class="field__label">Рабочие часы</span>' +
-      '<div class="profile-hours-row">' +
+      '<div class="profile-work-row"><span class="profile-work-row__label">Рабочие часы</span>' +
+      '<div class="profile-hours-row profile-work-row__ctrl">' +
       '<select id="pw-work-start" class="field__input">' + times.map(function (t) {
         return '<option value="' + t + '"' + (t === state.workStart ? " selected" : "") + ">" + t + "</option>";
       }).join("") + "</select>" +
       '<span class="profile-hours-sep">—</span>' +
       '<select id="pw-work-end" class="field__input">' + times.map(function (t) {
         return '<option value="' + t + '"' + (t === state.workEnd ? " selected" : "") + ">" + t + "</option>";
-      }).join("") + "</select></div></label>" +
-      '<label class="field"><span class="field__label">Заместитель</span>' +
-      '<select id="pw-deputy" class="field__input"><option value="">Не выбран</option>' +
+      }).join("") + "</select></div></div>" +
+      '<div class="profile-work-row"><span class="profile-work-row__label">Заместитель</span>' +
+      '<select id="pw-deputy" class="field__input profile-work-row__ctrl"><option value="">Не выбран</option>' +
       deputies.map(function (d) {
         return '<option value="' + esc(d.id) + '"' + (state.deputyUserId === d.id ? " selected" : "") + ">" +
           esc(d.full_name) + "</option>";
-      }).join("") + "</select></label>" +
-      '<label class="field profile-toggle-row"><span class="field__label">Я отсутствую</span>' +
-      '<span class="profile-switch"><input id="pw-absent" type="checkbox"' + (state.absent ? " checked" : "") +
-      '><span class="profile-switch__ui"></span></span></label>' +
-      '<p class="profile-muted">Пока вы отсутствуете, задачи и согласования получает заместитель</p>' +
+      }).join("") + "</select></div>" +
+      '<div class="profile-work-row profile-work-row--toggle"><span class="profile-work-row__label">Я отсутствую</span>' +
+      '<span class="profile-switch profile-work-row__ctrl"><input id="pw-absent" type="checkbox"' + (state.absent ? " checked" : "") +
+      '><span class="profile-switch__ui"></span></span></div>' +
+      '<p class="profile-muted profile-work-foot">Пока вы отсутствуете, задачи и согласования получает заместитель</p>' +
       '<p id="pw-status" class="profile-muted" role="status"></p>';
     root.querySelector("#pw-work-start").addEventListener("change", savePatch);
     root.querySelector("#pw-work-end").addEventListener("change", savePatch);
