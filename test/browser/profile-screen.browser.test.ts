@@ -121,6 +121,22 @@ describe("Profile screen (browser)", { concurrency: false }, () => {
     assert.match(workText, /Заместитель/);
     assert.match(workText, /Я отсутствую/);
     assert.ok(await page.locator("#profile-notifications-shell .profile-switch").count() >= 1);
+    const order = await page.evaluate(() => {
+      const notify = document.getElementById("profile-notifications-shell");
+      const work = document.getElementById("profile-work-settings");
+      const form = document.getElementById("profile-form");
+      const ext = document.getElementById("tt-external-intake-section");
+      if (!notify || !work || !form) return null;
+      return {
+        notifyBeforeForm: !!(notify.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING),
+        workBeforeForm: !!(work.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING),
+        formBeforeExt: ext
+          ? !!(form.compareDocumentPosition(ext) & Node.DOCUMENT_POSITION_FOLLOWING)
+          : true,
+      };
+    });
+    assert.ok(order?.notifyBeforeForm && order.workBeforeForm, JSON.stringify(order));
+    assert.ok(order?.formBeforeExt, JSON.stringify(order));
     const overflow = await page.evaluate(() => ({
       sw: document.documentElement.scrollWidth,
       cw: document.documentElement.clientWidth,

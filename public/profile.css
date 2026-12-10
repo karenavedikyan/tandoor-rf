@@ -10,17 +10,26 @@
 
 .legacy-body.profile-page .profile-card {
   max-width: none;
-}
-
-.legacy-body.profile-page .profile-layout {
   width: 100%;
-  max-width: 72rem;
-  margin: 0 auto;
 }
 
-.legacy-body.profile-page .profile-card--main {
-  max-width: 72rem;
+.legacy-body.profile-page .profile-layout,
+.legacy-body.profile-page .profile-lower,
+.legacy-body.profile-page .profile-page-header {
+  width: 100%;
+  max-width: none;
   margin: 0 auto 16px;
+}
+
+.legacy-body.profile-page .profile-lower {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  align-items: stretch;
+}
+
+.legacy-body.profile-page .profile-aux {
+  max-width: none;
 }
 
 .profile-page .profile-muted,
@@ -37,8 +46,7 @@
 }
 
 .profile-page-header {
-  max-width: 72rem;
-  margin: 0 auto 12px;
+  margin: 0 0 12px;
 }
 
 .profile-hours-row {
@@ -134,8 +142,62 @@
   align-items: start;
 }
 
-.profile-card--main {
-  grid-column: 1 / -1;
+.profile-notify-sub {
+  white-space: nowrap;
+}
+
+.profile-notify-disc {
+  display: block;
+  margin-top: 2px;
+  padding: 0;
+  text-align: left;
+  font-size: inherit;
+}
+
+.profile-notify-row__icon {
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--rf-primary-hover, #507f22) 14%, transparent);
+  font-size: 16px;
+}
+
+.profile-work-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.profile-work-row__label {
+  flex: 0 0 auto;
+  font-size: 15px;
+  color: var(--rf-text, #202d25);
+}
+
+.profile-work-row__ctrl {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 220px;
+}
+
+.profile-work-row--toggle .profile-work-row__ctrl {
+  flex: 0 0 auto;
+  max-width: none;
+}
+
+.profile-work-foot {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+[data-theme="dark"] .profile-work-row__label {
+  color: var(--rf-text, #e8ede8);
 }
 
 .profile-identity {
@@ -159,7 +221,7 @@
 
 .profile-notify-row {
   display: grid;
-  grid-template-columns: 32px 1fr auto;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
   gap: 10px 12px;
   align-items: center;
   padding: 12px 0;
@@ -167,7 +229,7 @@
 }
 
 .profile-notify-row:first-of-type { border-top: 0; }
-.profile-notify-row__text { display: flex; flex-direction: column; gap: 2px; }
+.profile-notify-row__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .profile-notify-row__text strong { font-size: 15px; }
 .profile-notify-row__ctrl { display: flex; align-items: center; gap: 10px; justify-content: flex-end; }
 
@@ -217,7 +279,28 @@
 [data-theme="dark"] .profile-switch__ui::after { background: #f4f6f4; }
 
 @media (max-width: 900px) {
-  .profile-layout { grid-template-columns: 1fr; }
+  .profile-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .profile-notify-row__ctrl .ma-connect {
+    padding-left: 10px;
+    padding-right: 10px;
+    font-size: 14px;
+  }
+
+  .profile-work-row {
+    flex-wrap: wrap;
+  }
+
+  .profile-work-row__ctrl {
+    max-width: none;
+    width: 100%;
+  }
+
+  .profile-hours-row {
+    width: 100%;
+  }
 }
 
 .tt-phone-dedupe-list {
