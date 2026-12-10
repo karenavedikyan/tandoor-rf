@@ -520,8 +520,14 @@
       var u = (options.users || []).find(function (x) { return x.id === a.approver_user_id; });
       if (u) return u.full_name;
     }
-    if (a.approver_kind === "role") return ROLE_LABELS[a.approver_role] || a.approver_role || "—";
-    return "—";
+    if (a.approver_kind === "role") return ROLE_LABELS[a.approver_role] || a.approver_role || "Выберите";
+    return "Выберите";
+  }
+
+  function pickerButton(label, attrs) {
+    attrs = attrs || "";
+    return '<button type="button" class="ork-picker"' + attrs + '><span class="ork-picker__label">' + esc(label) +
+      '</span><span class="ork-picker__chev" aria-hidden="true"></span></button>';
   }
 
   function auditActionLabel(target, actions) {
@@ -549,15 +555,23 @@
       '<div class="ork-settings-main">' +
       '<table class="ork-settings-table"><thead><tr><th>Действие агента</th><th>Кто подтверждает</th></tr></thead><tbody>' +
       withConf.map(function (a) {
-        return "<tr><td><strong>" + esc(a.title) + "</strong><br><span class=\"ork-muted\">" + esc(a.description) + "</span></td>" +
-          '<td><button type="button" class="ork-picker" data-action="' + esc(a.code) + '">' + esc(approverDisplay(a, opts)) + "</button></td></tr>";
+        return '<tr class="ork-settings-row"><td class="ork-settings-row__action"><strong>' + esc(a.title) +
+          '</strong><span class="ork-muted">' + esc(a.description) + "</span></td>" +
+          '<td class="ork-settings-row__pick">' + pickerButton(approverDisplay(a, opts), ' data-action="' + esc(a.code) + '"') + "</td></tr>";
       }).join("") + "</tbody></table>" +
-      '<details class="ork-settings-none"><summary>Без подтверждения ' + without.length + "</summary><ul>" +
-      without.map(function (a) { return "<li><strong>" + esc(a.title) + "</strong> — " + esc(a.description) + "</li>"; }).join("") +
+      '<details class="ork-settings-none">' +
+      '<summary class="ork-settings-none__summary"><span class="ork-settings-none__title">Без подтверждения</span>' +
+      '<span class="ork-settings-none__count">' + without.length + '</span><span class="ork-settings-none__chev" aria-hidden="true"></span></summary>' +
+      '<ul class="ork-settings-none__list">' +
+      (without.length
+        ? without.map(function (a) {
+          return "<li><strong>" + esc(a.title) + '</strong><span class="ork-muted">' + esc(a.description) + "</span></li>";
+        }).join("")
+        : '<li class="ork-muted">Все действия требуют подтверждения.</li>') +
       "</ul></details></div>" +
       '<aside class="ork-settings-aside">' +
       '<section class="ork-settings-card"><h3 class="ork-h2">Второй ответ на «Решении»</h3>' +
-      '<button type="button" class="ork-picker" data-second="1">' + esc(approverDisplay({ approver_kind: second.approver_kind, approver_role: second.approver_role, approver_user_id: second.approver_user_id, requires_approval: true }, opts)) + "</button>" +
+      pickerButton(approverDisplay({ approver_kind: second.approver_kind, approver_role: second.approver_role, approver_user_id: second.approver_user_id, requires_approval: true }, opts), ' data-second="1"') +
       '<p class="ork-muted">Подключается при любом из условий. Если ответы разошлись, решает второй ответ.</p>' +
       '<label class="ork-check"><input type="checkbox" data-second-flag="on_threshold"' + (second.on_threshold ? " checked" : "") + "> Сумма выше</label>" +
       '<span class="ork-settings-threshold-wrap"><input type="number" class="field__input ork-settings-threshold" value="' +
@@ -568,13 +582,16 @@
       "<p class=\"ork-muted\">Запрос всегда приходит в личный кабинет, а также в MAX и Telegram, если подключены в профиле. " +
       "Менеджеры, региональные менеджеры и РОП видят запросы только по своим клиентам.</p></section>" +
       '<section class="ork-settings-card"><h3 class="ork-h2">Журнал изменений</h3><ul class="ork-audit">' +
-      (settingsBundle.audit || []).slice(0, 12).map(function (row) {
-        return "<li><span class=\"ork-muted\">" + fmtDate(row.created_at) + "</span> · " + esc(row.actor_name) +
-          " · " + esc(auditActionLabel(row.target, data.actions)) + "</li>";
-      }).join("") + "</ul></section></aside></div>" +
-      '<dialog id="' + pickId + '" class="ork-picker-dialog"><form method="dialog"><h3>Кто подтверждает</h3>' +
+      ((settingsBundle.audit || []).length
+        ? settingsBundle.audit.slice(0, 12).map(function (row) {
+          return "<li><span class=\"ork-muted\">" + fmtDate(row.created_at) + "</span> " + esc(row.actor_name) +
+            " — " + esc(auditActionLabel(row.target, data.actions)) + "</li>";
+        }).join("")
+        : '<li class="ork-audit-empty">Изменений пока нет</li>') +
+      "</ul></section></aside></div>" +
+      '<dialog id="' + pickId + '" class="ork-picker-dialog"><form method="dialog"><h3 class="ork-picker-dialog__title">Кто подтверждает</h3>' +
       '<p class="ork-picker-dialog__error clients-hidden" data-picker-error role="alert"></p>' +
-      '<input type="search" class="field__input" placeholder="Сотрудник или должность" data-picker-search>' +
+      '<div class="ork-picker-search-wrap"><input type="search" class="field__input ork-picker-search" placeholder="Сотрудник или должность" data-picker-search></div>' +
       '<div data-picker-list class="ork-picker-list"></div><button type="submit" class="workspace-button workspace-button--secondary">Закрыть</button></form></dialog>';
     bindSettingsUi(el, pickId, opts);
   }
@@ -595,7 +612,11 @@
       currentAction = actionCode;
       isSecond = !!second;
       if (!dlg) return;
+      var titleEl = dlg.querySelector(".ork-picker-dialog__title");
+      if (titleEl) titleEl.textContent = isSecond ? "Второй ответ на «Решении»" : "Кто подтверждает";
       var list = dlg.querySelector("[data-picker-list]");
+      var searchEl = dlg.querySelector("[data-picker-search]");
+      if (searchEl) searchEl.value = "";
       var q = "";
       function renderList() {
         var needle = q.toLowerCase();
@@ -605,16 +626,18 @@
         });
         var noneBlock = isSecond ? "" :
           '<button type="button" class="ork-picker-item ork-picker-item--none" data-kind="none">' +
-          "<strong>Без подтверждения</strong><span class=\"ork-muted\">Агент не спрашивает</span></button>";
+          '<span class="ork-picker-item__main"><strong>Без подтверждения</strong>' +
+          '<span class="ork-muted">Агент не спрашивает</span></span></button>';
         list.innerHTML = noneBlock +
-          '<p class="ork-picker-section">Должность</p>' + pos.map(function (p) {
-          var hint = p.hint ? '<span class="ork-muted"> — ' + esc(p.hint) + "</span>" : "";
+          (pos.length ? '<p class="ork-picker-section">Должность</p>' + pos.map(function (p) {
+          var hint = p.hint ? '<span class="ork-muted">' + esc(p.hint) + "</span>" : "";
           return '<button type="button" class="ork-picker-item" data-kind="role" data-role="' + esc(p.code) + '">' +
-            esc(p.label) + hint + "</button>";
-        }).join("") +
-          '<p class="ork-picker-section">Сотрудник</p>' + users.map(function (u) {
-          return '<button type="button" class="ork-picker-item" data-kind="user" data-user="' + esc(u.id) + '">' + esc(u.full_name) + "</button>";
-        }).join("");
+            '<span class="ork-picker-item__main"><strong>' + esc(p.label) + "</strong>" + hint + "</span></button>";
+        }).join("") : "") +
+          (users.length ? '<p class="ork-picker-section">Сотрудник</p>' + users.map(function (u) {
+          return '<button type="button" class="ork-picker-item" data-kind="user" data-user="' + esc(u.id) + '">' +
+            '<span class="ork-picker-item__main"><strong>' + esc(u.full_name) + "</strong></span></button>";
+        }).join("") : "");
         var errEl = dlg.querySelector("[data-picker-error]");
         list.querySelectorAll(".ork-picker-item").forEach(function (btn) {
           btn.addEventListener("click", function () {

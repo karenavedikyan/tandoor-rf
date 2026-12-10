@@ -123,6 +123,9 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
       assert.match(text, /Второй ответ на «Решении»/);
       assert.match(text, /Журнал изменений/);
       assert.match(text, /Как приходит запрос/);
+      assert.match(text, /Без подтверждения/);
+      assert.ok(await page.locator(".ork-picker__chev").count() >= 2);
+      assert.ok(await page.locator(".ork-settings-none__chev").count() >= 1);
       assert.ok(!text.includes("<span"), `raw HTML: ${text.slice(0, 120)}`);
       assert.match(await page.locator("#ork-page-subtitle").innerText(), /Когда агент спрашивает человека/);
       const overflow = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }));
@@ -135,6 +138,35 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
     }
   });
 
+  it("admin: picker panel and journal entry after save", async () => {
+    const page = await fx.browser.newPage({
+      viewport: { width: 1160, height: 900 },
+      extraHTTPHeaders: { Cookie: adminCookie },
+    });
+    await page.goto(`${fx.baseUrl}/ork/settings`, { waitUntil: "networkidle" });
+    await page.waitForSelector(".ork-settings-table", { timeout: 15_000 });
+    const beforeJournal = await page.locator("#ork-settings").innerText();
+    assert.match(beforeJournal, /Изменений пока нет|Журнал изменений/);
+    await page.locator('[data-action="P1"]').click();
+    await page.waitForSelector("#ork-settings-pick[open]", { timeout: 5000 });
+    await page.locator("#ork-settings-pick .ork-picker-item[data-kind='role'][data-role='rop']").click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-action="P1"] .ork-picker__label')?.textContent?.includes("РОП"),
+      { timeout: 15_000 },
+    );
+    await page.waitForFunction(
+      () => {
+        const t = document.querySelector(".ork-audit")?.textContent || "";
+        return t.length > 0 && !t.includes("Изменений пока нет");
+      },
+      { timeout: 15_000 },
+    );
+    const after = await page.locator(".ork-audit").innerText();
+    assert.match(after, /Приём|второй ответ/);
+    assert.match(after, /Админ/);
+    await page.close();
+  });
+
   it("admin: phone 375 light/dark", async () => {
     for (const theme of ["light", "dark"] as const) {
       const { page, errors, warns, httpFails } = await visitSettings(
@@ -145,6 +177,11 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
         theme === "dark" ? "/opt/cursor/artifacts/ork-settings-phone-dark.png" : undefined,
       );
       await page.waitForSelector(".ork-settings-table", { timeout: 10_000 });
+      const pickBox = await page.locator(".ork-settings-row__pick").first().boundingBox();
+      const actionBox = await page.locator(".ork-settings-row__action").first().boundingBox();
+      assert.ok(pickBox && actionBox);
+      assert.ok(pickBox.y > actionBox.y, "picker must be below action title on phone");
+      assert.ok(Math.abs(pickBox.width - actionBox.width) < 4, "picker should be full width on phone");
       assert.equal(errors.length, 0, errors.join("; "));
       assert.equal(warns.length, 0, warns.join("; "));
       assert.equal(httpFails.length, 0, httpFails.join("; "));
