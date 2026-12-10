@@ -1,4 +1,6 @@
 import type { Pool, PoolClient } from "pg";
+import { loadAccessContext } from "../access/context";
+import type { UserRole } from "../shared/user";
 import type { OrkRole } from "./format";
 
 export type OrkScope = "all" | "factory" | "manager" | "none";
@@ -41,7 +43,12 @@ export async function loadOrkActor(db: Pool | PoolClient, userId: string): Promi
     [userId],
   );
   const hasPendingApprovals = Number(hasApprovals.rows[0]?.n ?? 0) > 0;
-  const hasOrkAccess = scope !== "none" || hasPendingApprovals || canConfigure;
+  const ctx = await loadAccessContext(userId, row.role as UserRole);
+  const zoneBrowse =
+  ["manager", "regional_manager", "rop"].includes(row.role) && ctx.hasScopedClientAccess && !ctx.explicitlyDeniedAll;
+  const hasOrkProfile = Boolean(row.active && row.ork_role);
+  const hasOrkAccess =
+    scope !== "none" || hasPendingApprovals || canConfigure || hasOrkProfile || zoneBrowse;
   return {
     userId: row.id,
     fullName: row.full_name,

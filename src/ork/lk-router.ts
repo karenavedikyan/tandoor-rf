@@ -8,7 +8,7 @@ import { csrfProtection } from "../middleware/csrf";
 import { requireDatabaseReady } from "../middleware/database";
 import { apiError } from "../shared/errors";
 import { canSeeClientContacts, loadOrkActor, type OrkActor } from "./access";
-import { canViewClaim, claimVisibilitySql } from "./claim-access";
+import { buildClaimVisibilitySql, canViewClaim } from "./claim-access";
 import { attemptAgentDelivery } from "./agent-webhook";
 import { writeOrkAudit } from "./audit";
 import { loadOrkConfig } from "./config";
@@ -59,8 +59,10 @@ async function inboxFor(pool: Pool, actor: OrkActor) {
   const r = await pool.query(
     `SELECT a.id, a.stage, a.question, a.options, a.amount::float8 AS amount, a.due_at, a.created_at, a.priority,
             a.draft_kind, a.draft_text, a.rules_applied, (a.test_mode OR c.test_mode) AS test_mode,
-            c.id::text AS claim_id, c.claim_no, c.b24_task_id::text, c.client_name, c.fields->>'product' AS product,
-            aa.reason,
+            c.id::text AS claim_id, c.claim_no, c.b24_task_id::text, c.client_name, c.category, c.claim_type,
+            c.fields->>'product' AS product,
+            aa.reason, a.awaiting_second,
+            (SELECT COUNT(*)::int FROM ork_approval_approvers x WHERE x.approval_id=a.id AND x.approver_slot=2) AS has_second,
             (SELECT COUNT(*)::int FROM ork_approval_approvers x WHERE x.approval_id=a.id) AS approvers_total,
             (SELECT COUNT(*)::int FROM ork_approval_approvers x WHERE x.approval_id=a.id AND x.decision='ok') AS approvers_ok
        FROM ork_approval_approvers aa
@@ -116,9 +118,13 @@ export function createOrkLkRouter(): express.Router {
       },
       menu: {
         approvals: actor.hasOrkAccess,
-        claims: actor.scope === "all" || actor.scope === "factory",
+        claims:
+          actor.scope === "all"
+          || actor.scope === "factory"
+          || ["manager", "regional_manager", "rop"].includes(actor.lkRole),
         agents: actor.scope === "all" || actor.canConfigure,
         settings: actor.canConfigure,
+        profile: true,
       },
       messengerDeliveryEnabled: config.messengerDeliveryEnabled,
       notifications: { quietFrom: p.rows[0]?.quiet_from ?? null, quietTo: p.rows[0]?.quiet_to ?? null, emailCopy: p.rows[0]?.email_copy ?? false },
@@ -228,7 +234,10 @@ export function createOrkLkRouter(): express.Router {
   }, { settings: true }));
 
   router.get("/claims", handle(async ({ pool, actor }) => {
-    const scope = claimVisibilitySql(actor, 1);
+    if (actor.orkRole === "client_manager" && actor.scope === "none") {
+      throw new OrkError(403, "FORBIDDEN", "Список рекламаций недоступен для вашей роли.");
+    }
+    const scope = await buildClaimVisibilitySql(pool, actor, 1);
     const r = await pool.query(
       `SELECT c.id::text, c.claim_no, c.b24_task_id::text, c.b24_url, c.client_name, c.manager_name, c.stage, c.category,
               c.claim_type, c.fields->>'product' AS product, c.amount_estimate::float8 AS amount_estimate, c.test_mode,

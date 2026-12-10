@@ -1,7 +1,6 @@
 import type { Pool, PoolClient } from "pg";
-import { loadAccessContext } from "../access/context";
-import type { UserRole } from "../shared/user";
 import type { OrkActor } from "./access";
+import { buildClaimVisibilitySql, userCanAccessClientGuid } from "./client-zone";
 
 type Db = Pool | PoolClient;
 
@@ -24,15 +23,13 @@ export async function loadOrkNavAccess(db: Db, userId: string, lkRole: string, o
   const hasPending = Number(pending.rows[0]?.n ?? 0) > 0;
   const orkTeam = Boolean(orkRole && ORK_FULL_ROLES.has(orkRole)) || lkRole === "admin";
   const canEnter = orkTeam || hasPending || canSettings || orkRole === "factory_coordinator";
-  const sections = ["ork"];
-  if (orkTeam || canSettings) sections.push("ork");
   return { canEnter, canSettings, canSeeAgents: orkTeam || canSettings, sections: ["ork"] };
 }
 
+/** @deprecated use buildClaimVisibilitySql */
 export function claimVisibilitySql(actor: OrkActor, startParam: number): { sql: string; params: unknown[] } {
-  if (actor.scope === "all" || actor.isAdmin) {
-    return { sql: "TRUE", params: [] };
-  }
+  void startParam;
+  if (actor.scope === "all" || actor.isAdmin) return { sql: "TRUE", params: [] };
   if (actor.scope === "factory") {
     return {
       sql: `(c.stage LIKE 'F%' OR EXISTS (SELECT 1 FROM ork_approvals fa WHERE fa.claim_id = c.id AND fa.stage LIKE 'F%')
@@ -40,17 +37,7 @@ export function claimVisibilitySql(actor: OrkActor, startParam: number): { sql: 
       params: [],
     };
   }
-  const p = startParam;
-  return {
-    sql: `(
-      EXISTS (
-        SELECT 1 FROM ork_approval_approvers aa
-        JOIN ork_approvals a ON a.id = aa.approval_id
-        WHERE a.claim_id = c.id AND aa.user_id = $${p}::uuid
-      )
-    )`,
-    params: [actor.userId],
-  };
+  return { sql: "FALSE", params: [] };
 }
 
 export async function canViewClaim(
@@ -69,25 +56,19 @@ export async function canViewClaim(
   }
   const appr = await db.query(
     `SELECT 1 FROM ork_approval_approvers aa JOIN ork_approvals a ON a.id = aa.approval_id
-      WHERE a.claim_id = $1::uuid AND aa.user_id = $2::uuid`,
+      WHERE a.claim_id = $1::uuid AND (
+        aa.user_id = $2::uuid OR EXISTS (
+          SELECT 1 FROM user_work_settings ws
+          WHERE ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $2::uuid
+        )
+      )`,
     [claim.id, actor.userId],
   );
   if ((appr.rowCount ?? 0) > 0) return true;
-  if (actor.orkRole === "client_manager") return false;
   if (claim.lk_client_guid) {
-    const ctx = await loadAccessContext(actor.userId, actor.lkRole as UserRole);
-    if (ctx.fullClientBase) return true;
-    if (ctx.employeeId) {
-      const r = await db.query(
-        `SELECT 1 FROM onec_v3_legal_entities le WHERE le.guid_client = $1::uuid
-           AND (
-             NULLIF(TRIM(le.managers->>'guidManager'), '')::uuid = $2::uuid
-             OR NULLIF(TRIM(le.managers->>'guidRegionalManager'), '')::uuid = $2::uuid
-           )`,
-        [claim.lk_client_guid, ctx.employeeId],
-      );
-      if ((r.rowCount ?? 0) > 0) return true;
-    }
+    return userCanAccessClientGuid(db, actor.userId, actor.lkRole as never, claim.lk_client_guid);
   }
   return false;
 }
+
+export { buildClaimVisibilitySql };

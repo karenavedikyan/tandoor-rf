@@ -50,15 +50,31 @@ export async function loadUserWorkSettings(db: Db, userId: string): Promise<User
   };
 }
 
-/** Effective messenger recipient when principal is absent with a deputy. */
+async function activeDirectors(db: Db): Promise<string[]> {
+  const r = await db.query<{ id: string }>(
+    `SELECT u.id::text FROM users u WHERE u.status = 'active' AND u.role = 'director' ORDER BY u.created_at`,
+  );
+  return r.rows.map((row) => row.id);
+}
+
+async function deputyEligible(db: Db, deputyUserId: string): Promise<boolean> {
+  const u = await db.query<{ status: string; absent: boolean; deputy_user_id: string | null }>(
+    `SELECT u.status, COALESCE(ws.absent, FALSE) AS absent, ws.deputy_user_id::text
+       FROM users u LEFT JOIN user_work_settings ws ON ws.user_id = u.id
+      WHERE u.id = $1::uuid`,
+    [deputyUserId],
+  );
+  const row = u.rows[0];
+  return Boolean(row && row.status === "active" && !row.absent);
+}
+
+/** Who receives messenger notifications for this approver's requests. */
 export async function effectiveNotifyUserId(db: Db, approverUserId: string): Promise<string> {
   const settings = await loadUserWorkSettings(db, approverUserId);
   if (settings.absent && settings.deputyUserId) {
-    const deputy = await db.query<{ status: string }>(
-      "SELECT status FROM users WHERE id = $1::uuid",
-      [settings.deputyUserId],
-    );
-    if (deputy.rows[0]?.status === "active") return settings.deputyUserId;
+    if (await deputyEligible(db, settings.deputyUserId)) return settings.deputyUserId;
+    const directors = await activeDirectors(db);
+    if (directors[0]) return directors[0];
   }
   return approverUserId;
 }
@@ -106,66 +122,79 @@ export async function patchUserWorkSettings(
   return next;
 }
 
-/** LK timezone (Moscow) for working-hours gate. */
+type MskParts = { year: number; month: number; day: number; hour: number; minute: number };
+
+function mskParts(date: Date): MskParts {
+  const fmt = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Moscow",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  const parts = Object.fromEntries(fmt.formatToParts(date).map((p) => [p.type, p.value]));
+  return {
+    year: Number(parts.year),
+    month: Number(parts.month),
+    day: Number(parts.day),
+    hour: Number(parts.hour),
+    minute: Number(parts.minute),
+  };
+}
+
+function mskToUtc(parts: MskParts): Date {
+  const guess = new Date(Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute));
+  const offset = mskParts(guess);
+  const deltaMin =
+    (parts.hour * 60 + parts.minute) -
+    (offset.hour * 60 + offset.minute) +
+    (parts.day - offset.day) * 24 * 60 +
+    (parts.month - offset.month) * 31 * 24 * 60;
+  return new Date(guess.getTime() + deltaMin * 60_000);
+}
+
+function parseHm(s: string): number {
+  const [h, m] = s.split(":").map(Number);
+  return h! * 60 + m!;
+}
+
+/** Start of nearest working-hours window at or after `now` (MSK, same schedule every day). */
+export function nextWorkStartAt(now: Date, workStart: string): Date {
+  const n = mskParts(now);
+  const startMin = parseHm(workStart);
+  const nowMin = n.hour * 60 + n.minute;
+  const dayOffset = nowMin < startMin ? 0 : 1;
+  const target = { ...n, hour: Math.floor(startMin / 60), minute: startMin % 60 };
+  if (dayOffset) {
+    const base = mskToUtc({ ...n, hour: 12, minute: 0 });
+    const tomorrow = new Date(base.getTime() + 24 * 60 * 60_000);
+    const t = mskParts(tomorrow);
+    return mskToUtc({ year: t.year, month: t.month, day: t.day, hour: target.hour, minute: target.minute });
+  }
+  return mskToUtc(target);
+}
+
 export function isWithinWorkHours(now: Date, workStart: string, workEnd: string): boolean {
-  const fmt = new Intl.DateTimeFormat("ru-RU", { timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-  const parts = fmt.formatToParts(now);
-  const hour = Number(parts.find((p) => p.type === "hour")?.value ?? 0);
-  const minute = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
-  const cur = hour * 60 + minute;
-  const [sh, sm] = workStart.split(":").map(Number);
-  const [eh, em] = workEnd.split(":").map(Number);
-  const start = sh! * 60 + sm!;
-  const end = eh! * 60 + em!;
+  const n = mskParts(now);
+  const cur = n.hour * 60 + n.minute;
+  const start = parseHm(workStart);
+  const end = parseHm(workEnd);
   return cur >= start && cur < end;
 }
 
-export function isUrgentApproval(dueAt: Date | null, now: Date, workStart: string): boolean {
+/** Urgent if overdue or due before the next work-start boundary. */
+export function isUrgentApproval(dueAt: Date | null, now: Date, workStart: string, workEnd: string): boolean {
   if (!dueAt) return false;
   if (dueAt.getTime() <= now.getTime()) return true;
-  const fmt = new Intl.DateTimeFormat("ru-RU", {
-    timeZone: "Europe/Moscow",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  });
-  const dueParts = Object.fromEntries(fmt.formatToParts(dueAt).map((p) => [p.type, p.value]));
-  const nowParts = Object.fromEntries(fmt.formatToParts(now).map((p) => [p.type, p.value]));
-  const dueDay = `${dueParts.year}-${dueParts.month}-${dueParts.day}`;
-  const nowDay = `${nowParts.year}-${nowParts.month}-${nowParts.day}`;
-  const [sh, sm] = workStart.split(":").map(Number);
-  const workStartToday = new Date(dueAt);
-  // Approximate: urgent if due before today's work start in MSK (same calendar day as now).
-  if (dueDay === nowDay) {
-    const dueMin = Number(dueParts.hour) * 60 + Number(dueParts.minute);
-    return dueMin < sh! * 60 + sm!;
-  }
-  return dueAt.getTime() < now.getTime();
+  const nextStart = isWithinWorkHours(now, workStart, workEnd)
+    ? mskToUtc({ ...mskParts(now), hour: Math.floor(parseHm(workStart) / 60), minute: parseHm(workStart) % 60 })
+    : nextWorkStartAt(now, workStart);
+  return dueAt.getTime() < nextStart.getTime();
 }
 
 export function nextWorkStartDelaySeconds(now: Date, workStart: string): number {
-  const fmt = new Intl.DateTimeFormat("ru-RU", {
-    timeZone: "Europe/Moscow",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  });
-  const parts = Object.fromEntries(fmt.formatToParts(now).map((p) => [p.type, p.value]));
-  const [sh, sm] = workStart.split(":").map(Number);
-  const curMin = Number(parts.hour) * 60 + Number(parts.minute);
-  const startMin = sh! * 60 + sm!;
-  let addDays = 0;
-  if (curMin < startMin) addDays = 0;
-  else addDays = 1;
-  const target = new Date(now);
-  target.setUTCDate(target.getUTCDate() + addDays);
-  // Align to Moscow work_start (approximation via offset from formatted parts).
-  const delayMin = addDays === 0 ? startMin - curMin : 24 * 60 - curMin + startMin;
-  return Math.max(60, delayMin * 60);
+  const next = nextWorkStartAt(now, workStart);
+  return Math.max(60, Math.ceil((next.getTime() - now.getTime()) / 1000));
 }

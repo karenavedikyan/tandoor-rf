@@ -1,9 +1,12 @@
 import crypto from "crypto";
 import type { Pool, PoolClient } from "pg";
-import { buildDeliveryId, deliverSoon, enqueueAgentEvent } from "./agent-webhook";
+import { attemptAgentDelivery, buildDeliveryId, deliverSoon, enqueueAgentEvent } from "./agent-webhook";
 import { writeOrkAudit } from "./audit";
 import { loadOrkConfig } from "./config";
-import { shortPersonName, toMskIso, toMskShort } from "./format";
+import { redactPersonalData, shortPersonName, toMskIso, toMskShort } from "./format";
+import { resolveTanbotMaxMessageApi } from "./messenger/tanbot-message-api";
+import { loadTanbotMaxStage2Config } from "../tanbot-max/stage2-config";
+import { listMessengerAccounts } from "../tanbot/messenger-accounts";
 import { aggregateDualDecision, mapStageToActionCode, resolveApprovers } from "./approval-resolve";
 import { enqueueApprovalMessengerDeliveries } from "./messenger/delivery";
 import { editApprovalMessengerDeliveries } from "./messenger/edit-deliveries";
@@ -197,13 +200,12 @@ export async function createApproval(pool: Pool, input: ApprovalInput): Promise<
     const rules: string[] = resolved.some((a) => a.slot === 2) ? repeatHints : [];
     const approvalId = newApprovalId();
     const testMode = claim.test_mode || settings.globalTestMode;
-    const awaitingSecond = resolved.some((a) => a.slot === 2);
     await db.query(
       `INSERT INTO ork_approvals (id, claim_id, stage, question, options, amount, draft_kind, draft_text, due_at, priority,
           requested_roles, rules_applied, test_mode, section, object_type, action_code, awaiting_second)
-       VALUES ($1,$2::uuid,$3,$4,$5::text[],$6,$7,$8,$9,$10,$11::text[],$12::text[],$13,$14,$15,$16,$17)`,
+       VALUES ($1,$2::uuid,$3,$4,$5::text[],$6,$7,$8,$9,$10,$11::text[],$12::text[],$13,$14,$15,$16,FALSE)`,
       [approvalId, claim.id, input.stage, input.question, input.options, amount, input.draftKind, input.draftText,
-        input.dueAt, input.priority, input.approverRoles, rules, testMode, input.section, input.objectType, actionCode, awaitingSecond],
+        input.dueAt, input.priority, input.approverRoles, rules, testMode, input.section, input.objectType, actionCode],
     );
     for (const c of resolved) {
       await db.query(
@@ -373,7 +375,8 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
     details: { result: result.kind },
   });
   if (result.kind === "final") {
-    deliverSoon(pool, result.outboxId);
+    if (result.outboxId) await attemptAgentDelivery(pool, result.outboxId);
+    else deliverSoon(pool, result.outboxId);
     const marks: Record<string, string> = { ok: "✔ Согласовано", no: "✖ Отказ", edit: "✎ На правку" };
     const footer = `${marks[result.decision]}: ${shortPersonName(result.decidedByName)} · ${toMskShort(result.decidedAt)}`;
     await editApprovalMessengerDeliveries(pool, input.approvalId, () => footer);
@@ -458,9 +461,35 @@ export async function notifyUser(pool: Pool, b24UserId: number, text: string, cl
   );
   const profile = p.rows[0];
   if (!profile) throw new OrkError(404, "USER_NOT_FOUND", "Нет активного профиля ОРК с таким ID Б24.");
-  void text;
-  void claimB24TaskId;
-  const status = loadOrkConfig().messengerDeliveryEnabled ? "not_linked" : "disabled";
+  const config = loadOrkConfig();
+  if (!config.messengerDeliveryEnabled) {
+    await writeOrkAudit(pool, { channel: "lk", action: "notify", actorUserId: profile.user_id, details: { status: "disabled" } });
+    return { status: "disabled" };
+  }
+  let testMode = false;
+  if (claimB24TaskId) {
+    const claim = await pool.query<{ test_mode: boolean }>("SELECT test_mode FROM ork_claims WHERE b24_task_id=$1", [claimB24TaskId]);
+    testMode = Boolean(claim.rows[0]?.test_mode);
+  }
+  const body = `${testMode ? "[ТЕСТ] " : ""}${redactPersonalData(text)}`;
+  const client = await pool.connect();
+  let delivered = false;
+  try {
+    const maxCfg = loadTanbotMaxStage2Config();
+    const api = maxCfg.ok ? resolveTanbotMaxMessageApi(maxCfg.config.botToken, true) : null;
+    if (api) {
+      const accounts = (await listMessengerAccounts(client, "max", profile.user_id)).filter(
+        (a) => !a.stopped_at && a.notifications_enabled,
+      );
+      for (const account of accounts) {
+        const sent = await api.sendMessage({ userId: BigInt(account.messenger_user_id), text: body });
+        if (sent.ok) delivered = true;
+      }
+    }
+  } finally {
+    client.release();
+  }
+  const status = delivered ? "sent" : "not_linked";
   await writeOrkAudit(pool, { channel: "lk", action: "notify", actorUserId: profile.user_id, details: { status } });
   return { status };
 }

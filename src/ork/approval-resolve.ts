@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from "pg";
-import { loadAccessContext } from "../access/context";
 import type { UserRole } from "../shared/user";
+import { userCanAccessClientGuid } from "./client-zone";
 import { OrkError } from "./errors";
 
 type Db = Pool | PoolClient;
@@ -51,54 +51,7 @@ async function userById(db: Db, userId: string): Promise<{ user_id: string; role
 }
 
 async function canUserAccessClient(db: Db, userId: string, lkRole: UserRole, clientGuid: string | null): Promise<boolean> {
-  if (!clientGuid) return false;
-  const ctx = await loadAccessContext(userId, lkRole);
-  if (ctx.fullClientBase) return true;
-  if (ctx.explicitlyDeniedAll || !ctx.hasScopedClientAccess) return false;
-  const r = await db.query(
-    `SELECT 1 FROM onec_v3_legal_entities le WHERE le.guid_client = $1::uuid LIMIT 1`,
-    [clientGuid],
-  );
-  if (!r.rowCount) return false;
-  if (lkRole === "manager" && ctx.employeeId) {
-    const m = await db.query(
-      `SELECT 1 FROM onec_v3_legal_entities le
-        WHERE le.guid_client = $1::uuid
-          AND NULLIF(TRIM(le.managers->>'guidManager'), '')::uuid = $2::uuid`,
-      [clientGuid, ctx.employeeId],
-    );
-    return (m.rowCount ?? 0) > 0;
-  }
-  if (lkRole === "regional_manager" && ctx.employeeId) {
-    const m = await db.query(
-      `SELECT 1 FROM onec_v3_legal_entities le
-        WHERE le.guid_client = $1::uuid
-          AND NULLIF(TRIM(le.managers->>'guidRegionalManager'), '')::uuid = $2::uuid`,
-      [clientGuid, ctx.employeeId],
-    );
-    return (m.rowCount ?? 0) > 0;
-  }
-  if (lkRole === "rop" && ctx.employeeId) {
-    const m = await db.query(
-      `SELECT 1 FROM onec_v3_legal_entities le
-        WHERE le.guid_client = $1::uuid
-          AND (
-            NULLIF(TRIM(le.managers->>'guidManager'), '')::uuid IN (
-              SELECT lower(m.guid_manager::text)::uuid FROM onec_wholesale_team_groups g
-              JOIN onec_wholesale_employee_team_memberships m ON m.guid_team = g.guid_team
-              WHERE lower(g.guid_team_leader::text) = lower($2::text)
-            )
-            OR NULLIF(TRIM(le.managers->>'guidRegionalManager'), '')::uuid IN (
-              SELECT lower(m.guid_manager::text)::uuid FROM onec_wholesale_team_groups g
-              JOIN onec_wholesale_employee_team_memberships m ON m.guid_team = g.guid_team
-              WHERE lower(g.guid_team_leader::text) = lower($2::text)
-            )
-          )`,
-      [clientGuid, ctx.employeeId],
-    );
-    return (m.rowCount ?? 0) > 0;
-  }
-  return false;
+  return userCanAccessClientGuid(db, userId, lkRole, clientGuid);
 }
 
 async function ropForClient(db: Db, clientGuid: string | null): Promise<string[]> {
@@ -242,7 +195,7 @@ export async function resolveApprovers(db: Db, input: ResolveInput): Promise<Res
   let rule = await loadApprovalRule(db, input.actionCode);
   if (!rule) {
     await ensureActionRegistered(db, input.actionCode, input.stage, input.stage);
-    rule = await loadApprovalRule(db, "DECISION");
+    rule = await loadApprovalRule(db, "P4");
   }
   if (!rule) throw new OrkError(503, "RULES_MISSING", "Правила согласования не настроены.");
 

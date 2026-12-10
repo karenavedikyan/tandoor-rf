@@ -10,6 +10,7 @@ import { isStaffExternalIntakeOutboxStillPending } from "../tan-tracker/staff-ou
 import { withMaxMainMenuButton } from "./main-menu-button";
 import { buildOrkApprovalMaxOutboxDelivery, isOrkApprovalOutboxEvent } from "../ork/messenger/outbox-presentation";
 import { recordOrkOutboxSent } from "../ork/messenger/delivery";
+import { orkApprovalMessengerStillDue } from "../ork/messenger/outbox-guard";
 
 const MAX_ATTEMPTS = 8;
 
@@ -125,6 +126,20 @@ export async function processTanbotMaxNotificationOutbox(
         if (!stillPending) {
           await client.query(
             `UPDATE tanbot_notification_outbox SET status='cancelled',last_error_code='STALE_EXTERNAL_INTAKE' WHERE id=$1::uuid`,
+            [row.id],
+          );
+          result.cancelled += 1;
+          continue;
+        }
+      }
+
+      if (isOrkApprovalOutboxEvent(row.event_type)) {
+        const approvalId = String(row.payload.approvalId ?? "");
+        const approverUserId = String(row.payload.approverUserId ?? row.user_id);
+        const stillDue = await orkApprovalMessengerStillDue(client, approvalId, approverUserId);
+        if (!stillDue) {
+          await client.query(
+            `UPDATE tanbot_notification_outbox SET status='cancelled', last_error_code='STALE_ORK_APPROVAL' WHERE id=$1::uuid`,
             [row.id],
           );
           result.cancelled += 1;

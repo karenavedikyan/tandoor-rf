@@ -538,21 +538,23 @@ async function processUpdateInTransaction(
         }
       }
     } else if (commandText) {
-      if (isExternalMessengerFeatureEnabled()) {
-        const linkedStaff = await findAccountByMaxUserId(client, update.maxUserId);
-        if (linkedStaff) {
-          const api = resolveTanbotMaxMessageApi(config.botToken, loadOrkConfig().messengerDeliveryEnabled);
-          if (api && commandText && !commandText.trim().startsWith("/")) {
-            const handled = await handleOrkMaxPendingText(pool, api, {
-              maxUserId: update.maxUserId,
-              text: commandText,
-              lkUserId: linkedStaff.user_id,
-            });
-            if (handled) {
-              await commitMaxUpdateReply(client, update.dedupKey, null);
-              return null;
-            }
+      const linkedStaff = await findAccountByMaxUserId(client, update.maxUserId);
+      if (linkedStaff) {
+        const api = resolveTanbotMaxMessageApi(config.botToken, loadOrkConfig().messengerDeliveryEnabled);
+        if (api && commandText && !commandText.trim().startsWith("/")) {
+          const handled = await handleOrkMaxPendingText(pool, api, {
+            maxUserId: update.maxUserId,
+            text: commandText,
+            lkUserId: linkedStaff.user_id,
+          });
+          if (handled) {
+            await commitMaxUpdateReply(client, update.dedupKey, null);
+            return null;
           }
+        }
+      }
+      if (isExternalMessengerFeatureEnabled()) {
+        if (linkedStaff) {
           const { tryNativeCreateMaxMessage } = await import("../tanbot/native-create/adapters");
           const native = await tryNativeCreateMaxMessage(client, {
             chatId: update.chatId,

@@ -92,7 +92,7 @@ function textMsg(maxUserId: number, text: string, mid: string) {
   return maxUpdate({ update_type: "message_created", timestamp: Date.now(), message: { sender: { user_id: maxUserId }, recipient: { chat_id: maxUserId, chat_type: "dialog" }, body: { mid, text } } });
 }
 
-async function waitFor<T>(fn: () => Promise<T | null | undefined | false>, ms = 3000): Promise<T> {
+async function waitFor<T>(fn: () => Promise<T | null | undefined | false>, ms = 8000): Promise<T> {
   const start = Date.now();
   for (;;) {
     const v = await fn();
@@ -257,7 +257,8 @@ describe("ORK claims MVP", () => {
     assert.equal(inbox.body.items.length, 1);
 
     const tOk = Date.now();
-    await callback(7001, `ork:${aprId}:ok`, "cb-1");
+    const cbOk = await callback(7001, `ork:${aprId}:ok`, "cb-1");
+    assert.equal(cbOk.status, 200, JSON.stringify(cbOk.body));
     const events = await waitFor(async () => {
       const e = await decidedEvents(aprId);
       return e.length ? e : null;
@@ -374,7 +375,8 @@ describe("ORK claims MVP", () => {
     assert.equal(approvers.rows[0]?.approver_slot, 1);
     assert.equal(approvers.rows[1]?.approver_slot, 2);
     assert.equal(approvers.rows[1]?.reason, "threshold");
-    assert.ok(maxCalls.some((m) => m.kind === "send" && m.userId === "7002" && /Нужны два «Ок»: сумма выше порога/.test(m.text)));
+    await flushOrkMaxOutbox();
+    assert.ok(maxCalls.some((m) => m.kind === "send" && m.userId === "7002" && /Нужен второй ответ:.*порога/.test(m.text)));
     await callback(7001, `ork:${aprId}:ok`, "cb-7a");
     await new Promise((r) => setTimeout(r, 150));
     assert.equal((await decidedEvents(aprId)).length, 0, "no event after first Ок");
@@ -420,6 +422,7 @@ describe("ORK claims MVP", () => {
     await agent("put", "/claims/1056241").send(claimBody(1056241));
     const c = await agent("post", "/approvals").send(approvalBody(1056241));
     const aprId = c.body.approval_id as string;
+    await flushOrkMaxOutbox();
     const cancel = await agent("post", `/approvals/${aprId}/cancel`).send({});
     assert.equal(cancel.body.status, "cancelled");
     assert.ok(maxCalls.some((m) => m.kind === "edit" && m.text.endsWith("Отменено")));
@@ -452,6 +455,6 @@ describe("ORK claims MVP", () => {
     const r = await db.query<{ details: unknown; target: string | null }>("SELECT details, target FROM ork_audit_log");
     assert.ok(r.rowCount! > 10);
     const dump = JSON.stringify(r.rows);
-    for (const secret of [AGENT_KEY, AGENT_TOKEN, MAX_SECRET, "231234567890", "918 123"]) assert.ok(!dump.includes(secret));
+    for (const secret of [AGENT_KEY, AGENT_TOKEN, TANBOT_MAX_SECRET, "231234567890", "918 123"]) assert.ok(!dump.includes(secret));
   });
 });

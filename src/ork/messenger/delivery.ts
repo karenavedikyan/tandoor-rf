@@ -118,13 +118,12 @@ export async function enqueueApprovalMessengerDeliveries(pool: Pool, approvalId:
 
   for (const ap of approvers.rows) {
     await withDeliveryClient(pool, async (client) => {
-      const settings = await loadUserWorkSettings(client, ap.user_id);
       const notifyUserId = await effectiveNotifyUserId(client, ap.user_id);
-      const skipMessengerToPrincipal = settings.absent && settings.deputyUserId === notifyUserId;
+      const settings = await loadUserWorkSettings(client, notifyUserId);
+      const skipMessengerToPrincipal = notifyUserId !== ap.user_id;
       const inHours = isWithinWorkHours(now, settings.workStart, settings.workEnd);
-      const urgent = isUrgentApproval(view.due_at, now, settings.workStart);
-      const allowNow =
-        inHours || (urgent && (notifyUserId === ap.user_id ? settings.urgentOutsideHours : true));
+      const urgent = isUrgentApproval(view.due_at, now, settings.workStart, settings.workEnd);
+      const allowNow = view.test_mode || inHours || (urgent && settings.urgentOutsideHours);
       const delaySeconds = allowNow ? 0 : nextWorkStartDelaySeconds(now, settings.workStart);
 
       let anyAccount = false;

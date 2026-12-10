@@ -773,16 +773,21 @@
     api.apiRequest("/api/ork/me").then(function (r) {
       if (!r.response.ok || !r.data || !slot.parentNode) return;
       var wrap = document.createElement("div");
-      wrap.innerHTML = navLink("/ork/approvals", "Согласования", "work", slot.getAttribute("data-active") ? "ork" : "", "ork");
-      var link = wrap.firstElementChild;
-      if (!link) return;
-      link.id = "ork-nav-link";
-      var n = Number(r.data.pendingCount) || 0;
-      if (n > 0) {
-        var text = link.querySelector(".legacy-nav-link__text");
-        if (text) text.insertAdjacentHTML("beforeend", ' <span class="ork-nav-count">' + n + "</span>");
+      var active = slot.getAttribute("data-active") ? "ork" : "";
+      var menu = r.data.menu || {};
+      var links = [];
+      if (menu.approvals) {
+        var badge = Number(r.data.pendingCount) > 0
+          ? ' <span class="ork-nav-count">' + Number(r.data.pendingCount) + "</span>"
+          : "";
+        links.push(navLink("/ork/approvals", "Согласования" + badge, "work", active, "ork"));
       }
-      slot.parentNode.replaceChild(link, slot);
+      if (menu.claims) links.push(navLink("/ork/claims", "Рекламации", "work", active, "ork-claims"));
+      if (menu.agents) links.push(navLink("/ork/agents", "Агенты", "work", active, "ork-agents"));
+      if (menu.settings) links.push(navLink("/ork/settings", "Настройка", "work", active, "ork-settings"));
+      if (menu.profile !== false) links.push(navLink("/profile", "Мой профиль", "work", active, "profile"));
+      wrap.innerHTML = links.join("");
+      slot.parentNode.replaceChild(wrap, slot);
     }).catch(function () { /* section unavailable: keep hidden */ });
   }
 
