@@ -37,7 +37,7 @@ export async function loadOrkActor(db: Pool | PoolClient, userId: string): Promi
   let scope: OrkScope = "none";
   if (isAdmin || (orkRole && FULL_VIEW.has(orkRole))) scope = "all";
   else if (orkRole === "factory_coordinator") scope = "factory";
-  const canConfigure = row.role === "admin" || row.role === "director";
+  const canConfigure = row.role === "admin" || row.role === "director" || row.role === "rop";
   const hasApprovals = await db.query<{ n: string }>(
     `SELECT COUNT(*)::text AS n FROM ork_approval_approvers aa WHERE aa.user_id = $1::uuid`,
     [userId],

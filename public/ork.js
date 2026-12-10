@@ -515,13 +515,19 @@
   var settingsBundle = { data: null, options: null, audit: [] };
 
   function approverDisplay(a, options) {
-    if (!a || a.approver_kind === "none" || !a.requires_approval) return "Без подтверждения";
+    if (!a || a.approver_kind === "none" || a.requires_approval === false) return "Без подтверждения";
     if (a.approver_kind === "user" && options) {
       var u = (options.users || []).find(function (x) { return x.id === a.approver_user_id; });
       if (u) return u.full_name;
     }
     if (a.approver_kind === "role") return ROLE_LABELS[a.approver_role] || a.approver_role || "—";
     return "—";
+  }
+
+  function auditActionLabel(target, actions) {
+    if (target === "second_rule") return "второй ответ на «Решении»";
+    var row = (actions || []).find(function (a) { return a.code === target; });
+    return row ? row.title : target;
   }
 
   function renderSettingsEditor() {
@@ -532,12 +538,13 @@
     var withConf = [];
     var without = [];
     (data.actions || []).forEach(function (a) {
-      if (a.requires_approval && a.approver_kind !== "none") withConf.push(a);
+      if (a.requires_approval !== false && a.approver_kind !== "none") withConf.push(a);
       else without.push(a);
     });
     var second = data.second || {};
     var pickId = "ork-settings-pick";
     el.innerHTML =
+      '<p id="ork-settings-error" class="ork-settings-error clients-hidden" role="alert"></p>' +
       '<div class="ork-settings-layout">' +
       '<div class="ork-settings-main">' +
       '<table class="ork-settings-table"><thead><tr><th>Действие агента</th><th>Кто подтверждает</th></tr></thead><tbody>' +
@@ -562,12 +569,22 @@
       "Менеджеры, региональные менеджеры и РОП видят запросы только по своим клиентам.</p></section>" +
       '<section class="ork-settings-card"><h3 class="ork-h2">Журнал изменений</h3><ul class="ork-audit">' +
       (settingsBundle.audit || []).slice(0, 12).map(function (row) {
-        return "<li><span class=\"ork-muted\">" + fmtDate(row.created_at) + "</span> · " + esc(row.actor_name) + " · " + esc(row.target) + "</li>";
+        return "<li><span class=\"ork-muted\">" + fmtDate(row.created_at) + "</span> · " + esc(row.actor_name) +
+          " · " + esc(auditActionLabel(row.target, data.actions)) + "</li>";
       }).join("") + "</ul></section></aside></div>" +
       '<dialog id="' + pickId + '" class="ork-picker-dialog"><form method="dialog"><h3>Кто подтверждает</h3>' +
+      '<p class="ork-picker-dialog__error clients-hidden" data-picker-error role="alert"></p>' +
       '<input type="search" class="field__input" placeholder="Сотрудник или должность" data-picker-search>' +
       '<div data-picker-list class="ork-picker-list"></div><button type="submit" class="workspace-button workspace-button--secondary">Закрыть</button></form></dialog>';
     bindSettingsUi(el, pickId, opts);
+  }
+
+  function settingsShowError(msg) {
+    var box = document.getElementById("ork-settings-error");
+    if (!box) return;
+    if (!msg) { box.textContent = ""; box.classList.add("clients-hidden"); return; }
+    box.textContent = msg;
+    box.classList.remove("clients-hidden");
   }
 
   function bindSettingsUi(el, pickId, opts) {
@@ -583,21 +600,39 @@
       function renderList() {
         var needle = q.toLowerCase();
         var users = (opts.users || []).filter(function (u) { return !needle || u.full_name.toLowerCase().indexOf(needle) >= 0; });
-        var pos = (opts.positions || []).filter(function (p) { return !needle || p.label.toLowerCase().indexOf(needle) >= 0; });
-        list.innerHTML = '<p class="ork-muted">Должность</p>' + pos.map(function (p) {
-          var hint = p.hint ? ' <span class="ork-muted">(' + esc(p.hint) + ")</span>" : "";
-          return '<button type="button" class="ork-picker-item" data-kind="role" data-role="' + esc(p.code) + '">' + esc(p.label) + hint + "</button>";
-        }).join("") + '<p class="ork-muted">Сотрудник</p>' + users.map(function (u) {
+        var pos = (opts.positions || []).filter(function (p) {
+          return !needle || p.label.toLowerCase().indexOf(needle) >= 0 || (p.hint && String(p.hint).toLowerCase().indexOf(needle) >= 0);
+        });
+        var noneBlock = isSecond ? "" :
+          '<button type="button" class="ork-picker-item ork-picker-item--none" data-kind="none">' +
+          "<strong>Без подтверждения</strong><span class=\"ork-muted\">Агент не спрашивает</span></button>";
+        list.innerHTML = noneBlock +
+          '<p class="ork-picker-section">Должность</p>' + pos.map(function (p) {
+          var hint = p.hint ? '<span class="ork-muted"> — ' + esc(p.hint) + "</span>" : "";
+          return '<button type="button" class="ork-picker-item" data-kind="role" data-role="' + esc(p.code) + '">' +
+            esc(p.label) + hint + "</button>";
+        }).join("") +
+          '<p class="ork-picker-section">Сотрудник</p>' + users.map(function (u) {
           return '<button type="button" class="ork-picker-item" data-kind="user" data-user="' + esc(u.id) + '">' + esc(u.full_name) + "</button>";
         }).join("");
+        var errEl = dlg.querySelector("[data-picker-error]");
         list.querySelectorAll(".ork-picker-item").forEach(function (btn) {
           btn.addEventListener("click", function () {
             var kind = btn.getAttribute("data-kind");
-            var body = kind === "user"
-              ? { approver_kind: "user", approver_user_id: btn.getAttribute("data-user"), approver_role: null }
-              : { approver_kind: "role", approver_role: btn.getAttribute("data-role"), approver_user_id: null };
+            var body = kind === "none"
+              ? { approver_kind: "none", approver_user_id: null, approver_role: null }
+              : kind === "user"
+                ? { approver_kind: "user", approver_user_id: btn.getAttribute("data-user"), approver_role: null }
+                : { approver_kind: "role", approver_role: btn.getAttribute("data-role"), approver_user_id: null };
             var path = isSecond ? "/api/ork/settings/approvals-second" : "/api/ork/settings/approvals/" + encodeURIComponent(currentAction);
-            request(path, { method: "PUT", body: body }).then(function () { return loadSettings(); }).then(function () { dlg.close(); });
+            settingsShowError("");
+            if (errEl) { errEl.textContent = ""; errEl.classList.add("clients-hidden"); }
+            request(path, { method: "PUT", body: body }).then(function () { return loadSettings(); }).then(function () { dlg.close(); })
+              .catch(function (err) {
+                var text = (err && err.message) || "Не удалось сохранить.";
+                if (errEl) { errEl.textContent = text; errEl.classList.remove("clients-hidden"); }
+                else settingsShowError(text);
+              });
           });
         });
       }
@@ -608,14 +643,34 @@
     el.querySelectorAll("[data-action]").forEach(function (btn) {
       btn.addEventListener("click", function () { openPicker(btn.getAttribute("data-action"), false); });
     });
-  el.querySelector("[data-second]").addEventListener("click", function () { openPicker("second", true); });
+    var secondBtn = el.querySelector("[data-second]");
+    if (secondBtn) secondBtn.addEventListener("click", function () { openPicker("second", true); });
     el.querySelectorAll("[data-second-flag]").forEach(function (cb) {
       cb.addEventListener("change", function () {
         var body = {};
         el.querySelectorAll("[data-second-flag]").forEach(function (x) { body[x.getAttribute("data-second-flag")] = x.checked; });
-        request("/api/ork/settings/approvals-second", { method: "PUT", body: body });
+        settingsShowError("");
+        request("/api/ork/settings/approvals-second", { method: "PUT", body: body }).catch(function (err) {
+          settingsShowError((err && err.message) || "Не удалось сохранить условия.");
+        });
       });
     });
+    var thresholdInput = el.querySelector(".ork-settings-threshold");
+    if (thresholdInput) {
+      var saveThreshold = function () {
+        var val = Number(thresholdInput.value);
+        if (!Number.isFinite(val) || val < 0) {
+          settingsShowError("Порог суммы: укажите неотрицательное число.");
+          return;
+        }
+        settingsShowError("");
+        request("/api/ork/settings/approvals-second", { method: "PUT", body: { threshold_rub: val } }).catch(function (err) {
+          settingsShowError((err && err.message) || "Не удалось сохранить порог суммы.");
+        });
+      };
+      thresholdInput.addEventListener("change", saveThreshold);
+      thresholdInput.addEventListener("blur", saveThreshold);
+    }
   }
 
   function loadSettings() {
@@ -627,7 +682,10 @@
       settingsBundle.data = parts[0];
       settingsBundle.options = parts[1];
       settingsBundle.audit = parts[2].items || [];
+      settingsShowError("");
       renderSettingsEditor();
+    }).catch(function (err) {
+      settingsShowError((err && err.message) || "Не удалось загрузить настройки.");
     });
   }
 
@@ -644,8 +702,7 @@
       if (currentSection === "agents") return request("/api/ork/agents").then(renderAgents);
       if (currentSection === "settings") {
         if (!me.menu.settings) {
-          window.location.replace("/ork/approvals");
-          return null;
+          return showState("Нет доступа", "Настройка согласований доступна администратору, директору и РОП.");
         }
         return loadSettings();
       }
