@@ -114,6 +114,9 @@ export type ClaimInput = {
   agentBlocks: Array<{ agent: string; title: string; text: string; updated_at: string | null }>;
   drafts: Array<{ kind: string; text: string }>;
   testMode: boolean | null;
+  currentAgentCode: string | null;
+  agentStatus: string | null;
+  agentStatusLabel: string | null;
 };
 
 const AGENT_KEYS = /^[a-z_]{2,32}$/;
@@ -215,12 +218,17 @@ export function parseClaimInput(pathTaskId: string, body: unknown): ClaimInput {
     agentBlocks,
     drafts,
     testMode: body.test_mode === undefined || body.test_mode === null ? null : bool(body.test_mode, "test_mode", true),
+    currentAgentCode: optStr(body.current_agent_code, "current_agent_code", 32),
+    agentStatus: optStr(body.agent_status, "agent_status", 64),
+    agentStatusLabel: optStr(body.agent_status_label, "agent_status_label", 120),
   };
 }
 
 export type ApprovalInput = {
   claimB24TaskId: number;
   stage: string;
+  section: string;
+  objectType: string;
   approverRoles: string[];
   approverB24Ids: number[];
   question: string;
@@ -244,17 +252,15 @@ export function parseApprovalInput(body: unknown): ApprovalInput {
     if (!(ORK_ROLES as readonly string[]).includes(normalized)) {
       throw new OrkValidationError(`Неизвестная роль approver_roles[${i}]: ${role}.`);
     }
-    if (normalized !== "ork_head" && normalized !== "sales_head") {
-      throw new OrkValidationError(`Роль ${role} не согласует решения.`);
-    }
     return normalized;
   });
   const idsRaw = body.approver_b24_ids ?? [];
   if (!Array.isArray(idsRaw) || idsRaw.length > 5) throw new OrkValidationError("approver_b24_ids: массив ID.");
   const approverB24Ids = idsRaw.map((v, i) => parseB24Id(v, `approver_b24_ids[${i}]`)!);
-  if (!approverRoles.length && !approverB24Ids.length) {
-    throw new OrkValidationError("Укажите approver_roles или approver_b24_ids.");
-  }
+  const section = optStr(body.section, "section", 32) ?? "ork";
+  const objectType = optStr(body.object_type, "object_type", 32) ?? "claim";
+  if (section !== "ork") throw new OrkValidationError("section: в релизе 1 поддерживается только ork.");
+  if (objectType !== "claim") throw new OrkValidationError("object_type: в релизе 1 поддерживается только claim.");
   const optionsRaw = body.options ?? ["ok", "no", "edit"];
   if (!Array.isArray(optionsRaw) || !optionsRaw.length) throw new OrkValidationError("options: массив.");
   const options = [...new Set(optionsRaw.map((o) => String(o)))];
@@ -270,6 +276,8 @@ export function parseApprovalInput(body: unknown): ApprovalInput {
   return {
     claimB24TaskId,
     stage: stage(body.stage, "stage", true)!,
+    section,
+    objectType,
     approverRoles: [...new Set(approverRoles)],
     approverB24Ids: [...new Set(approverB24Ids)],
     question: str(body.question, "question", 2000, { required: true }),

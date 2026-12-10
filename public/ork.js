@@ -142,93 +142,132 @@
     });
   }
 
-  /* ------------------------------------------------------------- inbox */
+  var meCache = null;
+  var currentSection = "approvals";
 
-  function renderProfile(me) {
-    var el = document.getElementById("ork-profile");
-    var maxHtml = me.max.linked
-      ? '<span class="ork-tag ork-tag--ok">MAX подключён</span> <button type="button" class="pc-link" id="ork-max-unlink">Отключить</button>'
-      : me.max.available
-        ? '<button type="button" class="workspace-button workspace-button--secondary" id="ork-max-link">Подключить MAX</button> <span id="ork-max-link-out"></span>'
-        : '<span class="ork-muted">Бот MAX «ИИ-агент ОРК» ещё не настроен.</span>';
-    el.innerHTML =
-      '<div class="ork-profile">' +
-      "<div><strong>" + esc(me.user.fullName) + "</strong> · " + esc(me.user.orkRoleLabel || (me.user.isAdmin ? "Администратор" : "")) +
-      (me.user.b24UserId ? ' · <span class="ork-muted">ID Б24 ' + esc(me.user.b24UserId) + "</span>" : "") + "</div>" +
-      "<div>" + maxHtml + "</div></div>";
-    var link = document.getElementById("ork-max-link");
-    if (link) {
-      link.addEventListener("click", function () {
-        link.disabled = true;
-        request("/api/ork/profile/max-link", { method: "POST", body: {} })
-          .then(function (r) {
-            document.getElementById("ork-max-link-out").innerHTML =
-              '<a class="pc-link" target="_blank" rel="noopener" href="' + esc(r.deepLink) + '">Открыть бота в MAX</a> <span class="ork-muted">(ссылка одноразовая, до ' + fmtDate(r.expiresAt) + ")</span>";
-          })
-          .catch(function (err) {
-            document.getElementById("ork-max-link-out").textContent = err.message;
-            link.disabled = false;
-          });
-      });
-    }
-    var unlink = document.getElementById("ork-max-unlink");
-    if (unlink) {
-      unlink.addEventListener("click", function () {
-        request("/api/ork/profile/max-unlink", { method: "POST", body: {} }).then(loadInbox);
-      });
-    }
+  function pageFromPath() {
+    var p = window.location.pathname;
+    if (/\/ork\/claims\/[^/]+/.test(p)) return "claim";
+    if (p.indexOf("/ork/claims") === 0) return "claims";
+    if (p.indexOf("/ork/agents") === 0) return "agents";
+    if (p.indexOf("/ork/settings") === 0) return "settings";
+    return "approvals";
   }
 
-  function renderInbox(items) {
-    var el = document.getElementById("ork-inbox");
-    document.getElementById("ork-inbox-count").textContent = String(items.length);
-    if (!items.length) {
-      el.innerHTML = '<p class="ork-muted">Открытых запросов нет.</p>';
-      return;
-    }
-    el.innerHTML = items.map(function (a) {
-      var tags = [a.test_mode ? '<span class="ork-test-badge">ТЕСТ</span>' : "",
-        a.approvers_total > 1 ? '<span class="ork-tag">Два «Ок»: ' + esc(a.approvers_ok) + "/" + esc(a.approvers_total) + "</span>" : ""].join(" ");
-      return (
-        '<article class="ork-row">' +
-        '<div class="ork-row__head"><a class="pc-link" href="/ork/claims/' + esc(a.claim_id) + '">№' + esc(a.claim_no) + "</a> · " +
-        esc(a.client_name || "—") + " · " + esc(a.stage_name) + " " + tags + "</div>" +
-        '<div class="ork-row__q">' + esc(a.question) + "</div>" +
-        '<div class="ork-row__meta">Сумма: ' + fmtRub(a.amount) + " · Ждёт: " + waited(a.created_at) + " · Срок: " + fmtDate(a.due_at) +
-        (a.reason !== "requested" ? " · Вы добавлены: " + esc(REASON_LABELS[a.reason] || a.reason) : "") + "</div>" +
-        decisionControls(a, false) +
-        "</article>"
-      );
+  function renderTabs(me) {
+    var nav = document.getElementById("ork-tabs");
+    if (!nav || !me.menu) return;
+    var links = [];
+    if (me.menu.approvals) links.push({ href: "/ork/approvals", label: "Согласования", count: me.pendingCount, id: "approvals" });
+    if (me.menu.claims) links.push({ href: "/ork/claims", label: "Рекламации", id: "claims" });
+    if (me.menu.agents) links.push({ href: "/ork/agents", label: "Агенты", id: "agents" });
+    if (me.menu.settings) links.push({ href: "/ork/settings", label: "Настройка", id: "settings" });
+    nav.hidden = !links.length;
+    nav.innerHTML = links.map(function (l) {
+      var cur = l.id === currentSection ? ' aria-current="page"' : "";
+      var badge = l.count ? ' <span class="ork-count">' + l.count + "</span>" : "";
+      return '<a href="' + l.href + '"' + cur + ">" + esc(l.label) + badge + "</a>";
     }).join("");
-    bindDecisions(el, function () { setTimeout(loadInbox, 800); });
   }
 
-  function renderClaims(items) {
-    var el = document.getElementById("ork-claims");
+  function showPanel(name) {
+    document.querySelectorAll("[data-ork-panel]").forEach(function (el) {
+      el.classList.toggle("clients-hidden", el.getAttribute("data-ork-panel") !== name);
+    });
+    var titles = { approvals: "Согласования", claims: "Рекламации", agents: "Агенты", settings: "Настройка согласований" };
+    var titleEl = document.getElementById("ork-page-title");
+    if (titleEl && titleEl.firstChild) titleEl.firstChild.textContent = (titles[name] || "Согласования") + " ";
+  }
+
+  function renderAgentBanner(link) {
+    var el = document.getElementById("ork-agent-banner");
+    if (!el || !link) { if (el) el.classList.add("clients-hidden"); return; }
+    el.classList.remove("clients-hidden");
+    el.classList.toggle("ork-agent-banner--warn", !link.healthy);
+    el.innerHTML = "<p>" + esc(link.message) + '</p>' +
+      (link.canRetry ? '<button type="button" class="workspace-button workspace-button--secondary" id="ork-agent-retry">Повторить сейчас</button>' : "");
+    var btn = document.getElementById("ork-agent-retry");
+    if (btn) btn.addEventListener("click", function () {
+      request("/api/ork/agent-link/retry", { method: "POST", body: {} }).then(loadHub);
+    });
+  }
+
+  function renderApprovals(tab, items) {
+    var el = document.getElementById("ork-approvals");
+    var tabs = '<div class="ork-actions"><button type="button" data-tab="waiting_me" class="workspace-button' + (tab === "waiting_me" ? " workspace-button--primary" : " workspace-button--secondary") + '">Ждут меня</button>' +
+      '<button type="button" data-tab="waiting_second" class="workspace-button workspace-button--secondary">Ждут второго</button>' +
+      '<button type="button" data-tab="decided_today" class="workspace-button workspace-button--secondary">Решено сегодня</button></div>';
     if (!items.length) {
-      el.innerHTML = '<p class="ork-muted">Претензий нет.</p>';
-      return;
+      el.innerHTML = tabs + '<p class="ork-muted">Запросов нет.</p>';
+    } else {
+      el.innerHTML = tabs + items.map(function (a, i) {
+        var open = i === 0 && tab === "waiting_me" ? " open" : "";
+        return '<details class="ork-approval-card"' + open + ">" +
+          "<summary>" + esc(a.question) + "</summary>" +
+          '<div class="ork-row__meta">Этап · №' + esc(a.claim_no) + " · " + esc(a.client_name || "—") + " · " + fmtRub(a.amount) + "</div>" +
+          decisionControls(a, !!a.draft_text) +
+          '<p><a class="pc-link" href="/ork/claims/' + esc(a.claim_id) + '">Открыть рекламацию</a></p></details>";
+      }).join("");
+      bindDecisions(el, function () { setTimeout(function () { loadApprovals(tab); }, 800); });
     }
+    el.querySelectorAll("[data-tab]").forEach(function (btn) {
+      btn.addEventListener("click", function () { loadApprovals(btn.getAttribute("data-tab")); });
+    });
+  }
+
+  function loadApprovals(tab) {
+    tab = tab || "waiting_me";
+    return request("/api/ork/approvals?tab=" + encodeURIComponent(tab)).then(function (r) { renderApprovals(tab, r.items); });
+  }
+
+  function renderClaimsList(items) {
+    var el = document.getElementById("ork-claims");
+    if (!items.length) { el.innerHTML = '<p class="ork-muted">Рекламаций нет.</p>'; return; }
     el.innerHTML =
-      '<table class="ork-table"><thead><tr><th>№</th><th>Клиент</th><th>Менеджер</th><th>Товар</th><th>Этап</th><th>Обновлено</th></tr></thead><tbody>' +
+      '<table class="ork-table"><thead><tr><th>Рекламация</th><th>Клиент и менеджер</th><th>Этап</th><th>Срок</th><th>Статус</th></tr></thead><tbody>' +
       items.map(function (c) {
-        return "<tr><td><a class=\"pc-link\" href=\"/ork/claims/" + esc(c.id) + "\">№" + esc(c.claim_no) + "</a>" +
-          (c.test_mode ? ' <span class="ork-test-badge">ТЕСТ</span>' : "") + "</td><td>" + esc(c.client_name) + "</td><td>" +
-          esc(c.manager_name) + "</td><td>" + esc(c.product) + "</td><td>" + esc(c.stage || "—") + "</td><td>" + fmtDate(c.updated_at) + "</td></tr>";
+        var badges = (c.client_is_top ? ' <span class="ork-tag">ТОП</span>' : "") + (c.client_is_key ? ' <span class="ork-tag">Повтор</span>' : "");
+        return "<tr><td><a class=\"pc-link\" href=\"/ork/claims/" + esc(c.id) + "\">№" + esc(c.claim_no) + "</a></td><td>" +
+          esc(c.client_name) + badges + "<br><span class=\"ork-muted\">" + esc(c.manager_name) + "</span></td><td>" +
+          esc(c.stage || "—") + (c.current_agent_code ? '<br><span class="ork-muted">' + esc(c.current_agent_code) + "</span>" : "") +
+          "</td><td>" + fmtDate((c.sla && c.sla.decision_due) || c.updated_at) + "</td><td>" + esc(c.agent_status_label || c.agent_status || "—") + "</td></tr>";
       }).join("") + "</tbody></table>";
   }
 
-  function loadInbox() {
-    return Promise.all([request("/api/ork/me"), request("/api/ork/inbox"), request("/api/ork/claims")])
-      .then(function (r) {
-        document.getElementById("ork-test-badge").hidden = !r[0].settings.globalTestMode;
-        renderProfile(r[0]);
-        renderInbox(r[1].items);
-        renderClaims(r[2].items);
-        stateEl.classList.add("clients-hidden");
-        appEl.classList.remove("clients-hidden");
-      })
-      .catch(handleLoadError);
+  function renderAgents(data) {
+    var el = document.getElementById("ork-agents");
+    renderAgentBanner(data.link);
+    el.innerHTML = (data.items || []).map(function (a) {
+      var claims = (a.claims || []).map(function (c) { return '<span class="ork-tag">№' + esc(c.claim_no) + "</span>"; }).join(" ");
+      return '<div class="ork-row"><strong>' + esc(a.title || a.code) + "</strong><br><span class=\"ork-muted\">" + esc(a.responsibility) +
+        "</span><br>" + (claims || "—") + " · " + esc(a.state) + (a.active ? "" : " · Отключён") + "</div>";
+    }).join("") || '<p class="ork-muted">Агенты появятся после первой синхронизации состава.</p>';
+  }
+
+  function renderSettings(data) {
+    var el = document.getElementById("ork-settings");
+    el.innerHTML = (data.actions || []).map(function (a) {
+      var who = a.approver_kind === "none" ? "Без подтверждения" : a.approver_kind === "user" ? a.approver_user_id : a.approver_role;
+      return "<div class=\"ork-row\"><strong>" + esc(a.title) + "</strong><br><span class=\"ork-muted\">" + esc(a.description) +
+        "</span><br>Подтверждает: " + esc(who || "—") + "</div>";
+    }).join("");
+  }
+
+  function loadHub() {
+    currentSection = pageFromPath();
+    if (currentSection === "claim") return loadClaim();
+    return request("/api/ork/me").then(function (me) {
+      meCache = me;
+      document.getElementById("ork-test-badge").hidden = !me.settings.globalTestMode;
+      renderTabs(me);
+      showPanel(currentSection);
+      stateEl.classList.add("clients-hidden");
+      appEl.classList.remove("clients-hidden");
+      if (currentSection === "claims") return request("/api/ork/claims").then(function (r) { renderClaimsList(r.items); });
+      if (currentSection === "agents") return request("/api/ork/agents").then(renderAgents);
+      if (currentSection === "settings") return request("/api/ork/settings/approvals").then(renderSettings);
+      return loadApprovals("waiting_me");
+    }).catch(handleLoadError);
   }
 
   /* -------------------------------------------------------------- card */
@@ -337,7 +376,7 @@
   shell.ensureAuthenticated(function (user, reason) {
     shell.mountShell("ork", { showClients: Boolean(user && shell.canReadClients(user)) });
     if (reason) return showState("Ошибка доступа", "Повторите попытку позже.");
-    if (view === "claim") loadClaim();
-    else loadInbox();
+    if (view === "claim" || pageFromPath() === "claim") loadClaim();
+    else loadHub();
   });
 })();

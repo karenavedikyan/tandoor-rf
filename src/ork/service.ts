@@ -15,17 +15,15 @@ import {
   toMskShort,
 } from "./format";
 import { resolveOrkMaxApi } from "./max-client";
+import { aggregateDualDecision, mapStageToActionCode, resolveApprovers } from "./approval-resolve";
+import { attachClaimClientGuid } from "./claim-client";
+import { OrkError } from "./errors";
 import type { ApprovalInput, ClaimInput } from "./validate";
 import type { MaxInlineButton } from "../tanbot-max/delivery-transport";
 
-type Db = Pool | PoolClient;
+export { OrkError } from "./errors";
 
-export class OrkError extends Error {
-  constructor(public readonly status: number, public readonly code: string, message: string) {
-    super(message);
-    this.name = "OrkError";
-  }
-}
+type Db = Pool | PoolClient;
 
 export async function withTx<T>(pool: Pool, fn: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
@@ -95,9 +93,18 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
       ],
     );
     const row = r.rows[0]!;
+    await attachClaimClientGuid(db, row.id, input.client.inn);
+    if (input.currentAgentCode) {
+      await db.query(
+        `UPDATE ork_claims SET current_agent_code=$2, agent_status=$3, agent_status_label=$4, updated_at=NOW() WHERE id=$1::uuid`,
+        [row.id, input.currentAgentCode, input.agentStatus ?? "", input.agentStatusLabel ?? ""],
+      );
+    }
     await db.query(
-      `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, payload) VALUES ($1::uuid, 'claim_upsert', $2, 'ИИ-агент ОРК', $3::jsonb)`,
-      [row.id, row.inserted ? "Претензия создана агентом" : "Претензия обновлена агентом", JSON.stringify({ stage: input.stage })],
+      `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, payload, agent_code)
+       VALUES ($1::uuid, 'claim_upsert', $2, 'ИИ-агент ОРК', $3::jsonb, $4)`,
+      [row.id, row.inserted ? "Претензия создана агентом" : "Претензия обновлена агентом",
+        JSON.stringify({ stage: input.stage }), input.currentAgentCode ?? null],
     );
     return { claimId: row.id, created: row.inserted };
   });
@@ -106,13 +113,13 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
 type ClaimRow = {
   id: string; b24_task_id: string; claim_no: string; client_name: string; client_is_top: boolean; client_is_key: boolean;
   stage: string | null; category: string | null; claim_type: string | null; fields: Record<string, unknown>;
-  amount_estimate: string | null; repeat_of: string[]; test_mode: boolean; closed_at: Date | null;
+  amount_estimate: string | null; repeat_of: string[]; test_mode: boolean; closed_at: Date | null; lk_client_guid: string | null;
 };
 
 async function findClaimByTask(db: Db, b24TaskId: number, lock = false): Promise<ClaimRow | null> {
   const r = await db.query<ClaimRow>(
     `SELECT id::text, b24_task_id::text, claim_no, client_name, client_is_top, client_is_key, stage, category, claim_type,
-            fields, amount_estimate::text, repeat_of::text[], test_mode, closed_at
+            fields, amount_estimate::text, repeat_of::text[], test_mode, closed_at, lk_client_guid::text
        FROM ork_claims WHERE b24_task_id = $1 ${lock ? "FOR UPDATE" : ""}`,
     [b24TaskId],
   );
@@ -172,67 +179,54 @@ export async function secondApproverReasons(
     repeat = (sameModel.rowCount ?? 0) > 0;
   }
   if (repeat) reasons.push("repeat");
-  if (stage === "M4" || stage === "M5") reasons.push("stage");
   return reasons;
 }
 
 export async function createApproval(pool: Pool, input: ApprovalInput): Promise<{ approvalId: string; status: "pending" }> {
+  if (input.section !== "ork" || input.objectType !== "claim") {
+    throw new OrkError(422, "SECTION_UNSUPPORTED", "В релизе 1 поддерживаются только раздел ork и объект claim.");
+  }
   const result = await withTx(pool, async (db) => {
     const claim = await findClaimByTask(db, input.claimB24TaskId, true);
     if (!claim) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена. Сначала создайте её через PUT /claims.");
     if (claim.closed_at) throw new OrkError(409, "CLAIM_CLOSED", "Претензия закрыта.");
     const settings = await loadOrkSettings(db);
-    const candidates = new Map<string, ApproverCandidate>();
-    for (const p of await profilesByRoles(db, input.approverRoles)) {
-      candidates.set(p.user_id, { userId: p.user_id, orkRole: p.ork_role, reason: "requested" });
-    }
-    if (input.approverB24Ids.length) {
-      const r = await db.query<{ user_id: string; ork_role: string; b24_user_id: string }>(
-        `SELECT p.user_id::text, p.ork_role, p.b24_user_id::text FROM ork_profiles p JOIN users u ON u.id = p.user_id
-          WHERE p.active AND u.status='active' AND p.b24_user_id = ANY($1::bigint[])`,
-        [input.approverB24Ids],
-      );
-      const found = new Set(r.rows.map((row) => Number(row.b24_user_id)));
-      const missing = input.approverB24Ids.filter((id) => !found.has(id));
-      if (missing.length) throw new OrkError(422, "APPROVER_NOT_FOUND", `Нет активного профиля ОРК для ID Б24: ${missing.join(", ")}.`);
-      for (const row of r.rows) {
-        if (row.ork_role !== "ork_head" && row.ork_role !== "sales_head") {
-          throw new OrkError(422, "APPROVER_ROLE", `Сотрудник ${row.b24_user_id} не согласует решения.`);
-        }
-        candidates.set(row.user_id, { userId: row.user_id, orkRole: row.ork_role, reason: "requested" });
-      }
-    }
-    if (!candidates.size) throw new OrkError(422, "APPROVER_NOT_FOUND", "Не найден согласующий для указанных ролей.");
     const amount = input.amount ?? (claim.amount_estimate !== null ? Number(claim.amount_estimate) : null);
-    const reasons = await secondApproverReasons(db, claim, input.stage, amount, settings);
-    const rules: string[] = [];
-    if (reasons.length && ![...candidates.values()].some((c) => c.orkRole === "sales_head")) {
-      const rops = await profilesByRoles(db, ["sales_head"]);
-      if (!rops.length) throw new OrkError(422, "SECOND_APPROVER_MISSING", "Правила требуют РОП, но профиль РОП не настроен.");
-      for (const rop of rops) {
-        if (!candidates.has(rop.user_id)) candidates.set(rop.user_id, { userId: rop.user_id, orkRole: rop.ork_role, reason: reasons[0]! });
-      }
-    }
-    rules.push(...reasons);
+    const repeatHints = await secondApproverReasons(db, claim, input.stage, amount, settings);
+    const actionCode = mapStageToActionCode(input.stage, claim.client_is_top, claim.client_is_key);
+    const resolved = await resolveApprovers(db, {
+      actionCode,
+      stage: input.stage,
+      clientGuid: claim.lk_client_guid,
+      amount,
+      thresholdRub: settings.thresholdRub,
+      clientIsTop: claim.client_is_top,
+      clientIsKey: claim.client_is_key,
+      repeatReasons: repeatHints,
+    });
+    if (!resolved.length) throw new OrkError(422, "APPROVER_NOT_FOUND", "Не найден согласующий по правилам.");
+    const rules: string[] = resolved.some((a) => a.slot === 2) ? repeatHints : [];
     const approvalId = newApprovalId();
     const testMode = claim.test_mode || settings.globalTestMode;
+    const awaitingSecond = resolved.some((a) => a.slot === 2);
     await db.query(
       `INSERT INTO ork_approvals (id, claim_id, stage, question, options, amount, draft_kind, draft_text, due_at, priority,
-          requested_roles, rules_applied, test_mode)
-       VALUES ($1,$2::uuid,$3,$4,$5::text[],$6,$7,$8,$9,$10,$11::text[],$12::text[],$13)`,
+          requested_roles, rules_applied, test_mode, section, object_type, action_code, awaiting_second)
+       VALUES ($1,$2::uuid,$3,$4,$5::text[],$6,$7,$8,$9,$10,$11::text[],$12::text[],$13,$14,$15,$16,$17)`,
       [approvalId, claim.id, input.stage, input.question, input.options, amount, input.draftKind, input.draftText,
-        input.dueAt, input.priority, input.approverRoles, rules, testMode],
+        input.dueAt, input.priority, input.approverRoles, rules, testMode, input.section, input.objectType, actionCode, awaitingSecond],
     );
-    for (const c of candidates.values()) {
+    for (const c of resolved) {
       await db.query(
-        `INSERT INTO ork_approval_approvers (approval_id, user_id, ork_role, reason) VALUES ($1, $2::uuid, $3, $4)`,
-        [approvalId, c.userId, c.orkRole, c.reason],
+        `INSERT INTO ork_approval_approvers (approval_id, user_id, ork_role, reason, approver_slot)
+         VALUES ($1, $2::uuid, $3, $4, $5)`,
+        [approvalId, c.userId, c.orkRole, c.reason, c.slot],
       );
     }
     await db.query(
       `INSERT INTO ork_claim_events (claim_id, kind, text, approval_id, actor_label, payload)
        VALUES ($1::uuid, 'approval_created', $2, $3, 'ИИ-агент ОРК', $4::jsonb)`,
-      [claim.id, input.question, approvalId, JSON.stringify({ stage: input.stage, rules, approvers: candidates.size })],
+      [claim.id, input.question, approvalId, JSON.stringify({ stage: input.stage, actionCode, rules, approvers: resolved.length })],
     );
     return { approvalId };
   });
@@ -301,7 +295,8 @@ export async function sendApprovalToMax(pool: Pool, approvalId: string): Promise
   const api = resolveOrkMaxApi(config);
   const approvers = await pool.query<{ user_id: string; max_user_id: string | null }>(
     `SELECT aa.user_id::text, p.max_user_id::text FROM ork_approval_approvers aa
-       JOIN ork_profiles p ON p.user_id = aa.user_id WHERE aa.approval_id = $1 AND aa.max_message_id IS NULL`,
+       LEFT JOIN ork_profiles p ON p.user_id = aa.user_id
+      WHERE aa.approval_id = $1 AND aa.max_message_id IS NULL AND aa.closed_without_decision = FALSE`,
     [approvalId],
   );
   const text = buildApprovalMaxText(view);
@@ -411,17 +406,41 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
       [input.userId],
     );
     const actorName = user.rows[0]?.full_name ?? "";
-    const isFinal = input.decision !== "ok" || Number(pending.rows[0]?.n ?? 0) === 0;
+    const pendingCount = Number(pending.rows[0]?.n ?? 0);
+    // Close parallel approvers on the same slot after the first answer.
+    await db.query(
+      `UPDATE ork_approval_approvers SET closed_without_decision = TRUE, closed_note = 'Ответил другой сотрудник'
+        WHERE approval_id = $1 AND approver_slot = (SELECT approver_slot FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid)
+          AND user_id <> $2::uuid AND decision IS NULL`,
+      [input.approvalId, input.userId],
+    );
+    const pendingAfter = await db.query<{ n: string }>(
+      `SELECT COUNT(*)::text AS n FROM ork_approval_approvers
+        WHERE approval_id=$1 AND decision IS NULL AND closed_without_decision = FALSE`,
+      [input.approvalId],
+    );
+    const isFinal = Number(pendingAfter.rows[0]?.n ?? 0) === 0;
     await db.query(
       `INSERT INTO ork_claim_events (claim_id, kind, text, approval_id, actor_user_id, actor_label, payload)
        VALUES ($1::uuid, 'approval_decision', $2, $3, $4::uuid, $5, $6::jsonb)`,
       [approval.claim_id, input.comment, input.approvalId, input.userId, actorName,
         JSON.stringify({ decision: input.decision, channel: input.channel, final: isFinal, draft_edited: edited !== null })],
     );
-    if (!isFinal) return { kind: "partial", decidedAt };
+    if (!isFinal) {
+      await db.query("UPDATE ork_approvals SET awaiting_second = TRUE, updated_at=NOW() WHERE id=$1", [input.approvalId]);
+      return { kind: "partial", decidedAt };
+    }
+    const slots = await db.query<{ approver_slot: number; decision: string }>(
+      `SELECT approver_slot, decision FROM ork_approval_approvers
+        WHERE approval_id=$1 AND decision IS NOT NULL ORDER BY approver_slot, decided_at`,
+      [input.approvalId],
+    );
+    const finalDecision = slots.rows.length > 1
+      ? aggregateDualDecision(slots.rows.map((r) => ({ slot: r.approver_slot, decision: r.decision as "ok" | "no" | "edit" })))
+      : input.decision;
     await db.query(
-      `UPDATE ork_approvals SET status='decided', decision=$2, decided_at=$3, updated_at=NOW() WHERE id=$1`,
-      [input.approvalId, input.decision, decidedAt],
+      `UPDATE ork_approvals SET status='decided', decision=$2, decided_at=$3, awaiting_second=FALSE, updated_at=NOW() WHERE id=$1`,
+      [input.approvalId, finalDecision, decidedAt],
     );
     await db.query("DELETE FROM ork_max_pending_comments WHERE approval_id=$1", [input.approvalId]);
     const claim = await db.query<{ b24_task_id: string; claim_no: string }>(
@@ -441,7 +460,7 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
       claim_b24_task_id: Number(claim.rows[0]!.b24_task_id),
       claim_no: claim.rows[0]!.claim_no,
       stage: approval.stage,
-      decision: input.decision,
+      decision: finalDecision,
       comment: input.comment,
       edited_draft_text: lastEdited,
       decided_by: {
@@ -463,7 +482,7 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
       })),
     };
     const outboxId = await enqueueAgentEvent(db, buildDeliveryId(input.approvalId, "decided"), "approval.decided", payload);
-    return { kind: "final", decision: input.decision, outboxId, decidedAt, decidedByName: actorName };
+    return { kind: "final", decision: finalDecision, outboxId, decidedAt, decidedByName: actorName };
   });
   await writeOrkAudit(pool, {
     channel: input.channel === "max" ? "max_in" : "lk",
@@ -478,9 +497,17 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
     const footer = `${marks[result.decision]}: ${shortPersonName(result.decidedByName)} · ${toMskShort(result.decidedAt)}`;
     await editApproverMessages(pool, input.approvalId, () => footer);
   } else if (result.kind === "partial") {
-    await editApproverMessages(pool, input.approvalId, (uid) =>
-      uid === input.userId ? `✔ Вы согласовали · ${toMskShort(result.decidedAt)}. Ждём второго согласующего.` : null,
+    const secondName = await pool.query<{ n: string }>(
+      `SELECT u.full_name AS n FROM ork_approval_approvers aa JOIN users u ON u.id = aa.user_id
+        WHERE aa.approval_id = $1 AND aa.approver_slot = 2 AND aa.decision IS NULL LIMIT 1`,
+      [input.approvalId],
     );
+    const waitLabel = shortPersonName(secondName.rows[0]?.n ?? "второй согласующий");
+    await editApproverMessages(pool, input.approvalId, (uid) => (
+      uid === input.userId
+        ? `✔ Ваш ответ учтён · ${toMskShort(result.decidedAt)}. Ждём второго ответа.`
+        : `Ждём второго ответа: ${waitLabel}`
+    ), new Set([input.userId]));
   }
   return result;
 }

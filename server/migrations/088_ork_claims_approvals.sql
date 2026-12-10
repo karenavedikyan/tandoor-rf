@@ -199,3 +199,142 @@ CREATE TABLE IF NOT EXISTS ork_audit_log (
 );
 
 CREATE INDEX IF NOT EXISTS ork_audit_log_created_idx ON ork_audit_log (created_at);
+
+/* --- Stage 1 extensions: rules, agents, object scope (additive) --- */
+
+CREATE TABLE IF NOT EXISTS ork_agents (
+  code TEXT PRIMARY KEY CHECK (code ~ '^[a-z][a-z0-9_]{1,31}$'),
+  section TEXT NOT NULL DEFAULT 'ork',
+  title TEXT NOT NULL DEFAULT '',
+  responsibility TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  last_seen_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS ork_agents_section_idx ON ork_agents (section, sort_order);
+
+ALTER TABLE ork_claims
+  ADD COLUMN IF NOT EXISTS lk_client_guid UUID,
+  ADD COLUMN IF NOT EXISTS current_agent_code TEXT,
+  ADD COLUMN IF NOT EXISTS agent_status TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS agent_status_label TEXT NOT NULL DEFAULT '';
+
+CREATE INDEX IF NOT EXISTS ork_claims_lk_client_idx ON ork_claims (lk_client_guid) WHERE lk_client_guid IS NOT NULL;
+
+ALTER TABLE ork_approvals
+  ADD COLUMN IF NOT EXISTS section TEXT NOT NULL DEFAULT 'ork',
+  ADD COLUMN IF NOT EXISTS object_type TEXT NOT NULL DEFAULT 'claim',
+  ADD COLUMN IF NOT EXISTS action_code TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS awaiting_second BOOLEAN NOT NULL DEFAULT FALSE;
+
+ALTER TABLE ork_approval_approvers
+  ADD COLUMN IF NOT EXISTS approver_slot SMALLINT NOT NULL DEFAULT 1 CHECK (approver_slot IN (1, 2)),
+  ADD COLUMN IF NOT EXISTS closed_without_decision BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS closed_note TEXT;
+
+ALTER TABLE ork_approval_approvers
+  ALTER COLUMN ork_role DROP NOT NULL;
+
+ALTER TABLE ork_approval_approvers DROP CONSTRAINT IF EXISTS ork_approval_approvers_reason_check;
+ALTER TABLE ork_approval_approvers ADD CONSTRAINT ork_approval_approvers_reason_check
+  CHECK (reason IN ('requested', 'threshold', 'top_key', 'repeat', 'stage', 'rule', 'second', 'fallback', 'escalation', 'superseded'));
+
+ALTER TABLE ork_profiles ALTER COLUMN ork_role DROP NOT NULL;
+
+ALTER TABLE ork_claim_events
+  ADD COLUMN IF NOT EXISTS agent_code TEXT;
+
+ALTER TABLE ork_claim_events DROP CONSTRAINT IF EXISTS ork_claim_events_kind_check;
+ALTER TABLE ork_claim_events ADD CONSTRAINT ork_claim_events_kind_check
+  CHECK (kind IN ('agent_log', 'comment', 'approval_created', 'approval_decision', 'approval_cancelled', 'claim_upsert'));
+
+CREATE TABLE IF NOT EXISTS ork_approval_actions (
+  code TEXT PRIMARY KEY CHECK (char_length(code) BETWEEN 1 AND 32),
+  section TEXT NOT NULL DEFAULT 'ork',
+  stage_code TEXT,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  requires_approval BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS ork_approval_actions_section_idx ON ork_approval_actions (section, sort_order);
+
+CREATE TABLE IF NOT EXISTS ork_approval_rules (
+  action_code TEXT NOT NULL REFERENCES ork_approval_actions (code) ON DELETE CASCADE,
+  section TEXT NOT NULL DEFAULT 'ork',
+  approver_kind TEXT NOT NULL CHECK (approver_kind IN ('none', 'user', 'role')),
+  approver_user_id UUID REFERENCES users (id),
+  approver_role TEXT,
+  broken BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_by UUID REFERENCES users (id),
+  PRIMARY KEY (action_code),
+  CONSTRAINT ork_approval_rules_target CHECK (
+    (approver_kind = 'none' AND approver_user_id IS NULL AND approver_role IS NULL)
+    OR (approver_kind = 'user' AND approver_user_id IS NOT NULL AND approver_role IS NULL)
+    OR (approver_kind = 'role' AND approver_user_id IS NULL AND approver_role IS NOT NULL)
+  )
+);
+
+CREATE TABLE IF NOT EXISTS ork_approval_second_rule (
+  id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  section TEXT NOT NULL DEFAULT 'ork',
+  approver_kind TEXT NOT NULL DEFAULT 'role' CHECK (approver_kind IN ('user', 'role')),
+  approver_user_id UUID REFERENCES users (id),
+  approver_role TEXT DEFAULT 'rop',
+  on_threshold BOOLEAN NOT NULL DEFAULT TRUE,
+  on_top_or_key BOOLEAN NOT NULL DEFAULT TRUE,
+  on_repeat BOOLEAN NOT NULL DEFAULT TRUE,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_by UUID REFERENCES users (id),
+  CONSTRAINT ork_approval_second_target CHECK (
+    (approver_kind = 'user' AND approver_user_id IS NOT NULL)
+    OR (approver_kind = 'role' AND approver_role IS NOT NULL)
+  )
+);
+
+INSERT INTO ork_approval_second_rule (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS ork_approval_rule_audit (
+  id BIGSERIAL PRIMARY KEY,
+  actor_user_id UUID NOT NULL REFERENCES users (id),
+  target TEXT NOT NULL,
+  before JSONB NOT NULL DEFAULT '{}'::jsonb,
+  after JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS ork_approval_rule_audit_created_idx ON ork_approval_rule_audit (created_at DESC);
+
+INSERT INTO ork_approval_actions (code, stage_code, title, description, sort_order, requires_approval) VALUES
+  ('P1', 'P1', 'Приём', 'Вопросы клиенту, чего не хватает', 10, TRUE),
+  ('M2', 'M2', 'Запрос внутри', 'Запрос складу, логистике, ОТК', 20, TRUE),
+  ('F1', 'F1', 'Запрос на фабрику', 'Текст запроса, партия, фото', 30, TRUE),
+  ('P4', 'P4', 'Решение', 'Отказ, частично, полностью, сумма', 40, TRUE),
+  ('M4', 'M4', 'Вина компании', 'Удовлетворить и списать', 50, TRUE),
+  ('M5_KEY', 'M5', 'Вина клиента (ключевой/ТОП)', 'Лояльное решение', 60, TRUE),
+  ('M5_REGULAR', 'M5', 'Вина клиента (обычный)', 'Отказ', 70, TRUE),
+  ('P5', 'P5', 'Исполнение', 'Ответ клиенту и задача менеджеру', 80, TRUE),
+  ('P7', 'P7', 'Закрытие', 'Итог, причина, решение', 90, TRUE),
+  ('F4', 'F4', 'Рекламация фабрике', 'Возмещение, замена, зачёт брака', 100, TRUE),
+  ('DECISION', NULL, 'Решение (нестандарт)', 'Нестандартный запрос согласования', 500, TRUE)
+ON CONFLICT (code) DO NOTHING;
+
+INSERT INTO ork_approval_rules (action_code, approver_kind, approver_role) VALUES
+  ('P1', 'role', 'ork_specialist'),
+  ('M2', 'role', 'ork_specialist'),
+  ('F1', 'role', 'ork_specialist'),
+  ('P4', 'role', 'ork_specialist'),
+  ('M4', 'role', 'rop'),
+  ('M5_KEY', 'role', 'rop'),
+  ('M5_REGULAR', 'role', 'ork_specialist'),
+  ('P5', 'role', 'ork_specialist'),
+  ('P7', 'role', 'ork_specialist'),
+  ('F4', 'role', 'ork_specialist'),
+  ('DECISION', 'role', 'ork_specialist')
+ON CONFLICT (action_code) DO NOTHING;

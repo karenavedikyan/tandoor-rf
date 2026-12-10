@@ -9,9 +9,11 @@ export type OrkActor = {
   lkRole: string;
   orkRole: OrkRole | null;
   isAdmin: boolean;
+  canConfigure: boolean;
   b24UserId: number | null;
   maxLinked: boolean;
   scope: OrkScope;
+  hasOrkAccess: boolean;
 };
 
 const FULL_VIEW: ReadonlySet<string> = new Set(["ork_head", "sales_head", "ork_executor", "ork_admin"]);
@@ -33,24 +35,31 @@ export async function loadOrkActor(db: Pool | PoolClient, userId: string): Promi
   let scope: OrkScope = "none";
   if (isAdmin || (orkRole && FULL_VIEW.has(orkRole))) scope = "all";
   else if (orkRole === "factory_coordinator") scope = "factory";
-  // A manager without a B24 id sees nothing: never widen access by omission.
-  else if (orkRole === "client_manager" && row.b24_user_id) scope = "manager";
+  const canConfigure = row.role === "admin" || row.role === "director";
+  const hasApprovals = await db.query<{ n: string }>(
+    `SELECT COUNT(*)::text AS n FROM ork_approval_approvers aa WHERE aa.user_id = $1::uuid`,
+    [userId],
+  );
+  const hasPendingApprovals = Number(hasApprovals.rows[0]?.n ?? 0) > 0;
+  const hasOrkAccess = scope !== "none" || hasPendingApprovals || canConfigure;
   return {
     userId: row.id,
     fullName: row.full_name,
     lkRole: row.role,
     orkRole,
     isAdmin,
+    canConfigure,
     b24UserId: row.b24_user_id ? Number(row.b24_user_id) : null,
     maxLinked: Boolean(row.max_user_id),
-    scope,
+    scope: orkRole === "client_manager" ? "none" : scope,
+    hasOrkAccess,
   };
 }
 
 /** SQL predicate restricting ork_claims rows (alias `c`) to the actor's scope. */
 export function claimScopeSql(actor: OrkActor, nextParam: number): { sql: string; params: unknown[] } {
   if (actor.scope === "all") return { sql: "TRUE", params: [] };
-  if (actor.scope === "manager") return { sql: `c.manager_b24_id = $${nextParam}::bigint`, params: [actor.b24UserId] };
+  if (actor.scope === "manager") return { sql: "FALSE", params: [] };
   if (actor.scope === "factory") {
     return {
       sql: `(c.stage LIKE 'F%' OR EXISTS (SELECT 1 FROM ork_approvals fa WHERE fa.claim_id = c.id AND fa.stage LIKE 'F%')

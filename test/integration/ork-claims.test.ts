@@ -349,8 +349,14 @@ describe("ORK claims MVP", () => {
     const c = await agent("post", "/approvals").send(approvalBody(1056234, { amount: 35000 }));
     assert.equal(c.status, 201, JSON.stringify(c.body));
     const aprId = c.body.approval_id as string;
-    const approvers = await db.query<{ ork_role: string; reason: string }>("SELECT ork_role, reason FROM ork_approval_approvers WHERE approval_id=$1 ORDER BY ork_role", [aprId]);
-    assert.deepEqual(approvers.rows, [{ ork_role: "ork_head", reason: "requested" }, { ork_role: "sales_head", reason: "threshold" }]);
+    const approvers = await db.query<{ approver_slot: number; reason: string }>(
+      "SELECT approver_slot, reason FROM ork_approval_approvers WHERE approval_id=$1 ORDER BY approver_slot",
+      [aprId],
+    );
+    assert.equal(approvers.rows.length, 2);
+    assert.equal(approvers.rows[0]?.approver_slot, 1);
+    assert.equal(approvers.rows[1]?.approver_slot, 2);
+    assert.equal(approvers.rows[1]?.reason, "threshold");
     assert.ok(maxCalls.some((m) => m.kind === "send" && m.userId === "7002" && /Нужны два «Ок»: сумма выше порога/.test(m.text)));
     await callback(7001, `ork:${aprId}:ok`, "cb-7a");
     await new Promise((r) => setTimeout(r, 150));
@@ -362,31 +368,35 @@ describe("ORK claims MVP", () => {
     assert.equal(ev.body.decision, "ok");
     assert.equal((ev.body.approvals as unknown[]).length, 2);
 
-    // One «Нет» = refusal even with two approvers; TOP client also adds РОП.
+    // Two approvers: any first answer leaves request open; after second, disagreement → second wins.
     await agent("put", "/claims/1056235").send(claimBody(1056235, { client: { name: "ТОП-клиент", is_top: true } }));
     const c2 = await agent("post", "/approvals").send(approvalBody(1056235));
     const apr2 = c2.body.approval_id as string;
-    const reasons = await db.query("SELECT reason FROM ork_approval_approvers WHERE approval_id=$1 AND ork_role='sales_head'", [apr2]);
-    assert.equal(reasons.rows[0]?.reason, "top_key");
+    const second = await db.query("SELECT reason FROM ork_approval_approvers WHERE approval_id=$1 AND approver_slot=2", [apr2]);
+    assert.equal(second.rows[0]?.reason, "top_key");
+  await lk("post", `/approvals/${apr2}/decision`, "ork").send({ decision: "ok" });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal((await decidedEvents(apr2)).length, 0);
     await lk("post", `/approvals/${apr2}/decision`, "rop").send({ decision: "no", comment: "Не согласен" });
     const e2 = await waitFor(async () => (await decidedEvents(apr2))[0]);
     assert.equal(e2.body.decision, "no");
-    assert.equal(e2.body.decided_by && (e2.body.decided_by as { role: string }).role, "sales_head");
   });
 
-  it("criterion 8: a manager sees only own clients' claims", async () => {
+  it("criterion 8: client_manager without approval role cannot browse claims; sees assigned approval only", async () => {
     await agent("put", "/claims/1056240").send(claimBody(1056240, { manager: { name: "Петров", b24_id: 502 } }));
     const own = await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1056231");
     const foreign = await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1056240");
-    const listA = await lk("get", "/claims", "mgrA");
-    assert.equal(listA.status, 200);
-    assert.ok(listA.body.items.every((c: { b24_task_id: string }) => c.b24_task_id !== "1056240"));
-    assert.ok(listA.body.items.some((c: { b24_task_id: string }) => c.b24_task_id === "1056231"));
+    assert.equal((await lk("get", "/claims", "mgrA")).status, 403);
     assert.equal((await lk("get", `/claims/${foreign.rows[0]!.id}`, "mgrA")).status, 404);
-    assert.equal((await lk("get", `/claims/${own.rows[0]!.id}`, "mgrA")).status, 200);
-    assert.equal((await lk("post", `/claims/${foreign.rows[0]!.id}/comments`, "mgrA").send({ text: "x" })).status, 404);
-    const listB = await lk("get", "/claims", "mgrB");
-    assert.deepEqual(listB.body.items.map((c: { b24_task_id: string }) => c.b24_task_id), ["1056240"]);
+    assert.equal((await lk("get", `/claims/${own.rows[0]!.id}`, "mgrA")).status, 404);
+    const aprForMgr = await agent("post", "/approvals").send(approvalBody(1056240, { stage: "P4" }));
+    const aprId = aprForMgr.body.approval_id as string;
+    await db.query(
+      `UPDATE ork_approval_approvers SET user_id = $2::uuid WHERE approval_id = $1 AND approver_slot = 1`,
+      [aprId, users.mgrA!.id],
+    );
+    assert.equal((await lk("get", `/claims/${foreign.rows[0]!.id}`, "mgrA")).status, 200);
+    assert.equal((await lk("get", "/claims", "mgrB")).status, 403);
   });
 
   it("cancel, notify, log and claim.comment", async () => {
