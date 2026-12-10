@@ -164,6 +164,22 @@ describe("Profile screen (browser)", { concurrency: false }, () => {
       return problems;
     });
     assert.equal(notifyOverlaps.length, 0, notifyOverlaps.join("; "));
+    const notifyClipped = await page.evaluate(() => {
+      const problems = [];
+      document.querySelectorAll("#profile-notifications-shell .profile-notify-row__text").forEach((el) => {
+        if (el.scrollWidth > el.clientWidth + 1) {
+          const label = el.querySelector("strong");
+          problems.push((label && label.textContent ? label.textContent : "?") + " scrollWidth=" + el.scrollWidth + " clientWidth=" + el.clientWidth);
+        }
+      });
+      return problems;
+    });
+    assert.equal(notifyClipped.length, 0, notifyClipped.join("; "));
+    if (width >= 1100) {
+      const subs = await page.locator("#profile-notifications-shell .profile-notify-sub").allTextContents();
+      assert.ok(subs.some((t) => /00-01/.test(t)), subs.join(" | "));
+      assert.ok(subs.some((t) => /00-02/.test(t)), subs.join(" | "));
+    }
     const overflow = await page.evaluate(() => ({
       sw: document.documentElement.scrollWidth,
       cw: document.documentElement.clientWidth,
