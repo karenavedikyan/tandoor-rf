@@ -218,7 +218,11 @@ export function parseClaimInput(pathTaskId: string, body: unknown): ClaimInput {
     agentBlocks,
     drafts,
     testMode: body.test_mode === undefined || body.test_mode === null ? null : bool(body.test_mode, "test_mode", true),
-    currentAgentCode: optStr(body.current_agent_code, "current_agent_code", 32),
+    currentAgentCode: (() => {
+      const code = optStr(body.current_agent_code, "current_agent_code", 32);
+      if (code && !AGENT_KEYS.test(code)) throw new OrkValidationError("current_agent_code: латиница и _.");
+      return code;
+    })(),
     agentStatus: optStr(body.agent_status, "agent_status", 64),
     agentStatusLabel: optStr(body.agent_status_label, "agent_status_label", 120),
   };

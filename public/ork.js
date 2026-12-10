@@ -100,6 +100,26 @@
       : '<span class="ork-due' + (day === today || day === tomorrow.toDateString() ? " ork-due--soon" : "") + '">' + label + "</span>";
   }
 
+  function claimDueHtml(due) {
+    var icon = '<span class="ork-due-badge__icon" aria-hidden="true"></span>';
+    if (!due) return '<span class="ork-due-badge ork-due-badge--neutral">' + icon + '<span>Срок не задан</span></span>';
+    var d = new Date(due);
+    if (isNaN(d.getTime())) return '<span class="ork-due-badge ork-due-badge--neutral">' + icon + esc(String(due)) + "</span>";
+    var over = d.getTime() < Date.now();
+    var msk = new Date(d.toLocaleString("en-US", { timeZone: "Europe/Moscow" }));
+    var nowMsk = new Date(new Date().toLocaleString("en-US", { timeZone: "Europe/Moscow" }));
+    var day = msk.toDateString();
+    var today = nowMsk.toDateString();
+    var tomorrow = new Date(nowMsk);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    var hm = d.toLocaleString("ru-RU", { timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit" });
+    var dayOnly = d.toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit" });
+    var label = over ? "Просрочено · до " + hm
+      : day === today ? "сегодня до " + hm : day === tomorrow.toDateString() ? "завтра до " + hm : dayOnly;
+    var tone = over ? " ork-due-badge--overdue" : day === today ? " ork-due-badge--today" : " ork-due-badge--neutral";
+    return '<span class="ork-due-badge' + tone + '">' + icon + "<span>" + esc(label) + "</span></span>";
+  }
+
   function fmtDayShort(v) {
     if (!v) return "";
     var d = new Date(v);
@@ -316,8 +336,20 @@
   };
 
   function claimStatusHtml(status) {
-    if (status === "Ждёт вас") return '<span class="ork-pill ork-pill--action">' + esc(status) + "</span>";
-    return '<span class="ork-status-plain">' + esc(status || "—") + "</span>";
+    var map = {
+      "Ждёт вас": "ork-status ork-status--waiting-you",
+      "Ждёт второго": "ork-status ork-status--waiting-second",
+      "Просрочена": "ork-status ork-status--overdue",
+      "В работе": "ork-status ork-status--progress",
+    };
+    var cls = map[status] || "ork-status ork-status--progress";
+    return '<span class="' + cls + '">' + esc(status || "—") + "</span>";
+  }
+
+  function stageAgentHtml(c) {
+    var title = c.stage_agent_title || c.agent_title;
+    if (!title) return "";
+    return '<span class="ork-agent-title"><span class="ork-agent-title__icon" aria-hidden="true"></span>' + esc(title) + "</span>";
   }
 
   function cellStack(primary, meta) {
@@ -350,10 +382,7 @@
       bindClaimsToolbar(el);
       return;
     }
-    el.innerHTML = toolbar +
-      '<div class="ork-table-wrap"><table class="ork-table ork-table--claims"><thead><tr>' +
-      "<th>Рекламация</th><th>Клиент и менеджер</th><th>Этап</th><th>Срок</th><th>Статус</th></tr></thead><tbody>" +
-      items.map(function (c) {
+    function claimParts(c) {
         var topBadge = c.client_is_top ? ' <span class="ork-tag ork-tag--top">ТОП</span>' : "";
         var repeatBadge = c.client_is_key ? ' <span class="ork-tag ork-tag--repeat">Повтор</span>' : "";
         var catLine = [c.category_label, c.type_label].filter(Boolean).join(" · ");
@@ -362,16 +391,36 @@
         var clientPrimary = esc(c.client_name) + topBadge + repeatBadge;
         var due = c.sla && c.sla.decision_due ? c.sla.decision_due : null;
         var appeal = c.appeal_created_at ? "принята " + fmtDayShort(c.appeal_created_at) : "";
-        var agentLine = c.agent_title
-          ? '<span class="ork-agent-title"><span class="ork-agent-title__icon" aria-hidden="true"></span>' + esc(c.agent_title) + "</span>"
-          : '<span class="ork-muted">—</span>';
-        var stageBlock = '<strong class="ork-stage-name">' + esc(c.stage_name || "—") + "</strong>" + stageScale(c.stage_index) + agentLine;
-        return "<tr><td>" + cellStack(claimPrimary, esc(catLine) || "—") + "</td><td>" +
-          cellStack(clientPrimary, '<span class="ork-muted">' + esc(c.manager_name || "—") + "</span>") + "</td><td>" +
-          '<div class="ork-cell-stack ork-cell-stack--stage">' + stageBlock + "</div></td><td>" +
-          cellStack(dueHtml(due), appeal ? '<span class="ork-muted">' + esc(appeal) + "</span>" : "") + "</td><td>" +
-          claimStatusHtml(c.list_status) + "</td></tr>";
-      }).join("") + "</tbody></table></div>";
+        var agentLine = stageAgentHtml(c);
+        var stageBlock = '<strong class="ork-stage-name">' + esc(c.stage_name || "—") + "</strong>" + stageScale(c.stage_index) +
+          (agentLine ? agentLine : "");
+        return {
+          claimPrimary: claimPrimary, catLine: catLine, clientPrimary: clientPrimary, manager: c.manager_name || "—",
+          stageBlock: stageBlock, due: due, appeal: appeal, statusHtml: claimStatusHtml(c.list_status),
+        };
+      }
+    var tableRows = items.map(function (c) {
+        var p = claimParts(c);
+        return "<tr><td>" + cellStack(p.claimPrimary, esc(p.catLine) || "—") + "</td><td>" +
+          cellStack(p.clientPrimary, '<span class="ork-muted">' + esc(p.manager) + "</span>") + "</td><td>" +
+          '<div class="ork-cell-stack ork-cell-stack--stage">' + p.stageBlock + "</div></td><td>" +
+          cellStack(claimDueHtml(p.due), p.appeal ? '<span class="ork-muted">' + esc(p.appeal) + "</span>" : "") + "</td><td>" +
+          p.statusHtml + "</td></tr>";
+      }).join("");
+    var cards = items.map(function (c) {
+        var p = claimParts(c);
+        return '<article class="ork-claim-card">' +
+          '<div class="ork-claim-card__head">' + p.claimPrimary + p.statusHtml + "</div>" +
+          '<div class="ork-claim-card__client">' + p.clientPrimary + '<div class="ork-muted">' + esc(p.manager) + "</div></div>" +
+          '<div class="ork-claim-card__stage">' + p.stageBlock + "</div>" +
+          '<div class="ork-claim-card__due">' + claimDueHtml(p.due) +
+          (p.appeal ? '<div class="ork-muted ork-claim-card__appeal">' + esc(p.appeal) + "</div>" : "") + "</div></article>";
+      }).join("");
+    el.innerHTML = toolbar +
+      '<div class="ork-table-wrap ork-claims-desktop"><table class="ork-table ork-table--claims"><thead><tr>' +
+      "<th>Рекламация</th><th>Клиент и менеджер</th><th>Этап</th><th>Срок</th><th>Статус</th></tr></thead><tbody>" +
+      tableRows + "</tbody></table></div>" +
+      '<div class="ork-claims-cards ork-claims-mobile">' + cards + "</div>";
     bindClaimsToolbar(el);
   }
 

@@ -333,15 +333,13 @@ export function createOrkLkRouter(): express.Router {
                 SELECT 1 FROM ork_approvals a
                 JOIN ork_approval_approvers aa ON aa.approval_id = a.id AND aa.user_id = $${userP}::uuid
                 WHERE a.claim_id = c.id AND a.status = 'pending' AND a.awaiting_second = TRUE AND aa.decision IS NOT NULL
-              ) AS waiting_second
+              ) AS waiting_second,
+              NULLIF(TRIM(ag.title), '') AS stage_agent_title
          FROM ork_claims c
+         LEFT JOIN ork_agents ag ON ag.code = c.current_agent_code AND ag.section = 'ork'
         WHERE ${filters.join(" AND ")}
         ORDER BY c.updated_at DESC LIMIT 200`,
       params,
-    );
-    const agentTitles = new Map(
-      (await pool.query<{ code: string; title: string }>("SELECT code, title FROM ork_agents WHERE section='ork'"))
-        .rows.map((row) => [row.code, row.title]),
     );
     return {
       items: r.rows.map((row) => {
@@ -355,13 +353,17 @@ export function createOrkLkRouter(): express.Router {
         if (row.waiting_me) listStatus = "Ждёт вас";
         else if (row.waiting_second) listStatus = "Ждёт второго";
         else if (overdue && !row.closed_at) listStatus = "Просрочена";
+        const stageAgentCode = row.current_agent_code as string | null;
+        const stageAgentTitle = (row.stage_agent_title as string | null) ?? null;
         return {
           ...row,
           stage_name: stageName,
           category_label: cat,
           type_label: typ,
           stage_index: idx,
-          agent_title: row.current_agent_code ? agentTitles.get(row.current_agent_code) ?? row.current_agent_code : null,
+          stage_agent_code: stageAgentCode,
+          stage_agent_title: stageAgentTitle,
+          agent_title: stageAgentTitle,
           list_status: listStatus || "В работе",
           overdue: Boolean(overdue && !row.closed_at),
         };
