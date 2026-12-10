@@ -258,12 +258,15 @@ export function createOrkLkRouter(): express.Router {
   router.put("/settings/approvals/:actionCode", handle(async ({ pool, actor, req }) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const kind = body.approver_kind ?? body.approverKind;
-    if (kind !== "none" && kind !== "user" && kind !== "role") throw new OrkValidationError("approver_kind: none | user | role.");
-    await updateApprovalRule(pool, actor.userId, String(req.params.actionCode), {
-      approverKind: kind,
+    if (kind !== "none" && kind !== "user" && kind !== "role") {
+      throw new OrkValidationError("Укажите тип согласующего: без подтверждения, сотрудник или должность.");
+    }
+    const payload = {
+      approverKind: kind as "none" | "user" | "role",
       approverUserId: typeof body.approver_user_id === "string" ? body.approver_user_id : null,
       approverRole: typeof body.approver_role === "string" ? body.approver_role : null,
-    });
+    };
+    await updateApprovalRule(pool, actor.userId, String(req.params.actionCode), payload);
     return { ok: true };
   }, { settings: true }));
 

@@ -198,9 +198,11 @@
 .ork-status-dot--nolink { background: #e25252; }
 .ork-agents-foot { margin-top: 14px; font-size: 13px; }
 .ork-agents-empty { padding: 16px; margin: 0; }
+.ork-settings-error { margin: 0 0 12px; padding: 10px 12px; border-radius: 8px; border: 1px solid #e25252; background: color-mix(in srgb, #e25252 12%, var(--rf-surface)); font-size: 14px; }
 .ork-settings-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 320px); gap: 20px; align-items: start; }
 .ork-settings-table { width: 100%; border-collapse: collapse; }
 .ork-settings-table th, .ork-settings-table td { padding: 10px 8px; border-bottom: 1px solid var(--rf-border); vertical-align: top; }
+.ork-settings-table th { font-size: 13px; font-weight: 600; color: var(--rf-text-muted); text-align: left; }
 .ork-settings-none { margin-top: 12px; font-size: 14px; }
 .ork-settings-card { border: 1px solid var(--rf-border); border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
 .ork-picker {
@@ -209,7 +211,11 @@
 }
 .ork-picker-dialog { width: min(420px, calc(100% - 24px)); border: 1px solid var(--rf-border); border-radius: 12px; padding: 16px; }
 .ork-picker-list { display: flex; flex-direction: column; gap: 4px; max-height: 280px; overflow-y: auto; margin: 10px 0; }
-.ork-picker-item { text-align: left; border: 0; background: transparent; padding: 8px; border-radius: 6px; cursor: pointer; color: var(--rf-text); font: inherit; }
+.ork-picker-item { text-align: left; border: 0; background: transparent; padding: 8px; border-radius: 6px; cursor: pointer; color: var(--rf-text); font: inherit; display: block; width: 100%; }
+.ork-picker-item--none { border: 1px solid var(--rf-border); margin-bottom: 8px; }
+.ork-picker-item--none strong { display: block; }
+.ork-picker-section { margin: 10px 0 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--rf-text-muted); }
+.ork-picker-dialog__error { margin: 0 0 8px; font-size: 13px; color: #e25252; }
 .ork-picker-item:hover, .ork-picker-item:focus-visible { background: var(--rf-surface-muted); }
 .ork-check { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 14px; }
 .ork-settings-threshold-wrap { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; }
