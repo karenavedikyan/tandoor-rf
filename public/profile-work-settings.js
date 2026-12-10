@@ -22,21 +22,23 @@
     var shell = document.getElementById("profile-notifications-shell");
     if (!shell || !state) return;
     var extra = shell.querySelector(".pw-urgent-row");
-    if (!extra) {
-      extra = document.createElement("label");
-      extra.className = "profile-notify-row pw-urgent-row";
-      extra.innerHTML = '<span class="profile-notify-row__icon">🌙</span><span class="field__label">Срочное вне рабочих часов<br><span class="profile-muted">Присылать в мессенджеры</span></span>' +
-        '<label class="profile-switch"><input id="pw-urgent" type="checkbox"><span class="profile-switch__ui"></span></label>';
-      shell.appendChild(extra);
-      extra.querySelector("#pw-urgent").addEventListener("change", function () {
-        api().apiRequest("/api/profile/work-settings", {
-          method: "PATCH",
-          body: Object.assign({}, state, { urgentOutsideHours: extra.querySelector("#pw-urgent").checked }),
-        }).then(function (r) {
-          if (r.response.status === 200) state = r.data.settings;
-        });
+    if (extra) extra.remove();
+    extra = document.createElement("div");
+    extra.className = "profile-notify-row pw-urgent-row";
+    extra.innerHTML = '<span class="profile-notify-row__icon" aria-hidden="true">🌙</span>' +
+      '<div class="profile-notify-row__text"><strong>Срочное вне рабочих часов</strong>' +
+      '<span class="profile-muted">Присылать в мессенджеры</span></div>' +
+      '<div class="profile-notify-row__ctrl"><label class="profile-switch">' +
+      '<input id="pw-urgent" type="checkbox"><span class="profile-switch__ui"></span></label></div>';
+    shell.appendChild(extra);
+    extra.querySelector("#pw-urgent").addEventListener("change", function () {
+      api().apiRequest("/api/profile/work-settings", {
+        method: "PATCH",
+        body: Object.assign({}, state, { urgentOutsideHours: extra.querySelector("#pw-urgent").checked }),
+      }).then(function (r) {
+        if (r.response.status === 200) state = r.data.settings;
       });
-    }
+    });
     extra.querySelector("#pw-urgent").checked = !!state.urgentOutsideHours;
   }
 
@@ -110,5 +112,8 @@
   }
 
   window.addEventListener("tandoor:profile-user-ready", load);
+  window.addEventListener("tandoor:profile-notifications-rendered", function () {
+    if (state) renderNotificationsExtra();
+  });
   if (document.readyState !== "loading") load();
 })();

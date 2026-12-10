@@ -24,14 +24,15 @@
     return d.length === 11 && /^[78]/.test(d) ? "+7" + d.slice(1) : d.length === 10 ? "+7" + d : "";
   }
   function accounts(channel) { return states[channel] && states[channel].accounts || []; }
-  function maskPhone(p) {
+  function maskPhone(p, kind) {
     var d = String(p || "").replace(/\D/g, "");
-    return d.length >= 4 ? "··-" + d.slice(-2) : "00-01";
+    if (d.length >= 2) return "00-" + d.slice(-2);
+    return kind === "work" ? "00-02" : "00-01";
   }
   function row(channel, p, a, phoneKind) {
     var state = states[channel];
     var kindLabel = phoneKind === "work" ? "Рабочий номер" : "Личный номер";
-    var sub = kindLabel + " · " + maskPhone(p);
+    var sub = kindLabel + " · " + maskPhone(p, phoneKind);
     var controls = a
       ? '<span class="ma-muted"><button type="button" class="ma-link" data-ma="disconnect" data-channel="' + channel +
         '" data-account="' + esc(a.accountId) + '"' + (!state || !state.integrationEnabled ? " disabled" : "") +
@@ -39,7 +40,7 @@
         '" data-account="' + esc(a.accountId) + '" ' + (a.notificationsEnabled ? "checked" : "") +
         (!state || !state.integrationEnabled ? " disabled" : "") + '><span class="profile-switch__ui"></span></label>'
       : '<button type="button" class="secondary-button ma-connect" data-ma="connect" data-channel="' + channel +
-        '" data-phone="' + esc(p) + '" ' + (!state || state.error || !state.integrationEnabled ? "disabled" : "") +
+        '" data-phone="' + esc(p) + '" ' + (!p || !state || state.error || !state.integrationEnabled ? "disabled" : "") +
         '>+ Подключить</button>';
     return '<div class="profile-notify-row" data-testid="ma-' + channel + "-" + esc(p || (a && a.accountId) || "x") + '">' +
       '<span class="profile-notify-row__icon">' + (channel === "max" ? "💬" : "✈") + "</span>" +
@@ -58,23 +59,29 @@
       accounts(c).forEach(function (a) { if (ps.indexOf(a.phoneE164) < 0) legacy.push({ channel: c, account: a }); });
     });
     var shell = document.getElementById("profile-notifications-shell");
-    var workPhone = phone(user.additionalPhone) || (ps[1] || "");
-    var personalPhone = phone(user.phone) || (ps[0] || "");
+    var personalPhone = phone(user.additionalPhone) || "";
+    var workPhone = phone(user.phone) || "";
+    function channelRows(p, kind) {
+      return ["max", "telegram"].map(function (c) {
+        return row(c, p, p ? accounts(c).find(function (a) { return a.phoneE164 === p; }) : null, kind);
+      }).join("");
+    }
     var html =
       '<h2 class="profile-section-title">Уведомления</h2>' +
       '<div class="profile-notify-row"><span class="profile-notify-row__icon">🖥</span>' +
       '<div class="profile-notify-row__text"><strong>Личный кабинет</strong><span class="profile-muted">Все задачи и согласования</span></div>' +
       '<span class="ma-badge ma-connected">Всегда</span></div>' +
-      (personalPhone ? ["max", "telegram"].map(function (c) {
-        return row(c, personalPhone, accounts(c).find(function (a) { return a.phoneE164 === personalPhone; }), "personal");
-      }).join("") : "") +
-      (workPhone && workPhone !== personalPhone ? ["max", "telegram"].map(function (c) {
-        return row(c, workPhone, accounts(c).find(function (a) { return a.phoneE164 === workPhone; }), "work");
-      }).join("") : "") +
+      channelRows(personalPhone, "personal") +
+      channelRows(workPhone, "work") +
       (legacy.length ? legacy.map(function (a) { return row(a.channel, null, a.account, "personal"); }).join("") : "") +
       '<p class="ma-feedback" role="status">' + esc(notice) + "</p>" +
       '<p class="profile-muted ma-consent-hint">Подключение бота даёт согласие на уведомления.</p>';
-    if (shell) { shell.hidden = false; shell.innerHTML = html; bindShell(shell); }
+    if (shell) {
+      shell.hidden = false;
+      shell.innerHTML = html;
+      if (!shell.dataset.maBound) bindShell(shell);
+      window.dispatchEvent(new Event("tandoor:profile-notifications-rendered"));
+    }
     root.hidden = true;
     root.innerHTML = "";
   }
