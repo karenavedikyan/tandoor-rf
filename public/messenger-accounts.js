@@ -45,7 +45,7 @@
         (!state || !state.integrationEnabled ? " disabled" : "") + '><span class="profile-switch__ui"></span></label>'
       : '<button type="button" class="secondary-button ma-connect" data-ma="connect" data-channel="' + channel +
         '" data-phone="' + esc(p) + '" ' + (!p || !state || state.error || !state.integrationEnabled ? "disabled" : "") +
-        '>+ Подключить</button>';
+        '>Подключить</button>';
     return '<div class="profile-notify-row" data-testid="ma-' + channel + "-" + esc(p || (a && a.accountId) || "x") + '">' +
       '<span class="profile-notify-row__icon" aria-hidden="true">' + (channel === "max" ? "💬" : "✈") + "</span>" +
       '<div class="profile-notify-row__text"><strong>' + names[channel] + "</strong>" + subLine + "</div>" +
