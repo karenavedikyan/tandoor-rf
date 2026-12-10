@@ -1,0 +1,104 @@
+export const ORK_STAGES: Readonly<Record<string, string>> = {
+  P1: "Приём",
+  P2: "Классификация",
+  P3: "Проверка",
+  M1: "Механика: где повредили",
+  M2: "Запрос складу / логистике / ОТК",
+  M3: "Чья вина",
+  M4: "Списание за счёт компании",
+  M5: "Оценка клиента",
+  F1: "Запрос на фабрику",
+  F2: "Ответ фабрики",
+  F3: "Поставка от фабрики",
+  F4: "Рекламация фабрике",
+  F5: "Возмещение получено",
+  P4: "Решение",
+  P5: "Исполнение",
+  P6: "Контроль сроков",
+  P7: "Закрытие",
+};
+
+export const ORK_CATEGORIES: Readonly<Record<string, string>> = {
+  VH: "ВХ",
+  MK: "МК",
+  HW: "фурнитура",
+  NP: "НП",
+};
+
+export const ORK_TYPES: Readonly<Record<string, string>> = {
+  defect: "брак",
+  mechanical: "механика",
+  unclear: "неясно",
+};
+
+export const ORK_ROLES = [
+  "ork_head",
+  "sales_head",
+  "ork_executor",
+  "factory_coordinator",
+  "client_manager",
+  "ork_admin",
+] as const;
+export type OrkRole = (typeof ORK_ROLES)[number];
+
+export const ORK_APPROVER_ROLES = ["ork_head", "sales_head"] as const;
+
+export const ORK_ROLE_LABELS: Readonly<Record<OrkRole, string>> = {
+  ork_head: "Руководитель ОРК",
+  sales_head: "Руководитель продаж (РОП)",
+  ork_executor: "Исполнитель ОРК",
+  factory_coordinator: "Координатор фабрики",
+  client_manager: "Менеджер клиента",
+  ork_admin: "Администратор раздела",
+};
+
+const MSK_OFFSET_MS = 3 * 60 * 60 * 1000;
+
+function pad(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+/** ISO 8601 with fixed Moscow offset, e.g. 2026-12-10T17:45:12+03:00. */
+export function toMskIso(date: Date): string {
+  const d = new Date(date.getTime() + MSK_OFFSET_MS);
+  return (
+    `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}` +
+    `T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}+03:00`
+  );
+}
+
+/** Short Moscow time, e.g. 10.12 17:45. */
+export function toMskShort(date: Date): string {
+  const d = new Date(date.getTime() + MSK_OFFSET_MS);
+  return `${pad(d.getUTCDate())}.${pad(d.getUTCMonth() + 1)} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+}
+
+/** "Облучкова Ксения Михайловна" → "Облучкова К. М."; already short names are kept. */
+export function shortPersonName(fullName: string): string {
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length < 2) return fullName.trim();
+  const initials = parts
+    .slice(1, 3)
+    .map((p) => (p.endsWith(".") ? p : `${p.charAt(0).toUpperCase()}.`))
+    .join(" ");
+  return `${parts[0]} ${initials}`;
+}
+
+/**
+ * Personal data never leaves the LK through MAX: phone-like sequences and
+ * INN-like digit runs (10/12 digits) are masked in any free text.
+ */
+export function redactPersonalData(text: string): string {
+  return text
+    .replace(/(?:\+7|\b8)[\s(-]*\d{3}[\s)-]*\d{3}[\s-]*\d{2}[\s-]*\d{2}\b/g, "[скрыто]")
+    .replace(/\b\d{10}(?:\d{2})?\b/g, "[скрыто]");
+}
+
+export function formatRub(amount: number | null): string {
+  if (amount === null || !Number.isFinite(amount) || amount <= 0) return "—";
+  return `${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(amount)} ₽`.replace(/\u00a0/g, " ");
+}
+
+export function clip(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}

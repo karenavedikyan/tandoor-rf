@@ -201,6 +201,8 @@
       showTanTracker && (!launch || launch.navigation.tanTracker !== false)
         ? navLink("/tan-tracker", "Тан-трекер", "tanTracker", active, "tan-tracker")
         : "";
+    // Rendered only after /api/ork/me confirms access (server remains authoritative).
+    var orkLink = '<span id="ork-nav-slot" data-active="' + (active === "ork" ? "1" : "") + '" hidden></span>';
     var workspaceLink = showAccessWorkspace && (!launch || launch.navigation.substitution)
       ? navLink("/access", "Назначения ассистентам", "substitution", active, "access-workspace")
       : "";
@@ -221,6 +223,7 @@
       internalCatalogLink +
       workLink +
       tanTrackerLink +
+      orkLink +
       workspaceLink +
       "</nav>" +
       '<div class="legacy-sidebar__footer">' +
@@ -764,6 +767,25 @@
     });
   }
 
+  function syncOrkNav() {
+    var slot = document.getElementById("ork-nav-slot");
+    if (!slot || !api || typeof fetch !== "function") return;
+    api.apiRequest("/api/ork/me").then(function (r) {
+      if (!r.response.ok || !r.data || !slot.parentNode) return;
+      var wrap = document.createElement("div");
+      wrap.innerHTML = navLink("/ork", "Рекламации", "work", slot.getAttribute("data-active") ? "ork" : "", "ork");
+      var link = wrap.firstElementChild;
+      if (!link) return;
+      link.id = "ork-nav-link";
+      var n = Number(r.data.pendingCount) || 0;
+      if (n > 0) {
+        var text = link.querySelector(".legacy-nav-link__text");
+        if (text) text.insertAdjacentHTML("beforeend", ' <span class="ork-nav-count">' + n + "</span>");
+      }
+      slot.parentNode.replaceChild(link, slot);
+    }).catch(function () { /* section unavailable: keep hidden */ });
+  }
+
   function mountShellParts(active, showClients, showAdminAccess, showAccessWorkspace, clientsHref) {
     var sidebarMount = document.getElementById("workspace-sidebar");
     var topbarMount = document.getElementById("workspace-topbar");
@@ -789,6 +811,7 @@
     bindViewportSync();
     syncSidebarLayout();
     syncPreviewBanner();
+    syncOrkNav();
     function mountHeaderNotifications() {
       if (window.mountAssignmentNotifications) window.mountAssignmentNotifications(getEffectiveUser(actorUser));
       if (window.mountMessengerNotificationBell) window.mountMessengerNotificationBell(document.getElementById("assignment-notifications-mount"));

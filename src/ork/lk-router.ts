@@ -1,0 +1,324 @@
+import express, { type NextFunction, type Request, type Response } from "express";
+import type { Pool } from "pg";
+import { attachAccessContext, blockPreviewWrites, type AccessRequest } from "../access/middleware";
+import { getPool } from "../db/pool";
+import { setNoStore } from "../http/no-store";
+import { requireAuth } from "../middleware/auth";
+import { csrfProtection } from "../middleware/csrf";
+import { requireDatabaseReady } from "../middleware/database";
+import { apiError } from "../shared/errors";
+import { buildMaxDeepLink, generateLinkStartToken, hashLinkStartToken } from "../tanbot-max/link-tokens";
+import { canSeeClientContacts, claimScopeSql, loadOrkActor, type OrkActor } from "./access";
+import { attemptAgentDelivery } from "./agent-webhook";
+import { writeOrkAudit } from "./audit";
+import { loadOrkConfig } from "./config";
+import { ORK_ROLES, ORK_ROLE_LABELS, ORK_STAGES } from "./format";
+import { addClaimComment, loadOrkSettings, OrkError, recordDecision } from "./service";
+import { OrkValidationError, parseB24Id, parseText } from "./validate";
+
+type Ctx = { pool: Pool; actor: OrkActor; req: AccessRequest; res: Response };
+
+function fail(res: Response, status: number, code: string, message: string): void {
+  setNoStore(res);
+  res.status(status).json(apiError(code, message));
+}
+
+function handle(fn: (ctx: Ctx) => Promise<unknown>, opts: { admin?: boolean } = {}) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    void (async () => {
+      const pool = getPool();
+      const ar = req as AccessRequest;
+      const userId = ar.accessContext?.userId ?? ar.authUser?.id;
+      if (!pool || !userId) return fail(res, 503, "SERVICE_UNAVAILABLE", "Сервис недоступен.");
+      const actor = await loadOrkActor(pool, userId);
+      if (!actor || actor.scope === "none") return fail(res, 403, "FORBIDDEN", "Раздел «Рекламации» вам недоступен.");
+      if (opts.admin && !actor.isAdmin) return fail(res, 403, "FORBIDDEN", "Только для администратора раздела.");
+      try {
+        const body = await fn({ pool, actor, req: ar, res });
+        if (!res.headersSent) {
+          setNoStore(res);
+          res.status(200).json(body);
+        }
+      } catch (error) {
+        if (error instanceof OrkValidationError) return fail(res, 422, "VALIDATION_ERROR", error.message);
+        if (error instanceof OrkError) return fail(res, error.status, error.code, error.message);
+        throw error;
+      }
+    })().catch(next);
+  };
+}
+
+function isUuid(v: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+}
+
+async function inboxFor(pool: Pool, actor: OrkActor) {
+  const r = await pool.query(
+    `SELECT a.id, a.stage, a.question, a.options, a.amount::float8 AS amount, a.due_at, a.created_at, a.priority,
+            a.draft_kind, a.draft_text, a.rules_applied, (a.test_mode OR c.test_mode) AS test_mode,
+            c.id::text AS claim_id, c.claim_no, c.b24_task_id::text, c.client_name, c.fields->>'product' AS product,
+            aa.reason,
+            (SELECT COUNT(*)::int FROM ork_approval_approvers x WHERE x.approval_id=a.id) AS approvers_total,
+            (SELECT COUNT(*)::int FROM ork_approval_approvers x WHERE x.approval_id=a.id AND x.decision='ok') AS approvers_ok
+       FROM ork_approval_approvers aa
+       JOIN ork_approvals a ON a.id = aa.approval_id
+       JOIN ork_claims c ON c.id = a.claim_id
+      WHERE aa.user_id = $1::uuid AND aa.decision IS NULL AND a.status = 'pending'
+      ORDER BY a.due_at NULLS LAST, a.created_at`,
+    [actor.userId],
+  );
+  return r.rows.map((row) => ({ ...row, stage_name: ORK_STAGES[row.stage as string] ?? row.stage }));
+}
+
+export function createOrkLkRouter(): express.Router {
+  const router = express.Router();
+  router.use((_req: Request, res: Response, next: NextFunction) => {
+    if (!loadOrkConfig().enabled) return fail(res, 404, "NOT_FOUND", "Not found");
+    next();
+  });
+  router.use(requireDatabaseReady, requireAuth, attachAccessContext);
+  router.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.method === "GET") return next();
+    csrfProtection(req, res, (err?: unknown) => {
+      if (err) return next(err);
+      blockPreviewWrites(req as AccessRequest, res, next);
+    });
+  });
+
+  router.get("/me", handle(async ({ pool, actor }) => {
+    const settings = await loadOrkSettings(pool);
+    const count = await pool.query<{ n: number }>(
+      `SELECT COUNT(*)::int AS n FROM ork_approval_approvers aa JOIN ork_approvals a ON a.id=aa.approval_id
+        WHERE aa.user_id=$1::uuid AND aa.decision IS NULL AND a.status='pending'`,
+      [actor.userId],
+    );
+    const p = await pool.query<{ quiet_from: string | null; quiet_to: string | null; email_copy: boolean; max_linked_at: Date | null }>(
+      "SELECT quiet_from::text, quiet_to::text, email_copy, max_linked_at FROM ork_profiles WHERE user_id=$1::uuid",
+      [actor.userId],
+    );
+    const config = loadOrkConfig();
+    return {
+      user: { id: actor.userId, fullName: actor.fullName, orkRole: actor.orkRole, orkRoleLabel: actor.orkRole ? ORK_ROLE_LABELS[actor.orkRole] : null, isAdmin: actor.isAdmin, b24UserId: actor.b24UserId, scope: actor.scope },
+      max: { linked: actor.maxLinked, linkedAt: p.rows[0]?.max_linked_at ?? null, available: Boolean(config.maxBotUsername && config.linkTokenPepper) },
+      notifications: { quietFrom: p.rows[0]?.quiet_from ?? null, quietTo: p.rows[0]?.quiet_to ?? null, emailCopy: p.rows[0]?.email_copy ?? false },
+      pendingCount: count.rows[0]?.n ?? 0,
+      settings: { globalTestMode: settings.globalTestMode, thresholdRub: settings.thresholdRub },
+    };
+  }));
+
+  router.get("/inbox", handle(async ({ pool, actor }) => ({ items: await inboxFor(pool, actor) })));
+
+  router.get("/claims", handle(async ({ pool, actor }) => {
+    const scope = claimScopeSql(actor, 1);
+    const r = await pool.query(
+      `SELECT c.id::text, c.claim_no, c.b24_task_id::text, c.b24_url, c.client_name, c.manager_name, c.stage, c.category,
+              c.claim_type, c.fields->>'product' AS product, c.amount_estimate::float8 AS amount_estimate, c.test_mode,
+              c.created_at, c.updated_at, c.closed_at
+         FROM ork_claims c WHERE ${scope.sql} ORDER BY c.updated_at DESC LIMIT 200`,
+      scope.params,
+    );
+    return { items: r.rows };
+  }));
+
+  router.get("/claims/:id", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const scope = claimScopeSql(actor, 2);
+    const r = await pool.query(
+      `SELECT c.id::text, c.b24_task_id::text, c.claim_no, c.b24_url, c.appeal_created_at, c.client_name, c.client_inn,
+              c.client_phone, c.client_is_top, c.client_is_key, c.manager_name, c.manager_b24_id::text, c.fields, c.category,
+              c.claim_type, c.stage, c.sla, c.amount_estimate::float8 AS amount_estimate, c.repeat_of::text[],
+              c.agent_blocks, c.drafts, c.test_mode, c.closed_at, c.created_at, c.updated_at
+         FROM ork_claims c WHERE c.id=$1::uuid AND ${scope.sql}`,
+      [id, ...scope.params],
+    );
+    const claim = r.rows[0];
+    // Same response for "absent" and "not yours": never reveal existence of other managers' claims.
+    if (!claim) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    if (!canSeeClientContacts(actor)) {
+      claim.client_inn = "";
+      claim.client_phone = "";
+    }
+    const settings = await loadOrkSettings(pool);
+    const approvals = await pool.query(
+      `SELECT a.id, a.stage, a.question, a.options, a.amount::float8 AS amount, a.draft_kind, a.draft_text, a.due_at,
+              a.status, a.decision, a.decided_at, a.created_at, a.rules_applied,
+              COALESCE((SELECT json_agg(json_build_object('userId', aa.user_id, 'name', u.full_name, 'role', aa.ork_role,
+                  'reason', aa.reason, 'decision', aa.decision, 'comment', aa.comment, 'channel', aa.channel,
+                  'decidedAt', aa.decided_at, 'maxDelivery', aa.max_delivery_status) ORDER BY aa.created_at)
+                 FROM ork_approval_approvers aa JOIN users u ON u.id=aa.user_id WHERE aa.approval_id=a.id), '[]'::json) AS approvers
+         FROM ork_approvals a WHERE a.claim_id=$1::uuid ORDER BY a.created_at DESC`,
+      [id],
+    );
+    const events = await pool.query(
+      `SELECT id::text, kind, text, approval_id, actor_label, payload, created_at FROM ork_claim_events
+        WHERE claim_id=$1::uuid ORDER BY created_at DESC, id DESC LIMIT 300`,
+      [id],
+    );
+    await writeOrkAudit(pool, { channel: "lk", action: "claim.view", actorUserId: actor.userId, target: id });
+    return {
+      claim: { ...claim, stage_name: claim.stage ? ORK_STAGES[claim.stage] ?? claim.stage : null, effective_test_mode: claim.test_mode || settings.globalTestMode },
+      stages: Object.entries(ORK_STAGES).map(([code, name]) => ({ code, name })),
+      approvals: approvals.rows.map((a) => ({
+        ...a,
+        mine: (a.approvers as Array<{ userId: string; decision: string | null }>).some((x) => x.userId === actor.userId && !x.decision) && a.status === "pending",
+      })),
+      events: events.rows,
+      canComment: true,
+    };
+  }));
+
+  router.post("/claims/:id/comments", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const scope = claimScopeSql(actor, 2);
+    const visible = await pool.query(`SELECT 1 FROM ork_claims c WHERE c.id=$1::uuid AND ${scope.sql}`, [id, ...scope.params]);
+    if (!visible.rowCount) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const text = parseText((req.body as Record<string, unknown> | undefined)?.text, "text", 4000);
+    const r = await addClaimComment(pool, id, actor.userId, text);
+    await writeOrkAudit(pool, { channel: "lk", action: "claim.comment", actorUserId: actor.userId, target: id });
+    return { eventId: r.eventId };
+  }));
+
+  router.post("/approvals/:id/decision", handle(async ({ pool, actor, req, res }) => {
+    const id = String(req.params.id);
+    if (!/^apr_[A-Za-z0-9]{8,40}$/.test(id)) throw new OrkError(404, "NOT_FOUND", "Запрос не найден.");
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const decision = body.decision;
+    if (decision !== "ok" && decision !== "no" && decision !== "edit") throw new OrkValidationError("decision: ok | no | edit.");
+    const comment = parseText(body.comment, "comment", 4000, decision === "edit");
+    const edited = body.edited_draft_text === undefined || body.edited_draft_text === null
+      ? null : parseText(body.edited_draft_text, "edited_draft_text", 20000, false);
+    const result = await recordDecision(pool, { approvalId: id, userId: actor.userId, decision, comment, editedDraftText: edited, channel: "lk" });
+    if (result.kind === "not_found" || result.kind === "not_approver") throw new OrkError(404, "NOT_FOUND", "Запрос не найден.");
+    if (result.kind === "already_decided" || result.kind === "closed") {
+      fail(res, 409, "ALREADY_DECIDED", "Решение по этому запросу уже принято.");
+      return null;
+    }
+    return { result: result.kind };
+  }));
+
+  router.post("/profile/max-link", handle(async ({ pool, actor }) => {
+    const config = loadOrkConfig();
+    if (!config.maxBotUsername || !config.linkTokenPepper) throw new OrkError(503, "SERVICE_UNAVAILABLE", "Бот MAX «ИИ-агент ОРК» не настроен.");
+    if (!actor.orkRole) throw new OrkError(409, "PROFILE_MISSING", "Сначала администратор должен создать профиль ОРК.");
+    const token = generateLinkStartToken();
+    const expiresAt = new Date(Date.now() + config.linkTokenTtlMinutes * 60_000);
+    await pool.query("UPDATE ork_max_link_tokens SET cancelled_at=NOW() WHERE user_id=$1::uuid AND used_at IS NULL AND cancelled_at IS NULL", [actor.userId]);
+    await pool.query(
+      "INSERT INTO ork_max_link_tokens (user_id, token_hash, expires_at) VALUES ($1::uuid, $2, $3)",
+      [actor.userId, hashLinkStartToken(token, config.linkTokenPepper), expiresAt],
+    );
+    await writeOrkAudit(pool, { channel: "lk", action: "profile.max_link_start", actorUserId: actor.userId });
+    return { deepLink: buildMaxDeepLink(config.maxBotUsername, token), expiresAt: expiresAt.toISOString() };
+  }));
+
+  router.post("/profile/max-unlink", handle(async ({ pool, actor }) => {
+    await pool.query(
+      "UPDATE ork_profiles SET max_user_id=NULL, max_chat_id=NULL, max_linked_at=NULL, updated_at=NOW() WHERE user_id=$1::uuid",
+      [actor.userId],
+    );
+    await writeOrkAudit(pool, { channel: "lk", action: "profile.max_unlink", actorUserId: actor.userId });
+    return { linked: false };
+  }));
+
+  router.patch("/profile/notifications", handle(async ({ pool, actor, req }) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const time = (v: unknown, f: string): string | null => {
+      if (v === null || v === undefined || v === "") return null;
+      if (typeof v !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) throw new OrkValidationError(`${f}: формат ЧЧ:ММ.`);
+      return v;
+    };
+    if (body.email_copy !== undefined && typeof body.email_copy !== "boolean") throw new OrkValidationError("email_copy: true/false.");
+    const r = await pool.query(
+      `UPDATE ork_profiles SET quiet_from=$2::time, quiet_to=$3::time, email_copy=COALESCE($4, email_copy), updated_at=NOW()
+        WHERE user_id=$1::uuid RETURNING 1`,
+      [actor.userId, time(body.quiet_from, "quiet_from"), time(body.quiet_to, "quiet_to"), body.email_copy ?? null],
+    );
+    if (!r.rowCount) throw new OrkError(409, "PROFILE_MISSING", "Профиль ОРК не создан.");
+    return { ok: true };
+  }));
+
+  /* ------------------------------------------------------------- admin */
+
+  router.get("/admin/profiles", handle(async ({ pool }) => {
+    const r = await pool.query(
+      `SELECT p.user_id::text, u.full_name, u.email, p.ork_role, p.b24_user_id::text, (p.max_user_id IS NOT NULL) AS max_linked, p.active
+         FROM ork_profiles p JOIN users u ON u.id=p.user_id ORDER BY u.full_name`,
+    );
+    return { items: r.rows, roles: ORK_ROLES.map((code) => ({ code, label: ORK_ROLE_LABELS[code] })) };
+  }, { admin: true }));
+
+  router.put("/admin/profiles/:userId", handle(async ({ pool, actor, req }) => {
+    const userId = String(req.params.userId);
+    if (!isUuid(userId)) throw new OrkError(404, "NOT_FOUND", "Пользователь не найден.");
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const role = body.ork_role;
+    if (typeof role !== "string" || !(ORK_ROLES as readonly string[]).includes(role)) throw new OrkValidationError("ork_role: неизвестная роль.");
+    if (role === "ork_admin" && actor.lkRole !== "admin") throw new OrkError(403, "FORBIDDEN", "Роль администратора раздела назначает только администратор ЛК.");
+    const b24 = parseB24Id(body.b24_user_id, "b24_user_id");
+    if ((role === "client_manager" || role === "ork_head" || role === "sales_head") && !b24) {
+      throw new OrkValidationError("Для этой роли нужен ID сотрудника в Б24.");
+    }
+    if (body.active !== undefined && typeof body.active !== "boolean") throw new OrkValidationError("active: true/false.");
+    const user = await pool.query("SELECT 1 FROM users WHERE id=$1::uuid", [userId]);
+    if (!user.rowCount) throw new OrkError(404, "NOT_FOUND", "Пользователь не найден.");
+    try {
+      await pool.query(
+        `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active) VALUES ($1::uuid, $2, $3, COALESCE($4, TRUE))
+         ON CONFLICT (user_id) DO UPDATE SET ork_role=EXCLUDED.ork_role, b24_user_id=EXCLUDED.b24_user_id,
+           active=COALESCE($4, ork_profiles.active), updated_at=NOW()`,
+        [userId, role, b24, body.active ?? null],
+      );
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") throw new OrkError(409, "B24_ID_TAKEN", "Этот ID Б24 уже привязан к другому профилю.");
+      throw error;
+    }
+    await writeOrkAudit(pool, { channel: "lk", action: "admin.profile_upsert", actorUserId: actor.userId, target: userId, details: { role } });
+    return { ok: true };
+  }, { admin: true }));
+
+  router.get("/admin/settings", handle(async ({ pool }) => loadOrkSettings(pool), { admin: true }));
+
+  router.put("/admin/settings", handle(async ({ pool, actor, req }) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const threshold = body.thresholdRub;
+    if (threshold !== undefined && (typeof threshold !== "number" || !Number.isFinite(threshold) || threshold < 0)) {
+      throw new OrkValidationError("thresholdRub: неотрицательное число.");
+    }
+    if (body.globalTestMode !== undefined && typeof body.globalTestMode !== "boolean") throw new OrkValidationError("globalTestMode: true/false.");
+    await pool.query(
+      `UPDATE ork_settings SET second_approver_threshold_rub=COALESCE($1, second_approver_threshold_rub),
+         global_test_mode=COALESCE($2, global_test_mode), updated_at=NOW(), updated_by=$3::uuid WHERE id=1`,
+      [threshold ?? null, body.globalTestMode ?? null, actor.userId],
+    );
+    await writeOrkAudit(pool, { channel: "lk", action: "admin.settings_update", actorUserId: actor.userId });
+    return loadOrkSettings(pool);
+  }, { admin: true }));
+
+  router.get("/admin/webhooks", handle(async ({ pool, req }) => {
+    const status = typeof req.query.status === "string" && ["pending", "delivered", "failed"].includes(req.query.status) ? req.query.status : null;
+    const r = await pool.query(
+      `SELECT id::text, delivery_id, event_type, status, attempts, next_attempt_at, last_http_status, last_error, delivered_at, created_at
+         FROM ork_agent_webhook_outbox WHERE ($1::text IS NULL OR status=$1) ORDER BY created_at DESC LIMIT 200`,
+      [status],
+    );
+    const counts = await pool.query("SELECT status, COUNT(*)::int AS n FROM ork_agent_webhook_outbox GROUP BY status");
+    return { items: r.rows, counts: Object.fromEntries(counts.rows.map((c) => [c.status, c.n])) };
+  }, { admin: true }));
+
+  router.post("/admin/webhooks/:id/retry", handle(async ({ pool, actor, req }) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) throw new OrkError(404, "NOT_FOUND", "Событие не найдено.");
+    const r = await pool.query(
+      `UPDATE ork_agent_webhook_outbox SET status='pending', attempts=0, next_attempt_at=NOW(), locked_until=NULL, updated_at=NOW()
+        WHERE id=$1 AND status='failed' RETURNING id`,
+      [id],
+    );
+    if (!r.rowCount) throw new OrkError(409, "NOT_FAILED", "Повтор доступен только для недоставленных событий.");
+    await writeOrkAudit(pool, { channel: "lk", action: "admin.webhook_retry", actorUserId: actor.userId, target: String(id) });
+    return { status: await attemptAgentDelivery(pool, id) };
+  }, { admin: true }));
+
+  return router;
+}

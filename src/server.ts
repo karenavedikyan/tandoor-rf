@@ -41,6 +41,11 @@ import { loadTanbotMaxStage2Config } from "./tanbot-max/stage2-config";
 import { createTanbotMaxAdminRouter } from "./tanbot-max/admin-router";
 import { createTanbotMaxProfileRouter } from "./tanbot-max/profile-router";
 import { createTanbotMaxWebhookRouter } from "./tanbot-max/webhook-router";
+import { createOrkAgentApiRouter } from "./ork/agent-api-router";
+import { createOrkLkRouter } from "./ork/lk-router";
+import { createOrkMaxWebhookRouter } from "./ork/max-bot";
+import { startOrkAgentWebhookWorker } from "./ork/agent-webhook";
+import { loadOrkConfig } from "./ork/config";
 import { stageAttachmentHandler } from "./tan-tracker/attachments";
 import { publicHolderStageAttachmentHandler } from "./tan-tracker/public-holder";
 import { uploadExternalWebDraftPhotoHandler } from "./tan-tracker/external-person/web-draft-handlers";
@@ -103,6 +108,7 @@ function isStructuredApi(req: Request): boolean {
     req.path.startsWith("/api/access") ||
     req.path.startsWith("/api/work") ||
     req.path.startsWith("/api/tan-tracker") ||
+    req.path.startsWith("/api/ork") ||
     req.path.startsWith("/api/ready")
   );
 }
@@ -194,6 +200,9 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
       void uploadExternalWebDraftPhotoHandler(req, res).catch(next);
     },
   );
+
+  // ORK agent API parses its own (larger, 256 KB) JSON body after the Bearer check.
+  app.use("/api/ork/v1", createOrkAgentApiRouter());
 
   app.use(express.json({ limit: JSON_BODY_LIMIT }));
 
@@ -298,6 +307,8 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
   app.use("/api/access", createAccessRouter());
   app.use("/api/work", createWorkRouter());
   app.use("/api/tan-tracker", createTanTrackerRouter());
+  app.use("/api/ork/max/webhook", createOrkMaxWebhookRouter());
+  app.use("/api/ork", createOrkLkRouter());
 
   app.use("/api", (_req: Request, res: Response) => {
     res.status(404).json({ error: "Not found" });
@@ -361,6 +372,14 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
     sendHtmlPage(res, publicDir, "tan-tracker.html");
   });
 
+  app.get("/ork", (_req: Request, res: Response) => {
+    sendHtmlPage(res, publicDir, "ork.html");
+  });
+
+  app.get("/ork/claims/:id", (_req: Request, res: Response) => {
+    sendHtmlPage(res, publicDir, "ork-claim.html");
+  });
+
   app.get("/tan-tracker/recipient", (_req: Request, res: Response) => {
     sendHtmlPage(res, publicDir, "tan-tracker-recipient.html");
   });
@@ -414,6 +433,7 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
 let stopTanbotOutboxWorker: (() => void) | null = null;
 let stopTanbotMaxOutboxWorker: (() => void) | null = null;
 let stopAutomaticReceiptWorker: (() => void) | null = null;
+let stopOrkAgentWebhookWorker: (() => void) | null = null;
 
 /** 1C / Bitrix background chain (isolated from Tanbot workers). */
 export async function runOneCBackgroundIntegrationStartup(
@@ -473,6 +493,11 @@ export function startServer(): ReturnType<express.Application["listen"]> {
     const pool = getPool();
     if (pool) {
       stopAutomaticReceiptWorker=startAutomaticReceiptWorker(pool).stop;
+      const ork = loadOrkConfig();
+      if (ork.enabled && ork.webhookWorkerEnabled) {
+        stopOrkAgentWebhookWorker = startOrkAgentWebhookWorker(pool).stop;
+        console.log("ORK agent webhook worker enabled");
+      }
       void ensureApprovedTechnicalWebhooks(pool).catch(() =>
         console.error("Technical bot webhook: startup verification failed"),
       );
@@ -484,6 +509,7 @@ export function startServer(): ReturnType<express.Application["listen"]> {
     stopTanbotOutboxWorker?.();
     stopTanbotMaxOutboxWorker?.();
     stopAutomaticReceiptWorker?.();
+    stopOrkAgentWebhookWorker?.();
     server.close(() => {
       void closePool()
         .catch(() => undefined)

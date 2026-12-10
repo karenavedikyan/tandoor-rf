@@ -1,0 +1,57 @@
+/* Рекламации (MVP). Reuses work-page tokens; final layout follows the agreed prototype. */
+.ork-panel {
+  background: var(--rf-surface);
+  border: 1px solid var(--rf-border);
+  border-radius: var(--rf-radius);
+  box-shadow: var(--rf-shadow-sm);
+  padding: 16px 18px;
+  margin-bottom: 16px;
+  color: var(--rf-text);
+}
+.ork-h2 { font-size: 17px; margin: 0 0 12px; display: flex; align-items: center; gap: 8px; }
+.ork-count, .ork-nav-count {
+  display: inline-flex; min-width: 22px; height: 22px; padding: 0 6px; align-items: center; justify-content: center;
+  border-radius: 11px; background: var(--rf-primary-hover, #507f22); color: #fff; font-size: 12px; font-weight: 600;
+}
+.ork-muted { color: var(--rf-text-muted); font-size: 13px; }
+.ork-test-badge, .ork-tag {
+  display: inline-block; padding: 1px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; vertical-align: middle;
+}
+.ork-test-badge { background: #fde68a; color: #6b4e00; }
+.ork-tag { background: var(--rf-surface-muted); color: var(--rf-text); }
+.ork-tag--ok { background: #d9f0c4; color: #2f5a10; }
+.ork-test-banner {
+  background: #fde68a; color: #6b4e00; font-weight: 600; padding: 10px 14px; border-radius: var(--rf-radius); margin-bottom: 12px;
+}
+.ork-profile { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; align-items: center; }
+.ork-row { border-top: 1px solid var(--rf-border); padding: 12px 0; }
+.ork-row:first-child { border-top: 0; padding-top: 0; }
+.ork-row__head { font-weight: 600; }
+.ork-row__q { margin: 6px 0; white-space: pre-wrap; }
+.ork-row__meta { font-size: 13px; color: var(--rf-text-muted); margin: 4px 0; }
+.ork-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+.ork-textarea {
+  width: 100%; box-sizing: border-box; margin-top: 6px; padding: 8px 10px; border: 1px solid var(--rf-border);
+  border-radius: 8px; background: var(--rf-surface); color: var(--rf-text); font: inherit; resize: vertical;
+}
+.ork-label { display: block; font-size: 13px; color: var(--rf-text-muted); }
+.ork-status { font-size: 13px; color: var(--rf-text-muted); margin: 6px 0 0; }
+.ork-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.ork-table th, .ork-table td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--rf-border); vertical-align: top; }
+.ork-table th { color: var(--rf-text-muted); font-weight: 500; }
+.ork-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px 18px; }
+.ork-field { display: flex; flex-direction: column; gap: 2px; }
+.ork-field__label { font-size: 12px; color: var(--rf-text-muted); }
+.ork-field__value { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ork-block { border: 1px solid var(--rf-border); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+.ork-block--accent { border-color: var(--rf-primary-hover, #507f22); background: var(--rf-surface-muted); margin-bottom: 16px; }
+.ork-block__head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.ork-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ork-stages { display: flex; flex-wrap: wrap; gap: 4px; list-style: none; padding: 0; margin: 10px 0 0; }
+.ork-stage { padding: 2px 7px; border-radius: 6px; font-size: 12px; border: 1px solid var(--rf-border); color: var(--rf-text-muted); }
+.ork-stage--done { background: var(--rf-surface-muted); color: var(--rf-text); }
+.ork-stage--current { background: var(--rf-primary-hover, #507f22); color: #fff; border-color: transparent; }
+.ork-events { list-style: none; padding: 0; margin: 12px 0 0; font-size: 14px; }
+.ork-events li { padding: 6px 0; border-top: 1px solid var(--rf-border); overflow-wrap: anywhere; }
+.ork-comment-form .workspace-button { margin-top: 8px; }
+.ork-card-head .clients-page-title { margin: 0 0 6px; }
