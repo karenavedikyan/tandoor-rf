@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 
 export type OrkAuditEntry = {
-  channel: "agent_api" | "agent_webhook" | "max_in" | "max_out" | "lk";
+  channel: "agent_api" | "agent_webhook" | "max_in" | "max_out" | "telegram_in" | "telegram_out" | "lk";
   action: string;
   actorUserId?: string | null;
   target?: string | null;

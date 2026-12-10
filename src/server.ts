@@ -43,7 +43,6 @@ import { createTanbotMaxProfileRouter } from "./tanbot-max/profile-router";
 import { createTanbotMaxWebhookRouter } from "./tanbot-max/webhook-router";
 import { createOrkAgentApiRouter } from "./ork/agent-api-router";
 import { createOrkLkRouter } from "./ork/lk-router";
-import { createOrkMaxWebhookRouter } from "./ork/max-bot";
 import { startOrkAgentWebhookWorker } from "./ork/agent-webhook";
 import { loadOrkConfig } from "./ork/config";
 import { stageAttachmentHandler } from "./tan-tracker/attachments";
@@ -51,6 +50,7 @@ import { publicHolderStageAttachmentHandler } from "./tan-tracker/public-holder"
 import { uploadExternalWebDraftPhotoHandler } from "./tan-tracker/external-person/web-draft-handlers";
 import { attachAccessContext, blockPreviewWrites } from "./access/middleware";
 import { getSelfProfileHandler, patchSelfProfileHandler } from "./profile/handlers";
+import { getWorkSettingsHandler, patchWorkSettingsHandler } from "./profile/work-settings-handlers";
 import { changePasswordHandler } from "./profile/password-handlers";
 import { botPasswordRecoveryHandler } from "./access/bot-password-recovery-handlers";
 import type { RecoveryDelivery } from "./access/password-reset-service";
@@ -282,6 +282,23 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
       void patchSelfProfileHandler(req, res).catch(next);
     },
   );
+  profileRouter.get(
+    "/work-settings",
+    requireDatabaseReady,
+    requireAuth,
+    (req, res, next) => {
+      void getWorkSettingsHandler(req, res).catch(next);
+    },
+  );
+  profileRouter.patch(
+    "/work-settings",
+    csrfProtection,
+    requireDatabaseReady,
+    requireAuth,
+    (req, res, next) => {
+      void patchWorkSettingsHandler(req, res).catch(next);
+    },
+  );
   profileRouter.post(
     "/change-password",
     csrfProtection,
@@ -307,7 +324,6 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
   app.use("/api/access", createAccessRouter());
   app.use("/api/work", createWorkRouter());
   app.use("/api/tan-tracker", createTanTrackerRouter());
-  app.use("/api/ork/max/webhook", createOrkMaxWebhookRouter());
   app.use("/api/ork", createOrkLkRouter());
 
   app.use("/api", (_req: Request, res: Response) => {

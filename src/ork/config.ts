@@ -5,12 +5,7 @@ export type OrkConfig = {
   agentApiKey: string | null;
   agentWebhookUrl: string | null;
   agentWebhookToken: string | null;
-  maxBotToken: string | null;
-  maxWebhookSecret: string | null;
-  maxBotUsername: string | null;
-  maxDeliveryEnabled: boolean;
-  linkTokenPepper: string | null;
-  linkTokenTtlMinutes: number;
+  messengerDeliveryEnabled: boolean;
   publicOrigin: string;
   webhookWorkerEnabled: boolean;
 };
@@ -42,19 +37,12 @@ function httpsUrl(raw: string | undefined, env: NodeJS.ProcessEnv): string | nul
 }
 
 export function loadOrkConfig(env: NodeJS.ProcessEnv = process.env): OrkConfig {
-  const ttl = Number(env.ORK_MAX_LINK_TOKEN_TTL_MINUTES ?? "30");
-  const username = env.ORK_MAX_BOT_USERNAME?.trim().replace(/^@+/, "") ?? "";
   return {
     enabled: flag(env.ORK_ENABLED),
     agentApiKey: secret(env.ORK_AGENT_API_KEY, 32),
     agentWebhookUrl: httpsUrl(env.AGENT_WEBHOOK_URL, env),
     agentWebhookToken: secret(env.AGENT_WEBHOOK_TOKEN, 8),
-    maxBotToken: secret(env.ORK_MAX_BOT_TOKEN, 8),
-    maxWebhookSecret: secret(env.ORK_MAX_WEBHOOK_SECRET, 16),
-    maxBotUsername: /^[A-Za-z0-9_]{3,64}$/.test(username) ? username : null,
-    maxDeliveryEnabled: flag(env.ORK_MAX_DELIVERY_ENABLED),
-    linkTokenPepper: secret(env.ORK_MAX_LINK_TOKEN_PEPPER, 16),
-    linkTokenTtlMinutes: Number.isInteger(ttl) && ttl >= 5 && ttl <= 1440 ? ttl : 30,
+    messengerDeliveryEnabled: flag(env.ORK_MESSENGER_DELIVERY_ENABLED ?? env.ORK_MAX_DELIVERY_ENABLED),
     publicOrigin: (env.ORK_PUBLIC_ORIGIN?.trim() || env.APP_ORIGIN?.trim() || "https://lk.tandoor.ru").replace(/\/$/, ""),
     webhookWorkerEnabled: flag(env.ORK_AGENT_WEBHOOK_WORKER_ENABLED, true),
   };

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { formatRub, redactPersonalData, shortPersonName, toMskIso, toMskShort } from "../../src/ork/format";
 import { OrkValidationError, parseApprovalInput, parseClaimInput } from "../../src/ork/validate";
-import { parseOrkMaxUpdate } from "../../src/ork/max-bot";
+import { parseOrkMaxUpdate } from "../../src/ork/messenger/update-parse";
 
 describe("ork format", () => {
   it("formats Moscow time and names", () => {

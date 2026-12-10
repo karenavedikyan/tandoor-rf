@@ -7,7 +7,6 @@ import { requireAuth } from "../middleware/auth";
 import { csrfProtection } from "../middleware/csrf";
 import { requireDatabaseReady } from "../middleware/database";
 import { apiError } from "../shared/errors";
-import { buildMaxDeepLink, generateLinkStartToken, hashLinkStartToken } from "../tanbot-max/link-tokens";
 import { canSeeClientContacts, loadOrkActor, type OrkActor } from "./access";
 import { canViewClaim, claimVisibilitySql } from "./claim-access";
 import { attemptAgentDelivery } from "./agent-webhook";
@@ -67,7 +66,11 @@ async function inboxFor(pool: Pool, actor: OrkActor) {
        FROM ork_approval_approvers aa
        JOIN ork_approvals a ON a.id = aa.approval_id
        JOIN ork_claims c ON c.id = a.claim_id
-      WHERE aa.user_id = $1::uuid AND aa.decision IS NULL AND a.status = 'pending'
+      WHERE aa.decision IS NULL AND a.status = 'pending'
+        AND (aa.user_id = $1::uuid OR EXISTS (
+          SELECT 1 FROM user_work_settings ws
+          WHERE ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $1::uuid
+        ))
       ORDER BY a.due_at NULLS LAST, a.created_at`,
     [actor.userId],
   );
@@ -93,7 +96,11 @@ export function createOrkLkRouter(): express.Router {
     const settings = await loadOrkSettings(pool);
     const count = await pool.query<{ n: number }>(
       `SELECT COUNT(*)::int AS n FROM ork_approval_approvers aa JOIN ork_approvals a ON a.id=aa.approval_id
-        WHERE aa.user_id=$1::uuid AND aa.decision IS NULL AND a.status='pending'`,
+        WHERE aa.decision IS NULL AND a.status='pending'
+          AND (aa.user_id=$1::uuid OR EXISTS (
+            SELECT 1 FROM user_work_settings ws
+            WHERE ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $1::uuid
+          ))`,
       [actor.userId],
     );
     const p = await pool.query<{ quiet_from: string | null; quiet_to: string | null; email_copy: boolean; max_linked_at: Date | null }>(
@@ -113,7 +120,7 @@ export function createOrkLkRouter(): express.Router {
         agents: actor.scope === "all" || actor.canConfigure,
         settings: actor.canConfigure,
       },
-      max: { linked: actor.maxLinked, linkedAt: p.rows[0]?.max_linked_at ?? null, available: Boolean(config.maxBotUsername && config.linkTokenPepper) },
+      messengerDeliveryEnabled: config.messengerDeliveryEnabled,
       notifications: { quietFrom: p.rows[0]?.quiet_from ?? null, quietTo: p.rows[0]?.quiet_to ?? null, emailCopy: p.rows[0]?.email_copy ?? false },
       pendingCount: count.rows[0]?.n ?? 0,
       settings: { globalTestMode: settings.globalTestMode, thresholdRub: settings.thresholdRub },
@@ -312,34 +319,6 @@ export function createOrkLkRouter(): express.Router {
       return null;
     }
     return { result: result.kind };
-  }));
-
-  router.post("/profile/max-link", handle(async ({ pool, actor }) => {
-    const config = loadOrkConfig();
-    if (!config.maxBotUsername || !config.linkTokenPepper) throw new OrkError(503, "SERVICE_UNAVAILABLE", "Бот MAX «ИИ-агент ОРК» не настроен.");
-    await pool.query(
-      `INSERT INTO ork_profiles (user_id, active) VALUES ($1::uuid, TRUE)
-       ON CONFLICT (user_id) DO UPDATE SET active = TRUE, updated_at = NOW()`,
-      [actor.userId],
-    );
-    const token = generateLinkStartToken();
-    const expiresAt = new Date(Date.now() + config.linkTokenTtlMinutes * 60_000);
-    await pool.query("UPDATE ork_max_link_tokens SET cancelled_at=NOW() WHERE user_id=$1::uuid AND used_at IS NULL AND cancelled_at IS NULL", [actor.userId]);
-    await pool.query(
-      "INSERT INTO ork_max_link_tokens (user_id, token_hash, expires_at) VALUES ($1::uuid, $2, $3)",
-      [actor.userId, hashLinkStartToken(token, config.linkTokenPepper), expiresAt],
-    );
-    await writeOrkAudit(pool, { channel: "lk", action: "profile.max_link_start", actorUserId: actor.userId });
-    return { deepLink: buildMaxDeepLink(config.maxBotUsername, token), expiresAt: expiresAt.toISOString() };
-  }));
-
-  router.post("/profile/max-unlink", handle(async ({ pool, actor }) => {
-    await pool.query(
-      "UPDATE ork_profiles SET max_user_id=NULL, max_chat_id=NULL, max_linked_at=NULL, updated_at=NOW() WHERE user_id=$1::uuid",
-      [actor.userId],
-    );
-    await writeOrkAudit(pool, { channel: "lk", action: "profile.max_unlink", actorUserId: actor.userId });
-    return { linked: false };
   }));
 
   router.patch("/profile/notifications", handle(async ({ pool, actor, req }) => {

@@ -77,19 +77,14 @@
             <section id="messenger-accounts" class="profile-card profile-card--nested ma" hidden aria-labelledby="ma-title"></section>
             <dialog id="messenger-account-dialog" class="ma-dialog" aria-labelledby="ma-dialog-title"></dialog>
 
-            <section id="ork-max-section" class="profile-card profile-card--nested" hidden>
-              <h2 class="profile-section-title">MAX — согласования агентов</h2>
-              <p class="profile-muted">Бот «ИИ-агент ОРК»: запросы на согласование и кнопки Ок / Правка / Нет в MAX.</p>
-              <p id="ork-max-status" class="profile-muted"></p>
-              <div class="button-row" id="ork-max-actions"></div>
-              <div id="ork-max-link-fallback" class="profile-link-fallback" hidden>
-                <label class="field">
-                  <span class="field__label">Ссылка для MAX</span>
-                  <input id="ork-max-link-url" type="text" readonly class="field__input field__input--readonly" />
-                </label>
-                <button type="button" id="ork-max-link-copy" class="secondary-button">Скопировать ссылку</button>
+            <section id="profile-notifications-shell" class="profile-card profile-card--nested" hidden>
+              <h2 class="profile-section-title">Уведомления</h2>
+              <div class="ma-lk-row profile-muted">
+                <span>Личный кабинет · Все задачи и согласования</span>
+                <span class="ma-badge ma-connected">Всегда</span>
               </div>
             </section>
+            <section id="profile-work-settings" class="profile-card profile-card--nested" hidden></section>
 
             <section id="tanbot-max-section" class="profile-card profile-card--nested" hidden>
               <h2 class="profile-section-title">MAX-уведомления</h2>
@@ -192,6 +187,7 @@
     <script src="/brand/shell-icons.js" defer></script>
     <script src="/clients-shell.js" defer></script>
     <script src="/messenger-accounts.js?v=20261117-2" defer></script>
-    <script src="/profile.js?v=20261117-1" defer></script>
+    <script src="/profile-work-settings.js?v=20261210-1" defer></script>
+    <script src="/profile.js?v=20261210-1" defer></script>
   </body>
 </html>

@@ -8,6 +8,8 @@ import { isTanTrackerStaffOutboxEvent } from "../tan-tracker/tan-tracker-outbox-
 import { buildTanTrackerStaffMaxOutboxDelivery } from "../tan-tracker/staff-max-outbox-presentation";
 import { isStaffExternalIntakeOutboxStillPending } from "../tan-tracker/staff-outbox-shared";
 import { withMaxMainMenuButton } from "./main-menu-button";
+import { buildOrkApprovalMaxOutboxDelivery, isOrkApprovalOutboxEvent } from "../ork/messenger/outbox-presentation";
+import { recordOrkOutboxSent } from "../ork/messenger/delivery";
 
 const MAX_ATTEMPTS = 8;
 
@@ -26,8 +28,9 @@ async function loadPendingMax(client: PoolClient, limit: number) {
     payload: Record<string, unknown>;
     attempt_count: number;
     target_messenger_user_id: string | null;
+    idempotency_key: string;
   }>(
-    `SELECT target_messenger_user_id::text,id::text, user_id::text, event_type, payload, attempt_count
+    `SELECT target_messenger_user_id::text,id::text, user_id::text, event_type, payload, attempt_count, idempotency_key
      FROM tanbot_notification_outbox
      WHERE channel = 'max' AND status = 'pending' AND next_attempt_at <= NOW()
      ORDER BY created_at
@@ -129,16 +132,24 @@ export async function processTanbotMaxNotificationOutbox(
         }
       }
 
-      const delivery = isTanTrackerStaffOutboxEvent(row.event_type)
-        ? buildTanTrackerStaffMaxOutboxDelivery(row.event_type, row.payload, config.appOrigin)
-        : { text: "Уведомление Тандор." };
+      const delivery = isOrkApprovalOutboxEvent(row.event_type)
+        ? await buildOrkApprovalMaxOutboxDelivery(client, row.payload, config.appOrigin)
+        : isTanTrackerStaffOutboxEvent(row.event_type)
+          ? buildTanTrackerStaffMaxOutboxDelivery(row.event_type, row.payload, config.appOrigin)
+          : { text: "Уведомление Тандор." };
 
+      const shareUrl =
+        "shareUrl" in delivery && typeof (delivery as { shareUrl?: unknown }).shareUrl === "string"
+          ? (delivery as { shareUrl: string }).shareUrl
+          : undefined;
       const send = await transport({
         token: config.botToken,
         userId: BigInt(account.max_user_id),
         text: delivery.text,
-        inlineButtons: withMaxMainMenuButton(delivery.inlineButtons),
-        shareUrl: delivery.shareUrl,
+        inlineButtons: isOrkApprovalOutboxEvent(row.event_type)
+          ? delivery.inlineButtons
+          : withMaxMainMenuButton(delivery.inlineButtons),
+        shareUrl,
         timeoutMs: config.requestTimeoutMs,
         maxResponseBytes: config.maxResponseBytes,
       }).catch(() => ({ ok: false as const, code: "NETWORK_ERROR", message: "Transport unavailable",
@@ -149,6 +160,22 @@ export async function processTanbotMaxNotificationOutbox(
           `UPDATE tanbot_notification_outbox SET status = 'sent', sent_at = NOW(), attempt_count = attempt_count + 1 WHERE id = $1::uuid`,
           [row.id],
         );
+        if (isOrkApprovalOutboxEvent(row.event_type) && account) {
+          const mid =
+            send.result && typeof send.result === "object"
+              ? (send.result as { message?: { body?: { mid?: string } } }).message?.body?.mid ?? null
+              : null;
+          await recordOrkOutboxSent(client, {
+            approvalId: String(row.payload.approvalId ?? ""),
+            approverUserId: String(row.payload.approverUserId ?? row.user_id),
+            notifyUserId: String(row.payload.notifyUserId ?? row.user_id),
+            channel: "max",
+            messengerUserId: account.max_user_id,
+            messageRef: mid,
+            chatRef: null,
+            idempotencyKey: row.idempotency_key,
+          });
+        }
         result.sent += 1;
         continue;
       }

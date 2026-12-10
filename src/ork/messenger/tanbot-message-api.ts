@@ -1,10 +1,9 @@
-import { readBoundedResponseBody } from "../tanbot-telegram/bounded-body";
-import { MAX_API_ORIGIN } from "../tanbot-max/config";
-import { buildMaxInlineKeyboardAttachment, type MaxInlineButton } from "../tanbot-max/delivery-transport";
-import { createMaxDispatcher, readMaxTlsCaBundle, wrapFetchWithMaxTls } from "../tanbot-max/tls-fetch";
+import { readBoundedResponseBody } from "../../tanbot-telegram/bounded-body";
+import { MAX_API_ORIGIN } from "../../tanbot-max/config";
+import { buildMaxInlineKeyboardAttachment, type MaxInlineButton } from "../../tanbot-max/delivery-transport";
+import { createMaxDispatcher, readMaxTlsCaBundle, wrapFetchWithMaxTls } from "../../tanbot-max/tls-fetch";
 
-/** Minimal MAX Bot API surface for the separate "ИИ-агент ОРК" bot. */
-export type OrkMaxApi = {
+export type TanbotMaxMessageApi = {
   sendMessage(input: { userId: bigint; text: string; buttons?: MaxInlineButton[][] }): Promise<
     { ok: true; messageId: string | null; chatId: bigint | null } | { ok: false; code: string }
   >;
@@ -16,11 +15,10 @@ const TIMEOUT_MS = 8_000;
 const MAX_RESPONSE_BYTES = 65_536;
 
 function body(text: string, buttons?: MaxInlineButton[][]): Record<string, unknown> {
-  // Explicit empty attachments removes an existing keyboard on edit.
   return { text, attachments: buttons?.length ? [buildMaxInlineKeyboardAttachment(buttons)] : [] };
 }
 
-export function createOrkMaxApi(token: string, fetchImpl: typeof fetch = fetch, env: NodeJS.ProcessEnv = process.env): OrkMaxApi {
+export function createTanbotMaxMessageApi(token: string, fetchImpl: typeof fetch = fetch, env: NodeJS.ProcessEnv = process.env): TanbotMaxMessageApi {
   const fetchWithTls = wrapFetchWithMaxTls(fetchImpl, createMaxDispatcher(readMaxTlsCaBundle(env)));
 
   async function call(method: "POST" | "PUT", url: string, payload: unknown): Promise<{ ok: boolean; code?: string; json?: unknown }> {
@@ -73,15 +71,14 @@ export function createOrkMaxApi(token: string, fetchImpl: typeof fetch = fetch, 
   };
 }
 
-let override: OrkMaxApi | null | undefined;
+let maxOverride: TanbotMaxMessageApi | null | undefined;
 
-/** Tests inject a mock MAX; production builds the client from env. */
-export function setOrkMaxApiForTests(api: OrkMaxApi | null | undefined): void {
-  override = api;
+export function setTanbotMaxMessageApiForTests(api: TanbotMaxMessageApi | null | undefined): void {
+  maxOverride = api;
 }
 
-export function resolveOrkMaxApi(config: { maxBotToken: string | null; maxDeliveryEnabled: boolean }): OrkMaxApi | null {
-  if (override !== undefined) return override;
-  if (!config.maxDeliveryEnabled || !config.maxBotToken) return null;
-  return createOrkMaxApi(config.maxBotToken);
+export function resolveTanbotMaxMessageApi(token: string | null, enabled: boolean): TanbotMaxMessageApi | null {
+  if (!enabled || !token) return null;
+  if (maxOverride !== undefined) return maxOverride;
+  return createTanbotMaxMessageApi(token);
 }
