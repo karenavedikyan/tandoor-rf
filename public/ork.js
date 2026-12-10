@@ -827,7 +827,7 @@
     });
     if (!items.length) return '<li class="ork-muted">Пока записей нет.</li>';
     return items.map(function (it) {
-      return '<li class="ork-event"><span class="ork-event-time">' + esc(fmtTimeShort(it.at)) +
+      return '<li class="ork-event"><span class="ork-event-time">' + esc(fmtTimeShort(it.at) || "—") +
         '</span><div class="ork-event-body"><strong class="ork-event-title">' + esc(it.title) +
         '</strong><span class="ork-event-text">' + esc(it.text) + "</span></div></li>";
     }).join("");

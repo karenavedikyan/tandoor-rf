@@ -58,7 +58,11 @@
 
 .profile-hours-row .field__input {
   flex: 1 1 0;
-  min-width: 0;
+  min-width: 84px;
+}
+
+.profile-hours-row.profile-work-row__ctrl {
+  min-width: 200px;
 }
 
 .profile-hours-sep {
