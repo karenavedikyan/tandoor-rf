@@ -94,8 +94,17 @@
     var tomorrow = new Date(nowMsk);
     tomorrow.setDate(tomorrow.getDate() + 1);
     var hm = d.toLocaleString("ru-RU", { timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit" });
-    var label = day === today ? "сегодня до " + hm : day === tomorrow.toDateString() ? "завтра до " + hm : "до " + fmtDate(due);
-    return over ? '<span class="ork-overdue">Просрочено · ' + label + "</span>" : '<span class="ork-muted">' + label + "</span>";
+    var dayOnly = d.toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit" });
+    var label = day === today ? "сегодня до " + hm : day === tomorrow.toDateString() ? "завтра до " + hm : dayOnly;
+    return over ? '<span class="ork-overdue">Просрочено · до ' + hm + "</span>"
+      : '<span class="ork-due' + (day === today || day === tomorrow.toDateString() ? " ork-due--soon" : "") + '">' + label + "</span>";
+  }
+
+  function fmtDayShort(v) {
+    if (!v) return "";
+    var d = new Date(v);
+    if (isNaN(d.getTime())) return "";
+    return d.toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit" });
   }
 
   var ROLE_LABELS = {
@@ -291,15 +300,33 @@
   var claimsTab = "all";
   var claimsSearch = "";
 
-  function stageScale(idx) {
+  function stageScale(uiIdx) {
+    var on = uiIdx < 0 ? -1 : Math.min(3, Math.max(0, uiIdx));
     var parts = [];
-    for (var i = 0; i < 5; i += 1) {
-      parts.push('<span class="ork-scale-dot' + (i <= idx ? " ork-scale-dot--on" : "") + '"></span>');
+    for (var i = 0; i < 4; i += 1) {
+      parts.push('<span class="ork-scale-dot' + (i <= on ? " ork-scale-dot--on" : "") + '"></span>');
     }
-    return '<span class="ork-scale">' + parts.join("") + "</span>";
+    return '<span class="ork-scale" aria-hidden="true">' + parts.join("") + "</span>";
   }
 
-  function renderClaimsList(items) {
+  var CLAIMS_TAB_EMPTY = {
+    all: "Рекламаций нет.",
+    waiting_me: "Сейчас ничего не ждёт вашего ответа.",
+    overdue: "Просроченных рекламаций нет.",
+  };
+
+  function claimStatusHtml(status) {
+    if (status === "Ждёт вас") return '<span class="ork-pill ork-pill--action">' + esc(status) + "</span>";
+    return '<span class="ork-status-plain">' + esc(status || "—") + "</span>";
+  }
+
+  function cellStack(primary, meta) {
+    return '<div class="ork-cell-stack"><div class="ork-cell-stack__line">' + primary + "</div>" +
+      (meta ? '<div class="ork-cell-stack__meta">' + meta + "</div>" : "") + "</div>";
+  }
+
+  function renderClaimsList(items, counts) {
+    counts = counts || {};
     var el = document.getElementById("ork-claims");
     var toolbar =
       '<div class="ork-claims-toolbar">' +
@@ -307,28 +334,44 @@
       ['all', 'waiting_me', 'overdue'].map(function (t) {
         var labels = { all: "Все", waiting_me: "Ждут меня", overdue: "Просрочены" };
         var cls = t === claimsTab ? " ork-subtabs__btn--active" : "";
-        return '<button type="button" class="ork-subtabs__btn' + cls + '" data-claims-tab="' + t + '">' + labels[t] + "</button>";
+        var n = counts[t];
+        var badge = typeof n === "number" && n > 0 ? '<span class="ork-tab-count">' + n + "</span>" : "";
+        return '<button type="button" class="ork-subtabs__btn' + cls + '" data-claims-tab="' + t + '">' + labels[t] + badge + "</button>";
       }).join("") +
       "</div>" +
-      '<input type="search" class="ork-search field__input" placeholder="Номер или клиент" value="' + esc(claimsSearch) + '">' +
-      "</div>";
-    if (!items.length) { el.innerHTML = toolbar + '<p class="ork-muted">Рекламаций нет.</p>'; bindClaimsToolbar(el); return; }
+      '<label class="field ork-search-field"><span class="visually-hidden">Поиск по номеру или клиенту</span>' +
+      '<input type="search" class="field__input ork-search-input" placeholder="Номер или клиент" value="' + esc(claimsSearch) + '" autocomplete="off">' +
+      "</label></div>";
+    if (!items.length) {
+      var emptyText = claimsSearch.trim()
+        ? "По запросу ничего не найдено."
+        : (CLAIMS_TAB_EMPTY[claimsTab] || "Рекламаций нет.");
+      el.innerHTML = toolbar + '<p class="ork-muted ork-empty">' + esc(emptyText) + "</p>";
+      bindClaimsToolbar(el);
+      return;
+    }
     el.innerHTML = toolbar +
-      '<table class="ork-table"><thead><tr><th>Рекламация</th><th>Клиент и менеджер</th><th>Этап</th><th>Срок</th><th>Статус</th></tr></thead><tbody>' +
+      '<div class="ork-table-wrap"><table class="ork-table ork-table--claims"><thead><tr>' +
+      "<th>Рекламация</th><th>Клиент и менеджер</th><th>Этап</th><th>Срок</th><th>Статус</th></tr></thead><tbody>" +
       items.map(function (c) {
-        var badges = (c.client_is_top ? ' <span class="ork-tag">ТОП</span>' : "") + (c.client_is_key ? ' <span class="ork-tag">Повтор</span>' : "");
+        var topBadge = c.client_is_top ? ' <span class="ork-tag ork-tag--top">ТОП</span>' : "";
+        var repeatBadge = c.client_is_key ? ' <span class="ork-tag ork-tag--repeat">Повтор</span>' : "";
         var catLine = [c.category_label, c.type_label].filter(Boolean).join(" · ");
         if (c.amount_estimate > 0) catLine += (catLine ? " · " : "") + fmtRub(c.amount_estimate);
+        var claimPrimary = '<a class="ork-claim-link pc-link" href="/ork/claims/' + esc(c.id) + '">№' + esc(c.claim_no) + "</a>";
+        var clientPrimary = esc(c.client_name) + topBadge + repeatBadge;
         var due = c.sla && c.sla.decision_due ? c.sla.decision_due : null;
-        var appeal = c.appeal_created_at ? "принята " + fmtDate(c.appeal_created_at).slice(0, 5) : "";
-        var stClass = c.list_status === "Ждёт вас" ? " ork-pill--warn" : "";
-        return "<tr><td><a class=\"pc-link\" href=\"/ork/claims/" + esc(c.id) + "\">№" + esc(c.claim_no) + "</a><br><span class=\"ork-muted\">" +
-          esc(catLine) + "</span></td><td>" + esc(c.client_name) + badges + "<br><span class=\"ork-muted\">" + esc(c.manager_name) +
-          "</span></td><td><strong>" + esc(c.stage_name || "—") + "</strong><br>" + stageScale(Math.max(0, Math.min(4, c.stage_index))) +
-          '<br><span class="ork-muted">' + esc(c.agent_title || "") + "</span></td><td>" + dueHtml(due) +
-          (appeal ? "<br><span class=\"ork-muted\">" + appeal + "</span>" : "") + '</td><td><span class="ork-pill' + stClass + '">' +
-          esc(c.list_status || "—") + "</span></td></tr>";
-      }).join("") + "</tbody></table>";
+        var appeal = c.appeal_created_at ? "принята " + fmtDayShort(c.appeal_created_at) : "";
+        var agentLine = c.agent_title
+          ? '<span class="ork-agent-title"><span class="ork-agent-title__icon" aria-hidden="true"></span>' + esc(c.agent_title) + "</span>"
+          : '<span class="ork-muted">—</span>';
+        var stageBlock = '<strong class="ork-stage-name">' + esc(c.stage_name || "—") + "</strong>" + stageScale(c.stage_index) + agentLine;
+        return "<tr><td>" + cellStack(claimPrimary, esc(catLine) || "—") + "</td><td>" +
+          cellStack(clientPrimary, '<span class="ork-muted">' + esc(c.manager_name || "—") + "</span>") + "</td><td>" +
+          '<div class="ork-cell-stack ork-cell-stack--stage">' + stageBlock + "</div></td><td>" +
+          cellStack(dueHtml(due), appeal ? '<span class="ork-muted">' + esc(appeal) + "</span>" : "") + "</td><td>" +
+          claimStatusHtml(c.list_status) + "</td></tr>";
+      }).join("") + "</tbody></table></div>";
     bindClaimsToolbar(el);
   }
 
@@ -336,7 +379,7 @@
     el.querySelectorAll("[data-claims-tab]").forEach(function (btn) {
       btn.addEventListener("click", function () { claimsTab = btn.getAttribute("data-claims-tab"); loadClaims(); });
     });
-    var search = el.querySelector(".ork-search");
+    var search = el.querySelector(".ork-search-input");
     if (search) {
       var t;
       search.addEventListener("input", function () {
@@ -348,9 +391,19 @@
   }
 
   function loadClaims() {
-    var q = claimsSearch ? "?tab=" + encodeURIComponent(claimsTab) + "&q=" + encodeURIComponent(claimsSearch)
-      : "?tab=" + encodeURIComponent(claimsTab);
-    return request("/api/ork/claims" + q).then(function (r) { renderClaimsList(r.items); });
+    var qParam = claimsSearch.trim() ? "&q=" + encodeURIComponent(claimsSearch.trim()) : "";
+    return Promise.all([
+      request("/api/ork/claims?tab=" + encodeURIComponent(claimsTab) + qParam),
+      request("/api/ork/claims?tab=all"),
+      request("/api/ork/claims?tab=waiting_me"),
+      request("/api/ork/claims?tab=overdue"),
+    ]).then(function (parts) {
+      renderClaimsList(parts[0].items, {
+        all: parts[1].items.length,
+        waiting_me: parts[2].items.length,
+        overdue: parts[3].items.length,
+      });
+    });
   }
 
   function renderAgents(data) {

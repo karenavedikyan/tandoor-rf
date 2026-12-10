@@ -328,7 +328,12 @@ export function createOrkLkRouter(): express.Router {
                     SELECT 1 FROM user_work_settings ws
                     WHERE ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $${userP}::uuid
                   ))
-              ) AS waiting_me
+              ) AS waiting_me,
+              EXISTS (
+                SELECT 1 FROM ork_approvals a
+                JOIN ork_approval_approvers aa ON aa.approval_id = a.id AND aa.user_id = $${userP}::uuid
+                WHERE a.claim_id = c.id AND a.status = 'pending' AND a.awaiting_second = TRUE AND aa.decision IS NOT NULL
+              ) AS waiting_second
          FROM ork_claims c
         WHERE ${filters.join(" AND ")}
         ORDER BY c.updated_at DESC LIMIT 200`,
@@ -344,11 +349,12 @@ export function createOrkLkRouter(): express.Router {
         const cat = row.category ? ORK_CATEGORIES[row.category as string] ?? row.category : "";
         const typ = row.claim_type ? ORK_TYPES[row.claim_type as string] ?? row.claim_type : "";
         const idx = ORK_CLAIM_UI_STAGES.indexOf(row.stage as typeof ORK_CLAIM_UI_STAGES[number]);
-        let listStatus = row.agent_status_label || row.agent_status || "";
-        if (row.waiting_me) listStatus = "Ждёт вас";
         const due = row.sla && typeof row.sla === "object" ? (row.sla as { decision_due?: string }).decision_due : null;
         const overdue = due && new Date(due).getTime() < Date.now();
-        if (overdue && !row.closed_at) listStatus = "Просрочено";
+        let listStatus = "В работе";
+        if (row.waiting_me) listStatus = "Ждёт вас";
+        else if (row.waiting_second) listStatus = "Ждёт второго";
+        else if (overdue && !row.closed_at) listStatus = "Просрочена";
         return {
           ...row,
           stage_name: stageName,
