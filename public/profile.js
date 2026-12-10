@@ -35,6 +35,12 @@
   var maxLinkFallback = document.getElementById("tanbot-max-link-fallback");
   var maxLinkUrlInput = document.getElementById("tanbot-max-link-url");
   var maxLinkCopyBtn = document.getElementById("tanbot-max-link-copy");
+  var orkMaxSection = document.getElementById("ork-max-section");
+  var orkMaxStatus = document.getElementById("ork-max-status");
+  var orkMaxActions = document.getElementById("ork-max-actions");
+  var orkMaxLinkFallback = document.getElementById("ork-max-link-fallback");
+  var orkMaxLinkUrl = document.getElementById("ork-max-link-url");
+  var orkMaxLinkCopy = document.getElementById("ork-max-link-copy");
   var ttIntakeSection = document.getElementById("tt-external-intake-section");
   var ttIntakeToggle = document.getElementById("tt-external-intake-toggle");
   var ttIntakeStatus = document.getElementById("tt-external-intake-status");
@@ -267,6 +273,7 @@
       api.setStatus(statusEl, "", "");
       loadTanbotTelegram();
       loadTanbotMax();
+      loadOrkMax();
       return result.data.user;
     });
   }
@@ -397,6 +404,58 @@
           api.setStatus(statusEl, api.extractErrorMessage(result.data, "Не удалось начать привязку."), "error");
         }
       });
+  }
+
+  function loadOrkMax() {
+    if (!orkMaxSection || !api.apiRequest) return;
+    return api.apiRequest("/api/ork/me").then(function (result) {
+      if (result.response.status !== 200 || !result.data || !result.data.max) {
+        orkMaxSection.hidden = true;
+        return;
+      }
+      var d = result.data;
+      orkMaxSection.hidden = false;
+      if (d.max.linked) {
+        orkMaxStatus.textContent = "MAX подключён для согласований агентов.";
+      } else if (d.max.available) {
+        orkMaxStatus.textContent = "Подключите бота «ИИ-агент ОРК» для кнопок согласования в MAX.";
+      } else {
+        orkMaxSection.hidden = true;
+        return;
+      }
+      orkMaxActions.innerHTML = "";
+      if (!d.max.linked && d.max.available) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "secondary-button";
+        btn.textContent = "Подключить MAX";
+        btn.addEventListener("click", function () {
+          api.apiRequest("/api/ork/profile/max-link", { method: "POST", body: {} }).then(function (r) {
+            if (r.response.status === 200 && r.data && r.data.deepLink) {
+              openMessengerDeepLink(r.data.deepLink, "max", orkMaxLinkFallback, orkMaxLinkUrl);
+              loadOrkMax();
+            }
+          });
+        });
+        orkMaxActions.appendChild(btn);
+      }
+      if (d.max.linked) {
+        var off = document.createElement("button");
+        off.type = "button";
+        off.className = "secondary-button";
+        off.textContent = "Отключить";
+        off.addEventListener("click", function () {
+          api.apiRequest("/api/ork/profile/max-unlink", { method: "POST", body: {} }).then(loadOrkMax);
+        });
+        orkMaxActions.appendChild(off);
+      }
+      if (orkMaxLinkCopy && orkMaxLinkUrl) {
+        orkMaxLinkCopy.addEventListener("click", function () {
+          orkMaxLinkUrl.select();
+          document.execCommand("copy");
+        }, { once: true });
+      }
+    }).catch(function () { orkMaxSection.hidden = true; });
   }
 
   function loadTanbotMax() {

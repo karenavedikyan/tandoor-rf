@@ -38,6 +38,19 @@
 .ork-status { font-size: 13px; color: var(--rf-text-muted); margin: 6px 0 0; }
 .ork-table { width: 100%; border-collapse: collapse; font-size: 14px; }
 .ork-table th, .ork-table td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--rf-border); vertical-align: top; }
+.ork-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+.ork-tabs a {
+  display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 999px;
+  border: 1px solid var(--rf-border); color: var(--rf-text); text-decoration: none; font-size: 14px;
+}
+.ork-tabs a[aria-current="page"] { background: var(--rf-primary-hover, #507f22); border-color: transparent; color: #fff; }
+.ork-agent-banner { padding: 12px 16px; border-radius: var(--rf-radius); margin-bottom: 12px; border: 1px solid var(--rf-border); }
+.ork-agent-banner--warn { background: color-mix(in srgb, #fde68a 45%, var(--rf-surface)); }
+.ork-approval-card { border: 1px solid var(--rf-border); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; }
+.ork-approval-card[open] { border-color: var(--rf-primary-hover, #507f22); }
+.ork-approval-card summary { cursor: pointer; font-weight: 600; list-style: none; }
+.ork-approval-card summary::-webkit-details-marker { display: none; }
+.ork-overdue { color: #e25252; font-weight: 600; }
 .ork-table th { color: var(--rf-text-muted); font-weight: 500; }
 .ork-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px 18px; }
 .ork-field { display: flex; flex-direction: column; gap: 2px; }

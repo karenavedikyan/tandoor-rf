@@ -5,6 +5,8 @@ import { setNoStore } from "../http/no-store";
 import { apiError } from "../shared/errors";
 import { writeOrkAudit } from "./audit";
 import { constantTimeEqual, loadOrkConfig, ORK_AGENT_JSON_LIMIT } from "./config";
+import { syncAgentCatalog, type AgentCatalogItem } from "./agents-catalog";
+import { listApprovalRulesForAgent } from "./approval-settings";
 import {
   addClaimLog,
   cancelApproval,
@@ -162,6 +164,33 @@ export function createOrkAgentApiRouter(): express.Router {
     const r = await cancelApproval(pool, id);
     return { status: 200, body: { approval_id: id, status: r.status } };
   }));
+
+  router.put("/agents", run("agents.sync", async (pool, req) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const raw = body.items ?? body.agents;
+    if (!Array.isArray(raw)) throw new OrkValidationError("Ожидается массив agents/items.");
+    const items: AgentCatalogItem[] = raw.map((row, i) => {
+      if (!row || typeof row !== "object") throw new OrkValidationError(`agents[${i}] должен быть объектом.`);
+      const o = row as Record<string, unknown>;
+      const code = String(o.code ?? "").trim();
+      if (!/^[a-z][a-z0-9_]{1,31}$/.test(code)) throw new OrkValidationError(`agents[${i}].code: латиница.`);
+      return {
+        code,
+        section: String(o.section ?? "ork"),
+        title: String(o.title ?? code),
+        responsibility: String(o.responsibility ?? o.zone ?? ""),
+        sort_order: Number(o.sort_order ?? i + 1),
+        active: o.active !== false,
+      };
+    });
+    const r = await syncAgentCatalog(pool, items);
+    return { status: 200, body: { ok: true, ...r } };
+  }));
+
+  router.get("/approval-rules", run("approval_rules.list", async (pool) => ({
+    status: 200,
+    body: { items: await listApprovalRulesForAgent(pool) },
+  })));
 
   router.post("/notify", run("notify", async (pool, req) => {
     const body = (req.body ?? {}) as Record<string, unknown>;

@@ -773,7 +773,7 @@
     api.apiRequest("/api/ork/me").then(function (r) {
       if (!r.response.ok || !r.data || !slot.parentNode) return;
       var wrap = document.createElement("div");
-      wrap.innerHTML = navLink("/ork", "Рекламации", "work", slot.getAttribute("data-active") ? "ork" : "", "ork");
+      wrap.innerHTML = navLink("/ork/approvals", "Согласования", "work", slot.getAttribute("data-active") ? "ork" : "", "ork");
       var link = wrap.firstElementChild;
       if (!link) return;
       link.id = "ork-nav-link";
