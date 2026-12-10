@@ -31,9 +31,12 @@
 .ork-row__q { margin: 6px 0; white-space: pre-wrap; }
 .ork-row__meta { font-size: 13px; color: var(--rf-text-muted); margin: 4px 0; }
 .ork-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
-.ork-actions--decision .workspace-button--primary { order: 1; }
-.ork-actions--decision .workspace-button--secondary:nth-of-type(1) { order: 2; }
-.ork-actions--decision .workspace-button--secondary:nth-of-type(2) { order: 3; }
+.ork-actions--decision { flex-direction: row; }
+.ork-tab-count {
+  display: inline-flex; min-width: 20px; height: 20px; padding: 0 6px; margin-left: 6px; align-items: center; justify-content: center;
+  border-radius: 10px; background: var(--rf-primary-hover, #507f22); color: #fff; font-size: 12px; font-weight: 600;
+}
+.ork-subtabs__btn--active .ork-tab-count { background: #fff; color: var(--rf-primary-hover, #507f22); }
 .ork-textarea {
   width: 100%; box-sizing: border-box; margin-top: 6px; padding: 8px 10px; border: 1px solid var(--rf-border);
   border-radius: 8px; background: var(--rf-surface); color: var(--rf-text); font: inherit; resize: vertical;
@@ -70,8 +73,10 @@
 .ork-approval-card[open] { border-color: var(--rf-primary-hover, #507f22); }
 .ork-approval-card summary { cursor: pointer; list-style: none; padding: 12px 14px; }
 .ork-approval-card summary::-webkit-details-marker { display: none; }
-.ork-approval-card__q { font-weight: 600; margin-bottom: 4px; }
-.ork-approval-card__meta-collapsed { font-size: 13px; color: var(--rf-text-muted); font-weight: 400; }
+.ork-approval-card__summary-top { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; }
+.ork-approval-card__q { font-weight: 600; margin: 0; flex: 1; min-width: 0; }
+.ork-approval-card__due-side { flex-shrink: 0; font-size: 13px; font-weight: 400; text-align: right; max-width: 42%; }
+.ork-approval-card__meta-collapsed { font-size: 13px; color: var(--rf-text-muted); font-weight: 400; margin-top: 6px; }
 .ork-approval-card__body { padding: 0 14px 14px; border-top: 1px solid var(--rf-border); }
 .ork-approval-card__side { float: right; font-size: 13px; font-weight: 400; }
 .ork-draft-box { border: 1px solid var(--rf-border); border-radius: 8px; padding: 10px 12px; margin: 10px 0; background: var(--rf-surface-muted); }

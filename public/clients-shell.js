@@ -147,9 +147,11 @@
     );
   }
 
-  function navLink(href, label, iconKey, active, activeKey) {
+  function navLink(href, label, iconKey, active, activeKey, extras) {
+    extras = extras || {};
     var isActive = active === activeKey;
     var icon = ICONS[iconKey] || "";
+    var badge = extras.badgeHtml || "";
     return (
       '<a class="legacy-nav-link' +
       (isActive ? " is-active" : "") +
@@ -157,6 +159,7 @@
       href +
       '" aria-label="' +
       escapeHtml(label) +
+      (extras.badgeCount ? " (" + extras.badgeCount + ")" : "") +
       '" title="' +
       escapeHtml(label) +
       '">' +
@@ -165,9 +168,19 @@
       "</span>" +
       '<span class="legacy-nav-link__text">' +
       escapeHtml(label) +
+      badge +
       "</span>" +
       "</a>"
     );
+  }
+
+  function orkSidebarActiveKey() {
+    var p = window.location.pathname;
+    if (p.indexOf("/ork/claims") === 0) return "ork-claims";
+    if (p.indexOf("/ork/agents") === 0) return "ork-agents";
+    if (p.indexOf("/ork/settings") === 0) return "ork-settings";
+    if (p.indexOf("/ork") === 0) return "ork-approvals";
+    return "";
   }
 
   function canReadClients(user) {
@@ -773,19 +786,20 @@
     api.apiRequest("/api/ork/me").then(function (r) {
       if (!r.response.ok || !r.data || !slot.parentNode) return;
       var wrap = document.createElement("div");
-      var active = slot.getAttribute("data-active") ? "ork" : "";
+      var active = orkSidebarActiveKey();
       var menu = r.data.menu || {};
       var links = [];
       if (menu.approvals) {
-        var badge = Number(r.data.pendingCount) > 0
-          ? ' <span class="ork-nav-count">' + Number(r.data.pendingCount) + "</span>"
-          : "";
-        links.push(navLink("/ork/approvals", "Согласования" + badge, "work", active, "ork"));
+        var pending = Number(r.data.pendingCount);
+        links.push(navLink("/ork/approvals", "Согласования", "orkApprovals", active, "ork-approvals", {
+          badgeHtml: pending > 0 ? '<span class="ork-nav-count">' + pending + "</span>" : "",
+          badgeCount: pending > 0 ? pending : 0,
+        }));
       }
-      if (menu.claims) links.push(navLink("/ork/claims", "Рекламации", "work", active, "ork-claims"));
-      if (menu.agents) links.push(navLink("/ork/agents", "Агенты", "work", active, "ork-agents"));
-      if (menu.settings) links.push(navLink("/ork/settings", "Настройка", "work", active, "ork-settings"));
-      if (menu.profile !== false) links.push(navLink("/profile", "Мой профиль", "work", active, "profile"));
+      if (menu.claims) links.push(navLink("/ork/claims", "Рекламации", "orkClaims", active, "ork-claims"));
+      if (menu.agents) links.push(navLink("/ork/agents", "Агенты", "orkAgents", active, "ork-agents"));
+      if (menu.settings) links.push(navLink("/ork/settings", "Настройка", "orkSettings", active, "ork-settings"));
+      if (menu.profile !== false) links.push(navLink("/profile", "Мой профиль", "profile", active, "profile"));
       wrap.innerHTML = links.join("");
       slot.parentNode.replaceChild(wrap, slot);
     }).catch(function () { /* section unavailable: keep hidden */ });

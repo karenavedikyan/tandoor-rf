@@ -227,29 +227,39 @@
     });
   }
 
-  function renderApprovals(tab, items) {
+  var APPROVAL_TAB_EMPTY = {
+    waiting_me: "Сейчас нет запросов, которые ждут вашего ответа.",
+    waiting_second: "Нет запросов, где вы уже ответили и ждёте второго согласующего.",
+    decided_today: "Сегодня решённых вами запросов пока нет.",
+  };
+
+  function renderApprovals(tab, items, counts) {
     var el = document.getElementById("ork-approvals");
+    counts = counts || {};
     var tabs = '<div class="ork-subtabs ork-subtabs--approvals">' +
       ['waiting_me', 'waiting_second', 'decided_today'].map(function (t) {
         var labels = { waiting_me: "Ждут меня", waiting_second: "Ждут второго", decided_today: "Решено сегодня" };
-        return '<button type="button" data-tab="' + t + '" class="ork-subtabs__btn' + (tab === t ? " ork-subtabs__btn--active" : "") + '">' + labels[t] + "</button>";
+        var n = counts[t];
+        var badge = typeof n === "number" && n > 0 ? '<span class="ork-tab-count">' + n + "</span>" : "";
+        return '<button type="button" data-tab="' + t + '" class="ork-subtabs__btn' + (tab === t ? " ork-subtabs__btn--active" : "") + '">' +
+          labels[t] + badge + "</button>";
       }).join("") + "</div>";
     if (!items.length) {
-      el.innerHTML = tabs + '<p class="ork-muted">Запросов нет.</p>';
+      el.innerHTML = tabs + '<p class="ork-muted ork-empty">' + esc(APPROVAL_TAB_EMPTY[tab] || "Запросов нет.") + "</p>";
     } else {
       el.innerHTML = tabs + items.map(function (a, i) {
         var open = i === 0 && tab === "waiting_me" ? " open" : "";
+        var secondLabel = tab === "waiting_second" ? "Ждёт второго" : "Нужен второй ответ";
         var second = a.has_second
-          ? '<p class="ork-second-line">Нужен второй ответ' +
-            (a.second_approver_name ? ": " + esc(a.second_approver_name) : "") +
-            (a.awaiting_second && a.reason ? " · " + esc(REASON_LABELS[a.reason] || a.reason) : "") +
-            "</p>"
+          ? '<p class="ork-second-line">' + esc(secondLabel) +
+            (a.second_approver_name ? ": " + esc(a.second_approver_name) : "") + "</p>"
           : "";
         return '<details class="ork-approval-card"' + open + ">" +
-          '<summary class="ork-approval-card__summary"><div class="ork-approval-card__q">' + esc(a.question) + "</div>" +
-          '<div class="ork-approval-card__meta-collapsed">' + metaLine(a) + " · " + dueHtml(a.due_at) + "</div></summary>" +
+          '<summary class="ork-approval-card__summary">' +
+          '<div class="ork-approval-card__summary-top"><div class="ork-approval-card__q">' + esc(a.question) + "</div>" +
+          '<span class="ork-approval-card__due-side">' + dueHtml(a.due_at) + "</span></div>" +
+          '<div class="ork-approval-card__meta-collapsed">' + metaLine(a) + "</div></summary>" +
           '<div class="ork-approval-card__body">' +
-          '<div class="ork-row__meta">' + metaLine(a) + "</div>" +
           '<div class="ork-row__meta">Срок ответа: ' + dueHtml(a.due_at) + "</div>" +
           second +
           decisionControls(a, !!a.draft_text) +
@@ -264,7 +274,18 @@
 
   function loadApprovals(tab) {
     tab = tab || "waiting_me";
-    return request("/api/ork/approvals?tab=" + encodeURIComponent(tab)).then(function (r) { renderApprovals(tab, r.items); });
+    return Promise.all([
+      request("/api/ork/approvals?tab=" + encodeURIComponent(tab)),
+      request("/api/ork/approvals?tab=waiting_me"),
+      request("/api/ork/approvals?tab=waiting_second"),
+      request("/api/ork/approvals?tab=decided_today"),
+    ]).then(function (parts) {
+      renderApprovals(tab, parts[0].items, {
+        waiting_me: parts[1].items.length,
+        waiting_second: parts[2].items.length,
+        decided_today: parts[3].items.length,
+      });
+    });
   }
 
   var claimsTab = "all";
