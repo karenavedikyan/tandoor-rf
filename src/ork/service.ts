@@ -239,8 +239,8 @@ export type DecisionInput = {
 };
 
 export type DecisionResult =
-  | { kind: "final"; decision: "ok" | "no" | "edit"; outboxId: number | null; decidedAt: Date; decidedByName: string }
-  | { kind: "partial"; decidedAt: Date }
+  | { kind: "final"; decision: "ok" | "no" | "edit"; outboxId: number | null; decidedAt: Date; decidedByName: string; closedPeerIds: string[] }
+  | { kind: "partial"; decidedAt: Date; decidedByName: string; closedPeerIds: string[] }
   | { kind: "already_decided" }
   | { kind: "closed"; status: string }
   | { kind: "not_approver" }
@@ -290,13 +290,14 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
     );
     const actorName = input.actorLabel?.trim() || user.rows[0]?.full_name || "";
     const pendingCount = Number(pending.rows[0]?.n ?? 0);
-    // Close parallel approvers on the same slot after the first answer.
-    await db.query(
-      `UPDATE ork_approval_approvers SET closed_without_decision = TRUE, closed_note = 'Ответил другой сотрудник'
+    const closedPeers = await db.query<{ user_id: string }>(
+      `UPDATE ork_approval_approvers SET closed_without_decision = TRUE, closed_note = $3
         WHERE approval_id = $1 AND approver_slot = (SELECT approver_slot FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid)
-          AND user_id <> $2::uuid AND decision IS NULL`,
-      [input.approvalId, approverUserId],
+          AND user_id <> $2::uuid AND decision IS NULL
+        RETURNING user_id::text`,
+      [input.approvalId, approverUserId, `Ответил ${shortPersonName(actorName)}`],
     );
+    const closedPeerIds = new Set(closedPeers.rows.map((r) => r.user_id));
     const pendingAfter = await db.query<{ n: string }>(
       `SELECT COUNT(*)::text AS n FROM ork_approval_approvers
         WHERE approval_id=$1 AND decision IS NULL AND closed_without_decision = FALSE`,
@@ -311,7 +312,7 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
     );
     if (!isFinal) {
       await db.query("UPDATE ork_approvals SET awaiting_second = TRUE, updated_at=NOW() WHERE id=$1", [input.approvalId]);
-      return { kind: "partial", decidedAt };
+      return { kind: "partial", decidedAt, decidedByName: actorName, closedPeerIds: [...closedPeerIds] };
     }
     const slots = await db.query<{ approver_slot: number; decision: string }>(
       `SELECT approver_slot, decision FROM ork_approval_approvers
@@ -365,7 +366,7 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
       })),
     };
     const outboxId = await enqueueAgentEvent(db, buildDeliveryId(input.approvalId, "decided"), "approval.decided", payload);
-    return { kind: "final", decision: finalDecision, outboxId, decidedAt, decidedByName: actorName };
+    return { kind: "final", decision: finalDecision, outboxId, decidedAt, decidedByName: actorName, closedPeerIds: [...closedPeerIds] };
   });
   await writeOrkAudit(pool, {
     channel: input.channel === "max" ? "max_in" : input.channel === "telegram" ? "telegram_in" : "lk",
@@ -374,12 +375,17 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
     target: input.approvalId,
     details: { result: result.kind },
   });
+  const closedSet = new Set(result.kind === "final" || result.kind === "partial" ? result.closedPeerIds ?? [] : []);
+  const answeredFor = input.actingUserId ?? input.userId;
   if (result.kind === "final") {
     if (result.outboxId) await attemptAgentDelivery(pool, result.outboxId);
     else deliverSoon(pool, result.outboxId);
     const marks: Record<string, string> = { ok: "✔ Согласовано", no: "✖ Отказ", edit: "✎ На правку" };
-    const footer = `${marks[result.decision]}: ${shortPersonName(result.decidedByName)} · ${toMskShort(result.decidedAt)}`;
-    await editApprovalMessengerDeliveries(pool, input.approvalId, () => footer);
+    const footerFinal = `${marks[result.decision]}: ${shortPersonName(result.decidedByName)} · ${toMskShort(result.decidedAt)}`;
+    const closedNote = `Ответил ${shortPersonName(result.decidedByName)}`;
+    await editApprovalMessengerDeliveries(pool, input.approvalId, (uid) => (
+      closedSet.has(uid) ? closedNote : footerFinal
+    ));
   } else if (result.kind === "partial") {
     const secondName = await pool.query<{ n: string }>(
       `SELECT u.full_name AS n FROM ork_approval_approvers aa JOIN users u ON u.id = aa.user_id
@@ -387,12 +393,15 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
       [input.approvalId],
     );
     const waitLabel = shortPersonName(secondName.rows[0]?.n ?? "второй согласующий");
-    const answeredFor = input.actingUserId ?? input.userId;
-    await editApprovalMessengerDeliveries(pool, input.approvalId, (uid) => (
-      uid === answeredFor
-        ? `✔ Ваш ответ учтён · ${toMskShort(result.decidedAt)}. Ждём второго ответа.`
-        : `Ждём второго ответа: ${waitLabel}`
-    ), new Set([answeredFor]));
+    const who = shortPersonName(result.decidedByName ?? "");
+    const peerNote = who ? `Ответил ${who}` : "Ответил другой сотрудник";
+    await editApprovalMessengerDeliveries(pool, input.approvalId, (uid) => {
+      if (closedSet.has(uid)) return peerNote;
+      if (uid === answeredFor) {
+        return `✔ Ваш ответ учтён · ${toMskShort(result.decidedAt)}. Ждём второго ответа.`;
+      }
+      return `Ждём второго ответа: ${waitLabel}`;
+    }, new Set([answeredFor]));
   }
   return result;
 }

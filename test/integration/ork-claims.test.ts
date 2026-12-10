@@ -451,6 +451,84 @@ describe("ORK claims MVP", () => {
     assert.ok(validation.body.error.code && validation.body.error.message);
   });
 
+  it("criterion 2/11: two approvers — Ждёт второго, расхождение → побеждает второй", async () => {
+    await agent("put", "/claims/1056250").send(claimBody(1056250));
+    const c = await agent("post", "/approvals").send(approvalBody(1056250, { amount: 35000 }));
+    const aprId = c.body.approval_id as string;
+    await lk("post", `/approvals/${aprId}/decision`, "ork").send({ decision: "ok" });
+    const partial = await lk("get", "/approvals?tab=waiting_second", "ork");
+    assert.ok(partial.body.items.some((i: { id: string }) => i.id === aprId));
+    await lk("post", `/approvals/${aprId}/decision`, "rop").send({ decision: "no", comment: "Не согласен" });
+    const ev = await waitFor(async () => (await decidedEvents(aprId))[0]);
+    assert.equal(ev.body.decision, "no");
+  });
+
+  it("criterion 5/8/9: deputy label in LK and закрытие держателя должности", async () => {
+    const dep = users.rop!;
+    const principal = users.ork!;
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active)
+       VALUES ($1::uuid, 'ork_executor', 111319, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET ork_role='ork_executor', b24_user_id=111319, active=TRUE`,
+      [users.outsider!.id],
+    );
+    await db.query(
+      `INSERT INTO user_work_settings (user_id, work_start, work_end, deputy_user_id, absent, urgent_outside_hours)
+       VALUES ($1::uuid, '09:00', '18:00', $2::uuid, TRUE, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET deputy_user_id=$2::uuid, absent=TRUE`,
+      [principal.id, dep.id],
+    );
+    await agent("put", "/claims/1056251").send(claimBody(1056251));
+    const c1 = await agent("post", "/approvals").send(approvalBody(1056251, { question: "Заместитель решает вместо отсутствующего?" }));
+    const aprDep = c1.body.approval_id as string;
+    await lk("post", `/approvals/${aprDep}/decision`, "rop").send({ decision: "ok" });
+    const claimId = (await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1056251")).rows[0]!.id;
+    const card = await lk("get", `/claims/${claimId}`, "ork");
+    const labels = card.body.events.map((e: { actor_label: string }) => e.actor_label);
+    assert.ok(labels.some((l: string) => /за/.test(l)), labels.join("|"));
+
+    await agent("put", "/claims/1056252").send(claimBody(1056252));
+    const c2 = await agent("post", "/approvals").send(approvalBody(1056252, { question: "Параллельные ОРК?" }));
+    const aprPar = c2.body.approval_id as string;
+    await db.query(
+      `INSERT INTO ork_approval_approvers (approval_id, user_id, ork_role, reason, approver_slot)
+       VALUES ($1, $2::uuid, 'ork_executor', 'requested', 1)
+       ON CONFLICT DO NOTHING`,
+      [aprPar, users.outsider!.id],
+    );
+    await lk("post", `/approvals/${aprPar}/decision`, "ork").send({ decision: "ok" });
+    const peer = await db.query(
+      `SELECT closed_without_decision, closed_note FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid`,
+      [aprPar, users.outsider!.id],
+    );
+    assert.equal(peer.rows[0]?.closed_without_decision, true);
+    assert.match(String(peer.rows[0]?.closed_note), /Ответил/);
+    await db.query(`UPDATE user_work_settings SET absent=FALSE, deputy_user_id=NULL WHERE user_id=$1::uuid`, [principal.id]);
+  });
+
+  it("criteria 9–11: settings audit and approver options", async () => {
+    const opts = await lk("get", "/settings/approver-options", "admin");
+    assert.equal(opts.status, 200);
+    assert.ok(opts.body.positions.some((p: { label: string }) => p.label.includes("ОРК")));
+    const before = await lk("get", "/settings/approvals-audit", "admin");
+    const n0 = before.body.items.length;
+    await lk("put", "/settings/approvals/P4", "admin").send({ approver_kind: "role", approver_role: "ork_specialist" });
+    const after = await lk("get", "/settings/approvals-audit", "admin");
+    assert.ok(after.body.items.length >= n0);
+    assert.ok(after.body.items.some((r: { target: string }) => r.target === "P4"));
+  });
+
+  it("criterion 11a: client zone — two managers, unknown client hidden", async () => {
+    await agent("put", "/claims/1056260").send(claimBody(1056260, { manager: { name: "A", b24_id: 501 } }));
+    await agent("put", "/claims/1056261").send(claimBody(1056261, { manager: { name: "B", b24_id: 502 } }));
+    const idA = (await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1056260")).rows[0]!.id;
+    const idB = (await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1056261")).rows[0]!.id;
+    assert.equal((await lk("get", `/claims/${idB}`, "mgrA")).status, 404);
+    assert.equal((await lk("get", `/claims/${idA}`, "mgrA")).status, 404);
+    const listMgr = await lk("get", "/claims", "mgrB");
+    assert.equal(listMgr.status, 403);
+  });
+
   it("audit log stores calls without secrets", async () => {
     const r = await db.query<{ details: unknown; target: string | null }>("SELECT details, target FROM ork_audit_log");
     assert.ok(r.rowCount! > 10);

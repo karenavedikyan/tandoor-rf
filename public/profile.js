@@ -77,6 +77,14 @@
 
   function fillForm(user) {
     profileUser = user;
+    var identity = document.getElementById("profile-identity");
+    if (identity) {
+      var initials = (user.fullName || "?").split(/\s+/).map(function (p) { return p[0]; }).join("").slice(0, 2).toUpperCase();
+      identity.hidden = false;
+      identity.innerHTML = '<span class="profile-identity__avatar" aria-hidden="true">' + initials + "</span>" +
+        "<div><strong>" + (user.fullName || "") + "</strong><br><span class=\"profile-muted\">" +
+        (ROLE_LABELS[user.role] || user.role || "") + "</span></div>";
+    }
     fullNameInput.value = user.fullName || "";
     emailInput.value = user.email || "";
     phoneInput.value = user.phone || "";

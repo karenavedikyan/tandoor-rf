@@ -94,6 +94,15 @@ export function redactPersonalData(text: string): string {
     .replace(/\b\d{10}(?:\d{2})?\b/g, "[скрыто]");
 }
 
+export const ORK_CLAIM_UI_STAGES = ["P1", "P2", "P3", "P4", "P5", "P6", "P7"] as const;
+
+export const ORK_AGENT_STATE_LABELS: Readonly<Record<string, string>> = {
+  works: "Работает",
+  idle: "Свободен",
+  waiting_you: "Ждёт вас",
+  disabled: "Отключён",
+};
+
 export function formatRub(amount: number | null): string {
   if (amount === null || !Number.isFinite(amount) || amount <= 0) return "—";
   return `${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(amount)} ₽`.replace(/\u00a0/g, " ");
