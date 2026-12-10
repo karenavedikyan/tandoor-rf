@@ -11,6 +11,7 @@ import { aggregateDualDecision, mapStageToActionCode, resolveApprovers } from ".
 import { enqueueApprovalMessengerDeliveries } from "./messenger/delivery";
 import { editApprovalMessengerDeliveries } from "./messenger/edit-deliveries";
 import { attachClaimClientGuid } from "./claim-client";
+import { ensureAgentKnown } from "./agents-catalog";
 import { OrkError } from "./errors";
 import type { ApprovalInput, ClaimInput } from "./validate";
 export { OrkError } from "./errors";
@@ -60,12 +61,19 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
   return withTx(pool, async (db) => {
     const settings = await loadOrkSettings(db);
     const testMode = input.testMode ?? settings.globalTestMode;
+    const agentCode = input.currentAgentCode;
+    const agentStatus = input.agentStatus ?? "";
+    const agentStatusLabel = input.agentStatusLabel ?? "";
+    if (agentCode) {
+      const fromBlock = input.agentBlocks.find((b) => b.agent === agentCode)?.title;
+      await ensureAgentKnown(db, agentCode, fromBlock ?? undefined);
+    }
     const r = await db.query<{ id: string; inserted: boolean }>(
       `INSERT INTO ork_claims (b24_task_id, claim_no, b24_url, appeal_created_at, client_name, client_inn, client_phone,
           client_is_top, client_is_key, manager_name, manager_b24_id, fields, category, claim_type, stage, sla,
-          amount_estimate, repeat_of, agent_blocks, drafts, test_mode, closed_at)
+          amount_estimate, repeat_of, agent_blocks, drafts, test_mode, closed_at, current_agent_code, agent_status, agent_status_label)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16::jsonb,$17,$18::bigint[],$19::jsonb,$20::jsonb,$21,
-               CASE WHEN $15 = 'P7' THEN NOW() ELSE NULL END)
+               CASE WHEN $15 = 'P7' THEN NOW() ELSE NULL END, $22, $23, $24)
        ON CONFLICT (b24_task_id) DO UPDATE SET
           claim_no=EXCLUDED.claim_no, b24_url=EXCLUDED.b24_url, appeal_created_at=EXCLUDED.appeal_created_at,
           client_name=EXCLUDED.client_name, client_inn=EXCLUDED.client_inn, client_phone=EXCLUDED.client_phone,
@@ -74,6 +82,9 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
           claim_type=EXCLUDED.claim_type, stage=EXCLUDED.stage, sla=EXCLUDED.sla, amount_estimate=EXCLUDED.amount_estimate,
           repeat_of=EXCLUDED.repeat_of, agent_blocks=EXCLUDED.agent_blocks, drafts=EXCLUDED.drafts,
           test_mode=EXCLUDED.test_mode,
+          current_agent_code = COALESCE(EXCLUDED.current_agent_code, ork_claims.current_agent_code),
+          agent_status = CASE WHEN EXCLUDED.current_agent_code IS NOT NULL THEN EXCLUDED.agent_status ELSE ork_claims.agent_status END,
+          agent_status_label = CASE WHEN EXCLUDED.current_agent_code IS NOT NULL THEN EXCLUDED.agent_status_label ELSE ork_claims.agent_status_label END,
           closed_at = CASE WHEN EXCLUDED.stage = 'P7' THEN COALESCE(ork_claims.closed_at, NOW()) ELSE NULL END,
           updated_at=NOW()
        RETURNING id::text, (xmax = 0) AS inserted`,
@@ -82,16 +93,11 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
         input.client.phone, input.client.isTop, input.client.isKey, input.manager.name, input.manager.b24Id,
         JSON.stringify(input.fields), input.category, input.type, input.stage, JSON.stringify(input.sla),
         input.amountEstimate, input.repeatOf, JSON.stringify(input.agentBlocks), JSON.stringify(input.drafts), testMode,
+        agentCode, agentStatus, agentStatusLabel,
       ],
     );
     const row = r.rows[0]!;
     await attachClaimClientGuid(db, row.id, input.client.inn);
-    if (input.currentAgentCode) {
-      await db.query(
-        `UPDATE ork_claims SET current_agent_code=$2, agent_status=$3, agent_status_label=$4, updated_at=NOW() WHERE id=$1::uuid`,
-        [row.id, input.currentAgentCode, input.agentStatus ?? "", input.agentStatusLabel ?? ""],
-      );
-    }
     await db.query(
       `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, payload, agent_code)
        VALUES ($1::uuid, 'claim_upsert', $2, 'ИИ-агент ОРК', $3::jsonb, $4)`,
