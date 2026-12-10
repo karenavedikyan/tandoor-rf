@@ -7,7 +7,9 @@ import { requireAuth } from "../middleware/auth";
 import { csrfProtection } from "../middleware/csrf";
 import { requireDatabaseReady } from "../middleware/database";
 import { apiError } from "../shared/errors";
-import { canSeeClientContacts, loadOrkActor, type OrkActor } from "./access";
+import { canSeeClientContacts, hasOrkClaimTeamView, loadOrkActor, type OrkActor } from "./access";
+import { loadBitrix24Config } from "../bitrix24/config";
+import { findActiveSummaryPublicationMeta } from "../bitrix24/tasks/work-repository";
 import { buildClaimVisibilitySql, canViewClaim } from "./claim-access";
 import { attemptAgentDelivery } from "./agent-webhook";
 import { writeOrkAudit } from "./audit";
@@ -411,13 +413,48 @@ export function createOrkLkRouter(): express.Router {
     const agentTitle = claim.current_agent_code
       ? (await pool.query<{ title: string }>("SELECT title FROM ork_agents WHERE code=$1", [claim.current_agent_code])).rows[0]?.title
       : null;
-    const pendingMine = approvals.rows.some((a) => a.status === "pending" && (a.approvers as Array<{ userId: string; decision: string | null }>).some(
-      (x) => x.userId === actor.userId && !x.decision,
-    ));
+    const approvalRows = approvals.rows.map((a) => ({
+      ...a,
+      mine: (a.approvers as Array<{ userId: string; decision: string | null }>).some((x) => x.userId === actor.userId && !x.decision) && a.status === "pending",
+    }));
+    const pendingMine = approvalRows.some((a) => a.mine);
+    const teamView = hasOrkClaimTeamView(actor);
+    let cardMode: "full" | "manager_only" | "approver" = "full";
+    if (!teamView) cardMode = pendingMine ? "approver" : "manager_only";
+
+    let managerView = {
+      badge: claim.closed_at ? "Закрыта" : "На рассмотрении",
+      text: claim.closed_at
+        ? "Рекламация закрыта."
+        : "Решение по рекламации готовится. Результат сообщим после проверки.",
+      sales_action: "Действий не требуется",
+    };
+    const b24 = loadBitrix24Config();
+    if (b24.ok && claim.b24_task_id) {
+      const pub = await findActiveSummaryPublicationMeta(b24.config.portalId, String(claim.b24_task_id), pool);
+      const brief = pub?.briefText?.trim();
+      if (brief) {
+        managerView = { badge: "Опубликовано", text: brief, sales_action: managerView.sales_action };
+      }
+    }
+
+    if (cardMode === "manager_only") {
+      return {
+        card_mode: cardMode,
+        claim: { id: claim.id, claim_no: claim.claim_no, client_name: claim.client_name },
+        manager_view: managerView,
+        approvals: [],
+        events: [],
+        stages: [],
+        canComment: false,
+      };
+    }
+
     return {
+      card_mode: cardMode,
       claim: {
         ...claim,
-        stage_name: claim.stage ? ORK_STAGES[claim.stage] ?? claim.stage : null,
+        stage_name: claim.stage ? ORK_STAGES[claim.stage as string] ?? claim.stage : null,
         effective_test_mode: claim.test_mode || settings.globalTestMode,
         stage_index: stageIdx,
         agent_title: agentTitle ?? null,
@@ -425,19 +462,10 @@ export function createOrkLkRouter(): express.Router {
         type_label: claim.claim_type ? ORK_TYPES[claim.claim_type as string] ?? claim.claim_type : null,
       },
       stages: uiStages,
-      manager_view: {
-        badge: claim.closed_at ? "Закрыта" : "На рассмотрении",
-        text: claim.closed_at
-          ? "Рекламация закрыта."
-          : "Решение по рекламации готовится. Результат сообщим после проверки.",
-        sales_action: "Действий не требуется",
-      },
-      approvals: approvals.rows.map((a) => ({
-        ...a,
-        mine: (a.approvers as Array<{ userId: string; decision: string | null }>).some((x) => x.userId === actor.userId && !x.decision) && a.status === "pending",
-      })),
+      manager_view: managerView,
+      approvals: approvalRows,
       events: events.rows,
-      canComment: true,
+      canComment: teamView || pendingMine,
     };
   }));
 
