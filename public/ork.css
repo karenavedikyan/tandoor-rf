@@ -195,16 +195,37 @@
 .ork-settings-threshold { width: 100px; }
 .ork-audit { list-style: none; padding: 0; margin: 0; font-size: 13px; }
 .ork-audit li { padding: 4px 0; border-top: 1px solid var(--rf-border); }
+.ork-claim-back { margin: 0 0 12px; }
 .ork-claim-head { margin-bottom: 16px; }
-.ork-pipeline { display: flex; flex-wrap: wrap; gap: 8px 12px; list-style: none; padding: 12px 0 0; margin: 0; }
-.ork-pipeline__step { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--rf-text-muted); }
+.ork-claim-head--compact { margin-bottom: 20px; }
+.ork-pipeline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0; list-style: none; padding: 12px 0 0; margin: 0; }
+.ork-pipeline__step { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--rf-text-muted); }
+.ork-pipeline__step:not(:last-child)::after { content: "→"; color: var(--rf-text-muted); margin: 0 6px; font-weight: 400; }
 .ork-pipeline__step--current { color: var(--rf-text); font-weight: 600; }
-.ork-pipeline__dot { width: 8px; height: 8px; border-radius: 50%; border: 1px solid var(--rf-border); }
+.ork-pipeline__dot { width: 8px; height: 8px; border-radius: 50%; border: 1px solid var(--rf-border); flex-shrink: 0; }
 .ork-pipeline__step--done .ork-pipeline__dot, .ork-pipeline__step--current .ork-pipeline__dot { background: var(--rf-primary-hover, #507f22); border-color: transparent; }
-.ork-claim-meta { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 8px; }
+.ork-claim-meta { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; }
+.ork-b24-link { font-size: 14px; }
+.ork-claim-layout { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(260px, 0.85fr); gap: 14px; align-items: start; }
+.ork-claim-layout__main, .ork-claim-layout__side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .ork-claim-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .ork-claim-card { border: 1px solid var(--rf-border); border-radius: var(--rf-radius); padding: 14px 16px; background: var(--rf-surface); }
-.ork-claim-card--accent { border-color: var(--rf-primary-hover, #507f22); }
+.ork-claim-card--accent { border-color: var(--rf-primary-hover, #507f22); background: color-mix(in srgb, var(--rf-primary-hover) 6%, var(--rf-surface)); }
+.ork-claim-card--manager { border-color: color-mix(in srgb, var(--rf-border) 80%, var(--rf-primary-hover)); }
+.ork-h2--eye::before {
+  content: ""; display: inline-block; width: 16px; height: 16px; margin-right: 6px; vertical-align: -2px;
+  background-color: var(--rf-text-muted);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='black' d='M12 5C7 5 2.7 8.1 1 12c1.7 3.9 6 7 11 7s9.3-3.1 11-7c-1.7-3.9-6-7-11-7Zm0 11a4 4 0 1 1 0-8 4 4 0 0 1 0 8Z'/%3E%3C/svg%3E") center / contain no-repeat;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='black' d='M12 5C7 5 2.7 8.1 1 12c1.7 3.9 6 7 11 7s9.3-3.1 11-7c-1.7-3.9-6-7-11-7Zm0 11a4 4 0 1 1 0-8 4 4 0 0 1 0 8Z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.ork-manager-badge { margin: 8px 0; }
+.ork-manager-summary { margin: 8px 0 12px; font-size: 14px; line-height: 1.45; }
+.ork-event-time { color: var(--rf-text-muted); font-size: 13px; }
+.ork-send-btn {
+  width: 44px; min-width: 44px; padding: 0; flex-shrink: 0;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='white'%3E%3Cpath d='M2 21 23 12 2 3v7l15 2-15 2v7z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: center; background-size: 18px 18px;
+}
 .ork-dl { margin: 0; display: grid; gap: 8px; }
 .ork-dl div { display: grid; grid-template-columns: 120px 1fr; gap: 8px; font-size: 14px; }
 .ork-dl dt { color: var(--rf-text-muted); margin: 0; }
@@ -212,7 +233,7 @@
 .ork-agent-msg { display: flex; gap: 8px; align-items: flex-end; margin-top: 12px; }
 .ork-agent-msg .ork-textarea { margin: 0; flex: 1; }
 @media (max-width: 960px) {
-  .ork-settings-layout, .ork-claim-grid { grid-template-columns: 1fr; }
+  .ork-settings-layout, .ork-claim-grid, .ork-claim-layout { grid-template-columns: 1fr; }
   .ork-agent-row { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {

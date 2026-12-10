@@ -81,3 +81,8 @@ export function claimScopeSql(actor: OrkActor, nextParam: number): { sql: string
 export function canSeeClientContacts(actor: OrkActor): boolean {
   return actor.scope === "all" || actor.scope === "manager";
 }
+
+/** Full ORK claim card (ход работы, обращение); managers see only published summary unless they are approvers. */
+export function hasOrkClaimTeamView(actor: OrkActor): boolean {
+  return actor.scope === "all" || actor.scope === "factory" || actor.canConfigure;
+}
