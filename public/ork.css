@@ -58,7 +58,42 @@
 }
 .ork-subtabs__btn--active { background: var(--rf-primary-hover, #507f22); border-color: transparent; color: #fff; }
 .ork-claims-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
-.ork-search { min-width: min(280px, 100%); flex: 1; }
+.ork-page .field { display: block; margin: 0; }
+.ork-page .field__input {
+  width: 100%; box-sizing: border-box; min-height: 2.75rem; padding: 0.65rem 0.85rem;
+  border: 1px solid var(--rf-border); border-radius: var(--rf-radius); font-size: 1rem; font-family: inherit;
+  background: var(--rf-surface); color: var(--rf-text);
+}
+.ork-page .field__input:focus-visible { outline: 3px solid var(--rf-primary); outline-offset: 2px; }
+.ork-search-field { flex: 1; min-width: min(200px, 100%); max-width: 320px; }
+.ork-search-input { margin: 0; }
+.ork-page .visually-hidden {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+.ork-table-wrap { border: 1px solid var(--rf-border); border-radius: var(--rf-radius); overflow-x: auto; }
+.ork-table--claims { margin: 0; }
+.ork-table--claims th, .ork-table--claims td { padding: 10px 12px; vertical-align: top; }
+.ork-cell-stack { display: flex; flex-direction: column; gap: 4px; line-height: 1.35; min-width: 0; }
+.ork-cell-stack__line { min-width: 0; }
+.ork-cell-stack__meta { font-size: 13px; color: var(--rf-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ork-cell-stack--stage { gap: 6px; }
+.ork-claim-link { font-weight: 700; text-decoration: none; }
+.ork-stage-name { display: block; font-size: 14px; margin-bottom: 4px; }
+.ork-tag--top { background: color-mix(in srgb, var(--rf-text-muted) 22%, var(--rf-surface)); color: var(--rf-text); }
+.ork-tag--repeat { background: color-mix(in srgb, #c48a3a 35%, var(--rf-surface)); border-color: #c48a3a; color: var(--rf-text); }
+.ork-agent-title { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--rf-text-muted); margin-top: 2px; }
+.ork-agent-title__icon {
+  width: 14px; height: 14px; flex-shrink: 0; border-radius: 3px;
+  background: color-mix(in srgb, var(--rf-primary-hover) 40%, transparent);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='black' d='M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z'/%3E%3C/svg%3E") center / contain no-repeat;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='black' d='M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z'/%3E%3C/svg%3E") center / contain no-repeat;
+  background-color: var(--rf-text-muted);
+}
+.ork-due { font-size: 14px; color: var(--rf-text-muted); }
+.ork-due--soon { color: #d4a24a; font-weight: 500; }
+.ork-pill--action { background: #c9a66b; border-color: #c9a66b; color: #1c1408; font-weight: 600; }
+.ork-status-plain { font-size: 14px; color: var(--rf-text-muted); }
+.ork-empty { margin: 16px 0 0; padding: 12px 0; }
 .ork-scale { display: inline-flex; gap: 3px; vertical-align: middle; }
 .ork-scale-dot { width: 14px; height: 3px; border-radius: 2px; background: var(--rf-border); display: inline-block; }
 .ork-scale-dot--on { background: var(--rf-primary-hover, #507f22); }
