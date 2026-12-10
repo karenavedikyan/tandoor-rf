@@ -22,7 +22,7 @@ import {
   updateApprovalRule,
   updateSecondRule,
 } from "./approval-settings";
-import { loadAgentLinkStatus } from "./agent-link-status";
+import { formatAgentLinkLine, loadAgentLinkStatus } from "./agent-link-status";
 import { addClaimComment, loadOrkSettings, OrkError, recordDecision } from "./service";
 import { OrkValidationError, parseB24Id, parseText } from "./validate";
 
@@ -221,27 +221,19 @@ export function createOrkLkRouter(): express.Router {
       if (!byAgent.has(row.code)) byAgent.set(row.code, []);
       byAgent.get(row.code)!.push({ claim_id: row.claim_id, claim_no: row.claim_no });
     }
-    const pendingByClaim = await pool.query<{ claim_id: string }>(
-      `SELECT DISTINCT a.claim_id::text FROM ork_approvals a
-        JOIN ork_approval_approvers aa ON aa.approval_id = a.id
-       WHERE a.status = 'pending' AND aa.decision IS NULL AND aa.closed_without_decision = FALSE AND aa.user_id = $1::uuid`,
-      [actor.userId],
-    );
-    const waitingYouClaims = new Set(pendingByClaim.rows.map((x) => x.claim_id));
     const link = await loadAgentLinkStatus(pool);
     const items = r.rows.map((agent) => {
       const agentClaims = byAgent.get(agent.code) ?? [];
-      const waitsYou = agentClaims.some((c) => waitingYouClaims.has(c.claim_id));
-      let state = "works";
-      if (!agent.active && agentClaims.length) state = "disabled";
-      else if (waitsYou) state = "waiting_you";
+      let state: keyof typeof ORK_AGENT_STATE_LABELS = "works";
+      if (!link.healthy) state = "no_link";
       else if (!agentClaims.length) state = "idle";
       return {
         ...agent,
         claims: agentClaims,
         state,
-        state_label: ORK_AGENT_STATE_LABELS[state] ?? state,
+        state_label: ORK_AGENT_STATE_LABELS[state] ?? "Работает",
         claims_count: agentClaims.length,
+        link_line: formatAgentLinkLine(link, agent.last_seen_at as Date | null),
       };
     }).filter((a) => a.active || a.claims.length);
     return { items, link };
