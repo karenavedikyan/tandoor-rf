@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { OrkError } from "./errors";
+import { loadOrkSettings } from "./service";
 
 export async function listApprovalSettings(pool: Pool) {
   const actions = await pool.query(
@@ -14,7 +15,8 @@ export async function listApprovalSettings(pool: Pool) {
     `SELECT approver_kind, approver_user_id::text, approver_role, on_threshold, on_top_or_key, on_repeat
        FROM ork_approval_second_rule WHERE id = 1`,
   );
-  return { actions: actions.rows, second: second.rows[0] ?? null };
+  const settings = await loadOrkSettings(pool);
+  return { actions: actions.rows, second: second.rows[0] ?? null, thresholdRub: settings.thresholdRub };
 }
 
 export async function updateApprovalRule(
@@ -65,6 +67,40 @@ export async function updateSecondRule(pool: Pool, actorUserId: string, body: Re
      VALUES ($1::uuid, 'second_rule', $2::jsonb, $3::jsonb)`,
     [actorUserId, JSON.stringify(prior.rows[0] ?? {}), JSON.stringify(body)],
   );
+}
+
+export const LK_POSITION_OPTIONS = [
+  { code: "ork_specialist", label: "Специалист ОРК", hint: null as string | null, teamTag: null as string | null, clientsTag: null as string | null },
+  { code: "rop", label: "РОП", hint: null, teamTag: "своя команда", clientsTag: null },
+  { code: "director", label: "Директор", hint: null, teamTag: null, clientsTag: null },
+  { code: "regional_manager", label: "Региональный менеджер", hint: null, teamTag: null, clientsTag: "свои клиенты" },
+  { code: "manager", label: "Менеджер", hint: null, teamTag: null, clientsTag: "свои клиенты" },
+  { code: "logistic", label: "Логист", hint: null, teamTag: null, clientsTag: null },
+] as const;
+
+export async function listApproverOptions(pool: Pool) {
+  const specialists = await pool.query<{ n: string }>(
+    `SELECT COUNT(*)::text AS n FROM ork_profiles p JOIN users u ON u.id = p.user_id
+      WHERE p.active AND u.status = 'active' AND p.ork_role IN ('ork_head', 'ork_executor')`,
+  );
+  const directors = await pool.query<{ id: string; full_name: string }>(
+    `SELECT u.id::text, u.full_name FROM users u WHERE u.status = 'active' AND u.role = 'director' ORDER BY u.full_name`,
+  );
+  const users = await pool.query<{ id: string; full_name: string; role: string }>(
+    `SELECT u.id::text, u.full_name, u.role FROM users u WHERE u.status = 'active'
+      ORDER BY u.full_name LIMIT 500`,
+  );
+  const positions = LK_POSITION_OPTIONS.map((p) => {
+    if (p.code === "ork_specialist") {
+      const count = Number(specialists.rows[0]?.n ?? 0);
+      return { ...p, hint: count ? `любой из ${count}` : "не назначен" };
+    }
+    if (p.code === "director" && directors.rows[0]) {
+      return { ...p, hint: directors.rows[0]!.full_name };
+    }
+    return p;
+  });
+  return { positions, users: users.rows };
 }
 
 export async function listApprovalRulesForAgent(pool: Pool) {

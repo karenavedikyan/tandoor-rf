@@ -69,6 +69,99 @@
   margin: 0;
 }
 
+.profile-layout {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.profile-card--main {
+  grid-column: 1 / -1;
+}
+
+.profile-identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.profile-identity__avatar {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--rf-primary-hover, #507f22);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+}
+
+.profile-notify-row {
+  display: grid;
+  grid-template-columns: 32px 1fr auto;
+  gap: 10px 12px;
+  align-items: center;
+  padding: 12px 0;
+  border-top: 1px solid var(--rf-border, #d8dce8);
+}
+
+.profile-notify-row:first-of-type { border-top: 0; }
+.profile-notify-row__text { display: flex; flex-direction: column; gap: 2px; }
+.profile-notify-row__text strong { font-size: 15px; }
+.profile-notify-row__ctrl { display: flex; align-items: center; gap: 10px; justify-content: flex-end; }
+
+.profile-switch {
+  position: relative;
+  display: inline-flex;
+  width: 44px;
+  height: 26px;
+  flex-shrink: 0;
+}
+
+.profile-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+  position: absolute;
+}
+
+.profile-switch__ui {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: var(--rf-border, #c5cbc5);
+  transition: background 0.15s ease;
+}
+
+.profile-switch__ui::after {
+  content: "";
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  left: 3px;
+  top: 3px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s ease;
+}
+
+.profile-switch input:checked + .profile-switch__ui {
+  background: var(--rf-primary-hover, #507f22);
+}
+
+.profile-switch input:checked + .profile-switch__ui::after {
+  transform: translateX(18px);
+}
+
+[data-theme="dark"] .profile-switch__ui::after { background: #f4f6f4; }
+
+@media (max-width: 900px) {
+  .profile-layout { grid-template-columns: 1fr; }
+}
+
 .tt-phone-dedupe-list {
   display: flex;
   flex-direction: column;

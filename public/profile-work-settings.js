@@ -24,14 +24,10 @@
     var extra = shell.querySelector(".pw-urgent-row");
     if (!extra) {
       extra = document.createElement("label");
-      extra.className = "field profile-toggle-row pw-urgent-row";
-      extra.innerHTML = '<span class="field__label">Срочное вне рабочих часов<br><span class="profile-muted">Присылать в мессенджеры</span></span>' +
-        '<input id="pw-urgent" type="checkbox">';
+      extra.className = "profile-notify-row pw-urgent-row";
+      extra.innerHTML = '<span class="profile-notify-row__icon">🌙</span><span class="field__label">Срочное вне рабочих часов<br><span class="profile-muted">Присылать в мессенджеры</span></span>' +
+        '<label class="profile-switch"><input id="pw-urgent" type="checkbox"><span class="profile-switch__ui"></span></label>';
       shell.appendChild(extra);
-      shell.appendChild(Object.assign(document.createElement("p"), {
-        className: "profile-muted ma-consent-hint",
-        textContent: "Подключение бота даёт согласие на уведомления",
-      }));
       extra.querySelector("#pw-urgent").addEventListener("change", function () {
         api().apiRequest("/api/profile/work-settings", {
           method: "PATCH",
@@ -66,7 +62,8 @@
           esc(d.full_name) + "</option>";
       }).join("") + "</select></label>" +
       '<label class="field profile-toggle-row"><span class="field__label">Я отсутствую</span>' +
-      '<input id="pw-absent" type="checkbox"' + (state.absent ? " checked" : "") + "></label>" +
+      '<span class="profile-switch"><input id="pw-absent" type="checkbox"' + (state.absent ? " checked" : "") +
+      '><span class="profile-switch__ui"></span></span></label>' +
       '<p class="profile-muted">Пока вы отсутствуете, задачи и согласования получает заместитель</p>' +
       '<p id="pw-status" class="profile-muted" role="status"></p>';
     root.querySelector("#pw-work-start").addEventListener("change", savePatch);

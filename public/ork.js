@@ -74,19 +74,52 @@
 
   /* ---------------------------------------------------------- decision UI */
 
+  function metaLine(a) {
+    var stage = esc(a.stage_name || a.stage || "—");
+    var cat = esc(CATEGORY_LABELS[a.category] || a.category || "");
+    var typ = esc(TYPE_LABELS[a.claim_type] || a.claim_type || "");
+    var tags = [cat, typ].filter(Boolean).join(", ");
+    return stage + " · №" + esc(a.claim_no) + " · " + esc(a.client_name || "—") + (tags ? " · " + tags : "") + " · " + fmtRub(a.amount);
+  }
+
+  function dueHtml(due) {
+    if (!due) return '<span class="ork-muted">Срок не задан</span>';
+    var d = new Date(due);
+    if (isNaN(d.getTime())) return esc(String(due));
+    var over = d.getTime() < Date.now();
+    var msk = new Date(d.toLocaleString("en-US", { timeZone: "Europe/Moscow" }));
+    var nowMsk = new Date(new Date().toLocaleString("en-US", { timeZone: "Europe/Moscow" }));
+    var day = msk.toDateString();
+    var today = nowMsk.toDateString();
+    var tomorrow = new Date(nowMsk);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    var hm = d.toLocaleString("ru-RU", { timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit" });
+    var label = day === today ? "сегодня до " + hm : day === tomorrow.toDateString() ? "завтра до " + hm : "до " + fmtDate(due);
+    return over ? '<span class="ork-overdue">Просрочено · ' + label + "</span>" : '<span class="ork-muted">' + label + "</span>";
+  }
+
+  var ROLE_LABELS = {
+    ork_specialist: "Специалист ОРК", ork_head: "Специалист ОРК", ork_executor: "Специалист ОРК",
+    rop: "РОП", sales_head: "РОП", director: "Директор", logistic: "Логист",
+    regional_manager: "Региональный менеджер", manager: "Менеджер", client_manager: "Менеджер",
+  };
+
   function decisionControls(a, withDraft) {
     var opts = a.options || ["ok", "no", "edit"];
     var draft = withDraft && a.draft_text !== null && a.draft_text !== undefined
-      ? '<label class="ork-label">Черновик (' + esc(DRAFT_LABELS[a.draft_kind] || a.draft_kind || "текст") + ')' +
-        '<textarea class="ork-textarea" data-role="draft" rows="5">' + esc(a.draft_text) + "</textarea></label>"
+      ? '<div class="ork-draft-box"><div class="ork-draft-box__head"><span>' +
+        esc(DRAFT_LABELS[a.draft_kind] || "Ответ клиенту") +
+        '</span><button type="button" class="pc-link" data-role="draft-edit">Изменить</button></div>' +
+        '<div class="ork-draft-box__text" data-role="draft-preview">' + esc(a.draft_text) + "</div>" +
+        '<textarea class="ork-textarea clients-hidden" data-role="draft" rows="5">' + esc(a.draft_text) + "</textarea></div>"
       : "";
     return (
       '<div class="ork-decision" data-approval="' + esc(a.id) + '">' +
       draft +
-      '<div class="ork-actions">' +
+      '<div class="ork-actions ork-actions--decision">' +
       (opts.indexOf("ok") >= 0 ? '<button type="button" class="workspace-button workspace-button--primary" data-decision="ok">Ок</button>' : "") +
-      (opts.indexOf("no") >= 0 ? '<button type="button" class="workspace-button workspace-button--secondary" data-decision="no">Нет</button>' : "") +
       (opts.indexOf("edit") >= 0 ? '<button type="button" class="workspace-button workspace-button--secondary" data-decision="edit">Правка</button>' : "") +
+      (opts.indexOf("no") >= 0 ? '<button type="button" class="workspace-button workspace-button--secondary" data-decision="no">Нет</button>' : "") +
       "</div>" +
       '<div class="ork-comment" hidden>' +
       '<textarea class="ork-textarea" data-role="comment" rows="2" placeholder="Текст правки или причина"></textarea>' +
@@ -139,6 +172,16 @@
         commentBox.hidden = true;
         pending = null;
       });
+      var draftEdit = box.querySelector('[data-role="draft-edit"]');
+      var draftPreview = box.querySelector('[data-role="draft-preview"]');
+      var draftTa = box.querySelector('[data-role="draft"]');
+      if (draftEdit && draftTa && draftPreview) {
+        draftEdit.addEventListener("click", function () {
+          draftPreview.classList.add("clients-hidden");
+          draftTa.classList.remove("clients-hidden");
+          draftTa.focus();
+        });
+      }
     });
   }
 
@@ -154,30 +197,21 @@
     return "approvals";
   }
 
-  function renderTabs(me) {
-    var nav = document.getElementById("ork-tabs");
-    if (!nav || !me.menu) return;
-    var links = [];
-    if (me.menu.approvals) links.push({ href: "/ork/approvals", label: "Согласования", count: me.pendingCount, id: "approvals" });
-    if (me.menu.claims) links.push({ href: "/ork/claims", label: "Рекламации", id: "claims" });
-    if (me.menu.agents) links.push({ href: "/ork/agents", label: "Агенты", id: "agents" });
-    if (me.menu.settings) links.push({ href: "/ork/settings", label: "Настройка", id: "settings" });
-    nav.hidden = !links.length;
-    nav.innerHTML = links.map(function (l) {
-      var cur = l.id === currentSection ? ' aria-current="page"' : "";
-      var badge = l.count ? ' <span class="ork-count">' + l.count + "</span>" : "";
-      return '<a href="' + l.href + '"' + cur + ">" + esc(l.label) + badge + "</a>";
-    }).join("");
-  }
-
   function showPanel(name) {
     document.querySelectorAll("[data-ork-panel]").forEach(function (el) {
       el.classList.toggle("clients-hidden", el.getAttribute("data-ork-panel") !== name);
     });
     var titles = { approvals: "Согласования", claims: "Рекламации", agents: "Агенты", settings: "Настройка согласований" };
+    var subs = { settings: "Когда агент спрашивает человека. Настраивают администратор и директор." };
     document.title = (titles[name] || "Согласования") + " | Тандор";
     var titleEl = document.getElementById("ork-page-title");
     if (titleEl && titleEl.firstChild) titleEl.firstChild.textContent = (titles[name] || "Согласования") + " ";
+    var subEl = document.getElementById("ork-page-subtitle");
+    if (subEl) {
+      var sub = subs[name] || "";
+      subEl.textContent = sub;
+      subEl.classList.toggle("clients-hidden", !sub);
+    }
   }
 
   function renderAgentBanner(link) {
@@ -195,30 +229,31 @@
 
   function renderApprovals(tab, items) {
     var el = document.getElementById("ork-approvals");
-    var tabs = '<div class="ork-actions"><button type="button" data-tab="waiting_me" class="workspace-button' + (tab === "waiting_me" ? " workspace-button--primary" : " workspace-button--secondary") + '">Ждут меня</button>' +
-      '<button type="button" data-tab="waiting_second" class="workspace-button workspace-button--secondary">Ждут второго</button>' +
-      '<button type="button" data-tab="decided_today" class="workspace-button workspace-button--secondary">Решено сегодня</button></div>';
+    var tabs = '<div class="ork-subtabs ork-subtabs--approvals">' +
+      ['waiting_me', 'waiting_second', 'decided_today'].map(function (t) {
+        var labels = { waiting_me: "Ждут меня", waiting_second: "Ждут второго", decided_today: "Решено сегодня" };
+        return '<button type="button" data-tab="' + t + '" class="ork-subtabs__btn' + (tab === t ? " ork-subtabs__btn--active" : "") + '">' + labels[t] + "</button>";
+      }).join("") + "</div>";
     if (!items.length) {
       el.innerHTML = tabs + '<p class="ork-muted">Запросов нет.</p>';
     } else {
       el.innerHTML = tabs + items.map(function (a, i) {
         var open = i === 0 && tab === "waiting_me" ? " open" : "";
-        var stage = esc(a.stage_name || a.stage || "—");
-        var cat = esc(CATEGORY_LABELS[a.category] || a.category || "");
-        var typ = esc(TYPE_LABELS[a.claim_type] || a.claim_type || "");
-        var second = a.has_second && a.awaiting_second
-          ? '<p class="ork-muted">Нужен второй ответ: ' + esc(REASON_LABELS[a.reason] || a.reason || "—") + "</p>"
-          : (a.has_second ? '<p class="ork-muted">Нужен второй ответ</p>' : "");
-        var summary = "№" + esc(a.claim_no) + " · " + esc(a.client_name || "—") + " · срок " + fmtDate(a.due_at);
+        var second = a.has_second
+          ? '<p class="ork-second-line">Нужен второй ответ' +
+            (a.second_approver_name ? ": " + esc(a.second_approver_name) : "") +
+            (a.awaiting_second && a.reason ? " · " + esc(REASON_LABELS[a.reason] || a.reason) : "") +
+            "</p>"
+          : "";
         return '<details class="ork-approval-card"' + open + ">" +
-          "<summary>" + summary + "</summary>" +
-          '<div class="ork-row__meta">' + stage + " · №" + esc(a.claim_no) + " · " + esc(a.client_name || "—") +
-          " · " + cat + (typ ? " · " + typ : "") + " · " + fmtRub(a.amount) + "</div>" +
-          '<div class="ork-row__meta">Срок ответа: ' + fmtDate(a.due_at) + "</div>" +
-          '<div class="ork-row__q">' + esc(a.question) + "</div>" +
+          '<summary class="ork-approval-card__summary"><div class="ork-approval-card__q">' + esc(a.question) + "</div>" +
+          '<div class="ork-approval-card__meta-collapsed">' + metaLine(a) + " · " + dueHtml(a.due_at) + "</div></summary>" +
+          '<div class="ork-approval-card__body">' +
+          '<div class="ork-row__meta">' + metaLine(a) + "</div>" +
+          '<div class="ork-row__meta">Срок ответа: ' + dueHtml(a.due_at) + "</div>" +
           second +
           decisionControls(a, !!a.draft_text) +
-          '<p><a class="pc-link" href="/ork/claims/' + esc(a.claim_id) + '">Открыть рекламацию</a></p></details>';
+          '<p class="ork-open-claim"><a class="pc-link" href="/ork/claims/' + esc(a.claim_id) + '">Открыть рекламацию</a></p></div></details>';
       }).join("");
       bindDecisions(el, function () { setTimeout(function () { loadApprovals(tab); }, 800); });
     }
@@ -232,37 +267,203 @@
     return request("/api/ork/approvals?tab=" + encodeURIComponent(tab)).then(function (r) { renderApprovals(tab, r.items); });
   }
 
+  var claimsTab = "all";
+  var claimsSearch = "";
+
+  function stageScale(idx) {
+    var parts = [];
+    for (var i = 0; i < 5; i += 1) {
+      parts.push('<span class="ork-scale-dot' + (i <= idx ? " ork-scale-dot--on" : "") + '"></span>');
+    }
+    return '<span class="ork-scale">' + parts.join("") + "</span>";
+  }
+
   function renderClaimsList(items) {
     var el = document.getElementById("ork-claims");
-    if (!items.length) { el.innerHTML = '<p class="ork-muted">Рекламаций нет.</p>'; return; }
-    el.innerHTML =
+    var toolbar =
+      '<div class="ork-claims-toolbar">' +
+      '<div class="ork-subtabs">' +
+      ['all', 'waiting_me', 'overdue'].map(function (t) {
+        var labels = { all: "Все", waiting_me: "Ждут меня", overdue: "Просрочены" };
+        var cls = t === claimsTab ? " ork-subtabs__btn--active" : "";
+        return '<button type="button" class="ork-subtabs__btn' + cls + '" data-claims-tab="' + t + '">' + labels[t] + "</button>";
+      }).join("") +
+      "</div>" +
+      '<input type="search" class="ork-search field__input" placeholder="Номер или клиент" value="' + esc(claimsSearch) + '">' +
+      "</div>";
+    if (!items.length) { el.innerHTML = toolbar + '<p class="ork-muted">Рекламаций нет.</p>'; bindClaimsToolbar(el); return; }
+    el.innerHTML = toolbar +
       '<table class="ork-table"><thead><tr><th>Рекламация</th><th>Клиент и менеджер</th><th>Этап</th><th>Срок</th><th>Статус</th></tr></thead><tbody>' +
       items.map(function (c) {
         var badges = (c.client_is_top ? ' <span class="ork-tag">ТОП</span>' : "") + (c.client_is_key ? ' <span class="ork-tag">Повтор</span>' : "");
-        return "<tr><td><a class=\"pc-link\" href=\"/ork/claims/" + esc(c.id) + "\">№" + esc(c.claim_no) + "</a></td><td>" +
-          esc(c.client_name) + badges + "<br><span class=\"ork-muted\">" + esc(c.manager_name) + "</span></td><td>" +
-          esc(c.stage || "—") + (c.current_agent_code ? '<br><span class="ork-muted">' + esc(c.current_agent_code) + "</span>" : "") +
-          "</td><td>" + fmtDate((c.sla && c.sla.decision_due) || c.updated_at) + "</td><td>" + esc(c.agent_status_label || c.agent_status || "—") + "</td></tr>";
+        var catLine = [c.category_label, c.type_label].filter(Boolean).join(" · ");
+        if (c.amount_estimate > 0) catLine += (catLine ? " · " : "") + fmtRub(c.amount_estimate);
+        var due = c.sla && c.sla.decision_due ? c.sla.decision_due : null;
+        var appeal = c.appeal_created_at ? "принята " + fmtDate(c.appeal_created_at).slice(0, 5) : "";
+        var stClass = c.list_status === "Ждёт вас" ? " ork-pill--warn" : "";
+        return "<tr><td><a class=\"pc-link\" href=\"/ork/claims/" + esc(c.id) + "\">№" + esc(c.claim_no) + "</a><br><span class=\"ork-muted\">" +
+          esc(catLine) + "</span></td><td>" + esc(c.client_name) + badges + "<br><span class=\"ork-muted\">" + esc(c.manager_name) +
+          "</span></td><td><strong>" + esc(c.stage_name || "—") + "</strong><br>" + stageScale(Math.max(0, Math.min(4, c.stage_index))) +
+          '<br><span class="ork-muted">' + esc(c.agent_title || "") + "</span></td><td>" + dueHtml(due) +
+          (appeal ? "<br><span class=\"ork-muted\">" + appeal + "</span>" : "") + '</td><td><span class="ork-pill' + stClass + '">' +
+          esc(c.list_status || "—") + "</span></td></tr>";
       }).join("") + "</tbody></table>";
+    bindClaimsToolbar(el);
+  }
+
+  function bindClaimsToolbar(el) {
+    el.querySelectorAll("[data-claims-tab]").forEach(function (btn) {
+      btn.addEventListener("click", function () { claimsTab = btn.getAttribute("data-claims-tab"); loadClaims(); });
+    });
+    var search = el.querySelector(".ork-search");
+    if (search) {
+      var t;
+      search.addEventListener("input", function () {
+        claimsSearch = search.value;
+        window.clearTimeout(t);
+        t = window.setTimeout(loadClaims, 300);
+      });
+    }
+  }
+
+  function loadClaims() {
+    var q = claimsSearch ? "?tab=" + encodeURIComponent(claimsTab) + "&q=" + encodeURIComponent(claimsSearch)
+      : "?tab=" + encodeURIComponent(claimsTab);
+    return request("/api/ork/claims" + q).then(function (r) { renderClaimsList(r.items); });
   }
 
   function renderAgents(data) {
     var el = document.getElementById("ork-agents");
     renderAgentBanner(data.link);
-    el.innerHTML = (data.items || []).map(function (a) {
-      var claims = (a.claims || []).map(function (c) { return '<span class="ork-tag">№' + esc(c.claim_no) + "</span>"; }).join(" ");
-      return '<div class="ork-row"><strong>' + esc(a.title || a.code) + "</strong><br><span class=\"ork-muted\">" + esc(a.responsibility) +
-        "</span><br>" + (claims || "—") + " · " + esc(a.state) + (a.active ? "" : " · Отключён") + "</div>";
-    }).join("") || '<p class="ork-muted">Агенты появятся после первой синхронизации состава.</p>';
+    var rows = (data.items || []).map(function (a) {
+      var claims = (a.claims || []).map(function (c) { return '<span class="ork-tag">№' + esc(c.claim_no) + "</span>"; }).join(" ") || "—";
+      return '<div class="ork-agent-row">' +
+        '<div class="ork-agent-row__main"><strong>' + esc(a.title || a.code) + "</strong>" +
+        '<span class="ork-muted">' + esc(a.responsibility) + "</span></div>" +
+        '<div class="ork-agent-row__claims">' + claims + "</div>" +
+        '<div class="ork-agent-row__state"><span class="ork-pill">' + esc(a.state_label || a.state) + "</span></div></div>";
+    }).join("");
+    el.innerHTML = (rows || '<p class="ork-muted">Агенты появятся после первой синхронизации состава.</p>') +
+      '<p class="ork-muted ork-agents-foot">Состав команды приходит от агентов: новый агент появится здесь сам.</p>';
   }
 
-  function renderSettings(data) {
+  var settingsBundle = { data: null, options: null, audit: [] };
+
+  function approverDisplay(a, options) {
+    if (!a || a.approver_kind === "none" || !a.requires_approval) return "Без подтверждения";
+    if (a.approver_kind === "user" && options) {
+      var u = (options.users || []).find(function (x) { return x.id === a.approver_user_id; });
+      if (u) return u.full_name;
+    }
+    if (a.approver_kind === "role") return ROLE_LABELS[a.approver_role] || a.approver_role || "—";
+    return "—";
+  }
+
+  function renderSettingsEditor() {
     var el = document.getElementById("ork-settings");
-    el.innerHTML = (data.actions || []).map(function (a) {
-      var who = a.approver_kind === "none" ? "Без подтверждения" : a.approver_kind === "user" ? a.approver_user_id : a.approver_role;
-      return "<div class=\"ork-row\"><strong>" + esc(a.title) + "</strong><br><span class=\"ork-muted\">" + esc(a.description) +
-        "</span><br>Подтверждает: " + esc(who || "—") + "</div>";
-    }).join("");
+    var data = settingsBundle.data;
+    if (!data) return;
+    var opts = settingsBundle.options || { positions: [], users: [] };
+    var withConf = [];
+    var without = [];
+    (data.actions || []).forEach(function (a) {
+      if (a.requires_approval && a.approver_kind !== "none") withConf.push(a);
+      else without.push(a);
+    });
+    var second = data.second || {};
+    var pickId = "ork-settings-pick";
+    el.innerHTML =
+      '<div class="ork-settings-layout">' +
+      '<div class="ork-settings-main">' +
+      '<table class="ork-settings-table"><thead><tr><th>Действие агента</th><th>Кто подтверждает</th></tr></thead><tbody>' +
+      withConf.map(function (a) {
+        return "<tr><td><strong>" + esc(a.title) + "</strong><br><span class=\"ork-muted\">" + esc(a.description) + "</span></td>" +
+          '<td><button type="button" class="ork-picker" data-action="' + esc(a.code) + '">' + esc(approverDisplay(a, opts)) + "</button></td></tr>";
+      }).join("") + "</tbody></table>" +
+      '<details class="ork-settings-none"><summary>Без подтверждения ' + without.length + "</summary><ul>" +
+      without.map(function (a) { return "<li><strong>" + esc(a.title) + "</strong> — " + esc(a.description) + "</li>"; }).join("") +
+      "</ul></details></div>" +
+      '<aside class="ork-settings-aside">' +
+      '<section class="ork-settings-card"><h3 class="ork-h2">Второй ответ на «Решении»</h3>' +
+      '<button type="button" class="ork-picker" data-second="1">' + esc(approverDisplay({ approver_kind: second.approver_kind, approver_role: second.approver_role, approver_user_id: second.approver_user_id, requires_approval: true }, opts)) + "</button>" +
+      '<p class="ork-muted">Подключается при любом из условий. Если ответы разошлись, решает второй ответ.</p>' +
+      '<label class="ork-check"><input type="checkbox" data-second-flag="on_threshold"' + (second.on_threshold ? " checked" : "") + "> Сумма выше</label>" +
+      '<span class="ork-settings-threshold-wrap"><input type="number" class="field__input ork-settings-threshold" value="' +
+      esc(String(data.thresholdRub || 20000)) + '"> ₽</span>' +
+      '<label class="ork-check"><input type="checkbox" data-second-flag="on_top_or_key"' + (second.on_top_or_key ? " checked" : "") + "> ТОП или ключевой клиент</label>" +
+      '<label class="ork-check"><input type="checkbox" data-second-flag="on_repeat"' + (second.on_repeat ? " checked" : "") + "> Повторная рекламация</label></section>" +
+      '<section class="ork-settings-card"><h3 class="ork-h2">Как приходит запрос</h3>' +
+      "<p class=\"ork-muted\">Запрос всегда приходит в личный кабинет, а также в MAX и Telegram, если подключены в профиле. " +
+      "Менеджеры, региональные менеджеры и РОП видят запросы только по своим клиентам.</p></section>" +
+      '<section class="ork-settings-card"><h3 class="ork-h2">Журнал изменений</h3><ul class="ork-audit">' +
+      (settingsBundle.audit || []).slice(0, 12).map(function (row) {
+        return "<li><span class=\"ork-muted\">" + fmtDate(row.created_at) + "</span> · " + esc(row.actor_name) + " · " + esc(row.target) + "</li>";
+      }).join("") + "</ul></section></aside></div>" +
+      '<dialog id="' + pickId + '" class="ork-picker-dialog"><form method="dialog"><h3>Кто подтверждает</h3>' +
+      '<input type="search" class="field__input" placeholder="Сотрудник или должность" data-picker-search>' +
+      '<div data-picker-list class="ork-picker-list"></div><button type="submit" class="workspace-button workspace-button--secondary">Закрыть</button></form></dialog>';
+    bindSettingsUi(el, pickId, opts);
+  }
+
+  function bindSettingsUi(el, pickId, opts) {
+    var dlg = document.getElementById(pickId);
+    var currentAction = null;
+    var isSecond = false;
+    function openPicker(actionCode, second) {
+      currentAction = actionCode;
+      isSecond = !!second;
+      if (!dlg) return;
+      var list = dlg.querySelector("[data-picker-list]");
+      var q = "";
+      function renderList() {
+        var needle = q.toLowerCase();
+        var users = (opts.users || []).filter(function (u) { return !needle || u.full_name.toLowerCase().indexOf(needle) >= 0; });
+        var pos = (opts.positions || []).filter(function (p) { return !needle || p.label.toLowerCase().indexOf(needle) >= 0; });
+        list.innerHTML = '<p class="ork-muted">Должность</p>' + pos.map(function (p) {
+          var hint = p.hint ? ' <span class="ork-muted">(' + esc(p.hint) + ")</span>" : "";
+          return '<button type="button" class="ork-picker-item" data-kind="role" data-role="' + esc(p.code) + '">' + esc(p.label) + hint + "</button>";
+        }).join("") + '<p class="ork-muted">Сотрудник</p>' + users.map(function (u) {
+          return '<button type="button" class="ork-picker-item" data-kind="user" data-user="' + esc(u.id) + '">' + esc(u.full_name) + "</button>";
+        }).join("");
+        list.querySelectorAll(".ork-picker-item").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            var kind = btn.getAttribute("data-kind");
+            var body = kind === "user"
+              ? { approver_kind: "user", approver_user_id: btn.getAttribute("data-user"), approver_role: null }
+              : { approver_kind: "role", approver_role: btn.getAttribute("data-role"), approver_user_id: null };
+            var path = isSecond ? "/api/ork/settings/approvals-second" : "/api/ork/settings/approvals/" + encodeURIComponent(currentAction);
+            request(path, { method: "PUT", body: body }).then(function () { return loadSettings(); }).then(function () { dlg.close(); });
+          });
+        });
+      }
+      dlg.querySelector("[data-picker-search]").oninput = function (e) { q = e.target.value; renderList(); };
+      renderList();
+      dlg.showModal();
+    }
+    el.querySelectorAll("[data-action]").forEach(function (btn) {
+      btn.addEventListener("click", function () { openPicker(btn.getAttribute("data-action"), false); });
+    });
+  el.querySelector("[data-second]").addEventListener("click", function () { openPicker("second", true); });
+    el.querySelectorAll("[data-second-flag]").forEach(function (cb) {
+      cb.addEventListener("change", function () {
+        var body = {};
+        el.querySelectorAll("[data-second-flag]").forEach(function (x) { body[x.getAttribute("data-second-flag")] = x.checked; });
+        request("/api/ork/settings/approvals-second", { method: "PUT", body: body });
+      });
+    });
+  }
+
+  function loadSettings() {
+    return Promise.all([
+      request("/api/ork/settings/approvals"),
+      request("/api/ork/settings/approver-options"),
+      request("/api/ork/settings/approvals-audit"),
+    ]).then(function (parts) {
+      settingsBundle.data = parts[0];
+      settingsBundle.options = parts[1];
+      settingsBundle.audit = parts[2].items || [];
+      renderSettingsEditor();
+    });
   }
 
   function loadHub() {
@@ -271,18 +472,17 @@
     return request("/api/ork/me").then(function (me) {
       meCache = me;
       document.getElementById("ork-test-badge").hidden = !me.settings.globalTestMode;
-      renderTabs(me);
       showPanel(currentSection);
       stateEl.classList.add("clients-hidden");
       appEl.classList.remove("clients-hidden");
-      if (currentSection === "claims") return request("/api/ork/claims").then(function (r) { renderClaimsList(r.items); });
+      if (currentSection === "claims") return loadClaims();
       if (currentSection === "agents") return request("/api/ork/agents").then(renderAgents);
       if (currentSection === "settings") {
         if (!me.menu.settings) {
           window.location.replace("/ork/approvals");
           return null;
         }
-        return request("/api/ork/settings/approvals").then(renderSettings);
+        return loadSettings();
       }
       return loadApprovals("waiting_me");
     }).catch(handleLoadError);
@@ -297,72 +497,65 @@
   function renderClaim(data) {
     var c = data.claim;
     var f = c.fields || {};
-    var media = (f.media || []).map(function (m) {
-      return '<a class="pc-link" target="_blank" rel="noopener noreferrer" href="' + esc(m.url) + '">' + esc(m.name || "файл") + "</a>";
-    }).join(", ");
+    var mv = data.manager_view || {};
     var sla = c.sla || {};
-    var passed = {};
-    var order = data.stages.map(function (s) { return s.code; });
-    var idx = order.indexOf(c.stage);
-    data.stages.forEach(function (s, i) { passed[s.code] = idx >= 0 && i < idx; });
-    var stagesHtml = data.stages.map(function (s) {
-      var cls = s.code === c.stage ? " ork-stage--current" : passed[s.code] ? " ork-stage--done" : "";
-      return '<li class="ork-stage' + cls + '" title="' + esc(s.name) + '">' + esc(s.code) + "</li>";
+    var idx = typeof c.stage_index === "number" ? c.stage_index : 0;
+    var stagesHtml = (data.stages || []).map(function (s, i) {
+      var cls = s.code === c.stage ? " ork-pipeline__step--current" : i < idx ? " ork-pipeline__step--done" : "";
+      return '<li class="ork-pipeline__step' + cls + '"><span class="ork-pipeline__dot"></span><span>' + esc(s.name) + "</span></li>";
     }).join("");
-    var blocks = (c.agent_blocks || []).map(function (b) {
-      return '<div class="ork-block"><div class="ork-block__head"><strong>' + esc(b.title || b.agent) + '</strong><span class="ork-muted">' + fmtDate(b.updated_at) + "</span></div>" +
-        '<div class="ork-pre">' + esc(b.text) + "</div></div>";
-    }).join("") || '<p class="ork-muted">Агент ещё не заполнил разбор.</p>';
-    var drafts = (c.drafts || []).map(function (d) {
-      return '<div class="ork-block"><div class="ork-block__head"><strong>' + esc(DRAFT_LABELS[d.kind] || d.kind) + '</strong></div><div class="ork-pre">' + esc(d.text) + "</div></div>";
-    }).join("") || '<p class="ork-muted">Черновиков нет.</p>';
     var mine = data.approvals.filter(function (a) { return a.mine; });
-    var mineHtml = mine.map(function (a) {
-      return '<div class="ork-block ork-block--accent"><div class="ork-block__head"><strong>Ждёт вашего решения · ' + esc(a.stage) + "</strong><span class=\"ork-muted\">Срок: " + fmtDate(a.due_at) + "</span></div>" +
-        '<div class="ork-row__q">' + esc(a.question) + "</div>" + decisionControls(a, true) + "</div>";
+    var needDecision = mine.map(function (a) {
+      var drafts = (c.drafts || []);
+      var mgr = drafts.find(function (d) { return d.kind === "manager_task"; });
+      var clientDraft = a.draft_text || (drafts.find(function (d) { return d.kind === "client_reply"; }) || {}).text;
+      return '<section class="ork-claim-card ork-claim-card--accent"><h2 class="ork-h2">Нужно ваше решение</h2>' +
+        '<p class="ork-muted">Этап: ' + esc(c.stage_name || "—") + "</p>" +
+        '<p class="ork-row__q">' + esc(a.question) + "</p>" +
+        (clientDraft ? '<div class="ork-draft-box"><div class="ork-draft-box__head"><span>Ответ клиенту</span></div><div class="ork-pre">' + esc(clientDraft) + "</div></div>" : "") +
+        (mgr ? '<div class="ork-draft-box"><div class="ork-draft-box__head"><span>Задача менеджеру</span></div><div class="ork-pre">' + esc(mgr.text) + "</div></div>" : "") +
+        decisionControls(Object.assign({}, a, { draft_text: clientDraft, draft_kind: "client_reply" }), true) + "</section>";
     }).join("");
-    var history = data.approvals.map(function (a) {
-      var who = (a.approvers || []).map(function (x) {
-        return esc(x.name) + " (" + esc(REASON_LABELS[x.reason] || x.reason) + "): " +
-          (x.decision ? esc(DECISION_LABELS[x.decision]) + " · " + fmtDate(x.decidedAt) + (x.channel ? " · " + esc(x.channel === "max" ? "MAX" : "ЛК") : "") + (x.comment ? " — " + esc(x.comment) : "") : "ждём") +
-          (x.maxDelivery && x.maxDelivery !== "sent" ? ' <span class="ork-muted">[MAX: ' + esc(x.maxDelivery) + "]</span>" : "");
-      }).join("<br>");
-      var st = a.status === "pending" ? "Ожидает" : a.status === "cancelled" ? "Отменён" : DECISION_LABELS[a.decision] || a.decision;
-      return '<div class="ork-block"><div class="ork-block__head"><strong>' + esc(a.stage) + " · " + esc(st) + '</strong><span class="ork-muted">' + fmtDate(a.created_at) + "</span></div>" +
-        '<div class="ork-row__q">' + esc(a.question) + "</div><div class=\"ork-row__meta\">" + who + "</div></div>";
-    }).join("") || '<p class="ork-muted">Запросов не было.</p>';
-    var events = data.events.map(function (e) {
-      return "<li><span class=\"ork-muted\">" + fmtDate(e.created_at) + "</span> · <strong>" + esc(e.actor_label || "—") + "</strong> · " + esc(e.text || e.kind) + "</li>";
-    }).join("");
+    var timelineParts = (data.events || []).filter(function (e) { return e.kind === "agent_log" || e.kind === "comment"; }).map(function (e) {
+      return '<li><span class="ork-muted">' + fmtDate(e.created_at) + "</span> · <strong>" + esc(e.actor_label || "—") + "</strong> · " + esc(e.text || "") + "</li>";
+    });
+    (c.agent_blocks || []).forEach(function (b) {
+      timelineParts.push("<li><span class=\"ork-muted\">" + fmtDate(b.updated_at) + "</span> · <strong>" + esc(b.title || b.agent) +
+        "</strong> · " + esc(b.text) + "</li>");
+    });
+    var timeline = timelineParts.join("");
+    var mediaCount = (f.media || []).length;
+    var appeal =
+      '<section class="ork-claim-card"><h2 class="ork-h2">Обращение</h2><dl class="ork-dl">' +
+      "<div><dt>Реализация</dt><dd>" + esc([f.realization_no, f.realization_date ? "от " + f.realization_date : ""].filter(Boolean).join(" ")) + "</dd></div>" +
+      "<div><dt>Товар</dt><dd>" + esc(f.product || "—") + "</dd></div>" +
+      "<div><dt>Количество</dt><dd>" + esc(f.qty ? f.qty + " шт." : "—") + "</dd></div>" +
+      "<div><dt>Причина</dt><dd>" + esc(f.defect_reason || "—") + "</dd></div>" +
+      "<div><dt>Требование</dt><dd>" + esc(f.client_requirement || "—") + "</dd></div>" +
+      "<div><dt>Менеджер</dt><dd>" + esc(c.manager_name || "—") + "</dd></div>" +
+      "<div><dt>Фото и видео</dt><dd>" + (mediaCount ? mediaCount + " файла в Битрикс24" : "—") + "</dd></div>" +
+      "<div><dt>Принята</dt><dd>" + esc(c.appeal_created_at ? fmtDate(c.appeal_created_at).slice(0, 5) : "—") + "</dd></div></dl></section>";
+    var managerCard =
+      '<section class="ork-claim-card"><h2 class="ork-h2">Видит менеджер</h2><span class="ork-pill">' + esc(mv.badge || "На рассмотрении") + "</span>" +
+      '<p class="ork-pre">' + esc(mv.text || "") + "</p>" +
+      '<p class="ork-muted">Действие продаж: ' + esc(mv.sales_action || "—") + "</p></section>";
+    var work =
+      '<section class="ork-claim-card"><h2 class="ork-h2">Ход работы</h2><ul class="ork-events">' + (timeline || '<li class="ork-muted">Пока записей нет.</li>') + "</ul>" +
+      '<div class="ork-agent-msg"><textarea class="ork-textarea" id="ork-comment-text" rows="2" placeholder="Написать агенту"></textarea>' +
+      '<button type="button" class="workspace-button workspace-button--primary" id="ork-comment-send" aria-label="Отправить">→</button></div>' +
+      '<span class="ork-status" id="ork-comment-status"></span></section>';
     var root = document.getElementById("ork-claim");
     root.innerHTML =
       (c.effective_test_mode ? '<div class="ork-test-banner">ТЕСТ · решения уходят агенту, но он не пишет в Б24, клиентам и фабрике</div>' : "") +
-      '<header class="ork-panel ork-card-head"><h1 class="clients-page-title">Претензия №' + esc(c.claim_no) + "</h1>" +
-      '<div class="ork-row__meta">' +
-      (c.b24_url ? '<a class="pc-link" target="_blank" rel="noopener noreferrer" href="' + esc(c.b24_url) + '">Задача Б24 #' + esc(c.b24_task_id) + "</a>" : "Задача Б24 #" + esc(c.b24_task_id)) +
-      " · Клиент: " + esc(c.client_name || "—") + (c.client_is_top ? ' <span class="ork-tag">ТОП</span>' : "") + (c.client_is_key ? ' <span class="ork-tag">ключевой</span>' : "") +
-      " · Менеджер: " + esc(c.manager_name || "—") + " · Этап: " + esc(c.stage_name || "—") +
-      " · " + esc(CATEGORY_LABELS[c.category] || c.category || "") + " " + esc(TYPE_LABELS[c.claim_type] || c.claim_type || "") + "</div>" +
-      '<div class="ork-row__meta">SLA: ответ клиенту ' + fmtDate(sla.client_reply_due) + " · материалы " + fmtDate(sla.materials_due) + " · решение " + fmtDate(sla.decision_due) + "</div>" +
-      '<ol class="ork-stages">' + stagesHtml + "</ol></header>" +
-      mineHtml +
-      '<section class="ork-panel"><h2 class="ork-h2">Данные клиента</h2><div class="ork-fields">' +
-      field("№ и дата реализации", esc([f.realization_no, f.realization_date].filter(Boolean).join(" от "))) +
-      field("Дата обращения", esc(f.appeal_date)) +
-      field("Товар и количество", esc([f.product, f.qty ? f.qty + " шт." : ""].filter(Boolean).join(" · "))) +
-      field("Причина брака", esc(f.defect_reason)) +
-      field("Организация и телефон", esc([f.organization || c.client_name, c.client_phone].filter(Boolean).join(" · "))) +
-      field("Менеджер Тандор", esc(c.manager_name)) +
-      field("Фото и видео", media) +
-      field("Требование клиента", esc(f.client_requirement)) +
-      "</div></section>" +
-      '<section class="ork-panel"><h2 class="ork-h2">Разбор агентов</h2>' + blocks + "</section>" +
-      '<section class="ork-panel"><h2 class="ork-h2">Черновики агента</h2>' + drafts + "</section>" +
-      '<section class="ork-panel"><h2 class="ork-h2">Согласования</h2>' + history + "</section>" +
-      '<section class="ork-panel"><h2 class="ork-h2">История и комментарии</h2>' +
-      '<div class="ork-comment-form"><textarea class="ork-textarea" id="ork-comment-text" rows="2" placeholder="Комментарий (уйдёт агенту)"></textarea>' +
-      '<button type="button" class="workspace-button workspace-button--secondary" id="ork-comment-send">Добавить</button> <span class="ork-status" id="ork-comment-status"></span></div>' +
-      '<ul class="ork-events">' + events + "</ul></section>";
+      '<header class="ork-claim-head"><h1 class="clients-page-title">№' + esc(c.claim_no) + " · " + esc(c.client_name || "—") + "</h1>" +
+      '<p class="ork-muted">' + esc([c.category_label, c.type_label].filter(Boolean).join(" · ")) + "</p>" +
+      '<ol class="ork-pipeline">' + stagesHtml + "</ol>" +
+      '<div class="ork-claim-meta">' +
+      '<span class="ork-pill">' + esc(c.agent_title || "Координатор") + "</span>" +
+      dueHtml(sla.decision_due) +
+      (c.b24_url ? '<a class="pc-link" href="' + esc(c.b24_url) + '" target="_blank" rel="noopener noreferrer">Битрикс24</a>' : "") +
+      "</div></header>" +
+      '<div class="ork-claim-grid">' + needDecision + work + appeal + managerCard + "</div>";
     bindDecisions(root, function () { setTimeout(loadClaim, 800); });
     document.getElementById("ork-comment-send").addEventListener("click", function () {
       var text = document.getElementById("ork-comment-text").value.trim();

@@ -12,11 +12,46 @@ import { buildClaimVisibilitySql, canViewClaim } from "./claim-access";
 import { attemptAgentDelivery } from "./agent-webhook";
 import { writeOrkAudit } from "./audit";
 import { loadOrkConfig } from "./config";
-import { ORK_ROLES, ORK_ROLE_LABELS, ORK_STAGES } from "./format";
-import { listApprovalRulesForAgent, listApprovalSettings, updateApprovalRule, updateSecondRule } from "./approval-settings";
+import { ORK_AGENT_STATE_LABELS, ORK_CATEGORIES, ORK_CLAIM_UI_STAGES, ORK_ROLES, ORK_ROLE_LABELS, ORK_STAGES, ORK_TYPES, shortPersonName } from "./format";
+import {
+  listApprovalRulesForAgent,
+  listApprovalSettings,
+  listApproverOptions,
+  updateApprovalRule,
+  updateSecondRule,
+} from "./approval-settings";
 import { loadAgentLinkStatus } from "./agent-link-status";
 import { addClaimComment, loadOrkSettings, OrkError, recordDecision } from "./service";
 import { OrkValidationError, parseB24Id, parseText } from "./validate";
+
+async function resolveApprovalActor(
+  pool: Pool,
+  approvalId: string,
+  lkUserId: string,
+): Promise<{ approverUserId: string; actorUserId: string; actorLabel: string } | null> {
+  const direct = await pool.query("SELECT 1 FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid", [approvalId, lkUserId]);
+  if (direct.rowCount) {
+    const name = await pool.query<{ full_name: string }>("SELECT full_name FROM users WHERE id=$1::uuid", [lkUserId]);
+    return { approverUserId: lkUserId, actorUserId: lkUserId, actorLabel: name.rows[0]?.full_name ?? "" };
+  }
+  const deputy = await pool.query<{ approver_id: string; principal_name: string; deputy_name: string }>(
+    `SELECT aa.user_id::text AS approver_id, u.full_name AS principal_name, d.full_name AS deputy_name
+       FROM ork_approval_approvers aa
+       JOIN user_work_settings ws ON ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $2::uuid
+       JOIN users u ON u.id = aa.user_id
+       JOIN users d ON d.id = ws.deputy_user_id
+      WHERE aa.approval_id = $1 AND aa.decision IS NULL
+      LIMIT 1`,
+    [approvalId, lkUserId],
+  );
+  const row = deputy.rows[0];
+  if (!row) return null;
+  return {
+    approverUserId: row.approver_id,
+    actorUserId: lkUserId,
+    actorLabel: `${row.deputy_name} за ${shortPersonName(row.principal_name)}`,
+  };
+}
 
 type Ctx = { pool: Pool; actor: OrkActor; req: AccessRequest; res: Response };
 
@@ -63,6 +98,8 @@ async function inboxFor(pool: Pool, actor: OrkActor) {
             c.fields->>'product' AS product,
             aa.reason, a.awaiting_second,
             (SELECT COUNT(*)::int FROM ork_approval_approvers x WHERE x.approval_id=a.id AND x.approver_slot=2) AS has_second,
+            (SELECT u.full_name FROM ork_approval_approvers s JOIN users u ON u.id = s.user_id
+              WHERE s.approval_id = a.id AND s.approver_slot = 2 AND s.decision IS NULL LIMIT 1) AS second_approver_name,
             (SELECT COUNT(*)::int FROM ork_approval_approvers x WHERE x.approval_id=a.id) AS approvers_total,
             (SELECT COUNT(*)::int FROM ork_approval_approvers x WHERE x.approval_id=a.id AND x.decision='ok') AS approvers_ok
        FROM ork_approval_approvers aa
@@ -197,7 +234,13 @@ export function createOrkLkRouter(): express.Router {
       if (!agent.active && agentClaims.length) state = "disabled";
       else if (waitsYou) state = "waiting_you";
       else if (!agentClaims.length) state = "idle";
-      return { ...agent, claims: agentClaims, state };
+      return {
+        ...agent,
+        claims: agentClaims,
+        state,
+        state_label: ORK_AGENT_STATE_LABELS[state] ?? state,
+        claims_count: agentClaims.length,
+      };
     }).filter((a) => a.active || a.claims.length);
     return { items, link };
   }));
@@ -216,6 +259,8 @@ export function createOrkLkRouter(): express.Router {
 
   router.get("/settings/approvals", handle(async ({ pool }) => listApprovalSettings(pool), { settings: true }));
 
+  router.get("/settings/approver-options", handle(async ({ pool }) => listApproverOptions(pool), { settings: true }));
+
   router.put("/settings/approvals/:actionCode", handle(async ({ pool, actor, req }) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const kind = body.approver_kind ?? body.approverKind;
@@ -233,20 +278,89 @@ export function createOrkLkRouter(): express.Router {
     return { ok: true };
   }, { settings: true }));
 
-  router.get("/claims", handle(async ({ pool, actor }) => {
+  router.get("/settings/approvals-audit", handle(async ({ pool }) => {
+    const r = await pool.query(
+      `SELECT a.id::text, a.target, a.before, a.after, a.created_at, u.full_name AS actor_name
+         FROM ork_approval_rule_audit a JOIN users u ON u.id = a.actor_user_id
+        ORDER BY a.created_at DESC LIMIT 80`,
+    );
+    return { items: r.rows };
+  }, { settings: true }));
+
+  router.get("/claims", handle(async ({ pool, actor, req }) => {
     if (actor.orkRole === "client_manager" && actor.scope === "none") {
       throw new OrkError(403, "FORBIDDEN", "Список рекламаций недоступен для вашей роли.");
     }
+    const tab = typeof req.query.tab === "string" ? req.query.tab : "all";
+    const qRaw = typeof req.query.q === "string" ? req.query.q.trim() : "";
     const scope = await buildClaimVisibilitySql(pool, actor, 1);
+    const params = [...scope.params];
+    const filters = [`(${scope.sql})`];
+    let n = params.length + 1;
+    if (qRaw) {
+      filters.push(`(c.claim_no ILIKE $${n} OR c.client_name ILIKE $${n})`);
+      params.push(`%${qRaw.replace(/%/g, "")}%`);
+      n += 1;
+    }
+    params.push(actor.userId);
+    const userP = params.length;
+    if (tab === "waiting_me") {
+      filters.push(`EXISTS (
+        SELECT 1 FROM ork_approvals a JOIN ork_approval_approvers aa ON aa.approval_id = a.id
+        WHERE a.claim_id = c.id AND a.status = 'pending' AND aa.decision IS NULL AND aa.closed_without_decision = FALSE
+          AND (aa.user_id = $${userP}::uuid OR EXISTS (
+            SELECT 1 FROM user_work_settings ws
+            WHERE ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $${userP}::uuid
+          ))
+      )`);
+    } else if (tab === "overdue") {
+      filters.push(`(c.sla->>'decision_due') IS NOT NULL AND (c.sla->>'decision_due')::timestamptz < NOW()`);
+    }
     const r = await pool.query(
       `SELECT c.id::text, c.claim_no, c.b24_task_id::text, c.b24_url, c.client_name, c.manager_name, c.stage, c.category,
               c.claim_type, c.fields->>'product' AS product, c.amount_estimate::float8 AS amount_estimate, c.test_mode,
               c.current_agent_code, c.agent_status, c.agent_status_label, c.client_is_top, c.client_is_key, c.appeal_created_at,
-              c.sla, c.created_at, c.updated_at, c.closed_at
-         FROM ork_claims c WHERE ${scope.sql} ORDER BY c.updated_at DESC LIMIT 200`,
-      scope.params,
+              c.sla, c.created_at, c.updated_at, c.closed_at,
+              EXISTS (
+                SELECT 1 FROM ork_approvals a JOIN ork_approval_approvers aa ON aa.approval_id = a.id
+                WHERE a.claim_id = c.id AND a.status = 'pending' AND aa.decision IS NULL AND aa.closed_without_decision = FALSE
+                  AND (aa.user_id = $${userP}::uuid OR EXISTS (
+                    SELECT 1 FROM user_work_settings ws
+                    WHERE ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $${userP}::uuid
+                  ))
+              ) AS waiting_me
+         FROM ork_claims c
+        WHERE ${filters.join(" AND ")}
+        ORDER BY c.updated_at DESC LIMIT 200`,
+      params,
     );
-    return { items: r.rows };
+    const agentTitles = new Map(
+      (await pool.query<{ code: string; title: string }>("SELECT code, title FROM ork_agents WHERE section='ork'"))
+        .rows.map((row) => [row.code, row.title]),
+    );
+    return {
+      items: r.rows.map((row) => {
+        const stageName = row.stage ? ORK_STAGES[row.stage as string] ?? row.stage : "—";
+        const cat = row.category ? ORK_CATEGORIES[row.category as string] ?? row.category : "";
+        const typ = row.claim_type ? ORK_TYPES[row.claim_type as string] ?? row.claim_type : "";
+        const idx = ORK_CLAIM_UI_STAGES.indexOf(row.stage as typeof ORK_CLAIM_UI_STAGES[number]);
+        let listStatus = row.agent_status_label || row.agent_status || "";
+        if (row.waiting_me) listStatus = "Ждёт вас";
+        const due = row.sla && typeof row.sla === "object" ? (row.sla as { decision_due?: string }).decision_due : null;
+        const overdue = due && new Date(due).getTime() < Date.now();
+        if (overdue && !row.closed_at) listStatus = "Просрочено";
+        return {
+          ...row,
+          stage_name: stageName,
+          category_label: cat,
+          type_label: typ,
+          stage_index: idx,
+          agent_title: row.current_agent_code ? agentTitles.get(row.current_agent_code) ?? row.current_agent_code : null,
+          list_status: listStatus || "В работе",
+          overdue: Boolean(overdue && !row.closed_at),
+        };
+      }),
+    };
   }));
 
   router.get("/claims/:id", handle(async ({ pool, actor, req }) => {
@@ -284,9 +398,32 @@ export function createOrkLkRouter(): express.Router {
       [id],
     );
     await writeOrkAudit(pool, { channel: "lk", action: "claim.view", actorUserId: actor.userId, target: id });
+    const uiStages = ORK_CLAIM_UI_STAGES.map((code) => ({ code, name: ORK_STAGES[code] ?? code }));
+    const stageIdx = ORK_CLAIM_UI_STAGES.indexOf(claim.stage as typeof ORK_CLAIM_UI_STAGES[number]);
+    const agentTitle = claim.current_agent_code
+      ? (await pool.query<{ title: string }>("SELECT title FROM ork_agents WHERE code=$1", [claim.current_agent_code])).rows[0]?.title
+      : null;
+    const pendingMine = approvals.rows.some((a) => a.status === "pending" && (a.approvers as Array<{ userId: string; decision: string | null }>).some(
+      (x) => x.userId === actor.userId && !x.decision,
+    ));
     return {
-      claim: { ...claim, stage_name: claim.stage ? ORK_STAGES[claim.stage] ?? claim.stage : null, effective_test_mode: claim.test_mode || settings.globalTestMode },
-      stages: Object.entries(ORK_STAGES).map(([code, name]) => ({ code, name })),
+      claim: {
+        ...claim,
+        stage_name: claim.stage ? ORK_STAGES[claim.stage] ?? claim.stage : null,
+        effective_test_mode: claim.test_mode || settings.globalTestMode,
+        stage_index: stageIdx,
+        agent_title: agentTitle ?? null,
+        category_label: claim.category ? ORK_CATEGORIES[claim.category as string] ?? claim.category : null,
+        type_label: claim.claim_type ? ORK_TYPES[claim.claim_type as string] ?? claim.claim_type : null,
+      },
+      stages: uiStages,
+      manager_view: {
+        badge: claim.closed_at ? "Закрыта" : "На рассмотрении",
+        text: claim.closed_at
+          ? "Рекламация закрыта."
+          : "Решение по рекламации готовится. Результат сообщим после проверки.",
+        sales_action: "Действий не требуется",
+      },
       approvals: approvals.rows.map((a) => ({
         ...a,
         mine: (a.approvers as Array<{ userId: string; decision: string | null }>).some((x) => x.userId === actor.userId && !x.decision) && a.status === "pending",
@@ -321,7 +458,18 @@ export function createOrkLkRouter(): express.Router {
     const comment = parseText(body.comment, "comment", 4000, decision === "edit");
     const edited = body.edited_draft_text === undefined || body.edited_draft_text === null
       ? null : parseText(body.edited_draft_text, "edited_draft_text", 20000, false);
-    const result = await recordDecision(pool, { approvalId: id, userId: actor.userId, decision, comment, editedDraftText: edited, channel: "lk" });
+    const resolved = await resolveApprovalActor(pool, id, actor.userId);
+    if (!resolved) throw new OrkError(404, "NOT_FOUND", "Запрос не найден.");
+    const result = await recordDecision(pool, {
+      approvalId: id,
+      userId: resolved.approverUserId,
+      actingUserId: resolved.actorUserId,
+      actorLabel: resolved.actorLabel,
+      decision,
+      comment,
+      editedDraftText: edited,
+      channel: "lk",
+    });
     if (result.kind === "not_found" || result.kind === "not_approver") throw new OrkError(404, "NOT_FOUND", "Запрос не найден.");
     if (result.kind === "already_decided" || result.kind === "closed") {
       fail(res, 409, "ALREADY_DECIDED", "Решение по этому запросу уже принято.");
