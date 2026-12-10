@@ -8,6 +8,64 @@
   line-height: 1.5;
 }
 
+.legacy-body.profile-page .profile-card {
+  max-width: none;
+}
+
+.legacy-body.profile-page .profile-layout {
+  width: 100%;
+  max-width: 72rem;
+  margin: 0 auto;
+}
+
+.legacy-body.profile-page .profile-card--main {
+  max-width: 72rem;
+  margin: 0 auto 16px;
+}
+
+.profile-page .profile-muted,
+.profile-page .field__label {
+  color: var(--rf-text-muted, #5f6d66);
+}
+
+[data-theme="dark"] .profile-page .profile-muted {
+  color: color-mix(in srgb, var(--rf-text, #e8ede8) 72%, transparent);
+}
+
+[data-theme="dark"] .profile-page .field__label {
+  color: color-mix(in srgb, var(--rf-text, #e8ede8) 88%, transparent);
+}
+
+.profile-page-header {
+  max-width: 72rem;
+  margin: 0 auto 12px;
+}
+
+.profile-hours-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: nowrap;
+}
+
+.profile-hours-row .field__input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.profile-hours-sep {
+  flex-shrink: 0;
+  color: var(--rf-text-muted);
+}
+
+.ma-badge.ma-connected {
+  font-size: 13px;
+  font-weight: 500;
+  padding: 5px 10px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
 .profile-save-icon {
   display: none;
   flex-shrink: 0;
