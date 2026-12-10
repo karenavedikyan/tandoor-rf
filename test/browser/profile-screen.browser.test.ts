@@ -137,6 +137,33 @@ describe("Profile screen (browser)", { concurrency: false }, () => {
     });
     assert.ok(order?.notifyBeforeForm && order.workBeforeForm, JSON.stringify(order));
     assert.ok(order?.formBeforeExt, JSON.stringify(order));
+    const notifyOverlaps = await page.evaluate(() => {
+      const problems = [];
+      document.querySelectorAll("#profile-notifications-shell .profile-notify-row").forEach((row) => {
+        const text = row.querySelector(".profile-notify-row__text");
+        const ctrl = row.querySelector(".profile-notify-row__ctrl");
+        if (!text || !ctrl) return;
+        const tr = text.getBoundingClientRect();
+        const cr = ctrl.getBoundingClientRect();
+        if (tr.right > cr.left && tr.left < cr.right && tr.bottom > cr.top && tr.top < cr.bottom) {
+          const label = text.querySelector("strong");
+          problems.push(
+            (label && label.textContent ? label.textContent : "?") +
+              ": text[" +
+              tr.left.toFixed(0) +
+              "," +
+              tr.right.toFixed(0) +
+              "] ctrl[" +
+              cr.left.toFixed(0) +
+              "," +
+              cr.right.toFixed(0) +
+              "]",
+          );
+        }
+      });
+      return problems;
+    });
+    assert.equal(notifyOverlaps.length, 0, notifyOverlaps.join("; "));
     const overflow = await page.evaluate(() => ({
       sw: document.documentElement.scrollWidth,
       cw: document.documentElement.clientWidth,
