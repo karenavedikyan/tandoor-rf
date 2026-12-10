@@ -99,8 +99,9 @@ export const ORK_CLAIM_UI_STAGES = ["P1", "P2", "P3", "P4", "P5", "P6", "P7"] as
 export const ORK_AGENT_STATE_LABELS: Readonly<Record<string, string>> = {
   works: "Работает",
   idle: "Свободен",
+  no_link: "Нет связи",
   waiting_you: "Ждёт вас",
-  disabled: "Отключён",
+  disabled: "Нет связи",
 };
 
 export function formatRub(amount: number | null): string {

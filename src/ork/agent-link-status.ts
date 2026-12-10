@@ -9,6 +9,18 @@ export type AgentLinkStatus = {
   canRetry: boolean;
 };
 
+export function formatAgentLinkLine(
+  link: AgentLinkStatus,
+  lastSeenAt: Date | string | null | undefined,
+): string {
+  if (!link.healthy) {
+    return link.failedSince ? `Нет связи с ${toMskShort(new Date(link.failedSince))}` : "Нет связи";
+  }
+  if (link.lastDeliveredAt) return `Последняя доставка ${toMskShort(new Date(link.lastDeliveredAt))}`;
+  if (lastSeenAt) return `Последняя связь ${toMskShort(new Date(lastSeenAt))}`;
+  return "";
+}
+
 export async function loadAgentLinkStatus(pool: Pool): Promise<AgentLinkStatus> {
   const delivered = await pool.query<{ delivered_at: Date | null }>(
     `SELECT delivered_at FROM ork_agent_webhook_outbox WHERE status = 'delivered'
