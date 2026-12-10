@@ -10,7 +10,7 @@
 | Правила согласования, резолв согласующих, зона клиента | `src/ork/approval-resolve.ts`, `src/ork/approval-settings.ts`, `src/ork/claim-client.ts`, `src/ork/claim-access.ts` |
 | Бизнес-логика: карточки, согласования, решения | `src/ork/service.ts` |
 | Справочник агентов | `src/ork/agents-catalog.ts`, таблица `ork_agents` |
-| Бот MAX: привязка по одноразовому токену, кнопки `ork:<id>:ok\|no\|edit` | `src/ork/max-bot.ts`, `src/ork/max-client.ts` |
+| Согласования в MAX/Telegram через ботов ЛК, кнопки `ork:<id>:ok\|no\|edit` | `src/ork/messenger/*`, вебхуки `tanbot-max` / `tanbot-telegram` |
 | Вебхук ЛК → агент (outbox, повторы 1/5/15/60 мин) | `src/ork/agent-webhook.ts` |
 | API ЛК `/api/ork/*`, доступ | `src/ork/lk-router.ts`, `src/ork/access.ts` |
 | Экраны `/ork/approvals`, `/ork/claims`, `/ork/agents`, `/ork/settings`, карточка `/ork/claims/:id` | `public/ork*.{html,js,css}` |

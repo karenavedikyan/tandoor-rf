@@ -5,14 +5,16 @@ import { Pool } from "pg";
 import type express from "express";
 import { resetPoolForTests } from "../../src/db/pool";
 import { createTestUser, getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
-import { setOrkMaxApiForTests, type OrkMaxApi } from "../../src/ork/max-client";
+import { setTanbotMaxMessageApiForTests, type TanbotMaxMessageApi } from "../../src/ork/messenger/tanbot-message-api";
+import { processTanbotMaxNotificationOutbox } from "../../src/tanbot-max/outbox-worker";
+import { loadTanbotMaxStage2Config } from "../../src/tanbot-max/stage2-config";
 import { deliverDueAgentEvents, setOrkWebhookFetchForTests } from "../../src/ork/agent-webhook";
 import { getPool } from "../../src/db/pool";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const PASSWORD = "StrongPass123!";
 const AGENT_KEY = "test-agent-key-0123456789abcdef-XYZ";
-const MAX_SECRET = "max-webhook-secret-0123456789";
+const TANBOT_MAX_SECRET = "test-max-webhook-secret-min-16";
 const AGENT_TOKEN = "agent-webhook-token-123";
 
 type MaxCall = { kind: "send" | "edit" | "answer"; userId?: string; messageId?: string; text: string; buttons?: unknown };
@@ -23,7 +25,7 @@ const hookCalls: HookCall[] = [];
 let hookStatus = 200;
 let midSeq = 0;
 
-const mockMax: OrkMaxApi = {
+const mockMax: TanbotMaxMessageApi = {
   async sendMessage({ userId, text, buttons }) {
     midSeq += 1;
     maxCalls.push({ kind: "send", userId: userId.toString(), messageId: `mid.${midSeq}`, text, buttons });
@@ -60,7 +62,26 @@ function lk(method: "get" | "post" | "put" | "patch", path: string, who: string)
 }
 
 function maxUpdate(body: Record<string, unknown>) {
-  return request(app).post("/api/ork/max/webhook").set({ "Content-Type": "application/json", "X-Max-Bot-Api-Secret": MAX_SECRET }).send(body);
+  return request(app).post("/api/tanbot-max/webhook").set({ "Content-Type": "application/json", "x-max-bot-api-secret": TANBOT_MAX_SECRET }).send(body);
+}
+
+async function flushOrkMaxOutbox() {
+  const loaded = loadTanbotMaxStage2Config();
+  if (!loaded.ok) throw new Error(loaded.message);
+  const transport = async (input: Parameters<typeof mockMax.sendMessage>[0] & { inlineButtons?: unknown }) => {
+    const sent = await mockMax.sendMessage({ userId: input.userId, text: input.text, buttons: input.inlineButtons as never });
+    return sent.ok ? { ok: true as const, result: { message: { body: { mid: sent.messageId } } } } : { ok: false as const, code: sent.code ?? "ERR", message: "fail", retryable: false };
+  };
+  await processTanbotMaxNotificationOutbox(db, loaded.config, transport as never, { deliveryEnabled: true, limit: 50 });
+}
+
+async function linkTanbotMax(lkUserId: string, maxUserId: number) {
+  await db.query(
+    `INSERT INTO tanbot_max_accounts (user_id, max_user_id, max_chat_id, max_username, notifications_enabled, linked_at)
+     VALUES ($1::uuid, $2, $2, 'orktest', TRUE, NOW())
+     ON CONFLICT (max_user_id) DO UPDATE SET user_id = EXCLUDED.user_id, notifications_enabled = TRUE, stopped_at = NULL`,
+    [lkUserId, maxUserId],
+  );
 }
 
 function callback(maxUserId: number, payload: string, callbackId: string) {
@@ -127,8 +148,12 @@ describe("ORK claims MVP", () => {
     setIntegrationEnv(url, ORIGIN);
     Object.assign(process.env, {
       ORK_ENABLED: "true", ORK_AGENT_API_KEY: AGENT_KEY, AGENT_WEBHOOK_URL: "http://127.0.0.1:9/agent-hook",
-      AGENT_WEBHOOK_TOKEN: AGENT_TOKEN, ORK_MAX_WEBHOOK_SECRET: MAX_SECRET, ORK_MAX_BOT_USERNAME: "ork_agent_test_bot",
-      ORK_MAX_LINK_TOKEN_PEPPER: "pepper-0123456789abcdef", ORK_PUBLIC_ORIGIN: "https://lk.tandoor.ru",
+      AGENT_WEBHOOK_TOKEN: AGENT_TOKEN, ORK_MESSENGER_DELIVERY_ENABLED: "true", ORK_PUBLIC_ORIGIN: "https://lk.tandoor.ru",
+      TANBOT_MAX_ENABLED: "true", TANBOT_MAX_WEBHOOK_ENABLED: "true",
+      TANBOT_MAX_BOT_TOKEN: "test-max-bot-token-32chars-minimum",
+      TANBOT_MAX_WEBHOOK_SECRET: TANBOT_MAX_SECRET, TANBOT_MAX_BOT_USERNAME: "tandoor_test_bot",
+      TANBOT_MAX_EXPECTED_USERNAME: "tandoor_test_bot",
+      TANBOT_MAX_LINK_TOKEN_PEPPER: "test-max-link-pepper-min-16-chars",
     });
     await prepareDatabase(url);
     db = new Pool({ connectionString: url, max: 2 });
@@ -155,12 +180,14 @@ describe("ORK claims MVP", () => {
       const r = await lk("put", `/admin/profiles/${users[key]!.id}`, "admin").send({ ork_role: role, b24_user_id: b24 });
       assert.equal(r.status, 200, `profile ${key}: ${JSON.stringify(r.body)}`);
     }
-    setOrkMaxApiForTests(mockMax);
+    setTanbotMaxMessageApiForTests(mockMax);
+    await linkTanbotMax(users.ork!.id, 7001);
+    await linkTanbotMax(users.rop!.id, 7002);
     setOrkWebhookFetchForTests(mockFetch);
   });
 
   after(async () => {
-    setOrkMaxApiForTests(undefined);
+    setTanbotMaxMessageApiForTests(undefined);
     setOrkWebhookFetchForTests(undefined);
     await db.end();
     await resetPoolForTests();
@@ -180,22 +207,9 @@ describe("ORK claims MVP", () => {
     assert.equal((await lk("get", "/inbox", "outsider")).status, 403);
   });
 
-  it("links MAX by a one-time token (bot_started)", async () => {
-    for (const [key, maxId] of [["ork", 7001], ["rop", 7002]] as const) {
-      const start = await lk("post", "/profile/max-link", key).send({});
-      assert.equal(start.status, 200);
-      const token = new URL(start.body.deepLink).searchParams.get("start")!;
-      assert.match(start.body.deepLink, /^https:\/\/max\.ru\/ork_agent_test_bot\?start=/);
-      const r = await maxUpdate({ update_type: "bot_started", timestamp: Date.now() + maxId, user: { user_id: maxId }, chat_id: maxId, payload: token });
-      assert.equal(r.status, 200);
-      const me = await lk("get", "/me", key);
-      assert.equal(me.body.max.linked, true);
-      // Token is single-use.
-      await maxUpdate({ update_type: "bot_started", timestamp: Date.now() + maxId + 1, user: { user_id: 9999 }, chat_id: 9999, payload: token });
-      const reused = await db.query("SELECT 1 FROM ork_profiles WHERE max_user_id = 9999");
-      assert.equal(reused.rowCount, 0);
-    }
-    assert.equal((await request(app).post("/api/ork/max/webhook").set("X-Max-Bot-Api-Secret", "bad").send({})).status, 403);
+  it("uses tanbot MAX accounts from profile bindings", async () => {
+    const row = await db.query("SELECT 1 FROM tanbot_max_accounts WHERE user_id = $1::uuid AND max_user_id = 7001", [users.ork!.id]);
+    assert.equal(row.rowCount, 1);
   });
 
   it("criteria 1-4: claim card, MAX message, Ок → webhook once, Правка → comment", async () => {
@@ -226,11 +240,12 @@ describe("ORK claims MVP", () => {
     const aprId = created.body.approval_id as string;
     const again = await agent("post", "/approvals").set("Idempotency-Key", "apr-1056231-p4").send(approvalBody(1056231));
     assert.equal(again.body.approval_id, aprId);
+    await flushOrkMaxOutbox();
     const sent = maxCalls.filter((c) => c.kind === "send" && c.userId === "7001" && JSON.stringify(c.buttons ?? null).includes(aprId));
     assert.equal(sent.length, 1);
     assert.ok(Date.now() - t0 < 10_000);
     const msg = sent[0]!;
-    assert.match(msg.text, /^\[ТЕСТ\]\n№6231 · ИП Бабич/);
+    assert.match(msg.text, /\[ТЕСТ\].*№6231 · ИП Бабич/s);
     assert.match(msg.text, /Этап: Решение/);
     assert.ok(!msg.text.includes("918"), "no phone in MAX");
     assert.ok(!msg.text.includes("231234567890"), "no INN in MAX");
@@ -276,6 +291,7 @@ describe("ORK claims MVP", () => {
     // Criterion 4: «Правка» → next text message becomes comment.
     const c2 = await agent("post", "/approvals").send(approvalBody(1056231, { question: "Вариант письма клиенту ок?" }));
     const apr2 = c2.body.approval_id as string;
+    await flushOrkMaxOutbox();
     await callback(7001, `ork:${apr2}:edit`, "cb-3");
     assert.equal(maxCalls.filter((c) => c.kind === "send").at(-1)!.text, "Напишите правку одним сообщением.");
     await textMsg(7001, "Добавьте срок замены — 3 дня", "mid-text-1");
@@ -287,6 +303,7 @@ describe("ORK claims MVP", () => {
     // «Нет» without a comment via "Без комментария".
     const c3 = await agent("post", "/approvals").send(approvalBody(1056231, { question: "Отказать?" }));
     const apr3 = c3.body.approval_id as string;
+    await flushOrkMaxOutbox();
     await callback(7001, `ork:${apr3}:no`, "cb-4");
     await callback(7001, `ork:${apr3}:skip`, "cb-5");
     const e3 = await waitFor(async () => (await decidedEvents(apr3))[0]);

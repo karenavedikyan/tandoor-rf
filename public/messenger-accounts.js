@@ -54,7 +54,9 @@
     ["max", "telegram"].forEach(function (c) {
       accounts(c).forEach(function (a) { if (ps.indexOf(a.phoneE164) < 0) legacy.push({ channel: c, account: a }); });
     });
-    root.innerHTML = '<h2 id="ma-title" class="profile-section-title">Телефоны и боты</h2>' +
+    var shell = document.getElementById("profile-notifications-shell");
+    if (shell) shell.hidden = false;
+    root.innerHTML = '' +
       '<p class="profile-muted">Оба номера ведут в один личный кабинет. Для каждого можно подключить свой MAX и Telegram.</p>' +
       '<div class="ma-routing"><strong>' + (["max", "telegram"].some(function (c) { return !states[c] || states[c].error; }) ?
         "Не все подключения проверены" : enabled ? "Аккаунтов с уведомлениями: " + enabled : "Уведомления только в ЛК") +

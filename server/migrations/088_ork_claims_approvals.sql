@@ -1,4 +1,4 @@
--- ORK claims (Рекламации), approvals, MAX bot "ИИ-агент ОРК", agent webhooks, audit.
+-- ORK claims (Рекламации), approvals, messenger delivery via tanbot, agent webhooks, audit.
 -- Stage 1 (MVP). Additive only: no existing table is altered or dropped.
 -- Rollback: DROP the ork_* tables below (no other table references them).
 
@@ -35,18 +35,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS ork_profiles_b24_user_uq
 CREATE UNIQUE INDEX IF NOT EXISTS ork_profiles_max_user_uq
   ON ork_profiles (max_user_id) WHERE max_user_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ork_profiles_role_idx ON ork_profiles (ork_role) WHERE active;
-
-CREATE TABLE IF NOT EXISTS ork_max_link_tokens (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-  token_hash TEXT NOT NULL UNIQUE,
-  expires_at TIMESTAMPTZ NOT NULL,
-  used_at TIMESTAMPTZ,
-  cancelled_at TIMESTAMPTZ,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE INDEX IF NOT EXISTS ork_max_link_tokens_user_idx ON ork_max_link_tokens (user_id);
 
 CREATE TABLE IF NOT EXISTS ork_claims (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -127,21 +115,6 @@ CREATE TABLE IF NOT EXISTS ork_approval_approvers (
 
 CREATE INDEX IF NOT EXISTS ork_approval_approvers_user_idx
   ON ork_approval_approvers (user_id) WHERE decision IS NULL;
-
--- Awaiting the next MAX text after "Правка"/"Нет".
-CREATE TABLE IF NOT EXISTS ork_max_pending_comments (
-  max_user_id BIGINT PRIMARY KEY,
-  approval_id TEXT NOT NULL REFERENCES ork_approvals (id) ON DELETE CASCADE,
-  user_id UUID NOT NULL REFERENCES users (id),
-  decision TEXT NOT NULL CHECK (decision IN ('no', 'edit')),
-  expires_at TIMESTAMPTZ NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS ork_max_processed_updates (
-  dedup_key TEXT PRIMARY KEY,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
 
 CREATE TABLE IF NOT EXISTS ork_claim_events (
   id BIGSERIAL PRIMARY KEY,
@@ -338,3 +311,72 @@ INSERT INTO ork_approval_rules (action_code, approver_kind, approver_role) VALUE
   ('F4', 'role', 'ork_specialist'),
   ('DECISION', 'role', 'ork_specialist')
 ON CONFLICT (action_code) DO NOTHING;
+
+/* --- Profile work settings and ORK approvals via shared tanbot --- */
+
+CREATE TABLE IF NOT EXISTS user_work_settings (
+  user_id UUID PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+  work_start TIME NOT NULL DEFAULT '09:00',
+  work_end TIME NOT NULL DEFAULT '18:00',
+  deputy_user_id UUID REFERENCES users (id),
+  absent BOOLEAN NOT NULL DEFAULT FALSE,
+  urgent_outside_hours BOOLEAN NOT NULL DEFAULT TRUE,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT user_work_settings_hours CHECK (work_start < work_end)
+);
+
+CREATE TABLE IF NOT EXISTS user_work_settings_audit (
+  id BIGSERIAL PRIMARY KEY,
+  user_id UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  actor_user_id UUID NOT NULL REFERENCES users (id),
+  before JSONB NOT NULL DEFAULT '{}'::jsonb,
+  after JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS user_work_settings_audit_user_idx ON user_work_settings_audit (user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS ork_approval_pending_replies (
+  channel TEXT NOT NULL CHECK (channel IN ('max', 'telegram')),
+  messenger_user_id TEXT NOT NULL,
+  approval_id TEXT NOT NULL REFERENCES ork_approvals (id) ON DELETE CASCADE,
+  lk_user_id UUID NOT NULL REFERENCES users (id),
+  approver_user_id UUID NOT NULL REFERENCES users (id),
+  decision TEXT NOT NULL CHECK (decision IN ('no', 'edit')),
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (channel, messenger_user_id)
+);
+
+CREATE TABLE IF NOT EXISTS ork_approval_messenger_dedup (
+  dedup_key TEXT PRIMARY KEY,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS ork_approval_messenger_deliveries (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  approval_id TEXT NOT NULL REFERENCES ork_approvals (id) ON DELETE CASCADE,
+  approver_user_id UUID NOT NULL REFERENCES users (id),
+  notify_user_id UUID NOT NULL REFERENCES users (id),
+  channel TEXT NOT NULL CHECK (channel IN ('max', 'telegram')),
+  messenger_user_id TEXT NOT NULL,
+  message_ref TEXT,
+  chat_ref TEXT,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'sent', 'failed', 'skipped')),
+  outbox_idempotency_key TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (approval_id, approver_user_id, channel, messenger_user_id)
+);
+
+CREATE INDEX IF NOT EXISTS ork_approval_messenger_deliveries_approval_idx
+  ON ork_approval_messenger_deliveries (approval_id);
+
+ALTER TABLE ork_approval_approvers DROP CONSTRAINT IF EXISTS ork_approval_approvers_channel_check;
+ALTER TABLE ork_approval_approvers ADD CONSTRAINT ork_approval_approvers_channel_check
+  CHECK (channel IS NULL OR channel IN ('max', 'telegram', 'lk'));
+
+ALTER TABLE ork_audit_log DROP CONSTRAINT IF EXISTS ork_audit_log_channel_check;
+ALTER TABLE ork_audit_log ADD CONSTRAINT ork_audit_log_channel_check
+  CHECK (channel IN ('agent_api', 'agent_webhook', 'max_in', 'max_out', 'telegram_in', 'telegram_out', 'lk'));

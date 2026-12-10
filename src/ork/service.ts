@@ -3,24 +3,13 @@ import type { Pool, PoolClient } from "pg";
 import { buildDeliveryId, deliverSoon, enqueueAgentEvent } from "./agent-webhook";
 import { writeOrkAudit } from "./audit";
 import { loadOrkConfig } from "./config";
-import {
-  clip,
-  formatRub,
-  ORK_CATEGORIES,
-  ORK_STAGES,
-  ORK_TYPES,
-  redactPersonalData,
-  shortPersonName,
-  toMskIso,
-  toMskShort,
-} from "./format";
-import { resolveOrkMaxApi } from "./max-client";
+import { shortPersonName, toMskIso, toMskShort } from "./format";
 import { aggregateDualDecision, mapStageToActionCode, resolveApprovers } from "./approval-resolve";
+import { enqueueApprovalMessengerDeliveries } from "./messenger/delivery";
+import { editApprovalMessengerDeliveries } from "./messenger/edit-deliveries";
 import { attachClaimClientGuid } from "./claim-client";
 import { OrkError } from "./errors";
 import type { ApprovalInput, ClaimInput } from "./validate";
-import type { MaxInlineButton } from "../tanbot-max/delivery-transport";
-
 export { OrkError } from "./errors";
 
 type Db = Pool | PoolClient;
@@ -230,127 +219,8 @@ export async function createApproval(pool: Pool, input: ApprovalInput): Promise<
     );
     return { approvalId };
   });
-  await sendApprovalToMax(pool, result.approvalId);
+  await enqueueApprovalMessengerDeliveries(pool, result.approvalId);
   return { approvalId: result.approvalId, status: "pending" };
-}
-
-/* ---------------------------------------------------------- MAX messages */
-
-type ApprovalView = {
-  id: string; claim_id: string; stage: string; question: string; options: string[]; amount: string | null;
-  due_at: Date | null; status: string; decision: string | null; test_mode: boolean; claim_no: string;
-  b24_task_id: string; client_name: string; category: string | null; claim_type: string | null; product: string | null;
-  rules_applied: string[];
-};
-
-async function loadApprovalView(db: Db, approvalId: string): Promise<ApprovalView | null> {
-  const r = await db.query<ApprovalView>(
-    `SELECT a.id, a.claim_id::text, a.stage, a.question, a.options, a.amount::text, a.due_at, a.status, a.decision,
-            a.test_mode, c.claim_no, c.b24_task_id::text, c.client_name, c.category, c.claim_type,
-            c.fields->>'product' AS product, a.rules_applied
-       FROM ork_approvals a JOIN ork_claims c ON c.id = a.claim_id WHERE a.id = $1`,
-    [approvalId],
-  );
-  return r.rows[0] ?? null;
-}
-
-const RULE_LABELS: Record<string, string> = {
-  threshold: "сумма выше порога",
-  top_key: "ТОП/ключевой клиент",
-  repeat: "повторная претензия",
-  stage: "этап требует РОП",
-};
-
-/** MAX text: no phones, no INN; free text is masked defensively. */
-export function buildApprovalMaxText(a: ApprovalView): string {
-  const tags = [a.category ? ORK_CATEGORIES[a.category] ?? a.category : null, a.claim_type ? ORK_TYPES[a.claim_type] ?? a.claim_type : null]
-    .filter(Boolean)
-    .join(", ");
-  const head = [`№${a.claim_no}`, a.client_name ? clip(a.client_name, 60) : null, a.product ? `${clip(a.product, 80)}${tags ? ` (${tags})` : ""}` : null]
-    .filter(Boolean)
-    .join(" · ");
-  const lines = [
-    a.test_mode ? "[ТЕСТ]" : null,
-    head,
-    `Этап: ${ORK_STAGES[a.stage] ?? a.stage}`,
-    `Вопрос: ${clip(a.question, 1500)}`,
-    `Сумма: ${formatRub(a.amount === null ? null : Number(a.amount))}   Срок решения: ${a.due_at ? toMskShort(a.due_at) : "—"}`,
-    a.rules_applied.length ? `Нужны два «Ок»: ${a.rules_applied.map((r) => RULE_LABELS[r] ?? r).join(", ")}` : null,
-  ].filter((l): l is string => Boolean(l));
-  return redactPersonalData(lines.join("\n"));
-}
-
-function approvalButtons(a: ApprovalView): MaxInlineButton[][] {
-  const labels: Record<string, string> = { ok: "Ок", no: "Нет", edit: "Правка" };
-  const row: MaxInlineButton[] = ["ok", "no", "edit"]
-    .filter((o) => a.options.includes(o))
-    .map((o) => ({ type: "callback", text: labels[o]!, payload: `ork:${a.id}:${o}` }));
-  return [row, [{ type: "link", text: "Открыть в ЛК", url: claimLkUrl(a.claim_id) }]];
-}
-
-export async function sendApprovalToMax(pool: Pool, approvalId: string): Promise<void> {
-  const view = await loadApprovalView(pool, approvalId);
-  if (!view) return;
-  const config = loadOrkConfig();
-  const api = resolveOrkMaxApi(config);
-  const approvers = await pool.query<{ user_id: string; max_user_id: string | null }>(
-    `SELECT aa.user_id::text, p.max_user_id::text FROM ork_approval_approvers aa
-       LEFT JOIN ork_profiles p ON p.user_id = aa.user_id
-      WHERE aa.approval_id = $1 AND aa.max_message_id IS NULL AND aa.closed_without_decision = FALSE`,
-    [approvalId],
-  );
-  const text = buildApprovalMaxText(view);
-  for (const ap of approvers.rows) {
-    let status: "sent" | "failed" | "not_linked" | "disabled";
-    let messageId: string | null = null;
-    let chatId: bigint | null = null;
-    let code: string | undefined;
-    if (!api) status = "disabled";
-    else if (!ap.max_user_id) status = "not_linked";
-    else {
-      const sent = await api.sendMessage({ userId: BigInt(ap.max_user_id), text, buttons: approvalButtons(view) });
-      if (sent.ok) {
-        status = "sent";
-        messageId = sent.messageId;
-        chatId = sent.chatId;
-      } else {
-        status = "failed";
-        code = sent.code;
-      }
-    }
-    await pool.query(
-      `UPDATE ork_approval_approvers SET max_delivery_status=$3, max_message_id=$4, max_chat_id=$5 WHERE approval_id=$1 AND user_id=$2::uuid`,
-      [approvalId, ap.user_id, status, messageId, chatId === null ? null : chatId.toString()],
-    );
-    await writeOrkAudit(pool, { channel: "max_out", action: "approval.send", actorUserId: ap.user_id, target: approvalId, details: { status, code } });
-  }
-}
-
-async function editApproverMessages(
-  pool: Pool,
-  approvalId: string,
-  footer: (approverUserId: string) => string | null,
-  keepButtonsFor: Set<string> = new Set(),
-): Promise<void> {
-  const api = resolveOrkMaxApi(loadOrkConfig());
-  if (!api) return;
-  const view = await loadApprovalView(pool, approvalId);
-  if (!view) return;
-  const rows = await pool.query<{ user_id: string; max_message_id: string }>(
-    `SELECT user_id::text, max_message_id FROM ork_approval_approvers WHERE approval_id=$1 AND max_message_id IS NOT NULL`,
-    [approvalId],
-  );
-  const base = buildApprovalMaxText(view);
-  for (const row of rows.rows) {
-    const tail = footer(row.user_id);
-    if (tail === null) continue;
-    const result = await api.editMessage({
-      messageId: row.max_message_id,
-      text: `${base}\n\n${tail}`,
-      buttons: keepButtonsFor.has(row.user_id) ? approvalButtons(view) : undefined,
-    });
-    await writeOrkAudit(pool, { channel: "max_out", action: "approval.edit_message", actorUserId: row.user_id, target: approvalId, details: { ok: result.ok, code: result.code } });
-  }
 }
 
 /* --------------------------------------------------------------- decisions */
@@ -361,7 +231,9 @@ export type DecisionInput = {
   decision: "ok" | "no" | "edit";
   comment: string;
   editedDraftText: string | null;
-  channel: "max" | "lk";
+  channel: "max" | "telegram" | "lk";
+  actingUserId?: string;
+  actorLabel?: string | null;
 };
 
 export type DecisionResult =
@@ -381,12 +253,20 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
     const approval = ar.rows[0];
     if (!approval) return { kind: "not_found" };
     if (approval.status !== "pending") return { kind: "closed", status: approval.status };
-    const me = await db.query<{ decision: string | null; ork_role: string }>(
-      `SELECT decision, ork_role FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid`,
-      [input.approvalId, input.userId],
+    const me = await db.query<{ user_id: string; decision: string | null; ork_role: string }>(
+      `SELECT aa.user_id::text AS user_id, aa.decision, aa.ork_role FROM ork_approval_approvers aa
+        WHERE aa.approval_id=$1 AND (
+          aa.user_id=$2::uuid OR EXISTS (
+            SELECT 1 FROM user_work_settings ws
+            WHERE ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $2::uuid
+          )
+        )
+        LIMIT 1`,
+      [input.approvalId, input.actingUserId ?? input.userId],
     );
     const mine = me.rows[0];
     if (!mine) return { kind: "not_approver" };
+    const approverUserId = mine.user_id;
     if (mine.decision) return { kind: "already_decided" };
     if (!approval.options.includes(input.decision)) throw new OrkError(422, "OPTION_NOT_ALLOWED", "Этот вариант решения недоступен.");
     const edited = input.editedDraftText !== null && input.editedDraftText !== (approval.draft_text ?? "") ? input.editedDraftText : null;
@@ -395,24 +275,25 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
     await db.query(
       `UPDATE ork_approval_approvers SET decision=$3, comment=$4, edited_draft_text=$5, channel=$6, decided_at=$7
         WHERE approval_id=$1 AND user_id=$2::uuid`,
-      [input.approvalId, input.userId, input.decision, input.comment || null, edited, input.channel, decidedAt],
+      [input.approvalId, approverUserId, input.decision, input.comment || null, edited, input.channel, decidedAt],
     );
     const pending = await db.query<{ n: string }>(
       `SELECT COUNT(*)::text AS n FROM ork_approval_approvers WHERE approval_id=$1 AND decision IS NULL`,
       [input.approvalId],
     );
+    const eventActorId = input.actingUserId ?? approverUserId;
     const user = await db.query<{ full_name: string; b24_user_id: string | null }>(
       `SELECT u.full_name, p.b24_user_id::text FROM users u LEFT JOIN ork_profiles p ON p.user_id=u.id WHERE u.id=$1::uuid`,
-      [input.userId],
+      [eventActorId],
     );
-    const actorName = user.rows[0]?.full_name ?? "";
+    const actorName = input.actorLabel?.trim() || user.rows[0]?.full_name || "";
     const pendingCount = Number(pending.rows[0]?.n ?? 0);
     // Close parallel approvers on the same slot after the first answer.
     await db.query(
       `UPDATE ork_approval_approvers SET closed_without_decision = TRUE, closed_note = 'Ответил другой сотрудник'
         WHERE approval_id = $1 AND approver_slot = (SELECT approver_slot FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid)
           AND user_id <> $2::uuid AND decision IS NULL`,
-      [input.approvalId, input.userId],
+      [input.approvalId, approverUserId],
     );
     const pendingAfter = await db.query<{ n: string }>(
       `SELECT COUNT(*)::text AS n FROM ork_approval_approvers
@@ -423,7 +304,7 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
     await db.query(
       `INSERT INTO ork_claim_events (claim_id, kind, text, approval_id, actor_user_id, actor_label, payload)
        VALUES ($1::uuid, 'approval_decision', $2, $3, $4::uuid, $5, $6::jsonb)`,
-      [approval.claim_id, input.comment, input.approvalId, input.userId, actorName,
+      [approval.claim_id, input.comment, input.approvalId, eventActorId, actorName,
         JSON.stringify({ decision: input.decision, channel: input.channel, final: isFinal, draft_edited: edited !== null })],
     );
     if (!isFinal) {
@@ -442,7 +323,7 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
       `UPDATE ork_approvals SET status='decided', decision=$2, decided_at=$3, awaiting_second=FALSE, updated_at=NOW() WHERE id=$1`,
       [input.approvalId, finalDecision, decidedAt],
     );
-    await db.query("DELETE FROM ork_max_pending_comments WHERE approval_id=$1", [input.approvalId]);
+    await db.query("DELETE FROM ork_approval_pending_replies WHERE approval_id=$1", [input.approvalId]);
     const claim = await db.query<{ b24_task_id: string; claim_no: string }>(
       "SELECT b24_task_id::text, claim_no FROM ork_claims WHERE id=$1::uuid",
       [approval.claim_id],
@@ -485,9 +366,9 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
     return { kind: "final", decision: finalDecision, outboxId, decidedAt, decidedByName: actorName };
   });
   await writeOrkAudit(pool, {
-    channel: input.channel === "max" ? "max_in" : "lk",
+    channel: input.channel === "max" ? "max_in" : input.channel === "telegram" ? "telegram_in" : "lk",
     action: `approval.decide.${input.decision}`,
-    actorUserId: input.userId,
+    actorUserId: input.actingUserId ?? input.userId,
     target: input.approvalId,
     details: { result: result.kind },
   });
@@ -495,7 +376,7 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
     deliverSoon(pool, result.outboxId);
     const marks: Record<string, string> = { ok: "✔ Согласовано", no: "✖ Отказ", edit: "✎ На правку" };
     const footer = `${marks[result.decision]}: ${shortPersonName(result.decidedByName)} · ${toMskShort(result.decidedAt)}`;
-    await editApproverMessages(pool, input.approvalId, () => footer);
+    await editApprovalMessengerDeliveries(pool, input.approvalId, () => footer);
   } else if (result.kind === "partial") {
     const secondName = await pool.query<{ n: string }>(
       `SELECT u.full_name AS n FROM ork_approval_approvers aa JOIN users u ON u.id = aa.user_id
@@ -503,11 +384,12 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
       [input.approvalId],
     );
     const waitLabel = shortPersonName(secondName.rows[0]?.n ?? "второй согласующий");
-    await editApproverMessages(pool, input.approvalId, (uid) => (
-      uid === input.userId
+    const answeredFor = input.actingUserId ?? input.userId;
+    await editApprovalMessengerDeliveries(pool, input.approvalId, (uid) => (
+      uid === answeredFor
         ? `✔ Ваш ответ учтён · ${toMskShort(result.decidedAt)}. Ждём второго ответа.`
         : `Ждём второго ответа: ${waitLabel}`
-    ), new Set([input.userId]));
+    ), new Set([answeredFor]));
   }
   return result;
 }
@@ -523,14 +405,14 @@ export async function cancelApproval(pool: Pool, approvalId: string): Promise<{ 
     if (row.status === "cancelled") return { status: "cancelled", changed: false };
     if (row.status !== "pending") throw new OrkError(409, "ALREADY_DECIDED", "Решение уже принято, отмена невозможна.");
     await db.query("UPDATE ork_approvals SET status='cancelled', cancelled_at=NOW(), updated_at=NOW() WHERE id=$1", [approvalId]);
-    await db.query("DELETE FROM ork_max_pending_comments WHERE approval_id=$1", [approvalId]);
+    await db.query("DELETE FROM ork_approval_pending_replies WHERE approval_id=$1", [approvalId]);
     await db.query(
       `INSERT INTO ork_claim_events (claim_id, kind, text, approval_id, actor_label) VALUES ($1::uuid, 'approval_cancelled', 'Запрос отменён агентом', $2, 'ИИ-агент ОРК')`,
       [row.claim_id, approvalId],
     );
     return { status: "cancelled", changed: true };
   });
-  if (r.changed) await editApproverMessages(pool, approvalId, () => "Отменено");
+  if (r.changed) await editApprovalMessengerDeliveries(pool, approvalId, () => "Отменено");
   return r;
 }
 
@@ -569,29 +451,17 @@ export async function listApprovalsForAgent(
 }
 
 export async function notifyUser(pool: Pool, b24UserId: number, text: string, claimB24TaskId: number | null): Promise<{ status: string }> {
-  const p = await pool.query<{ user_id: string; max_user_id: string | null }>(
-    `SELECT p.user_id::text, p.max_user_id::text FROM ork_profiles p JOIN users u ON u.id=p.user_id
+  const p = await pool.query<{ user_id: string }>(
+    `SELECT p.user_id::text FROM ork_profiles p JOIN users u ON u.id=p.user_id
       WHERE p.active AND u.status='active' AND p.b24_user_id=$1`,
     [b24UserId],
   );
   const profile = p.rows[0];
   if (!profile) throw new OrkError(404, "USER_NOT_FOUND", "Нет активного профиля ОРК с таким ID Б24.");
-  let prefix = "";
-  let link: MaxInlineButton[][] | undefined;
-  if (claimB24TaskId !== null) {
-    const claim = await findClaimByTask(pool, claimB24TaskId);
-    if (!claim) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
-    prefix = `${claim.test_mode ? "[ТЕСТ]\n" : ""}№${claim.claim_no}\n`;
-    link = [[{ type: "link", text: "Открыть в ЛК", url: claimLkUrl(claim.id) }]];
-  }
-  const api = resolveOrkMaxApi(loadOrkConfig());
-  let status = "disabled";
-  if (api && !profile.max_user_id) status = "not_linked";
-  else if (api && profile.max_user_id) {
-    const sent = await api.sendMessage({ userId: BigInt(profile.max_user_id), text: redactPersonalData(`${prefix}${text}`), buttons: link });
-    status = sent.ok ? "sent" : "failed";
-  }
-  await writeOrkAudit(pool, { channel: "max_out", action: "notify", actorUserId: profile.user_id, details: { status } });
+  void text;
+  void claimB24TaskId;
+  const status = loadOrkConfig().messengerDeliveryEnabled ? "not_linked" : "disabled";
+  await writeOrkAudit(pool, { channel: "lk", action: "notify", actorUserId: profile.user_id, details: { status } });
   return { status };
 }
 
