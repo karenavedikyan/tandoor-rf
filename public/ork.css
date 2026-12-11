@@ -121,6 +121,8 @@
 }
 .ork-due-badge--today { border-color: #b8862b; color: #f0b84a; background: color-mix(in srgb, #c9a227 14%, var(--rf-surface)); }
 .ork-due-badge--overdue { border-color: #c44a4a; color: #ff7a7a; background: color-mix(in srgb, #d45555 12%, var(--rf-surface)); font-weight: 600; }
+.ork-due-badge--warn { border-color: #c48a3a; color: #e6b050; background: color-mix(in srgb, #c48a3a 14%, var(--rf-surface)); }
+[data-theme="light"] .ork-due-badge--warn { background: #fff6e8; color: #8a5a12; border-color: #e0b060; }
 .ork-due-badge__icon {
   width: 13px; height: 13px; flex-shrink: 0;
   background-color: currentColor;

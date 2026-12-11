@@ -43,7 +43,15 @@
 
 ## Вебхук агенту
 
-Без изменений интервалов. Пользовательский повтор: `POST /api/ork/agent-link/retry`. Статус строки связи: `GET /api/ork/agent-link`.
+События: `approval.decided`, `approval.cancelled`, `claim.comment`, `approval.overdue` (один раз при первом пересечении `due_at`; поля `approval_id`, `claim_b24_task_id`, `stage`, `due_at`, `pending_roles`). Повторы доставки: 1/5/30 мин, `x-pplx-webhook-delivery-id` стабилен на повторах. Пользовательский повтор: `POST /api/ork/agent-link/retry`. Статус строки связи: `GET /api/ork/agent-link`.
+
+## Напоминания по согласованиям (этап 2)
+
+Фоновый воркер `ORK_APPROVAL_REMINDER_WORKER_ENABLED` (по умолчанию вкл. при `ORK_ENABLED`): за 1 час до `due_at` и каждые 2 часа после срока в окне 09:00–19:00 МСК — ЛК (`ork_approver_reminder_inbox`) и MAX/Telegram с тем же текстом кнопок, что и исходная карточка. Просрочка дублируется админу (`approval_overdue`), если он не согласующий.
+
+## SLA рекламаций в ЛК
+
+В ответах `/api/ork/claims*` поля `sla` (`ok` | `warn` | `overdue`) и `sla_due_at`; исходные даты агента — `sla_targets`. Нормы в `ork_settings`: часы/дни по типу этапа (дефолты 2ч / 2д / 1д / 2д).
 
 ## Переменные окружения
 
