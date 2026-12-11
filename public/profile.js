@@ -8,6 +8,8 @@
   var emailInput = document.getElementById("email");
   var phoneInput = document.getElementById("phone");
   var additionalPhoneInput = document.getElementById("additional-phone");
+  var b24FieldWrap = document.getElementById("b24-user-id-field");
+  var b24UserIdInput = document.getElementById("b24-user-id");
   var roleInput = document.getElementById("role");
   var statusInput = document.getElementById("status");
   var saveButton = document.getElementById("save-button");
@@ -89,6 +91,12 @@
     emailInput.value = user.email || "";
     phoneInput.value = user.phone || "";
     additionalPhoneInput.value = user.additionalPhone || "";
+    if (b24FieldWrap && b24UserIdInput) {
+      var showB24 = Boolean(ROLE_LABELS[user.role]);
+      b24FieldWrap.hidden = !showB24;
+      b24UserIdInput.value = user.b24UserId != null ? String(user.b24UserId) : "";
+      b24UserIdInput.required = showB24 && user.needsB24UserId === true;
+    }
     roleInput.value = ROLE_LABELS[user.role] || user.role || "";
     statusInput.value = STATUS_LABELS[user.status] || user.status || "";
     form.hidden = false;
@@ -574,6 +582,7 @@
   fullNameInput.addEventListener("input", clearSaveFeedback);
   phoneInput.addEventListener("input", clearSaveFeedback);
   additionalPhoneInput.addEventListener("input", clearSaveFeedback);
+  if (b24UserIdInput) b24UserIdInput.addEventListener("input", clearSaveFeedback);
 
   form.addEventListener("submit", function (event) {
     event.preventDefault();
@@ -587,17 +596,23 @@
     fullNameInput.readOnly = true;
     phoneInput.readOnly = true;
     additionalPhoneInput.readOnly = true;
+    if (b24UserIdInput) b24UserIdInput.readOnly = true;
     form.setAttribute("aria-busy", "true");
     setSaveFeedback("Сохранение профиля…", "loading");
+
+    var patchBody = {
+      fullName: fullNameInput.value,
+      phone: phoneInput.value,
+      additionalPhone: additionalPhoneInput.value,
+    };
+    if (b24FieldWrap && !b24FieldWrap.hidden && b24UserIdInput && b24UserIdInput.value.trim()) {
+      patchBody.b24UserId = Number(b24UserIdInput.value.trim());
+    }
 
     api
       .apiRequest("/api/profile/self", {
         method: "PATCH",
-        body: {
-          fullName: fullNameInput.value,
-          phone: phoneInput.value,
-          additionalPhone: additionalPhoneInput.value,
-        },
+        body: patchBody,
       })
       .then(function (result) {
         if (result.response.status === 401) {
@@ -619,6 +634,9 @@
           return;
         }
         fillForm(result.data.user);
+        if (window.ClientsShell && typeof window.dispatchEvent === "function") {
+          window.dispatchEvent(new CustomEvent("tandoor:b24-profile-saved", { detail: result.data.user }));
+        }
         saveSucceeded = true;
         setSaveFeedback("Профиль сохранён.", "success");
       })
@@ -635,6 +653,7 @@
         fullNameInput.readOnly = false;
         phoneInput.readOnly = false;
         additionalPhoneInput.readOnly = false;
+        if (b24UserIdInput) b24UserIdInput.readOnly = false;
         form.setAttribute("aria-busy", "false");
       });
   });

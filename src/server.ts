@@ -23,6 +23,7 @@ import { requireAuth } from "./middleware/auth";
 import { csrfOriginProtection, csrfProtection } from "./middleware/csrf";
 import { requireDatabaseReady } from "./middleware/database";
 import { createAccessAdminRouter, createAccessRouter } from "./access/router";
+import { acceptEmployeeInviteHandler } from "./access/internal-employee-handlers";
 import { createAdminClientsRouter } from "./clients/admin-onec-update-router";
 import { createClientsRouter } from "./clients/router";
 import { createInternalCatalogRouter } from "./internal-catalog/router";
@@ -245,6 +246,14 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
     requireDatabaseReady,
     (req, res, next) => {
       void loginHandler(req, res).catch(next);
+    },
+  );
+  authRouter.post(
+    "/accept-invite",
+    csrfProtection,
+    requireDatabaseReady,
+    (req, res, next) => {
+      void acceptEmployeeInviteHandler(req, res).catch(next);
     },
   );
   authRouter.post(

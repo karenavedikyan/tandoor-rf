@@ -46,6 +46,16 @@
                 <p class="status" role="status" aria-live="polite"></p>
               </form>
             </section>
+            <section class="clients-card" id="internal-employees-b24-section">
+              <h2 class="clients-card__title">Сотрудники ЛК · ID Б24</h2>
+              <p class="clients-subtitle">Список внутренних ролей. Отметка «без ID» — когда в профиле пользователя не указан идентификатор Битрикс24.</p>
+              <div class="clients-toolbar__row">
+                <label class="field"><span><input type="checkbox" id="employees-missing-b24-only" />
+                  Только без ID Б24</span></label>
+                <button type="button" class="workspace-button workspace-button--secondary" id="employees-b24-refresh">Обновить</button>
+              </div>
+              <div id="employees-b24-table" class="clients-table-wrap"></div>
+            </section>
             <section class="clients-card" id="employee-rollout-section">
               <h2 class="clients-card__title">Выдача доступов сотрудникам</h2>
               <p class="clients-subtitle">Сначала подготовьте и сохраните конфиденциальный файл паролей.

@@ -1,3 +1,5 @@
+import { effectiveB24UserId, isInternalLkRole } from "./b24-user-id";
+
 export const USER_ROLES = [
   "admin",
   "director",
@@ -44,6 +46,10 @@ export type UserDto = {
   lastLoginAt: string | null;
   /** True when the user must change a provisioned temporary password before using the LK. */
   mustChangePassword?: boolean;
+  /** Bitrix24 user id when set on the LK account. */
+  b24UserId?: number | null;
+  /** Staff without b24 id: show reminder banner (login is not blocked). */
+  needsB24UserId?: boolean;
 };
 
 export function toUserDto(row: {
@@ -56,6 +62,9 @@ export function toUserDto(row: {
   status: string;
   last_login_at: Date | string | null;
   password_must_change?: boolean;
+  b24_user_id?: string | number | null;
+  ork_b24_user_id?: string | number | null;
+  ork_profile_active?: boolean | null;
 }): UserDto {
   const dto: UserDto = {
     id: row.id,
@@ -74,5 +83,20 @@ export function toUserDto(row: {
     dto.mustChangePassword = true;
   }
   if ("additional_phone" in row) dto.additionalPhone = row.additional_phone ?? null;
+  const b24 = effectiveB24UserId(
+    row.b24_user_id ?? null,
+    row.ork_b24_user_id ?? null,
+    row.ork_profile_active ?? false,
+  );
+  if (b24 !== null) {
+    dto.b24UserId = b24;
+  } else {
+    dto.b24UserId = null;
+  }
+  if (isInternalLkRole(row.role) && row.status === "active" && b24 === null) {
+    dto.needsB24UserId = true;
+  }
   return dto;
 }
+
+export { isInternalLkRole } from "./b24-user-id";

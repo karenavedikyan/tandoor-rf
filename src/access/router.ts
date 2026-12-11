@@ -31,6 +31,12 @@ import {
   employeeAuditHandler,
 } from "./handlers";
 import {
+  acceptEmployeeInviteHandler,
+  createInternalEmployeeHandler,
+  listInternalEmployeesHandler,
+  patchInternalEmployeeB24Handler,
+} from "./internal-employee-handlers";
+import {
   previewCandidatesHandler,
   previewStartHandler,
   previewStateHandler,
@@ -70,6 +76,18 @@ export function createAccessAdminRouter(recoveryDelivery?: RecoveryDelivery): ex
 
   router.get("/users/search", ...adminChain, (req, res, next) => {
     void searchUsersHandler(req, res).catch(next);
+  });
+
+  router.get("/employees", ...adminChain, (req, res, next) => {
+    void listInternalEmployeesHandler(req, res).catch(next);
+  });
+
+  router.post("/employees", csrfProtection, ...adminChain, (req, res, next) => {
+    void createInternalEmployeeHandler(req, res).catch(next);
+  });
+
+  router.patch("/employees/:userId/b24", csrfProtection, ...adminChain, (req, res, next) => {
+    void patchInternalEmployeeB24Handler(req, res).catch(next);
   });
 
   router.get("/employee-audit", ...adminChain, (req, res, next) => {

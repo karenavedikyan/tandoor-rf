@@ -78,6 +78,31 @@
   --rf-preview-banner-error-btn-border: #f87171;
   --rf-preview-banner-error-btn-hover-bg: rgb(254 202 202 / 0.12);
 }
+.lk-b24-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 16px;
+  margin: 0;
+  border-bottom: 1px solid var(--rf-border);
+  background: color-mix(in srgb, #fde68a 38%, var(--rf-surface));
+  color: var(--rf-text);
+  font-size: 14px;
+  line-height: 1.4;
+}
+.lk-b24-banner__text {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+.lk-b24-banner__link {
+  flex-shrink: 0;
+}
+[data-theme="dark"] .lk-b24-banner {
+  background: color-mix(in srgb, #854d0e 35%, var(--rf-surface));
+}
+
 .clients-preview-banner {
   display: flex;
   flex-wrap: wrap;

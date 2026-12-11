@@ -713,6 +713,38 @@
       });
   }
 
+  function syncB24Banner(user) {
+    var frame = document.querySelector(".legacy-frame");
+    if (!frame) return;
+    var existing = document.getElementById("workspace-b24-banner");
+    var effective = user || getEffectiveUser(actorUser);
+    if (!effective || !effective.needsB24UserId || (previewState && previewState.active)) {
+      if (existing) existing.remove();
+      return;
+    }
+    var html =
+      '<div class="lk-b24-banner" id="workspace-b24-banner" role="status" data-lk="b24-missing-banner">' +
+      '<span class="lk-b24-banner__text">Укажите ваш ID в Битрикс24. Без него часть функций ЛК недоступна и уведомления могут не приходить.</span>' +
+      '<a class="workspace-button workspace-button--secondary lk-b24-banner__link" href="/profile#b24-user-id">Перейти в профиль</a>' +
+      "</div>";
+    if (!existing) {
+      existing = document.createElement("div");
+      existing.id = "workspace-b24-banner-host";
+      var topbar = document.getElementById("workspace-topbar");
+      var anchor = document.getElementById("workspace-preview-banner");
+      if (topbar) {
+        if (anchor && anchor.parentNode === topbar.parentNode) {
+          anchor.insertAdjacentElement("afterend", existing);
+        } else {
+          topbar.insertAdjacentElement("afterend", existing);
+        }
+      } else {
+        frame.insertBefore(existing, frame.firstChild);
+      }
+    }
+    existing.innerHTML = html;
+  }
+
   function syncPreviewBanner() {
     var frame = document.querySelector(".legacy-frame");
     if (!frame) {
@@ -886,6 +918,7 @@
     mountShell(active, options || {});
     bindPreviewPicker();
     syncPreviewBanner();
+    syncB24Banner();
   }
 
   function ensureAuthenticated(onReady) {
@@ -927,6 +960,7 @@
           return;
         }
         syncPreviewBanner();
+        syncB24Banner(result.data.user);
         onReady(getEffectiveUser(result.data.user), null);
       })
       .catch(function () {
@@ -1041,6 +1075,16 @@
         }
       } catch (err) {
         reject(err);
+      }
+    });
+  }
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("tandoor:b24-profile-saved", function (event) {
+      var detail = event && event.detail;
+      if (detail) {
+        actorUser = detail;
+        syncB24Banner(detail);
       }
     });
   }

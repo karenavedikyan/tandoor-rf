@@ -44,6 +44,21 @@
                 <input id="email" name="email" type="email" readonly class="field__input field__input--readonly" />
               </label>
 
+              <label class="field" id="b24-user-id-field" hidden>
+                <span class="field__label">ID Б24</span>
+                <input
+                  id="b24-user-id"
+                  name="b24UserId"
+                  type="number"
+                  min="1"
+                  step="1"
+                  inputmode="numeric"
+                  class="field__input"
+                  aria-describedby="b24-user-id-hint"
+                />
+                <span id="b24-user-id-hint" class="profile-muted">В Битрикс24 откройте свой профиль — число в адресе <code>/company/personal/user/&lt;ID&gt;/</code>.</span>
+              </label>
+
               <label class="field">
                 <span class="field__label">Телефон</span>
                 <input

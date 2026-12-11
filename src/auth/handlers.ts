@@ -72,11 +72,17 @@ export async function loginHandler(req: Request, res: Response): Promise<void> {
     last_login_at: Date | null;
     password_hash: string;
     password_must_change: boolean;
+    b24_user_id: string | null;
+    ork_b24_user_id: string | null;
+    ork_profile_active: boolean | null;
   }>(
     `
-      SELECT id, email, full_name, phone, role, status, last_login_at, password_hash, password_must_change
-      FROM users
-      WHERE LOWER(BTRIM(email)) = $1
+      SELECT
+        u.id, u.email, u.full_name, u.phone, u.role, u.status, u.last_login_at, u.password_hash,
+        u.password_must_change, u.b24_user_id::text, p.b24_user_id::text AS ork_b24_user_id, p.active AS ork_profile_active
+      FROM users u
+      LEFT JOIN ork_profiles p ON p.user_id = u.id
+      WHERE LOWER(BTRIM(u.email)) = $1
       LIMIT 1
     `,
     [email],
@@ -128,11 +134,17 @@ export async function loginHandler(req: Request, res: Response): Promise<void> {
     status: string;
     last_login_at: Date | null;
     password_must_change: boolean;
+    b24_user_id: string | null;
+    ork_b24_user_id: string | null;
+    ork_profile_active: boolean | null;
   }>(
     `
-      SELECT id, email, full_name, phone, role, status, last_login_at, password_must_change
-      FROM users
-      WHERE id = $1
+      SELECT
+        u.id, u.email, u.full_name, u.phone, u.role, u.status, u.last_login_at, u.password_must_change,
+        u.b24_user_id::text, p.b24_user_id::text AS ork_b24_user_id, p.active AS ork_profile_active
+      FROM users u
+      LEFT JOIN ork_profiles p ON p.user_id = u.id
+      WHERE u.id = $1
     `,
     [user.id],
   );

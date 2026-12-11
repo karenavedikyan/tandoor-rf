@@ -114,6 +114,9 @@ export async function resolveSessionUser(token: string): Promise<{
     status: string;
     last_login_at: Date | null;
     password_must_change: boolean;
+    b24_user_id: string | null;
+    ork_b24_user_id: string | null;
+    ork_profile_active: boolean | null;
   }>(
     `
       SELECT
@@ -128,9 +131,13 @@ export async function resolveSessionUser(token: string): Promise<{
         u.role,
         u.status,
         u.last_login_at,
-        u.password_must_change
+        u.password_must_change,
+        u.b24_user_id::text,
+        p.b24_user_id::text AS ork_b24_user_id,
+        p.active AS ork_profile_active
       FROM sessions s
       INNER JOIN users u ON u.id = s.user_id
+      LEFT JOIN ork_profiles p ON p.user_id = u.id
       WHERE s.token_hash = $1
       LIMIT 1
     `,
