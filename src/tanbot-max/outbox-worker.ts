@@ -152,28 +152,33 @@ export async function processTanbotMaxNotificationOutbox(
         }
       }
 
-      const delivery = isOrkApprovalOutboxEvent(row.event_type)
-        ? await buildOrkApprovalMaxOutboxDelivery(client, row.payload, config.appOrigin)
-        : isOrkAdminCopyOutboxEvent(row.event_type)
-          ? buildOrkAdminCopyOutboxText(row.payload)
-        : isTanTrackerStaffOutboxEvent(row.event_type)
-          ? buildTanTrackerStaffMaxOutboxDelivery(row.event_type, row.payload, config.appOrigin)
-          : { text: "Уведомление Тандор." };
+      let text: string;
+      let inlineButtons: ReturnType<typeof withMaxMainMenuButton> | undefined;
+      let shareUrl: string | undefined;
+      if (isOrkApprovalOutboxEvent(row.event_type)) {
+        const orkDelivery = await buildOrkApprovalMaxOutboxDelivery(client, row.payload, config.appOrigin);
+        text = orkDelivery.text;
+        inlineButtons = orkDelivery.inlineButtons;
+      } else if (isOrkAdminCopyOutboxEvent(row.event_type)) {
+        text = buildOrkAdminCopyOutboxText(row.payload).text;
+        inlineButtons = undefined;
+      } else if (isTanTrackerStaffOutboxEvent(row.event_type)) {
+        const staffDelivery = buildTanTrackerStaffMaxOutboxDelivery(row.event_type, row.payload, config.appOrigin);
+        text = staffDelivery.text;
+        inlineButtons = withMaxMainMenuButton(staffDelivery.inlineButtons);
+        shareUrl =
+          typeof staffDelivery.shareUrl === "string" ? staffDelivery.shareUrl : undefined;
+      } else {
+        text = "Уведомление Тандор.";
+        inlineButtons = withMaxMainMenuButton(undefined);
+      }
 
-      const shareUrl =
-        "shareUrl" in delivery && typeof (delivery as { shareUrl?: unknown }).shareUrl === "string"
-          ? (delivery as { shareUrl: string }).shareUrl
-          : undefined;
       const send = await transport({
         token: config.botToken,
         userId: BigInt(account.max_user_id),
-        text: delivery.text,
-        inlineButtons: isOrkApprovalOutboxEvent(row.event_type)
-          ? delivery.inlineButtons
-          : isOrkAdminCopyOutboxEvent(row.event_type)
-            ? undefined
-          : withMaxMainMenuButton(delivery.inlineButtons),
-        shareUrl,
+        text,
+        inlineButtons,
+        shareUrl: shareUrl ?? undefined,
         timeoutMs: config.requestTimeoutMs,
         maxResponseBytes: config.maxResponseBytes,
       }).catch(() => ({ ok: false as const, code: "NETWORK_ERROR", message: "Transport unavailable",
