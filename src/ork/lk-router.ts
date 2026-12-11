@@ -7,7 +7,7 @@ import { requireAuth } from "../middleware/auth";
 import { csrfProtection } from "../middleware/csrf";
 import { requireDatabaseReady } from "../middleware/database";
 import { apiError } from "../shared/errors";
-import { canSeeClientContacts, hasOrkClaimTeamView, loadOrkActor, type OrkActor } from "./access";
+import { canEditOrkClaimSettings, canSeeClientContacts, hasOrkClaimTeamView, loadOrkActor, type OrkActor } from "./access";
 import { loadBitrix24Config } from "../bitrix24/config";
 import { findActiveSummaryPublicationMeta } from "../bitrix24/tasks/work-repository";
 import { buildClaimVisibilitySql, canViewClaim } from "./claim-access";
@@ -39,7 +39,8 @@ import {
 import { formatAgentLinkLine, loadAgentLinkStatus } from "./agent-link-status";
 import { enqueueAgentEvent, buildDeliveryId } from "./agent-webhook";
 import { addClaimComment, loadOrkSettings, OrkError, patchClaimByHuman, recordDecision } from "./service";
-import { OrkValidationError, parseB24Id, parseExpertCategories, parseFactoryCoordinatorFlag, parseText } from "./validate";
+import { srvPaymentHint } from "./srv";
+import { OrkValidationError, parseB24Id, parseExpertCategories, parseFactoryCoordinatorFlag, parseOrkRoles, parseText } from "./validate";
 
 async function resolveApprovalActor(
   pool: Pool,
@@ -77,7 +78,10 @@ function fail(res: Response, status: number, code: string, message: string): voi
   res.status(status).json(apiError(code, message));
 }
 
-function handle(fn: (ctx: Ctx) => Promise<unknown>, opts: { admin?: boolean; settings?: boolean } = {}) {
+function handle(
+  fn: (ctx: Ctx) => Promise<unknown>,
+  opts: { admin?: boolean; settings?: boolean; approvals?: boolean; profiles?: boolean } = {},
+) {
   return (req: Request, res: Response, next: NextFunction): void => {
     void (async () => {
       const pool = getPool();
@@ -87,7 +91,9 @@ function handle(fn: (ctx: Ctx) => Promise<unknown>, opts: { admin?: boolean; set
       const actor = await loadOrkActor(pool, userId);
       if (!actor || !actor.hasOrkAccess) return fail(res, 403, "FORBIDDEN", "Раздел «Рекламации» вам недоступен.");
       if (opts.admin && !actor.isAdmin && !actor.canConfigure) return fail(res, 403, "FORBIDDEN", "Только для администратора раздела.");
-      if (opts.settings && !actor.canConfigure) return fail(res, 403, "FORBIDDEN", "Только для администратора или директора.");
+      if (opts.profiles && !actor.canManageExpertProfiles) return fail(res, 403, "FORBIDDEN", "Нет прав на справочник экспертов.");
+      if (opts.approvals && !actor.canEditApprovalSettings) return fail(res, 403, "FORBIDDEN", "Нет прав на настройку согласований.");
+      if (opts.settings && !actor.canEditTechnicalSettings) return fail(res, 403, "FORBIDDEN", "Только для администратора или директора.");
       try {
         const body = await fn({ pool, actor, req: ar, res });
         if (!res.headersSent) {
@@ -170,9 +176,14 @@ export function createOrkLkRouter(): express.Router {
         id: actor.userId, fullName: actor.fullName, orkRole: actor.orkRole,
         orkRoleLabel: actor.orkRole ? ORK_ROLE_LABELS[actor.orkRole] : null,
         expertCategories: actor.expertCategories,
+        orkRoles: actor.orkRoles,
         expertCategoryLabels: actor.expertCategories.map((c) => ORK_EXPERT_CATEGORY_LABELS[c as keyof typeof ORK_EXPERT_CATEGORY_LABELS] ?? c),
         factoryCoordinator: actor.factoryCoordinator,
-        isAdmin: actor.isAdmin, canConfigure: actor.canConfigure, b24UserId: actor.b24UserId, scope: actor.scope,
+        isAdmin: actor.isAdmin, canConfigure: actor.canConfigure,
+        canManageExpertProfiles: actor.canManageExpertProfiles,
+        canEditApprovalSettings: actor.canEditApprovalSettings,
+        canEditTechnicalSettings: actor.canEditTechnicalSettings,
+        b24UserId: actor.b24UserId, scope: actor.scope,
         receivesAdminCopies: adminNotify.userId === actor.userId,
       },
       menu: {
@@ -181,9 +192,11 @@ export function createOrkLkRouter(): express.Router {
           actor.scope === "all"
           || actor.scope === "factory"
           || actor.scope === "expert"
+          || actor.scope === "combined"
           || ["manager", "regional_manager", "rop"].includes(actor.lkRole),
         agents: actor.scope === "all" || actor.canConfigure,
-        settings: actor.canConfigure,
+        settings: actor.canEditApprovalSettings,
+        profiles: actor.canManageExpertProfiles,
         profile: true,
       },
       messengerDeliveryEnabled: config.messengerDeliveryEnabled,
@@ -284,9 +297,9 @@ export function createOrkLkRouter(): express.Router {
     return loadAgentLinkStatus(pool);
   }));
 
-  router.get("/settings/approvals", handle(async ({ pool }) => listApprovalSettings(pool), { settings: true }));
+  router.get("/settings/approvals", handle(async ({ pool }) => listApprovalSettings(pool), { approvals: true }));
 
-  router.get("/settings/approver-options", handle(async ({ pool }) => listApproverOptions(pool), { settings: true }));
+  router.get("/settings/approver-options", handle(async ({ pool }) => listApproverOptions(pool), { approvals: true }));
 
   router.put("/settings/approvals/:actionCode", handle(async ({ pool, actor, req }) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -301,12 +314,12 @@ export function createOrkLkRouter(): express.Router {
     };
     await updateApprovalRule(pool, actor.userId, String(req.params.actionCode), payload);
     return { ok: true };
-  }, { settings: true }));
+  }, { approvals: true }));
 
   router.put("/settings/approvals-second", handle(async ({ pool, actor, req }) => {
     await updateSecondRule(pool, actor.userId, (req.body ?? {}) as Record<string, unknown>);
     return { ok: true };
-  }, { settings: true }));
+  }, { approvals: true }));
 
   router.put("/settings/admin-notify", handle(async ({ pool, actor, req }) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -340,7 +353,7 @@ export function createOrkLkRouter(): express.Router {
         ORDER BY a.created_at DESC LIMIT 80`,
     );
     return { items: r.rows };
-  }, { settings: true }));
+  }, { approvals: true }));
 
   router.get("/claims", handle(async ({ pool, actor, req }) => {
     if (actor.orkRole === "client_manager" && actor.scope === "none") {
@@ -441,7 +454,9 @@ export function createOrkLkRouter(): express.Router {
               c.client_phone, c.client_is_top, c.client_is_key, c.manager_name, c.manager_b24_id::text, c.lk_client_guid::text,
               c.fields, c.category, c.claim_type, c.stage, c.sla, c.amount_estimate::float8 AS amount_estimate, c.repeat_of::text[],
               c.agent_blocks, c.drafts, c.test_mode, c.closed_at, c.created_at, c.updated_at,
-              c.current_agent_code, c.agent_status, c.agent_status_label
+              c.current_agent_code, c.agent_status, c.agent_status_label,
+              c.srv_contractor_id::text, c.srv_contractor_name, c.srv_act_reference, c.srv_act_status,
+              c.srv_contractor_responsibility, c.srv_recommendation
          FROM ork_claims c WHERE c.id=$1::uuid`,
       [id],
     );
@@ -530,8 +545,16 @@ export function createOrkLkRouter(): express.Router {
       };
     }
 
+    const paymentHint = srvPaymentHint({
+      category: claim.category as string | null,
+      closed_at: claim.closed_at as Date | null,
+      srv_act_status: String(claim.srv_act_status ?? "not_received"),
+      srv_contractor_responsibility: String(claim.srv_contractor_responsibility ?? "investigating"),
+    });
     return {
       card_mode: cardMode,
+      payment_hint: paymentHint,
+      payment_hint_text: paymentHint ? "Не оплачивать подрядчику до решения по претензии" : null,
       claim: {
         ...claim,
         stage_name: claim.stage ? ORK_STAGES[claim.stage as string] ?? claim.stage : null,
@@ -540,7 +563,16 @@ export function createOrkLkRouter(): express.Router {
         agent_title: agentTitle ?? null,
         category_label: claim.category ? ORK_CATEGORIES[claim.category as string] ?? claim.category : null,
         type_label: claim.claim_type ? ORK_TYPES[claim.claim_type as string] ?? claim.claim_type : null,
+        srv: claim.category === "SRV" ? {
+          contractor_id: claim.srv_contractor_id,
+          contractor_name: claim.srv_contractor_name,
+          act_reference: claim.srv_act_reference,
+          act_status: claim.srv_act_status,
+          contractor_responsibility: claim.srv_contractor_responsibility,
+          recommendation: claim.srv_recommendation || null,
+        } : null,
       },
+      canEditSrv: canEditOrkClaimSettings(actor),
       stages: uiStages,
       manager_view: managerView,
       approvals: approvalRows,
@@ -552,7 +584,7 @@ export function createOrkLkRouter(): express.Router {
   router.patch("/claims/:id", handle(async ({ pool, actor, req }) => {
     const id = String(req.params.id);
     if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
-    if (!actor.canConfigure && actor.scope !== "all") {
+    if (!canEditOrkClaimSettings(actor)) {
       throw new OrkError(403, "FORBIDDEN", "Изменять карточку могут только координаторы ОРК.");
     }
     const prior = await pool.query<{ stage: string | null; amount_estimate: string | null; fields: Record<string, unknown> }>(
@@ -653,23 +685,26 @@ export function createOrkLkRouter(): express.Router {
   router.get("/admin/profiles", handle(async ({ pool, req }) => {
     const missingOnly = req.query.missing_b24 === "1" || req.query.missing_b24 === "true";
     const r = await pool.query(
-      `SELECT p.user_id::text, u.full_name, u.email, p.ork_role,
+      `SELECT p.user_id::text, u.full_name, u.email, p.ork_role, p.ork_roles,
               u.b24_user_id::text AS user_b24_user_id,
               p.b24_user_id::text AS ork_b24_user_id,
               (u.b24_user_id IS NULL AND p.b24_user_id IS NULL) AS missing_b24,
               (p.max_user_id IS NOT NULL) AS max_linked, p.active,
-              p.expert_categories, p.factory_coordinator
+              p.expert_categories AS categories, p.factory_coordinator
          FROM ork_profiles p JOIN users u ON u.id=p.user_id
         WHERE ($1::boolean IS NOT TRUE OR (u.b24_user_id IS NULL AND p.b24_user_id IS NULL))
         ORDER BY u.full_name`,
       [missingOnly],
     );
     return {
-      items: r.rows,
+      items: r.rows.map((row) => ({
+        ...row,
+        roles: row.ork_roles?.length ? row.ork_roles : (row.ork_role ? [row.ork_role] : []),
+      })),
       roles: ORK_ROLES.map((code) => ({ code, label: ORK_ROLE_LABELS[code] })),
-      expertCategories: Object.entries(ORK_EXPERT_CATEGORY_LABELS).map(([code, label]) => ({ code, label })),
+      categories: Object.entries(ORK_EXPERT_CATEGORY_LABELS).map(([code, label]) => ({ code, label })),
     };
-  }, { admin: true }));
+  }, { profiles: true }));
 
   router.put("/admin/profiles/:userId", handle(async ({ pool, actor, req }) => {
     const userId = String(req.params.userId);
@@ -678,8 +713,10 @@ export function createOrkLkRouter(): express.Router {
     const role = body.ork_role;
     if (typeof role !== "string" || !(ORK_ROLES as readonly string[]).includes(role)) throw new OrkValidationError("ork_role: неизвестная роль.");
     if (role === "ork_admin" && actor.lkRole !== "admin") throw new OrkError(403, "FORBIDDEN", "Роль администратора раздела назначает только администратор ЛК.");
-    const expertCategories = parseExpertCategories(body.expert_categories, role as typeof ORK_ROLES[number]);
-    const factoryCoordinator = parseFactoryCoordinatorFlag(body.factory_coordinator, role as typeof ORK_ROLES[number]);
+    const primaryRole = role as typeof ORK_ROLES[number];
+    const orkRoles = parseOrkRoles(body as Record<string, unknown>, primaryRole);
+    const expertCategories = parseExpertCategories(body.expert_categories ?? body.categories, orkRoles);
+    const factoryCoordinator = parseFactoryCoordinatorFlag(body.factory_coordinator, orkRoles);
     const b24 = parseB24Id(body.b24_user_id, "b24_user_id");
     const active = body.active !== false;
     if (active && !b24) throw new OrkValidationError("ID Б24 обязателен для активного профиля ОРК.");
@@ -694,12 +731,12 @@ export function createOrkLkRouter(): express.Router {
         );
       }
       await pool.query(
-        `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active, expert_categories, factory_coordinator)
-         VALUES ($1::uuid, $2, $3, COALESCE($4, TRUE), $5::text[], $6)
-         ON CONFLICT (user_id) DO UPDATE SET ork_role=EXCLUDED.ork_role, b24_user_id=EXCLUDED.b24_user_id,
-           active=COALESCE($4, ork_profiles.active), expert_categories=EXCLUDED.expert_categories,
-           factory_coordinator=EXCLUDED.factory_coordinator, updated_at=NOW()`,
-        [userId, role, b24, body.active ?? null, expertCategories, factoryCoordinator],
+        `INSERT INTO ork_profiles (user_id, ork_role, ork_roles, b24_user_id, active, expert_categories, factory_coordinator)
+         VALUES ($1::uuid, $2, $7::text[], $3, COALESCE($4, TRUE), $5::text[], $6)
+         ON CONFLICT (user_id) DO UPDATE SET ork_role=EXCLUDED.ork_role, ork_roles=EXCLUDED.ork_roles,
+           b24_user_id=EXCLUDED.b24_user_id, active=COALESCE($4, ork_profiles.active),
+           expert_categories=EXCLUDED.expert_categories, factory_coordinator=EXCLUDED.factory_coordinator, updated_at=NOW()`,
+        [userId, role, b24, body.active ?? null, expertCategories, factoryCoordinator, orkRoles],
       );
     } catch (error) {
       if ((error as { code?: string }).code === "23505") throw new OrkError(409, "B24_ID_TAKEN", "Этот ID Б24 уже указан у другого сотрудника.");
@@ -710,10 +747,98 @@ export function createOrkLkRouter(): express.Router {
       action: "admin.profile_upsert",
       actorUserId: actor.userId,
       target: userId,
-      details: { role, expert_categories: expertCategories, factory_coordinator: factoryCoordinator },
+      details: { role, ork_roles: orkRoles, categories: expertCategories, factory_coordinator: factoryCoordinator },
     });
     return { ok: true };
-  }, { admin: true }));
+  }, { profiles: true }));
+
+  router.get("/admin/srv-contractors", handle(async ({ pool }) => {
+    const r = await pool.query(
+      `SELECT id::text, name, contact, region, onec_id, note, active FROM ork_srv_contractors
+        WHERE active ORDER BY name`,
+    );
+    return { items: r.rows };
+  }, { profiles: true }));
+
+  router.put("/admin/srv-contractors/:id", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Подрядчик не найден.");
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    if (!name) throw new OrkValidationError("name обязателен.");
+    const r = await pool.query(
+      `UPDATE ork_srv_contractors SET name=$2, contact=COALESCE($3, contact), region=COALESCE($4, region),
+         onec_id=COALESCE($5, onec_id), note=COALESCE($6, note), active=COALESCE($7, active), updated_at=NOW()
+       WHERE id=$1::uuid RETURNING id::text`,
+      [
+        id,
+        name,
+        typeof body.contact === "string" ? body.contact : null,
+        typeof body.region === "string" ? body.region : null,
+        typeof body.onec_id === "string" ? body.onec_id : null,
+        typeof body.note === "string" ? body.note : null,
+        typeof body.active === "boolean" ? body.active : null,
+      ],
+    );
+    if (!r.rowCount) throw new OrkError(404, "NOT_FOUND", "Подрядчик не найден.");
+    await writeOrkAudit(pool, { channel: "lk", action: "admin.srv_contractor_upsert", actorUserId: actor.userId, target: id });
+    return { ok: true };
+  }, { profiles: true }));
+
+  router.post("/admin/srv-contractors", handle(async ({ pool, actor, req }) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    if (!name) throw new OrkValidationError("name обязателен.");
+    const r = await pool.query<{ id: string }>(
+      `INSERT INTO ork_srv_contractors (name, contact, region, onec_id, note)
+       VALUES ($1, $2, $3, $4, $5) RETURNING id::text`,
+      [
+        name,
+        typeof body.contact === "string" ? body.contact : "",
+        typeof body.region === "string" ? body.region : "",
+        typeof body.onec_id === "string" ? body.onec_id : "",
+        typeof body.note === "string" ? body.note : "",
+      ],
+    );
+    await writeOrkAudit(pool, {
+      channel: "lk",
+      action: "admin.srv_contractor_create",
+      actorUserId: actor.userId,
+      target: r.rows[0]!.id,
+    });
+    return { id: r.rows[0]!.id };
+  }, { profiles: true }));
+
+  router.patch("/claims/:id/srv", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    if (!canEditOrkClaimSettings(actor)) throw new OrkError(403, "FORBIDDEN", "Нет прав на изменение данных SRV.");
+    const claim = await pool.query<{ category: string | null }>("SELECT category FROM ork_claims WHERE id=$1::uuid", [id]);
+    if (claim.rows[0]?.category !== "SRV") throw new OrkError(422, "NOT_SRV", "Поля подрядчика только для категории SRV.");
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    await pool.query(
+      `UPDATE ork_claims SET
+         srv_contractor_id = CASE WHEN $2::text IS NULL THEN srv_contractor_id WHEN $2 = '' THEN NULL ELSE $2::uuid END,
+         srv_contractor_name = COALESCE($3, srv_contractor_name),
+         srv_act_reference = COALESCE($4, srv_act_reference),
+         srv_act_status = COALESCE($5, srv_act_status),
+         srv_contractor_responsibility = COALESCE($6, srv_contractor_responsibility),
+         srv_recommendation = COALESCE($7, srv_recommendation),
+         updated_at = NOW()
+       WHERE id = $1::uuid`,
+      [
+        id,
+        body.srv_contractor_id === undefined ? null : String(body.srv_contractor_id ?? ""),
+        typeof body.srv_contractor_name === "string" ? body.srv_contractor_name : null,
+        typeof body.srv_act_reference === "string" ? body.srv_act_reference : null,
+        typeof body.srv_act_status === "string" ? body.srv_act_status : null,
+        typeof body.srv_contractor_responsibility === "string" ? body.srv_contractor_responsibility : null,
+        typeof body.srv_recommendation === "string" ? body.srv_recommendation : null,
+      ],
+    );
+    await writeOrkAudit(pool, { channel: "lk", action: "claim.srv_patch", actorUserId: actor.userId, target: id });
+    return { ok: true };
+  }));
 
   router.get("/admin/settings", handle(async ({ pool }) => loadOrkSettings(pool), { admin: true }));
 

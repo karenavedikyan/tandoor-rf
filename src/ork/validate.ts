@@ -117,6 +117,14 @@ export type ClaimInput = {
   currentAgentCode: string | null;
   agentStatus: string | null;
   agentStatusLabel: string | null;
+  srv: {
+    contractorId: string | null;
+    contractorName: string;
+    actReference: string;
+    actStatus: "not_received" | "received" | "paid";
+    contractorResponsibility: "yes" | "no" | "investigating";
+    recommendation: "" | "revisit_contractor" | "withhold_payment" | "close_without_withhold";
+  } | null;
 };
 
 const AGENT_KEYS = /^[a-z_]{2,32}$/;
@@ -175,8 +183,33 @@ export function parseClaimInput(pathTaskId: string, body: unknown): ClaimInput {
     return { kind, text: str(d.text, `drafts[${i}].text`, 20000) };
   });
   const category = optStr(body.category, "category", 8);
-  if (category && !["VH", "MK", "HW", "NP"].includes(category)) {
-    throw new OrkValidationError("category: VH | MK | HW | NP.");
+  if (category && !["VH", "MK", "HW", "NP", "SRV"].includes(category)) {
+    throw new OrkValidationError("category: VH | MK | HW | NP | SRV.");
+  }
+  const srvRaw = isObj(body.srv) ? body.srv : null;
+  let srv: ClaimInput["srv"] = null;
+  if (srvRaw || category === "SRV") {
+    const actStatus = optStr(srvRaw?.act_status, "srv.act_status", 32) ?? "not_received";
+    if (!["not_received", "received", "paid"].includes(actStatus)) {
+      throw new OrkValidationError("srv.act_status: not_received | received | paid.");
+    }
+    const resp = optStr(srvRaw?.contractor_responsibility, "srv.contractor_responsibility", 32) ?? "investigating";
+    if (!["yes", "no", "investigating"].includes(resp)) {
+      throw new OrkValidationError("srv.contractor_responsibility: yes | no | investigating.");
+    }
+    const rec = optStr(srvRaw?.recommendation, "srv.recommendation", 40) ?? "";
+    if (rec && !["revisit_contractor", "withhold_payment", "close_without_withhold"].includes(rec)) {
+      throw new OrkValidationError("srv.recommendation: revisit_contractor | withhold_payment | close_without_withhold.");
+    }
+    const contractorId = srvRaw?.contractor_id;
+    srv = {
+      contractorId: typeof contractorId === "string" && /^[0-9a-f-]{36}$/i.test(contractorId) ? contractorId : null,
+      contractorName: str(srvRaw?.contractor_name, "srv.contractor_name", 300),
+      actReference: str(srvRaw?.act_reference, "srv.act_reference", 500),
+      actStatus: actStatus as "not_received" | "received" | "paid",
+      contractorResponsibility: resp as "yes" | "no" | "investigating",
+      recommendation: (rec || "") as ClaimInput["srv"] extends { recommendation: infer R } | null ? R : never,
+    };
   }
   const type = optStr(body.type, "type", 16);
   if (type && !["defect", "mechanical", "unclear"].includes(type)) {
@@ -225,7 +258,24 @@ export function parseClaimInput(pathTaskId: string, body: unknown): ClaimInput {
     })(),
     agentStatus: optStr(body.agent_status, "agent_status", 64),
     agentStatusLabel: optStr(body.agent_status_label, "agent_status_label", 120),
+    srv,
   };
+}
+
+export function parseOrkRoles(body: Record<string, unknown>, primaryRole: OrkRole): OrkRole[] {
+  if (body.ork_roles === undefined || body.ork_roles === null) {
+    return [primaryRole];
+  }
+  if (!Array.isArray(body.ork_roles)) throw new OrkValidationError("ork_roles: массив ролей ОРК.");
+  const roles = [...new Set(body.ork_roles.map((r, i) => {
+    if (typeof r !== "string") throw new OrkValidationError(`ork_roles[${i}]: строка.`);
+    const t = r.trim();
+    if (!(ORK_ROLES as readonly string[]).includes(t)) throw new OrkValidationError(`ork_roles[${i}]: неизвестная роль.`);
+    return t as OrkRole;
+  }))];
+  if (!roles.length) throw new OrkValidationError("ork_roles: укажите хотя бы одну роль.");
+  if (!roles.includes(primaryRole)) throw new OrkValidationError("ork_role должна входить в ork_roles.");
+  return roles;
 }
 
 export type ApprovalInput = {
@@ -298,34 +348,40 @@ export function parseText(v: unknown, field: string, max: number, required = tru
   return str(v, field, max, { required });
 }
 
-export function parseExpertCategories(v: unknown, orkRole: OrkRole): string[] {
+function profileHasExpertRole(roles: readonly OrkRole[]): boolean {
+  return roles.includes("project_expert");
+}
+
+export function parseExpertCategories(v: unknown, orkRoles: readonly OrkRole[]): string[] {
   if (v === undefined || v === null) {
-    if (orkRole === "project_expert") throw new OrkValidationError("expert_categories: укажите хотя бы одну категорию (VH, MK, NP).");
+    if (profileHasExpertRole(orkRoles)) {
+      throw new OrkValidationError("expert_categories: укажите хотя бы одну категорию (VH, MK, HW, NP, SRV).");
+    }
     return [];
   }
-  if (!Array.isArray(v)) throw new OrkValidationError("expert_categories: массив VH | MK | NP.");
+  if (!Array.isArray(v)) throw new OrkValidationError("expert_categories: массив VH | MK | HW | NP | SRV.");
   const cats = [...new Set(v.map((x) => {
-    if (typeof x !== "string") throw new OrkValidationError("expert_categories: VH | MK | NP.");
+    if (typeof x !== "string") throw new OrkValidationError("expert_categories: VH | MK | HW | NP | SRV.");
     const t = x.trim().toUpperCase();
     if (!(ORK_EXPERT_CATEGORY_CODES as readonly string[]).includes(t)) {
-      throw new OrkValidationError("expert_categories: VH | MK | NP.");
+      throw new OrkValidationError("expert_categories: VH | MK | HW | NP | SRV.");
     }
     return t;
   }))];
-  if (orkRole === "project_expert" && !cats.length) {
+  if (profileHasExpertRole(orkRoles) && !cats.length) {
     throw new OrkValidationError("expert_categories: укажите хотя бы одну категорию.");
   }
-  if (orkRole !== "project_expert" && cats.length) {
-    throw new OrkValidationError("expert_categories допустимы только для роли project_expert.");
+  if (!profileHasExpertRole(orkRoles) && cats.length) {
+    throw new OrkValidationError("expert_categories допустимы только с ролью project_expert.");
   }
   return cats;
 }
 
-export function parseFactoryCoordinatorFlag(v: unknown, orkRole: OrkRole): boolean {
+export function parseFactoryCoordinatorFlag(v: unknown, orkRoles: readonly OrkRole[]): boolean {
   if (v === undefined || v === null) return false;
   if (typeof v !== "boolean") throw new OrkValidationError("factory_coordinator: true/false.");
-  if (v && orkRole !== "project_expert") {
-    throw new OrkValidationError("factory_coordinator допустим только для роли project_expert.");
+  if (v && !profileHasExpertRole(orkRoles)) {
+    throw new OrkValidationError("factory_coordinator допустим только с ролью project_expert.");
   }
   return v;
 }

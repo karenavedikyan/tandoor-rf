@@ -39,7 +39,7 @@ export function claimVisibilitySql(actor: OrkActor, startParam: number): { sql: 
       params: [],
     };
   }
-  if (actor.scope === "expert") {
+  if (actor.scope === "expert" || actor.scope === "combined") {
     return {
       sql: expertClaimVisibilitySql(startParam, actorIncludesFactoryClaims(actor)),
       params: [actor.expertCategories],
@@ -62,7 +62,7 @@ export async function canViewClaim(
     );
     return (r.rowCount ?? 0) > 0;
   }
-  if (actor.scope === "expert") {
+  if (actor.scope === "expert" || actor.scope === "combined") {
     const r = await db.query<{ category: string | null; stage: string | null; agent_blocks: unknown }>(
       `SELECT category, stage, agent_blocks FROM ork_claims WHERE id = $1::uuid`,
       [claim.id],

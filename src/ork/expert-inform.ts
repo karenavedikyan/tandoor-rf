@@ -23,9 +23,32 @@ export async function listActiveProjectExperts(db: Db): Promise<ExpertRow[]> {
     `SELECT p.user_id::text, p.expert_categories, p.factory_coordinator
        FROM ork_profiles p
        JOIN users u ON u.id = p.user_id
-      WHERE p.active AND u.status = 'active' AND p.ork_role = 'project_expert'`,
+      WHERE p.active AND u.status = 'active'
+        AND ('project_expert' = ANY (p.ork_roles) OR p.ork_role = 'project_expert')`,
   );
   return r.rows;
+}
+
+async function listOrkHeadUserIds(db: Db): Promise<string[]> {
+  const r = await db.query<{ user_id: string }>(
+    `SELECT p.user_id::text
+       FROM ork_profiles p
+       JOIN users u ON u.id = p.user_id
+      WHERE p.active AND u.status = 'active'
+        AND ('ork_head' = ANY (p.ork_roles) OR p.ork_role = 'ork_head')`,
+  );
+  return r.rows.map((row) => row.user_id);
+}
+
+async function hasAssignedSrvExpert(db: Db): Promise<boolean> {
+  const r = await db.query<{ n: string }>(
+    `SELECT COUNT(*)::text AS n FROM ork_profiles p
+      JOIN users u ON u.id = p.user_id
+      WHERE p.active AND u.status = 'active'
+        AND ('project_expert' = ANY (p.ork_roles) OR p.ork_role = 'project_expert')
+        AND 'SRV' = ANY (p.expert_categories)`,
+  );
+  return Number(r.rows[0]?.n ?? 0) > 0;
 }
 
 function factoryStageClaim(stage: string | null, agentBlocks: unknown): boolean {
@@ -66,7 +89,20 @@ export async function maybeNotifyProjectExperts(
     stage: input.stage,
     agent_blocks: input.agentBlocks,
   };
-  const recipients = experts.filter((e) => expertWantsClaim(e, claim));
+  const seen = new Set<string>();
+  let recipients = experts.filter((e) => {
+    if (!expertWantsClaim(e, claim)) return false;
+    if (seen.has(e.user_id)) return false;
+    seen.add(e.user_id);
+    return true;
+  });
+  if (input.category === "SRV" && !(await hasAssignedSrvExpert(db))) {
+    for (const userId of await listOrkHeadUserIds(db)) {
+      if (userId === input.excludeUserId || seen.has(userId)) continue;
+      seen.add(userId);
+      recipients.push({ user_id: userId, expert_categories: ["SRV"], factory_coordinator: false });
+    }
+  }
   if (!recipients.length) return;
 
   const catLabel = input.category ? ORK_CATEGORIES[input.category] ?? input.category : "";
