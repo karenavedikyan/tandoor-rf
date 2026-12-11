@@ -3,6 +3,7 @@ import { loadAccessContext } from "../access/context";
 import { v3EntityAssignmentScope } from "../clients/v3/access-scope";
 import type { UserRole } from "../shared/user";
 import type { OrkActor } from "./access";
+import { actorIncludesFactoryClaims, expertClaimVisibilitySql } from "./expert-scope";
 
 type Db = Pool | PoolClient;
 
@@ -43,6 +44,12 @@ export async function buildClaimVisibilitySql(
     return {
       sql: `(c.stage LIKE 'F%' OR EXISTS (SELECT 1 FROM ork_approvals fa WHERE fa.claim_id = c.id AND fa.stage LIKE 'F%'))`,
       params: [],
+    };
+  }
+  if (actor.scope === "expert") {
+    return {
+      sql: expertClaimVisibilitySql(startParam, actorIncludesFactoryClaims(actor)),
+      params: [actor.expertCategories],
     };
   }
   const ctx = await loadAccessContext(actor.userId, actor.lkRole as UserRole);

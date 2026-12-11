@@ -5,6 +5,7 @@ import type { PoolClient } from "pg";
 
 export const ORK_APPROVAL_OUTBOX_EVENT = "ork.approval.request";
 export const ORK_ADMIN_COPY_OUTBOX_EVENT = "ork.admin.copy";
+export const ORK_EXPERT_INFORM_OUTBOX_EVENT = "ork.expert.inform";
 
 export function isOrkApprovalOutboxEvent(eventType: string): boolean {
   return eventType === ORK_APPROVAL_OUTBOX_EVENT;
@@ -12,6 +13,10 @@ export function isOrkApprovalOutboxEvent(eventType: string): boolean {
 
 export function isOrkAdminCopyOutboxEvent(eventType: string): boolean {
   return eventType === ORK_ADMIN_COPY_OUTBOX_EVENT;
+}
+
+export function isOrkExpertInformOutboxEvent(eventType: string): boolean {
+  return eventType === ORK_EXPERT_INFORM_OUTBOX_EVENT;
 }
 
 export function buildOrkAdminCopyOutboxText(payload: Record<string, unknown>): { text: string } {

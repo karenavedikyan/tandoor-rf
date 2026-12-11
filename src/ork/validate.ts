@@ -1,4 +1,4 @@
-import { ORK_ROLES, ORK_STAGES } from "./format";
+import { ORK_EXPERT_CATEGORY_CODES, ORK_ROLES, ORK_STAGES, type OrkRole } from "./format";
 
 export class OrkValidationError extends Error {
   constructor(message: string) {
@@ -296,4 +296,36 @@ export function parseApprovalInput(body: unknown): ApprovalInput {
 
 export function parseText(v: unknown, field: string, max: number, required = true): string {
   return str(v, field, max, { required });
+}
+
+export function parseExpertCategories(v: unknown, orkRole: OrkRole): string[] {
+  if (v === undefined || v === null) {
+    if (orkRole === "project_expert") throw new OrkValidationError("expert_categories: укажите хотя бы одну категорию (VH, MK, NP).");
+    return [];
+  }
+  if (!Array.isArray(v)) throw new OrkValidationError("expert_categories: массив VH | MK | NP.");
+  const cats = [...new Set(v.map((x) => {
+    if (typeof x !== "string") throw new OrkValidationError("expert_categories: VH | MK | NP.");
+    const t = x.trim().toUpperCase();
+    if (!(ORK_EXPERT_CATEGORY_CODES as readonly string[]).includes(t)) {
+      throw new OrkValidationError("expert_categories: VH | MK | NP.");
+    }
+    return t;
+  }))];
+  if (orkRole === "project_expert" && !cats.length) {
+    throw new OrkValidationError("expert_categories: укажите хотя бы одну категорию.");
+  }
+  if (orkRole !== "project_expert" && cats.length) {
+    throw new OrkValidationError("expert_categories допустимы только для роли project_expert.");
+  }
+  return cats;
+}
+
+export function parseFactoryCoordinatorFlag(v: unknown, orkRole: OrkRole): boolean {
+  if (v === undefined || v === null) return false;
+  if (typeof v !== "boolean") throw new OrkValidationError("factory_coordinator: true/false.");
+  if (v && orkRole !== "project_expert") {
+    throw new OrkValidationError("factory_coordinator допустим только для роли project_expert.");
+  }
+  return v;
 }

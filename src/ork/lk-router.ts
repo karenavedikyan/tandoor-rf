@@ -19,6 +19,7 @@ import {
   ORK_AGENT_STATE_LABELS,
   ORK_CATEGORIES,
   ORK_CLAIM_UI_STAGES,
+  ORK_EXPERT_CATEGORY_LABELS,
   ORK_ROLES,
   ORK_ROLE_LABELS,
   ORK_STAGES,
@@ -38,7 +39,7 @@ import {
 import { formatAgentLinkLine, loadAgentLinkStatus } from "./agent-link-status";
 import { enqueueAgentEvent, buildDeliveryId } from "./agent-webhook";
 import { addClaimComment, loadOrkSettings, OrkError, patchClaimByHuman, recordDecision } from "./service";
-import { OrkValidationError, parseB24Id, parseText } from "./validate";
+import { OrkValidationError, parseB24Id, parseExpertCategories, parseFactoryCoordinatorFlag, parseText } from "./validate";
 
 async function resolveApprovalActor(
   pool: Pool,
@@ -168,6 +169,9 @@ export function createOrkLkRouter(): express.Router {
       user: {
         id: actor.userId, fullName: actor.fullName, orkRole: actor.orkRole,
         orkRoleLabel: actor.orkRole ? ORK_ROLE_LABELS[actor.orkRole] : null,
+        expertCategories: actor.expertCategories,
+        expertCategoryLabels: actor.expertCategories.map((c) => ORK_EXPERT_CATEGORY_LABELS[c as keyof typeof ORK_EXPERT_CATEGORY_LABELS] ?? c),
+        factoryCoordinator: actor.factoryCoordinator,
         isAdmin: actor.isAdmin, canConfigure: actor.canConfigure, b24UserId: actor.b24UserId, scope: actor.scope,
         receivesAdminCopies: adminNotify.userId === actor.userId,
       },
@@ -176,6 +180,7 @@ export function createOrkLkRouter(): express.Router {
         claims:
           actor.scope === "all"
           || actor.scope === "factory"
+          || actor.scope === "expert"
           || ["manager", "regional_manager", "rop"].includes(actor.lkRole),
         agents: actor.scope === "all" || actor.canConfigure,
         settings: actor.canConfigure,
@@ -652,13 +657,18 @@ export function createOrkLkRouter(): express.Router {
               u.b24_user_id::text AS user_b24_user_id,
               p.b24_user_id::text AS ork_b24_user_id,
               (u.b24_user_id IS NULL AND p.b24_user_id IS NULL) AS missing_b24,
-              (p.max_user_id IS NOT NULL) AS max_linked, p.active
+              (p.max_user_id IS NOT NULL) AS max_linked, p.active,
+              p.expert_categories, p.factory_coordinator
          FROM ork_profiles p JOIN users u ON u.id=p.user_id
         WHERE ($1::boolean IS NOT TRUE OR (u.b24_user_id IS NULL AND p.b24_user_id IS NULL))
         ORDER BY u.full_name`,
       [missingOnly],
     );
-    return { items: r.rows, roles: ORK_ROLES.map((code) => ({ code, label: ORK_ROLE_LABELS[code] })) };
+    return {
+      items: r.rows,
+      roles: ORK_ROLES.map((code) => ({ code, label: ORK_ROLE_LABELS[code] })),
+      expertCategories: Object.entries(ORK_EXPERT_CATEGORY_LABELS).map(([code, label]) => ({ code, label })),
+    };
   }, { admin: true }));
 
   router.put("/admin/profiles/:userId", handle(async ({ pool, actor, req }) => {
@@ -668,6 +678,8 @@ export function createOrkLkRouter(): express.Router {
     const role = body.ork_role;
     if (typeof role !== "string" || !(ORK_ROLES as readonly string[]).includes(role)) throw new OrkValidationError("ork_role: неизвестная роль.");
     if (role === "ork_admin" && actor.lkRole !== "admin") throw new OrkError(403, "FORBIDDEN", "Роль администратора раздела назначает только администратор ЛК.");
+    const expertCategories = parseExpertCategories(body.expert_categories, role as typeof ORK_ROLES[number]);
+    const factoryCoordinator = parseFactoryCoordinatorFlag(body.factory_coordinator, role as typeof ORK_ROLES[number]);
     const b24 = parseB24Id(body.b24_user_id, "b24_user_id");
     const active = body.active !== false;
     if (active && !b24) throw new OrkValidationError("ID Б24 обязателен для активного профиля ОРК.");
@@ -682,16 +694,24 @@ export function createOrkLkRouter(): express.Router {
         );
       }
       await pool.query(
-        `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active) VALUES ($1::uuid, $2, $3, COALESCE($4, TRUE))
+        `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active, expert_categories, factory_coordinator)
+         VALUES ($1::uuid, $2, $3, COALESCE($4, TRUE), $5::text[], $6)
          ON CONFLICT (user_id) DO UPDATE SET ork_role=EXCLUDED.ork_role, b24_user_id=EXCLUDED.b24_user_id,
-           active=COALESCE($4, ork_profiles.active), updated_at=NOW()`,
-        [userId, role, b24, body.active ?? null],
+           active=COALESCE($4, ork_profiles.active), expert_categories=EXCLUDED.expert_categories,
+           factory_coordinator=EXCLUDED.factory_coordinator, updated_at=NOW()`,
+        [userId, role, b24, body.active ?? null, expertCategories, factoryCoordinator],
       );
     } catch (error) {
       if ((error as { code?: string }).code === "23505") throw new OrkError(409, "B24_ID_TAKEN", "Этот ID Б24 уже указан у другого сотрудника.");
       throw error;
     }
-    await writeOrkAudit(pool, { channel: "lk", action: "admin.profile_upsert", actorUserId: actor.userId, target: userId, details: { role } });
+    await writeOrkAudit(pool, {
+      channel: "lk",
+      action: "admin.profile_upsert",
+      actorUserId: actor.userId,
+      target: userId,
+      details: { role, expert_categories: expertCategories, factory_coordinator: factoryCoordinator },
+    });
     return { ok: true };
   }, { admin: true }));
 
