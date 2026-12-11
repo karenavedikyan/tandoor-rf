@@ -16,6 +16,7 @@ import { attachClaimClientGuid } from "./claim-client";
 import { ensureAgentKnown } from "./agents-catalog";
 import { OrkError } from "./errors";
 import { EFFECTIVE_USER_B24_SQL } from "../shared/b24-user-id";
+import { maybeNotifyProjectExperts } from "./expert-inform";
 import { OrkValidationError, type ApprovalInput, type ClaimInput } from "./validate";
 export { OrkError } from "./errors";
 
@@ -107,6 +108,17 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
       [row.id, row.inserted ? "Претензия создана агентом" : "Претензия обновлена агентом",
         JSON.stringify({ stage: input.stage }), input.currentAgentCode ?? null],
     );
+    await maybeNotifyProjectExperts(db, {
+      claimId: row.id,
+      claimNo: input.claimNo,
+      category: input.category,
+      stage: input.stage,
+      agentBlocks: input.agentBlocks,
+      clientName: input.client.name,
+      testMode,
+      eventKey: `claim:${input.b24TaskId}:${row.inserted ? "created" : "updated"}`,
+      summary: row.inserted ? "Новая претензия в ОРК." : "Претензия обновлена агентом.",
+    });
     return { claimId: row.id, created: row.inserted };
   });
 }
@@ -134,6 +146,16 @@ export async function addClaimLog(pool: Pool, b24TaskId: number, text: string): 
     `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label) VALUES ($1::uuid, 'agent_log', $2, 'ИИ-агент ОРК') RETURNING id::text`,
     [claim.id, text],
   );
+  await maybeNotifyProjectExperts(pool, {
+    claimId: claim.id,
+    claimNo: claim.claim_no,
+    category: claim.category,
+    stage: claim.stage,
+    clientName: claim.client_name,
+    testMode: claim.test_mode,
+    eventKey: `log:${r.rows[0]!.id}`,
+    summary: text.slice(0, 300),
+  });
   return { eventId: Number(r.rows[0]!.id) };
 }
 
@@ -238,6 +260,19 @@ export async function createApproval(pool: Pool, input: ApprovalInput): Promise<
     testMode: result.testMode,
     text: `Новое согласование · этап ${result.stage} · №${result.claimNo}\n${result.question}`,
   });
+  const claimRow = await findClaimByTask(pool, input.claimB24TaskId);
+  if (claimRow) {
+    await maybeNotifyProjectExperts(pool, {
+      claimId: claimRow.id,
+      claimNo: claimRow.claim_no,
+      category: claimRow.category,
+      stage: claimRow.stage,
+      clientName: claimRow.client_name,
+      testMode: result.testMode,
+      eventKey: `approval:${result.approvalId}:created`,
+      summary: `Новое согласование: ${result.question.slice(0, 280)}`,
+    });
+  }
   return { approvalId: result.approvalId, status: "pending" };
 }
 
@@ -420,19 +455,36 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
   if (result.kind === "final") {
     if (result.outboxId) await attemptAgentDelivery(pool, result.outboxId);
     else deliverSoon(pool, result.outboxId);
-    const meta = await pool.query<{ claim_id: string; claim_no: string; stage: string; test_mode: boolean }>(
-      `SELECT c.id::text AS claim_id, c.claim_no, a.stage, (a.test_mode OR c.test_mode) AS test_mode
+    const meta = await pool.query<{
+      claim_id: string; claim_no: string; stage: string; test_mode: boolean;
+      category: string | null; client_name: string;
+    }>(
+      `SELECT c.id::text AS claim_id, c.claim_no, a.stage, (a.test_mode OR c.test_mode) AS test_mode,
+              c.category, c.client_name
          FROM ork_approvals a JOIN ork_claims c ON c.id=a.claim_id WHERE a.id=$1`,
       [input.approvalId],
     );
     const m = meta.rows[0];
     if (m) {
+      const decisionText =
+        `Решение по согласованию · этап ${m.stage} · №${m.claim_no} · ${result.decision}: ${shortPersonName(result.decidedByName ?? "")}${input.comment ? ` — ${input.comment}` : ""}`;
       await maybeSendAdminCopy(pool, {
         kind: "approval_decision",
         approvalId: input.approvalId,
         claimId: m.claim_id,
         testMode: m.test_mode,
-        text: `Решение по согласованию · этап ${m.stage} · №${m.claim_no} · ${result.decision}: ${shortPersonName(result.decidedByName ?? "")}${input.comment ? ` — ${input.comment}` : ""}`,
+        text: decisionText,
+      });
+      await maybeNotifyProjectExperts(pool, {
+        claimId: m.claim_id,
+        claimNo: m.claim_no,
+        category: m.category,
+        stage: m.stage,
+        clientName: m.client_name,
+        testMode: m.test_mode,
+        eventKey: `approval:${input.approvalId}:decided:${result.decidedAt.getTime()}`,
+        summary: decisionText,
+        excludeUserId: input.actingUserId ?? input.userId,
       });
     }
     const marks: Record<string, string> = { ok: "✔ Согласовано", no: "✖ Отказ", edit: "✎ На правку" };
@@ -463,8 +515,11 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
 
 export async function cancelApproval(pool: Pool, approvalId: string): Promise<{ status: string; changed: boolean; outboxId: number | null }> {
   const r = await withTx(pool, async (db) => {
-    const ar = await db.query<{ status: string; claim_id: string; stage: string; test_mode: boolean; b24_task_id: string; claim_no: string }>(
-      `SELECT a.status, a.claim_id::text, a.stage, a.test_mode, c.b24_task_id::text, c.claim_no
+    const ar = await db.query<{
+      status: string; claim_id: string; stage: string; test_mode: boolean; b24_task_id: string; claim_no: string;
+      category: string | null; client_name: string;
+    }>(
+      `SELECT a.status, a.claim_id::text, a.stage, a.test_mode, c.b24_task_id::text, c.claim_no, c.category, c.client_name
          FROM ork_approvals a JOIN ork_claims c ON c.id=a.claim_id WHERE a.id=$1 FOR UPDATE`,
       [approvalId],
     );
@@ -487,19 +542,33 @@ export async function cancelApproval(pool: Pool, approvalId: string): Promise<{ 
       test_mode: row.test_mode,
       cancelled_at: toMskIso(new Date()),
     });
-    return { status: "cancelled", changed: true, outboxId, claimId: row.claim_id, testMode: row.test_mode };
+    return {
+      status: "cancelled", changed: true, outboxId, claimId: row.claim_id, testMode: row.test_mode,
+      claimNo: row.claim_no, stage: row.stage, category: row.category, clientName: row.client_name,
+    };
   });
   if (r.changed) {
     if (r.outboxId) await attemptAgentDelivery(pool, r.outboxId);
     else deliverSoon(pool, r.outboxId);
     await editApprovalMessengerDeliveries(pool, approvalId, () => "Отменено");
     if ("claimId" in r && r.claimId) {
+      const cancelText = `Согласование отменено агентом · ${approvalId}`;
       await maybeSendAdminCopy(pool, {
         kind: "approval_decision",
         approvalId,
         claimId: r.claimId,
         testMode: r.testMode,
-        text: `Согласование отменено агентом · ${approvalId}`,
+        text: cancelText,
+      });
+      await maybeNotifyProjectExperts(pool, {
+        claimId: r.claimId,
+        claimNo: r.claimNo ?? "",
+        category: r.category ?? null,
+        stage: r.stage ?? null,
+        clientName: r.clientName ?? "",
+        testMode: r.testMode,
+        eventKey: `approval:${approvalId}:cancelled`,
+        summary: cancelText,
       });
     }
   }
@@ -679,5 +748,25 @@ export async function addClaimComment(pool: Pool, claimId: string, userId: strin
     return { eventId, outboxId };
   });
   deliverSoon(pool, r.outboxId);
+  const meta = await pool.query<{
+    id: string; claim_no: string; category: string | null; stage: string | null; client_name: string; test_mode: boolean;
+  }>(
+    `SELECT id::text, claim_no, category, stage, client_name, test_mode FROM ork_claims WHERE id=$1::uuid`,
+    [claimId],
+  );
+  const c = meta.rows[0];
+  if (c) {
+    await maybeNotifyProjectExperts(pool, {
+      claimId: c.id,
+      claimNo: c.claim_no,
+      category: c.category,
+      stage: c.stage,
+      clientName: c.client_name,
+      testMode: c.test_mode,
+      eventKey: `comment:${r.eventId}`,
+      summary: `Комментарий в претензии: ${text.slice(0, 280)}`,
+      excludeUserId: userId,
+    });
+  }
   return { eventId: r.eventId };
 }

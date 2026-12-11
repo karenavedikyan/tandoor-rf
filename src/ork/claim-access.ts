@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import type { OrkActor } from "./access";
 import { buildClaimVisibilitySql, userCanAccessClientGuid } from "./client-zone";
+import { actorIncludesFactoryClaims, claimCategoryVisibleToExpert, expertClaimVisibilitySql } from "./expert-scope";
 
 type Db = Pool | PoolClient;
 
@@ -22,7 +23,8 @@ export async function loadOrkNavAccess(db: Db, userId: string, lkRole: string, o
   );
   const hasPending = Number(pending.rows[0]?.n ?? 0) > 0;
   const orkTeam = Boolean(orkRole && ORK_FULL_ROLES.has(orkRole)) || lkRole === "admin";
-  const canEnter = orkTeam || hasPending || canSettings || orkRole === "factory_coordinator";
+  const canEnter =
+    orkTeam || hasPending || canSettings || orkRole === "factory_coordinator" || orkRole === "project_expert";
   return { canEnter, canSettings, canSeeAgents: orkTeam || canSettings, sections: ["ork"] };
 }
 
@@ -35,6 +37,12 @@ export function claimVisibilitySql(actor: OrkActor, startParam: number): { sql: 
       sql: `(c.stage LIKE 'F%' OR EXISTS (SELECT 1 FROM ork_approvals fa WHERE fa.claim_id = c.id AND fa.stage LIKE 'F%')
              OR c.agent_blocks @> '[{"agent":"factory"}]'::jsonb)`,
       params: [],
+    };
+  }
+  if (actor.scope === "expert") {
+    return {
+      sql: expertClaimVisibilitySql(startParam, actorIncludesFactoryClaims(actor)),
+      params: [actor.expertCategories],
     };
   }
   return { sql: "FALSE", params: [] };
@@ -53,6 +61,23 @@ export async function canViewClaim(
       [claim.id],
     );
     return (r.rowCount ?? 0) > 0;
+  }
+  if (actor.scope === "expert") {
+    const r = await db.query<{ category: string | null; stage: string | null; agent_blocks: unknown }>(
+      `SELECT category, stage, agent_blocks FROM ork_claims WHERE id = $1::uuid`,
+      [claim.id],
+    );
+    const row = r.rows[0];
+    if (!row) return false;
+    if (claimCategoryVisibleToExpert(row.category, actor.expertCategories)) return true;
+    if (!actorIncludesFactoryClaims(actor)) return false;
+    const fr = await db.query(
+      `SELECT 1 FROM ork_claims c WHERE c.id = $1::uuid
+         AND (c.stage LIKE 'F%' OR EXISTS (SELECT 1 FROM ork_approvals fa WHERE fa.claim_id = c.id AND fa.stage LIKE 'F%')
+              OR c.agent_blocks @> '[{"agent":"factory"}]'::jsonb)`,
+      [claim.id],
+    );
+    return (fr.rowCount ?? 0) > 0;
   }
   const appr = await db.query(
     `SELECT 1 FROM ork_approval_approvers aa JOIN ork_approvals a ON a.id = aa.approval_id

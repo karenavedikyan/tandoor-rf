@@ -12,6 +12,7 @@ import {
   buildOrkAdminCopyOutboxText,
   buildOrkApprovalMaxOutboxDelivery,
   isOrkAdminCopyOutboxEvent,
+  isOrkExpertInformOutboxEvent,
   isOrkApprovalOutboxEvent,
 } from "../ork/messenger/outbox-presentation";
 import { recordOrkOutboxSent } from "../ork/messenger/delivery";
@@ -159,7 +160,7 @@ export async function processTanbotMaxNotificationOutbox(
         const orkDelivery = await buildOrkApprovalMaxOutboxDelivery(client, row.payload, config.appOrigin);
         text = orkDelivery.text;
         inlineButtons = orkDelivery.inlineButtons;
-      } else if (isOrkAdminCopyOutboxEvent(row.event_type)) {
+      } else if (isOrkAdminCopyOutboxEvent(row.event_type) || isOrkExpertInformOutboxEvent(row.event_type)) {
         text = buildOrkAdminCopyOutboxText(row.payload).text;
         inlineButtons = undefined;
       } else if (isTanTrackerStaffOutboxEvent(row.event_type)) {

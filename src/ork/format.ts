@@ -31,6 +31,15 @@ export const ORK_TYPES: Readonly<Record<string, string>> = {
   unclear: "неясно",
 };
 
+export const ORK_EXPERT_CATEGORY_CODES = ["VH", "MK", "NP"] as const;
+export type OrkExpertCategory = (typeof ORK_EXPERT_CATEGORY_CODES)[number];
+
+export const ORK_EXPERT_CATEGORY_LABELS: Readonly<Record<OrkExpertCategory, string>> = {
+  VH: "ВХ",
+  MK: "МК",
+  NP: "НП",
+};
+
 export const ORK_ROLES = [
   "ork_head",
   "sales_head",
@@ -38,6 +47,7 @@ export const ORK_ROLES = [
   "factory_coordinator",
   "client_manager",
   "ork_admin",
+  "project_expert",
 ] as const;
 export type OrkRole = (typeof ORK_ROLES)[number];
 
@@ -50,6 +60,7 @@ export const ORK_ROLE_LABELS: Readonly<Record<OrkRole, string>> = {
   factory_coordinator: "Координатор фабрики",
   client_manager: "Менеджер клиента",
   ork_admin: "Администратор раздела",
+  project_expert: "Эксперт проекта",
 };
 
 const MSK_OFFSET_MS = 3 * 60 * 60 * 1000;
