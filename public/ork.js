@@ -276,21 +276,27 @@
     waiting_me: "Сейчас нет запросов, которые ждут вашего ответа.",
     waiting_second: "Нет запросов, где вы уже ответили и ждёте второго согласующего.",
     decided_today: "Сегодня решённых вами запросов пока нет.",
+    copies: "Копий уведомлений пока нет.",
   };
 
   function renderApprovals(tab, items, counts) {
     var el = document.getElementById("ork-approvals");
     counts = counts || {};
     var tabs = '<div class="ork-subtabs ork-subtabs--approvals">' +
-      ['waiting_me', 'waiting_second', 'decided_today'].map(function (t) {
-        var labels = { waiting_me: "Ждут меня", waiting_second: "Ждут второго", decided_today: "Решено сегодня" };
+      ['waiting_me', 'waiting_second', 'decided_today', 'copies'].map(function (t) {
+        var labels = { waiting_me: "Ждут меня", waiting_second: "Ждут второго", decided_today: "Решено сегодня", copies: "Копии" };
         var n = counts[t];
         var badge = typeof n === "number" && n > 0 ? '<span class="ork-tab-count">' + n + "</span>" : "";
+        if (t === "copies" && !(meCache && meCache.user && (meCache.user.receivesAdminCopies || meCache.user.isAdmin))) return "";
         return '<button type="button" data-tab="' + t + '" class="ork-subtabs__btn' + (tab === t ? " ork-subtabs__btn--active" : "") + '">' +
           labels[t] + badge + "</button>";
       }).join("") + "</div>";
     if (!items.length) {
       el.innerHTML = tabs + '<p class="ork-muted ork-empty">' + esc(APPROVAL_TAB_EMPTY[tab] || "Запросов нет.") + "</p>";
+    } else if (tab === "copies") {
+      el.innerHTML = tabs + '<ul class="ork-audit">' + items.map(function (a) {
+        return "<li><span class=\"ork-muted\">" + fmtDate(a.created_at) + "</span> " + esc(a.summary || "") + "</li>";
+      }).join("") + "</ul>";
     } else {
       el.innerHTML = tabs + items.map(function (a, i) {
         var open = i === 0 && tab === "waiting_me" ? " open" : "";
@@ -319,17 +325,23 @@
 
   function loadApprovals(tab) {
     tab = tab || "waiting_me";
-    return Promise.all([
+    var reqs = [
       request("/api/ork/approvals?tab=" + encodeURIComponent(tab)),
       request("/api/ork/approvals?tab=waiting_me"),
       request("/api/ork/approvals?tab=waiting_second"),
       request("/api/ork/approvals?tab=decided_today"),
-    ]).then(function (parts) {
-      renderApprovals(tab, parts[0].items, {
+    ];
+    if (meCache && meCache.user && (meCache.user.receivesAdminCopies || meCache.user.isAdmin)) {
+      reqs.push(request("/api/ork/approvals?tab=copies"));
+    }
+    return Promise.all(reqs).then(function (parts) {
+      var counts = {
         waiting_me: parts[1].items.length,
         waiting_second: parts[2].items.length,
         decided_today: parts[3].items.length,
-      });
+      };
+      if (parts[4]) counts.copies = parts[4].items.length;
+      renderApprovals(tab, parts[0].items, counts);
     });
   }
 
@@ -573,14 +585,29 @@
       '<section class="ork-settings-card"><h3 class="ork-h2">Второй ответ на «Решении»</h3>' +
       pickerButton(approverDisplay({ approver_kind: second.approver_kind, approver_role: second.approver_role, approver_user_id: second.approver_user_id, requires_approval: true }, opts), ' data-second="1"') +
       '<p class="ork-muted">Подключается при любом из условий. Если ответы разошлись, решает второй ответ.</p>' +
-      '<label class="ork-check"><input type="checkbox" data-second-flag="on_threshold"' + (second.on_threshold ? " checked" : "") + "> Сумма выше</label>" +
+      '<label class="ork-check"><input type="checkbox" data-second-flag="on_threshold"' + (second.on_threshold ? " checked" : "") + "> Сумма от порога</label>" +
       '<span class="ork-settings-threshold-wrap"><input type="number" class="field__input ork-settings-threshold" value="' +
       esc(String(data.thresholdRub || 20000)) + '"> ₽</span>' +
       '<label class="ork-check"><input type="checkbox" data-second-flag="on_top_or_key"' + (second.on_top_or_key ? " checked" : "") + "> ТОП или ключевой клиент</label>" +
       '<label class="ork-check"><input type="checkbox" data-second-flag="on_repeat"' + (second.on_repeat ? " checked" : "") + "> Повторная рекламация</label></section>" +
+      '<section class="ork-settings-card"><h3 class="ork-h2">Копии администратору</h3>' +
+      '<label class="ork-check"><input type="checkbox" id="ork-admin-copy-enabled"' + (data.adminNotifyCopy !== false ? " checked" : "") + "> Дублировать админу все уведомления ОРК</label>" +
+      '<p class="ork-muted">Копия для сведения, без кнопок решения.</p>' +
+      '<label class="ork-field"><span class="ork-field__label">Администратор копий</span>' +
+      '<select class="field__input" id="ork-admin-copy-user">' +
+      (opts.users || []).map(function (u) {
+        var sel = data.adminNotifyUser && data.adminNotifyUser.id === u.id ? " selected" : "";
+        return '<option value="' + esc(u.id) + '"' + sel + ">" + esc(u.full_name) + "</option>";
+      }).join("") +
+      "</select></label></section>" +
       '<section class="ork-settings-card"><h3 class="ork-h2">Как приходит запрос</h3>' +
       "<p class=\"ork-muted\">Запрос всегда приходит в личный кабинет, а также в MAX и Telegram, если подключены в профиле. " +
       "Менеджеры, региональные менеджеры и РОП видят запросы только по своим клиентам.</p></section>" +
+      '<section class="ork-settings-card"><h3 class="ork-h2">Журнал доставок вебхука</h3>' +
+      '<label class="ork-field"><span class="ork-field__label">Событие</span><input class="field__input" id="ork-webhook-event-filter" placeholder="approval.decided"></label>' +
+      '<button type="button" class="workspace-button workspace-button--secondary" id="ork-webhook-refresh">Обновить</button>' +
+      '<button type="button" class="workspace-button workspace-button--secondary" id="ork-webhook-test">Отправить тестовое событие</button>' +
+      '<ul class="ork-audit" id="ork-webhook-log"></ul></section>' +
       '<section class="ork-settings-card"><h3 class="ork-h2">Журнал изменений</h3><ul class="ork-audit">' +
       ((settingsBundle.audit || []).length
         ? settingsBundle.audit.slice(0, 12).map(function (row) {
@@ -594,6 +621,38 @@
       '<div class="ork-picker-search-wrap"><input type="search" class="field__input ork-picker-search" placeholder="Сотрудник или должность" data-picker-search></div>' +
       '<div data-picker-list class="ork-picker-list"></div><button type="submit" class="workspace-button workspace-button--secondary">Закрыть</button></form></dialog>';
     bindSettingsUi(el, pickId, opts);
+    var copyEn = el.querySelector("#ork-admin-copy-enabled");
+    var copyUser = el.querySelector("#ork-admin-copy-user");
+  function saveAdminNotify() {
+    if (!copyEn || !copyUser) return;
+    request("/api/ork/settings/admin-notify", {
+      method: "PUT",
+      body: { admin_notify_copy: copyEn.checked, admin_notify_user_id: copyUser.value },
+    }).catch(function (err) { settingsShowError((err && err.message) || "Не удалось сохранить копии админу."); });
+  }
+    if (copyEn) copyEn.addEventListener("change", saveAdminNotify);
+    if (copyUser) copyUser.addEventListener("change", saveAdminNotify);
+    function loadWebhookLog() {
+      var filterEl = el.querySelector("#ork-webhook-event-filter");
+      var listEl = el.querySelector("#ork-webhook-log");
+      if (!listEl) return;
+      var q = filterEl && filterEl.value ? "?event=" + encodeURIComponent(filterEl.value.trim()) : "";
+      request("/api/ork/settings/webhook-deliveries" + q).then(function (r) {
+        listEl.innerHTML = (r.items || []).slice(0, 20).map(function (row) {
+          return "<li><span class=\"ork-muted\">" + fmtDate(row.created_at) + "</span> " +
+            esc(row.event_type) + " · HTTP " + esc(String(row.last_http_status != null ? row.last_http_status : "—")) +
+            " · " + esc(row.status) + "</li>";
+        }).join("") || '<li class="ork-audit-empty">Событий пока нет</li>';
+      }).catch(function () { listEl.innerHTML = '<li class="ork-muted">Не удалось загрузить журнал</li>'; });
+    }
+    var refreshBtn = el.querySelector("#ork-webhook-refresh");
+    if (refreshBtn) refreshBtn.addEventListener("click", loadWebhookLog);
+    var testBtn = el.querySelector("#ork-webhook-test");
+    if (testBtn) testBtn.addEventListener("click", function () {
+      request("/api/ork/settings/webhook-test", { method: "POST", body: {} }).then(loadWebhookLog)
+        .catch(function (err) { settingsShowError((err && err.message) || "Не удалось отправить тест."); });
+    });
+    loadWebhookLog();
   }
 
   function settingsShowError(msg) {

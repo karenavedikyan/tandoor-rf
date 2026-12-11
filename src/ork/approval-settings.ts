@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import { OrkError } from "./errors";
 import { OrkValidationError } from "./validate";
+import { loadAdminNotifySettings } from "./admin-copy";
 import { loadOrkSettings } from "./service";
 
 const LK_APPROVER_ROLE_CODES = new Set([
@@ -21,7 +22,57 @@ export async function listApprovalSettings(pool: Pool) {
        FROM ork_approval_second_rule WHERE id = 1`,
   );
   const settings = await loadOrkSettings(pool);
-  return { actions: actions.rows, second: second.rows[0] ?? null, thresholdRub: settings.thresholdRub };
+  const admin = await loadAdminNotifySettings(pool);
+  const adminUser = admin.userId
+    ? await pool.query<{ id: string; full_name: string }>(
+        `SELECT u.id::text, u.full_name FROM users u WHERE u.id=$1::uuid AND u.status='active'`,
+        [admin.userId],
+      )
+    : { rows: [] as Array<{ id: string; full_name: string }> };
+  return {
+    actions: actions.rows,
+    second: second.rows[0] ?? null,
+    thresholdRub: settings.thresholdRub,
+    adminNotifyCopy: admin.enabled,
+    adminNotifyUser: adminUser.rows[0] ?? null,
+  };
+}
+
+export async function updateAdminNotifySettings(
+  pool: Pool,
+  actorUserId: string,
+  body: { admin_notify_copy?: boolean; admin_notify_user_id?: string | null },
+): Promise<void> {
+  if (body.admin_notify_copy !== undefined && typeof body.admin_notify_copy !== "boolean") {
+    throw new OrkValidationError("admin_notify_copy: true/false.");
+  }
+  if (body.admin_notify_user_id) {
+    const u = await pool.query("SELECT 1 FROM users WHERE id=$1::uuid AND status='active'", [body.admin_notify_user_id]);
+    if (!u.rowCount) throw new OrkValidationError("Выберите активного пользователя.");
+  }
+  if (body.admin_notify_copy !== undefined) {
+    await pool.query(
+      `UPDATE ork_settings SET admin_notify_copy=$1, updated_at=NOW(), updated_by=$2::uuid WHERE id=1`,
+      [body.admin_notify_copy, actorUserId],
+    );
+  }
+  if (body.admin_notify_user_id !== undefined) {
+    await pool.query(
+      `UPDATE ork_settings SET admin_notify_user_id=$1::uuid, updated_at=NOW(), updated_by=$2::uuid WHERE id=1`,
+      [body.admin_notify_user_id, actorUserId],
+    );
+  }
+}
+
+export async function listWebhookDeliveries(pool: Pool, eventType: string | null, limit = 100) {
+  const r = await pool.query(
+    `SELECT id::text, delivery_id, event_type, status, attempts, last_http_status, delivered_at, created_at, updated_at
+       FROM ork_agent_webhook_outbox
+      WHERE ($1::text IS NULL OR event_type = $1)
+      ORDER BY created_at DESC LIMIT $2`,
+    [eventType, limit],
+  );
+  return r.rows;
 }
 
 export function assertApprovalApproverBody(body: {

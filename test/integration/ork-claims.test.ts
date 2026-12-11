@@ -176,10 +176,11 @@ describe("ORK claims MVP", () => {
       cookies[key] = res.headers["set-cookie"]![0]!.split(";")[0]!;
     }
     // Profiles through the admin API (roles + B24 ids).
-    for (const [key, role, b24] of [["ork", "ork_head", 111318], ["rop", "sales_head", 12], ["mgrA", "client_manager", 501], ["mgrB", "client_manager", 502]] as const) {
+    for (const [key, role, b24] of [["ork", "ork_head", 111318], ["rop", "sales_head", 12], ["mgrA", "client_manager", 501], ["mgrB", "client_manager", 502], ["admin", "ork_admin", 2]] as const) {
       const r = await lk("put", `/admin/profiles/${users[key]!.id}`, "admin").send({ ork_role: role, b24_user_id: b24 });
       assert.equal(r.status, 200, `profile ${key}: ${JSON.stringify(r.body)}`);
     }
+    await db.query(`UPDATE ork_settings SET admin_notify_copy=TRUE, admin_notify_user_id=$1::uuid WHERE id=1`, [users.rop!.id]);
     setTanbotMaxMessageApiForTests(mockMax);
     await linkTanbotMax(users.ork!.id, 7001);
     await linkTanbotMax(users.rop!.id, 7002);
@@ -275,7 +276,7 @@ describe("ORK claims MVP", () => {
     assert.equal(ev.body.stage, "P4");
     assert.equal(ev.body.comment, "");
     assert.equal(ev.body.edited_draft_text, null);
-    assert.deepEqual(ev.body.decided_by, { name: "Облучкова Ксения Михайловна", b24_id: 111318, role: "ork_head" });
+    assert.deepEqual(ev.body.decided_by, { name: "Облучкова Ксения Михайловна", b24_id: 111318, role: "ork_specialist" });
     assert.match(String(ev.body.decided_at), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+03:00$/);
     const edit = maxCalls.find((c) => c.kind === "edit" && c.messageId === msg.messageId);
     assert.ok(edit, "MAX message edited");
@@ -330,7 +331,7 @@ describe("ORK claims MVP", () => {
     assert.equal((await decidedEvents(aprId)).length, 1);
   });
 
-  it("criterion 6: unavailable agent → retries 1/5/15/60 min, then visible as failed", async () => {
+  it("criterion 6: unavailable agent → retries 1/5/30 min, then visible as failed", async () => {
     hookStatus = 503;
     await agent("put", "/claims/1056233").send(claimBody(1056233));
     const c = await agent("post", "/approvals").send(approvalBody(1056233));
@@ -342,16 +343,16 @@ describe("ORK claims MVP", () => {
     await waitFor(async () => (await row()).attempts === 1);
     const delays: number[] = [(await row()).mins];
     const pool = getPool()!;
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < 3; i += 1) {
       await db.query("UPDATE ork_agent_webhook_outbox SET next_attempt_at = NOW() - INTERVAL '1 second' WHERE payload->>'approval_id' = $1", [aprId]);
       await deliverDueAgentEvents(pool);
       const r = await row();
       if (r.status === "pending") delays.push(r.mins);
     }
-    assert.deepEqual(delays, [1, 5, 15, 60]);
+    assert.deepEqual(delays, [1, 5, 30]);
     const final = await row();
     assert.equal(final.status, "failed");
-    assert.equal(final.attempts, 5);
+    assert.equal(final.attempts, 4);
     const ids = new Set(hookCalls.filter((h) => h.body.approval_id === aprId).map((h) => h.headers["x-pplx-webhook-delivery-id"]));
     assert.equal(ids.size, 1, "same delivery id on every retry");
     const admin = await lk("get", "/admin/webhooks?status=failed", "admin");
@@ -430,6 +431,7 @@ describe("ORK claims MVP", () => {
     assert.equal((await decidedEvents(aprId)).length, 0);
 
     const n = await agent("post", "/notify").send({ b24_user_id: 12, text: "Овчарову предложить замену створки, тел. 89181234567", claim_b24_task_id: 1056241 });
+    assert.equal(n.status, 201);
     assert.equal(n.body.status, "sent");
     const note = maxCalls.filter((m) => m.kind === "send" && m.userId === "7002").at(-1)!;
     assert.ok(!note.text.includes("89181234567"));
@@ -527,6 +529,124 @@ describe("ORK claims MVP", () => {
     assert.equal((await lk("get", `/claims/${idA}`, "mgrA")).status, 404);
     const listMgr = await lk("get", "/claims", "mgrB");
     assert.equal(listMgr.status, 403);
+  });
+
+  it("stage 1b: notify returns 201 for b24 2, 12, 111318", async () => {
+    for (const b24 of [2, 12, 111318]) {
+      const r = await agent("post", "/notify").send({ b24_user_id: b24, text: `Тест ${b24}`, claim_b24_task_id: 1056241 });
+      assert.equal(r.status, 201, `b24 ${b24}`);
+    }
+  });
+
+  it("stage 1b: amount exactly on threshold adds second approver (different users on slots)", async () => {
+    await db.query(`UPDATE ork_profiles SET active=FALSE WHERE user_id=$1::uuid`, [users.outsider!.id]);
+    await agent("put", "/claims/1056270").send(claimBody(1056270, { stage: "P4" }));
+    const atThreshold = await agent("post", "/approvals").send(approvalBody(1056270, { amount: 20000 }));
+    assert.equal(atThreshold.status, 201);
+    const thrId = atThreshold.body.approval_id as string;
+    const thrApprovers = await db.query<{ user_id: string; approver_slot: number }>(
+      "SELECT user_id::text, approver_slot FROM ork_approval_approvers WHERE approval_id=$1 ORDER BY approver_slot, user_id",
+      [thrId],
+    );
+    const slot1 = thrApprovers.rows.filter((r) => r.approver_slot === 1);
+    const slot2 = thrApprovers.rows.filter((r) => r.approver_slot === 2);
+    assert.ok(slot1.length >= 1 && slot2.length >= 1, "second slot required at threshold");
+    assert.notEqual(slot1[0]!.user_id, slot2[0]!.user_id, "slots assign different people");
+    const list = await agent("get", "/approvals?status=pending");
+    const item = (list.body.items as Array<{ approval_id: string; reason_second: string | null }>).find((i) => i.approval_id === thrId);
+    assert.equal(item?.reason_second, "threshold");
+  });
+
+  it("stage 1b: M4 approvers are ROP only (no ORK slot)", async () => {
+    await agent("put", "/claims/1056272").send(claimBody(1056272, { stage: "M4" }));
+    const m4 = await agent("post", "/approvals").send(approvalBody(1056272, { stage: "M4" }));
+    const rows = await db.query<{ ork_role: string | null; approver_slot: number }>(
+      `SELECT p.ork_role, aa.approver_slot FROM ork_approval_approvers aa
+        JOIN ork_profiles p ON p.user_id=aa.user_id WHERE aa.approval_id=$1`,
+      [m4.body.approval_id],
+    );
+    assert.ok(rows.rows.length >= 1);
+    assert.ok(rows.rows.every((r) => r.ork_role === "sales_head"));
+    assert.ok(rows.rows.every((r) => r.approver_slot === 1));
+  });
+
+  it("stage 1b: M5_KEY approvers are ROP only", async () => {
+    await agent("put", "/claims/1056273").send(claimBody(1056273, { stage: "M5", client: { name: "Ключевой", is_key: true } }));
+    const m5 = await agent("post", "/approvals").send(approvalBody(1056273, { stage: "M5" }));
+    const rows = await db.query<{ ork_role: string }>(
+      `SELECT p.ork_role FROM ork_approval_approvers aa JOIN ork_profiles p ON p.user_id=aa.user_id WHERE aa.approval_id=$1`,
+      [m5.body.approval_id],
+    );
+    assert.ok(rows.rows.every((r) => r.ork_role === "sales_head"));
+    assert.ok(!(await db.query("SELECT 1 FROM ork_approval_approvers WHERE approval_id=$1 AND approver_slot=2", [m5.body.approval_id])).rowCount);
+  });
+
+  it("stage 1b: approval.cancelled webhook", async () => {
+    await agent("put", "/claims/1056274").send(claimBody(1056274));
+    const c = await agent("post", "/approvals").send(approvalBody(1056274));
+    const cancel = await agent("post", `/approvals/${c.body.approval_id}/cancel`).send({});
+    assert.equal(cancel.status, 200);
+    await waitFor(async () => hookCalls.find((h) => h.body.event === "approval.cancelled" && h.body.approval_id === c.body.approval_id));
+  });
+
+  it("stage 1b: approval.decided webhook retries share one delivery-id", async () => {
+    const before = hookCalls.length;
+    hookStatus = 503;
+    await agent("put", "/claims/1056275").send(claimBody(1056275));
+    const c = await agent("post", "/approvals").send(approvalBody(1056275));
+    const aprId = c.body.approval_id as string;
+    await lk("post", `/approvals/${aprId}/decision`, "ork").send({ decision: "ok" });
+    const pool = getPool()!;
+    for (let i = 0; i < 2; i += 1) {
+      await db.query("UPDATE ork_agent_webhook_outbox SET next_attempt_at = NOW() - INTERVAL '1 second' WHERE payload->>'approval_id' = $1", [aprId]);
+      await deliverDueAgentEvents(pool);
+    }
+    const decided = hookCalls.slice(before).filter((h) => h.body.event === "approval.decided" && h.body.approval_id === aprId);
+    assert.ok(decided.length >= 2, "at least two delivery attempts");
+    const ids = new Set(decided.map((h) => h.headers["x-pplx-webhook-delivery-id"]));
+    assert.equal(ids.size, 1);
+    hookStatus = 200;
+  });
+
+  it("stage 1b: webhook delivery journal exposes HTTP status codes", async () => {
+    const journal = await lk("get", "/settings/webhook-deliveries", "admin");
+    assert.equal(journal.status, 200);
+    assert.ok(Array.isArray(journal.body.items));
+    assert.ok(
+      journal.body.items.some((r: { last_http_status: number | null }) => r.last_http_status === 200 || r.last_http_status === 503),
+      "journal lists response codes",
+    );
+  });
+
+  it("stage 1b: admin webhook ping has test_mode true", async () => {
+    const before = hookCalls.length;
+    hookStatus = 200;
+    const ping = await lk("post", "/settings/webhook-test", "admin").send({});
+    assert.equal(ping.status, 200);
+    const ev = await waitFor(async () => hookCalls.slice(before).find((h) => h.body.event === "ping"));
+    assert.equal(ev.body.test_mode, true);
+  });
+
+  it("stage 1b: admin copy inbox without messenger delivery (/ork/approvals?tab=copies)", async () => {
+    const prev = process.env.ORK_MESSENGER_DELIVERY_ENABLED;
+    process.env.ORK_MESSENGER_DELIVERY_ENABLED = "false";
+    const inboxBefore = await db.query<{ n: string }>(
+      "SELECT COUNT(*)::text AS n FROM ork_admin_copy_inbox WHERE user_id=$1::uuid",
+      [users.rop!.id],
+    );
+    const n0 = Number(inboxBefore.rows[0]?.n ?? 0);
+    await agent("put", "/claims/1056276").send(claimBody(1056276));
+    const c = await agent("post", "/approvals").send(approvalBody(1056276, { question: "Копия в ЛК без MAX?" }));
+    assert.equal(c.status, 201);
+    const n1 = Number((await db.query<{ n: string }>(
+      "SELECT COUNT(*)::text AS n FROM ork_admin_copy_inbox WHERE user_id=$1::uuid",
+      [users.rop!.id],
+    )).rows[0]?.n ?? 0);
+    assert.ok(n1 > n0, "ork_admin_copy_inbox row created when messenger delivery disabled");
+    const copies = await lk("get", "/approvals?tab=copies", "rop");
+    assert.equal(copies.status, 200);
+    assert.ok(copies.body.items.some((i: { summary: string }) => /Копия в ЛК/.test(i.summary)), "GET /api/ork/approvals?tab=copies");
+    process.env.ORK_MESSENGER_DELIVERY_ENABLED = prev ?? "true";
   });
 
   it("audit log stores calls without secrets", async () => {

@@ -13,6 +13,7 @@ import { findActiveSummaryPublicationMeta } from "../bitrix24/tasks/work-reposit
 import { buildClaimVisibilitySql, canViewClaim } from "./claim-access";
 import { attemptAgentDelivery } from "./agent-webhook";
 import { writeOrkAudit } from "./audit";
+import { loadAdminNotifySettings } from "./admin-copy";
 import { loadOrkConfig } from "./config";
 import {
   ORK_AGENT_STATE_LABELS,
@@ -29,11 +30,14 @@ import {
   listApprovalRulesForAgent,
   listApprovalSettings,
   listApproverOptions,
+  listWebhookDeliveries,
+  updateAdminNotifySettings,
   updateApprovalRule,
   updateSecondRule,
 } from "./approval-settings";
 import { formatAgentLinkLine, loadAgentLinkStatus } from "./agent-link-status";
-import { addClaimComment, loadOrkSettings, OrkError, recordDecision } from "./service";
+import { enqueueAgentEvent, buildDeliveryId } from "./agent-webhook";
+import { addClaimComment, loadOrkSettings, OrkError, patchClaimByHuman, recordDecision } from "./service";
 import { OrkValidationError, parseB24Id, parseText } from "./validate";
 
 async function resolveApprovalActor(
@@ -145,6 +149,7 @@ export function createOrkLkRouter(): express.Router {
 
   router.get("/me", handle(async ({ pool, actor }) => {
     const settings = await loadOrkSettings(pool);
+    const adminNotify = await loadAdminNotifySettings(pool);
     const count = await pool.query<{ n: number }>(
       `SELECT COUNT(*)::int AS n FROM ork_approval_approvers aa JOIN ork_approvals a ON a.id=aa.approval_id
         WHERE aa.decision IS NULL AND a.status='pending'
@@ -164,6 +169,7 @@ export function createOrkLkRouter(): express.Router {
         id: actor.userId, fullName: actor.fullName, orkRole: actor.orkRole,
         orkRoleLabel: actor.orkRole ? ORK_ROLE_LABELS[actor.orkRole] : null,
         isAdmin: actor.isAdmin, canConfigure: actor.canConfigure, b24UserId: actor.b24UserId, scope: actor.scope,
+        receivesAdminCopies: adminNotify.userId === actor.userId,
       },
       menu: {
         approvals: actor.hasOrkAccess,
@@ -197,6 +203,18 @@ export function createOrkLkRouter(): express.Router {
               WHERE aa.approval_id = a.id AND aa.user_id = $1::uuid AND aa.decision IS NOT NULL
             )
           ORDER BY a.due_at NULLS LAST`,
+        [actor.userId],
+      );
+      return { items: r.rows };
+    }
+    if (tab === "copies") {
+      const admin = await loadAdminNotifySettings(pool);
+      if (!admin.userId || actor.userId !== admin.userId) {
+        throw new OrkError(403, "FORBIDDEN", "Копии доступны только выбранному администратору.");
+      }
+      const r = await pool.query(
+        `SELECT id::text, kind, approval_id, claim_id::text, summary, created_at
+           FROM ork_admin_copy_inbox WHERE user_id=$1::uuid ORDER BY created_at DESC LIMIT 200`,
         [actor.userId],
       );
       return { items: r.rows };
@@ -283,6 +301,31 @@ export function createOrkLkRouter(): express.Router {
   router.put("/settings/approvals-second", handle(async ({ pool, actor, req }) => {
     await updateSecondRule(pool, actor.userId, (req.body ?? {}) as Record<string, unknown>);
     return { ok: true };
+  }, { settings: true }));
+
+  router.put("/settings/admin-notify", handle(async ({ pool, actor, req }) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    await updateAdminNotifySettings(pool, actor.userId, {
+      admin_notify_copy: typeof body.admin_notify_copy === "boolean" ? body.admin_notify_copy : undefined,
+      admin_notify_user_id: body.admin_notify_user_id === null ? null : (typeof body.admin_notify_user_id === "string" ? body.admin_notify_user_id : undefined),
+    });
+    return { ok: true };
+  }, { settings: true }));
+
+  router.get("/settings/webhook-deliveries", handle(async ({ pool, req }) => {
+    const event = typeof req.query.event === "string" && req.query.event.trim() ? req.query.event.trim() : null;
+    return { items: await listWebhookDeliveries(pool, event) };
+  }, { settings: true }));
+
+  router.post("/settings/webhook-test", handle(async ({ pool, actor }) => {
+    if (!actor.isAdmin && actor.lkRole !== "admin") throw new OrkError(403, "FORBIDDEN", "Только администратор ЛК.");
+    const outboxId = await enqueueAgentEvent(pool, buildDeliveryId("ping", actor.userId, Date.now()), "ping", {
+      event: "ping",
+      test_mode: true,
+      created_at: new Date().toISOString(),
+    });
+    if (outboxId) await attemptAgentDelivery(pool, outboxId);
+    return { ok: true, outbox_id: outboxId };
   }, { settings: true }));
 
   router.get("/settings/approvals-audit", handle(async ({ pool }) => {
@@ -501,6 +544,41 @@ export function createOrkLkRouter(): express.Router {
     };
   }));
 
+  router.patch("/claims/:id", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    if (!actor.canConfigure && actor.scope !== "all") {
+      throw new OrkError(403, "FORBIDDEN", "Изменять карточку могут только координаторы ОРК.");
+    }
+    const prior = await pool.query<{ stage: string | null; amount_estimate: string | null; fields: Record<string, unknown> }>(
+      "SELECT stage, amount_estimate::text, fields FROM ork_claims WHERE id=$1::uuid",
+      [id],
+    );
+    if (!prior.rows[0]) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const changes: Array<{ field: "stage" | "amount_estimate" | "decision_label"; before: unknown; after: unknown }> = [];
+    if (body.stage !== undefined) {
+      if (typeof body.stage !== "string" || !body.stage.trim()) throw new OrkValidationError("stage: код этапа.");
+      changes.push({ field: "stage", before: prior.rows[0].stage, after: body.stage.trim() });
+    }
+    if (body.amount_estimate !== undefined) {
+      const amt = Number(body.amount_estimate);
+      if (!Number.isFinite(amt) || amt < 0) throw new OrkValidationError("amount_estimate: неотрицательное число.");
+      changes.push({ field: "amount_estimate", before: prior.rows[0].amount_estimate ? Number(prior.rows[0].amount_estimate) : null, after: amt });
+    }
+    if (body.decision_label !== undefined) {
+      const label = parseText(body.decision_label, "decision_label", 500, false);
+      changes.push({
+        field: "decision_label",
+        before: typeof prior.rows[0].fields?.decision_label === "string" ? prior.rows[0].fields.decision_label : null,
+        after: label,
+      });
+    }
+    const r = await patchClaimByHuman(pool, id, actor.userId, actor.fullName, changes);
+    await writeOrkAudit(pool, { channel: "lk", action: "claim.human_patch", actorUserId: actor.userId, target: id });
+    return { ok: true, outbox_id: r.outboxId };
+  }));
+
   router.post("/claims/:id/comments", handle(async ({ pool, actor, req }) => {
     const id = String(req.params.id);
     if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
@@ -583,9 +661,8 @@ export function createOrkLkRouter(): express.Router {
     if (typeof role !== "string" || !(ORK_ROLES as readonly string[]).includes(role)) throw new OrkValidationError("ork_role: неизвестная роль.");
     if (role === "ork_admin" && actor.lkRole !== "admin") throw new OrkError(403, "FORBIDDEN", "Роль администратора раздела назначает только администратор ЛК.");
     const b24 = parseB24Id(body.b24_user_id, "b24_user_id");
-    if ((role === "client_manager" || role === "ork_head" || role === "sales_head") && !b24) {
-      throw new OrkValidationError("Для этой роли нужен ID сотрудника в Б24.");
-    }
+    const active = body.active !== false;
+    if (active && !b24) throw new OrkValidationError("ID Б24 обязателен для активного профиля ОРК.");
     if (body.active !== undefined && typeof body.active !== "boolean") throw new OrkValidationError("active: true/false.");
     const user = await pool.query("SELECT 1 FROM users WHERE id=$1::uuid", [userId]);
     if (!user.rowCount) throw new OrkError(404, "NOT_FOUND", "Пользователь не найден.");

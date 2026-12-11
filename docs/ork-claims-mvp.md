@@ -11,7 +11,7 @@
 | Бизнес-логика: карточки, согласования, решения | `src/ork/service.ts` |
 | Справочник агентов | `src/ork/agents-catalog.ts`, таблица `ork_agents` |
 | Согласования в MAX/Telegram через ботов ЛК, кнопки `ork:<id>:ok\|no\|edit` | `src/ork/messenger/*`, вебхуки `tanbot-max` / `tanbot-telegram` |
-| Вебхук ЛК → агент (outbox, повторы 1/5/15/60 мин) | `src/ork/agent-webhook.ts` |
+| Вебхук ЛК → агент (outbox, повторы 1/5/30 мин) | `src/ork/agent-webhook.ts` |
 | API ЛК `/api/ork/*`, доступ | `src/ork/lk-router.ts`, `src/ork/access.ts` |
 | Экраны `/ork/approvals`, `/ork/claims`, `/ork/agents`, `/ork/settings`, карточка `/ork/claims/:id` | `public/ork*.{html,js,css}` |
 | Привязка MAX для согласований в общем профиле | `public/profile.html`, `public/profile.js` → `/api/ork/profile/max-*` |
