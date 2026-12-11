@@ -55,8 +55,8 @@ export function constantTimeEqual(a: string, b: string): boolean {
   return out === 0;
 }
 
-/** Retry schedule after a failed attempt: 1, 5, 15, 60 minutes; then failed. */
-export const AGENT_WEBHOOK_RETRY_MINUTES = [1, 5, 15, 60] as const;
+/** Retry schedule after a failed attempt: 1, 5, 30 minutes; then failed. */
+export const AGENT_WEBHOOK_RETRY_MINUTES = [1, 5, 30] as const;
 export const AGENT_WEBHOOK_TIMEOUT_MS = 10_000;
 export const AGENT_WEBHOOK_MAX_BODY_BYTES = 256 * 1024;
 export const ORK_AGENT_JSON_LIMIT = "256kb";

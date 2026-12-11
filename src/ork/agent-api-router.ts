@@ -198,7 +198,7 @@ export function createOrkAgentApiRouter(): express.Router {
     if (!b24) throw new OrkValidationError("Поле b24_user_id обязательно.");
     const claim = parseB24Id(body.claim_b24_task_id, "claim_b24_task_id");
     const r = await notifyUser(pool, b24, parseText(body.text, "text", 3000), claim);
-    return { status: 200, body: { status: r.status } };
+    return { status: 201, body: { status: r.status } };
   }));
 
   router.use((_req: Request, res: Response) => sendError(res, 404, "NOT_FOUND", "Not found"));
