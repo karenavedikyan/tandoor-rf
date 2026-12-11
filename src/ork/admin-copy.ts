@@ -11,7 +11,7 @@ function isPool(db: Db): db is Pool {
   return typeof (db as Pool).connect === "function";
 }
 
-export type AdminCopyKind = "approval_created" | "approval_decision" | "agent_notify";
+export type AdminCopyKind = "approval_created" | "approval_decision" | "agent_notify" | "approval_overdue";
 
 export type AdminNotifySettings = {
   enabled: boolean;

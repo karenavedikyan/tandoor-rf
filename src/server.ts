@@ -45,6 +45,7 @@ import { createTanbotMaxWebhookRouter } from "./tanbot-max/webhook-router";
 import { createOrkAgentApiRouter } from "./ork/agent-api-router";
 import { createOrkLkRouter } from "./ork/lk-router";
 import { startOrkAgentWebhookWorker } from "./ork/agent-webhook";
+import { startOrkApprovalReminderWorker } from "./ork/reminder-scheduler";
 import { loadOrkConfig } from "./ork/config";
 import { stageAttachmentHandler } from "./tan-tracker/attachments";
 import { publicHolderStageAttachmentHandler } from "./tan-tracker/public-holder";
@@ -459,6 +460,7 @@ let stopTanbotOutboxWorker: (() => void) | null = null;
 let stopTanbotMaxOutboxWorker: (() => void) | null = null;
 let stopAutomaticReceiptWorker: (() => void) | null = null;
 let stopOrkAgentWebhookWorker: (() => void) | null = null;
+let stopOrkApprovalReminderWorker: (() => void) | null = null;
 
 /** 1C / Bitrix background chain (isolated from Tanbot workers). */
 export async function runOneCBackgroundIntegrationStartup(
@@ -523,6 +525,10 @@ export function startServer(): ReturnType<express.Application["listen"]> {
         stopOrkAgentWebhookWorker = startOrkAgentWebhookWorker(pool).stop;
         console.log("ORK agent webhook worker enabled");
       }
+      if (ork.enabled && ork.reminderWorkerEnabled) {
+        stopOrkApprovalReminderWorker = startOrkApprovalReminderWorker(pool).stop;
+        console.log("ORK approval reminder worker enabled");
+      }
       void ensureApprovedTechnicalWebhooks(pool).catch(() =>
         console.error("Technical bot webhook: startup verification failed"),
       );
@@ -535,6 +541,7 @@ export function startServer(): ReturnType<express.Application["listen"]> {
     stopTanbotMaxOutboxWorker?.();
     stopAutomaticReceiptWorker?.();
     stopOrkAgentWebhookWorker?.();
+    stopOrkApprovalReminderWorker?.();
     server.close(() => {
       void closePool()
         .catch(() => undefined)
