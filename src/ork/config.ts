@@ -8,6 +8,7 @@ export type OrkConfig = {
   messengerDeliveryEnabled: boolean;
   publicOrigin: string;
   webhookWorkerEnabled: boolean;
+  reminderWorkerEnabled: boolean;
 };
 
 function flag(raw: string | undefined, fallback = false): boolean {
@@ -45,6 +46,7 @@ export function loadOrkConfig(env: NodeJS.ProcessEnv = process.env): OrkConfig {
     messengerDeliveryEnabled: flag(env.ORK_MESSENGER_DELIVERY_ENABLED ?? env.ORK_MAX_DELIVERY_ENABLED),
     publicOrigin: (env.ORK_PUBLIC_ORIGIN?.trim() || env.APP_ORIGIN?.trim() || "https://lk.tandoor.ru").replace(/\/$/, ""),
     webhookWorkerEnabled: flag(env.ORK_AGENT_WEBHOOK_WORKER_ENABLED, true),
+    reminderWorkerEnabled: flag(env.ORK_APPROVAL_REMINDER_WORKER_ENABLED, true),
   };
 }
 

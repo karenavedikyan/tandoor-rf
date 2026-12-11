@@ -16,7 +16,12 @@ const RULE_LABELS: Record<string, string> = {
   stage: "этап требует РОП",
 };
 
-export function buildApprovalMessengerText(a: OrkApprovalView): string {
+const REMINDER_PREFIX: Record<string, string> = {
+  pre_due: "⏰ Напоминание: до срока 1 час.",
+  overdue: "⚠ Просрочено. Нужен ответ.",
+};
+
+export function buildApprovalMessengerText(a: OrkApprovalView, reminderType?: string | null): string {
   const tags = [a.category ? ORK_CATEGORIES[a.category] ?? a.category : null, a.claim_type ? ORK_TYPES[a.claim_type] ?? a.claim_type : null]
     .filter(Boolean)
     .join(", ");
@@ -24,6 +29,7 @@ export function buildApprovalMessengerText(a: OrkApprovalView): string {
   const head = [`№${a.claim_no}`, a.client_name ? clip(a.client_name, 60) : null].filter(Boolean).join(" · ");
   const lines = [
     a.test_mode ? "[ТЕСТ]" : null,
+    reminderType && REMINDER_PREFIX[reminderType] ? REMINDER_PREFIX[reminderType] : null,
     head,
     `Этап: ${stageLine}`,
     clip(a.question, 1500),

@@ -4,11 +4,12 @@ import { loadOrkApprovalView } from "./approval-view";
 import type { PoolClient } from "pg";
 
 export const ORK_APPROVAL_OUTBOX_EVENT = "ork.approval.request";
+export const ORK_APPROVAL_REMINDER_OUTBOX_EVENT = "ork.approval.reminder";
 export const ORK_ADMIN_COPY_OUTBOX_EVENT = "ork.admin.copy";
 export const ORK_EXPERT_INFORM_OUTBOX_EVENT = "ork.expert.inform";
 
 export function isOrkApprovalOutboxEvent(eventType: string): boolean {
-  return eventType === ORK_APPROVAL_OUTBOX_EVENT;
+  return eventType === ORK_APPROVAL_OUTBOX_EVENT || eventType === ORK_APPROVAL_REMINDER_OUTBOX_EVENT;
 }
 
 export function isOrkAdminCopyOutboxEvent(eventType: string): boolean {
@@ -31,7 +32,11 @@ export async function buildOrkApprovalMaxOutboxDelivery(
   const approvalId = String(payload.approvalId ?? "");
   const view = await loadOrkApprovalView(client, approvalId);
   if (!view) return { text: "Запрос на согласование недоступен." };
-  return { text: buildApprovalMessengerText(view), inlineButtons: buildApprovalMessengerButtons(view, appOrigin) };
+  const reminderType = typeof payload.reminderType === "string" ? payload.reminderType : null;
+  return {
+    text: buildApprovalMessengerText(view, reminderType),
+    inlineButtons: buildApprovalMessengerButtons(view, appOrigin),
+  };
 }
 
 export async function buildOrkApprovalTelegramOutboxSendBody(
@@ -42,8 +47,9 @@ export async function buildOrkApprovalTelegramOutboxSendBody(
   const approvalId = String(payload.approvalId ?? "");
   const view = await loadOrkApprovalView(client, approvalId);
   if (!view) return { text: "Запрос на согласование недоступен.", disable_web_page_preview: true };
+  const reminderType = typeof payload.reminderType === "string" ? payload.reminderType : null;
   return {
-    text: buildApprovalMessengerText(view),
+    text: buildApprovalMessengerText(view, reminderType),
     disable_web_page_preview: true,
     reply_markup: buildApprovalTelegramKeyboard(view, appOrigin),
   };

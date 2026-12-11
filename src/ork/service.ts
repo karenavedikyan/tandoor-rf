@@ -38,14 +38,37 @@ export async function withTx<T>(pool: Pool, fn: (client: PoolClient) => Promise<
   }
 }
 
-export type OrkSettings = { thresholdRub: number; globalTestMode: boolean };
+export type OrkSettings = {
+  thresholdRub: number;
+  globalTestMode: boolean;
+  slaClientReplyHours: number;
+  slaMaterialsDays: number;
+  slaDecisionDays: number;
+  slaFactoryDays: number;
+};
 
 export async function loadOrkSettings(db: Db): Promise<OrkSettings> {
-  const r = await db.query<{ second_approver_threshold_rub: string; global_test_mode: boolean }>(
-    "SELECT second_approver_threshold_rub::text, global_test_mode FROM ork_settings WHERE id = 1",
+  const r = await db.query<{
+    second_approver_threshold_rub: string;
+    global_test_mode: boolean;
+    sla_client_reply_hours: number;
+    sla_materials_days: number;
+    sla_decision_days: number;
+    sla_factory_days: number;
+  }>(
+    `SELECT second_approver_threshold_rub::text, global_test_mode,
+            sla_client_reply_hours, sla_materials_days, sla_decision_days, sla_factory_days
+       FROM ork_settings WHERE id = 1`,
   );
   const row = r.rows[0];
-  return { thresholdRub: row ? Number(row.second_approver_threshold_rub) : 20000, globalTestMode: row ? row.global_test_mode : true };
+  return {
+    thresholdRub: row ? Number(row.second_approver_threshold_rub) : 20000,
+    globalTestMode: row ? row.global_test_mode : true,
+    slaClientReplyHours: row?.sla_client_reply_hours ?? 2,
+    slaMaterialsDays: row?.sla_materials_days ?? 2,
+    slaDecisionDays: row?.sla_decision_days ?? 1,
+    slaFactoryDays: row?.sla_factory_days ?? 2,
+  };
 }
 
 export function claimLkUrl(claimId: string): string {
