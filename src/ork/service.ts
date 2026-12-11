@@ -15,6 +15,7 @@ import { editApprovalMessengerDeliveries } from "./messenger/edit-deliveries";
 import { attachClaimClientGuid } from "./claim-client";
 import { ensureAgentKnown } from "./agents-catalog";
 import { OrkError } from "./errors";
+import { EFFECTIVE_USER_B24_SQL } from "../shared/b24-user-id";
 import { OrkValidationError, type ApprovalInput, type ClaimInput } from "./validate";
 export { OrkError } from "./errors";
 
@@ -207,11 +208,13 @@ export async function createApproval(pool: Pool, input: ApprovalInput): Promise<
         input.dueAt, input.priority, requiredRoles, rules, testMode, input.section, input.objectType, actionCode],
     );
     for (const c of resolved) {
-      const prof = await db.query<{ ork_role: string | null; b24_user_id: string | null }>(
-        `SELECT p.ork_role, p.b24_user_id::text FROM ork_profiles p WHERE p.user_id = $1::uuid AND p.active`,
+      const prof = await db.query<{ ork_role: string | null; effective_b24_user_id: string | null }>(
+        `SELECT p.ork_role, ${EFFECTIVE_USER_B24_SQL}::text AS effective_b24_user_id
+           FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id AND p.active
+          WHERE u.id = $1::uuid`,
         [c.userId],
       );
-      if (!prof.rows[0]?.b24_user_id) {
+      if (!prof.rows[0]?.effective_b24_user_id) {
         throw new OrkError(422, "APPROVER_NOT_FOUND", "У согласующего нет активного ID Б24 в профиле ОРК.");
       }
       await db.query(
@@ -297,8 +300,9 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
       [input.approvalId],
     );
     const eventActorId = input.actingUserId ?? approverUserId;
-    const user = await db.query<{ full_name: string; b24_user_id: string | null; role: string }>(
-      `SELECT u.full_name, u.role, p.b24_user_id::text FROM users u LEFT JOIN ork_profiles p ON p.user_id=u.id AND p.active WHERE u.id=$1::uuid`,
+    const user = await db.query<{ full_name: string; effective_b24_user_id: string | null; role: string }>(
+      `SELECT u.full_name, u.role, ${EFFECTIVE_USER_B24_SQL}::text AS effective_b24_user_id
+         FROM users u LEFT JOIN ork_profiles p ON p.user_id=u.id AND p.active WHERE u.id=$1::uuid`,
       [eventActorId],
     );
     const actorName = input.actorLabel?.trim() || user.rows[0]?.full_name || "";
@@ -367,8 +371,8 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
       "SELECT b24_task_id::text, claim_no FROM ork_claims WHERE id=$1::uuid",
       [approval.claim_id],
     );
-    const all = await db.query<{ full_name: string; b24_user_id: string | null; ork_role: string | null; user_role: string; decision: string; comment: string | null; channel: string; decided_at: Date; edited_draft_text: string | null }>(
-      `SELECT u.full_name, p.b24_user_id::text, aa.ork_role, u.role AS user_role, aa.decision, aa.comment, aa.channel, aa.decided_at, aa.edited_draft_text
+    const all = await db.query<{ full_name: string; effective_b24_user_id: string | null; ork_role: string | null; user_role: string; decision: string; comment: string | null; channel: string; decided_at: Date; edited_draft_text: string | null }>(
+      `SELECT u.full_name, ${EFFECTIVE_USER_B24_SQL}::text AS effective_b24_user_id, aa.ork_role, u.role AS user_role, aa.decision, aa.comment, aa.channel, aa.decided_at, aa.edited_draft_text
          FROM ork_approval_approvers aa JOIN users u ON u.id=aa.user_id LEFT JOIN ork_profiles p ON p.user_id=aa.user_id AND p.active
         WHERE aa.approval_id=$1 AND aa.decision IS NOT NULL ORDER BY aa.decided_at`,
       [input.approvalId],
@@ -385,7 +389,7 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
       edited_draft_text: lastEdited,
       decided_by: {
         name: actorName,
-        b24_id: user.rows[0]?.b24_user_id ? Number(user.rows[0].b24_user_id) : null,
+        b24_id: user.rows[0]?.effective_b24_user_id ? Number(user.rows[0].effective_b24_user_id) : null,
         role: apiApproverRole(mine.ork_role, user.rows[0]?.role ?? "manager"),
       },
       decided_at: toMskIso(decidedAt),
@@ -393,7 +397,7 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
       test_mode: approval.test_mode,
       approvals: all.rows.map((r) => ({
         name: r.full_name,
-        b24_id: r.b24_user_id ? Number(r.b24_user_id) : null,
+        b24_id: r.effective_b24_user_id ? Number(r.effective_b24_user_id) : null,
         role: apiApproverRole(r.ork_role, r.user_role),
         decision: r.decision,
         comment: r.comment ?? "",
@@ -516,7 +520,7 @@ export async function listApprovalsForAgent(
             a.requested_roles, a.rules_applied,
             COALESCE((SELECT json_agg(json_build_object(
                        'name', u.full_name,
-                       'b24_id', p.b24_user_id,
+                       'b24_id', ${EFFECTIVE_USER_B24_SQL},
                        'role', CASE
                          WHEN p.ork_role IN ('ork_head', 'ork_executor') THEN 'ork_specialist'
                          WHEN p.ork_role = 'sales_head' THEN 'rop'
@@ -550,8 +554,9 @@ export async function listApprovalsForAgent(
 
 export async function notifyUser(pool: Pool, b24UserId: number, text: string, claimB24TaskId: number | null): Promise<{ status: string }> {
   const p = await pool.query<{ user_id: string }>(
-    `SELECT p.user_id::text FROM ork_profiles p JOIN users u ON u.id=p.user_id
-      WHERE p.active AND u.status='active' AND p.b24_user_id=$1`,
+    `SELECT u.id::text AS user_id FROM users u
+      LEFT JOIN ork_profiles p ON p.user_id = u.id AND p.active
+      WHERE u.status = 'active' AND ${EFFECTIVE_USER_B24_SQL} = $1`,
     [b24UserId],
   );
   const profile = p.rows[0];
@@ -653,8 +658,9 @@ export async function addClaimComment(pool: Pool, claimId: string, userId: strin
   const r = await withTx(pool, async (db) => {
     const claim = await db.query<{ b24_task_id: string }>("SELECT b24_task_id::text FROM ork_claims WHERE id=$1::uuid", [claimId]);
     if (!claim.rows[0]) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
-    const u = await db.query<{ full_name: string; b24_user_id: string | null }>(
-      "SELECT u.full_name, p.b24_user_id::text FROM users u LEFT JOIN ork_profiles p ON p.user_id=u.id WHERE u.id=$1::uuid",
+    const u = await db.query<{ full_name: string; effective_b24_user_id: string | null }>(
+      `SELECT u.full_name, ${EFFECTIVE_USER_B24_SQL}::text AS effective_b24_user_id
+         FROM users u LEFT JOIN ork_profiles p ON p.user_id=u.id AND p.active WHERE u.id=$1::uuid`,
       [userId],
     );
     const ev = await db.query<{ id: string; created_at: Date }>(
@@ -667,7 +673,7 @@ export async function addClaimComment(pool: Pool, claimId: string, userId: strin
       event: "claim.comment",
       claim_b24_task_id: Number(claim.rows[0].b24_task_id),
       text,
-      author: { name: u.rows[0]?.full_name ?? "", b24_id: u.rows[0]?.b24_user_id ? Number(u.rows[0].b24_user_id) : null },
+      author: { name: u.rows[0]?.full_name ?? "", b24_id: u.rows[0]?.effective_b24_user_id ? Number(u.rows[0].effective_b24_user_id) : null },
       created_at: toMskIso(ev.rows[0]!.created_at),
     });
     return { eventId, outboxId };

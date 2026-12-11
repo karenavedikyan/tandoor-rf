@@ -138,6 +138,81 @@
     jsonEl.textContent = JSON.stringify(overviewData, null, 2);
   }
 
+  function renderEmployeesB24Table(items) {
+    var el = document.getElementById("employees-b24-table");
+    if (!el) return;
+  function roleLabel(role) {
+    var map = { admin: "Админ", director: "Директор", rop: "РОП", regional_manager: "РМ", manager: "Менеджер" };
+    return map[role] || role;
+  }
+    if (!items || !items.length) {
+      el.innerHTML = "<p class=\"clients-subtitle\">Нет записей.</p>";
+      return;
+    }
+    el.innerHTML =
+      "<table class=\"clients-table\"><thead><tr><th>ФИО</th><th>Email</th><th>Роль</th><th>ID Б24</th><th></th></tr></thead><tbody>" +
+      items
+        .map(function (row) {
+          var missing = row.missingB24 ? " · без ID" : "";
+          var b24Cell = row.b24UserId != null
+            ? "<input class=\"field__input employees-b24-input\" data-user-id=\"" + shell.escapeHtml(row.id) + "\" type=\"number\" min=\"1\" value=\"" + row.b24UserId + "\" />"
+            : "<input class=\"field__input employees-b24-input\" data-user-id=\"" + shell.escapeHtml(row.id) + "\" type=\"number\" min=\"1\" placeholder=\"ID\" />";
+          return "<tr><td>" + shell.escapeHtml(row.fullName) + missing + "</td><td>" + shell.escapeHtml(row.email) +
+            "</td><td>" + shell.escapeHtml(roleLabel(row.role)) + "</td><td>" + b24Cell +
+            "</td><td><button type=\"button\" class=\"workspace-button workspace-button--secondary employees-b24-save\" data-user-id=\"" +
+            shell.escapeHtml(row.id) + "\">Сохранить</button></td></tr>";
+        })
+        .join("") +
+      "</tbody></table>";
+    el.querySelectorAll(".employees-b24-save").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var userId = btn.getAttribute("data-user-id");
+        var input = el.querySelector('.employees-b24-input[data-user-id="' + userId + '"]');
+        if (!input || !input.value.trim()) {
+          setStatus("Укажите ID Б24.", "error");
+          return;
+        }
+        api
+          .apiRequest("/api/admin/access/employees/" + encodeURIComponent(userId) + "/b24", {
+            method: "PATCH",
+            body: { b24UserId: Number(input.value.trim()) },
+          })
+          .then(function (result) {
+            if (result.response.status !== 200) {
+              throw new Error(api.extractErrorMessage(result.data, "Не удалось сохранить ID."));
+            }
+            setStatus("ID Б24 сохранён.", "success");
+            loadEmployeesB24();
+          })
+          .catch(function (err) {
+            setStatus(err.message, "error");
+          });
+      });
+    });
+  }
+
+  function loadEmployeesB24() {
+    var only = document.getElementById("employees-missing-b24-only");
+    var q = only && only.checked ? "?missingB24=1" : "";
+    return api.apiRequest("/api/admin/access/employees" + q).then(function (result) {
+      if (result.response.status !== 200) {
+        throw new Error(api.extractErrorMessage(result.data, "Не удалось загрузить список."));
+      }
+      renderEmployeesB24Table(result.data.items || []);
+    });
+  }
+
+  document.getElementById("employees-b24-refresh")?.addEventListener("click", function () {
+    loadEmployeesB24().catch(function (err) {
+      setStatus(err.message, "error");
+    });
+  });
+  document.getElementById("employees-missing-b24-only")?.addEventListener("change", function () {
+    loadEmployeesB24().catch(function (err) {
+      setStatus(err.message, "error");
+    });
+  });
+
   function loadOverview() {
     return api.apiRequest("/api/admin/access/overview").then(function (result) {
       if (result.response.status !== 200) {
@@ -469,6 +544,9 @@
       return;
     }
     document.getElementById("admin-access-app").classList.remove("clients-hidden");
+    loadEmployeesB24().catch(function (err) {
+      setStatus(err.message, "error");
+    });
     loadOverview().catch(function (err) {
       setStatus(err.message, "error");
     });

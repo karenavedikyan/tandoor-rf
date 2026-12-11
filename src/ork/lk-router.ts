@@ -645,10 +645,18 @@ export function createOrkLkRouter(): express.Router {
 
   /* ------------------------------------------------------------- admin */
 
-  router.get("/admin/profiles", handle(async ({ pool }) => {
+  router.get("/admin/profiles", handle(async ({ pool, req }) => {
+    const missingOnly = req.query.missing_b24 === "1" || req.query.missing_b24 === "true";
     const r = await pool.query(
-      `SELECT p.user_id::text, u.full_name, u.email, p.ork_role, p.b24_user_id::text, (p.max_user_id IS NOT NULL) AS max_linked, p.active
-         FROM ork_profiles p JOIN users u ON u.id=p.user_id ORDER BY u.full_name`,
+      `SELECT p.user_id::text, u.full_name, u.email, p.ork_role,
+              u.b24_user_id::text AS user_b24_user_id,
+              p.b24_user_id::text AS ork_b24_user_id,
+              (u.b24_user_id IS NULL AND p.b24_user_id IS NULL) AS missing_b24,
+              (p.max_user_id IS NOT NULL) AS max_linked, p.active
+         FROM ork_profiles p JOIN users u ON u.id=p.user_id
+        WHERE ($1::boolean IS NOT TRUE OR (u.b24_user_id IS NULL AND p.b24_user_id IS NULL))
+        ORDER BY u.full_name`,
+      [missingOnly],
     );
     return { items: r.rows, roles: ORK_ROLES.map((code) => ({ code, label: ORK_ROLE_LABELS[code] })) };
   }, { admin: true }));
@@ -667,6 +675,12 @@ export function createOrkLkRouter(): express.Router {
     const user = await pool.query("SELECT 1 FROM users WHERE id=$1::uuid", [userId]);
     if (!user.rowCount) throw new OrkError(404, "NOT_FOUND", "Пользователь не найден.");
     try {
+      if (b24) {
+        await pool.query(
+          `UPDATE users SET b24_user_id=$2, updated_at=NOW() WHERE id=$1::uuid`,
+          [userId, b24],
+        );
+      }
       await pool.query(
         `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active) VALUES ($1::uuid, $2, $3, COALESCE($4, TRUE))
          ON CONFLICT (user_id) DO UPDATE SET ork_role=EXCLUDED.ork_role, b24_user_id=EXCLUDED.b24_user_id,
@@ -674,7 +688,7 @@ export function createOrkLkRouter(): express.Router {
         [userId, role, b24, body.active ?? null],
       );
     } catch (error) {
-      if ((error as { code?: string }).code === "23505") throw new OrkError(409, "B24_ID_TAKEN", "Этот ID Б24 уже привязан к другому профилю.");
+      if ((error as { code?: string }).code === "23505") throw new OrkError(409, "B24_ID_TAKEN", "Этот ID Б24 уже указан у другого сотрудника.");
       throw error;
     }
     await writeOrkAudit(pool, { channel: "lk", action: "admin.profile_upsert", actorUserId: actor.userId, target: userId, details: { role } });

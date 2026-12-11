@@ -1,6 +1,8 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
 import { hashPassword } from "../auth/password";
+import { parseUserB24UserId } from "../shared/b24-user-id";
+import { isInternalLkRole } from "../shared/user";
 import { normalizeEmail } from "../validation/email";
 import { withTransaction, AccessServiceError } from "./db";
 
@@ -8,7 +10,7 @@ const ROLES = ["manager", "assistant", "regional_manager", "rop", "director"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 export type RolloutEntry = {
   email: string; fullName: string; role: string; employeeId: string | null;
-  userId: string | null;
+  userId: string | null; b24UserId: number;
 };
 type StagedEntry = RolloutEntry & {
   passwordHash: string; existingUserId: string | null; expectedUpdatedAt: string | null;
@@ -39,10 +41,14 @@ export function parseRollout(raw: unknown): { id: string; basis: string; entries
     const userId = r.userId == null ? null : String(r.userId).toLowerCase();
     if ((employeeId && !UUID.test(employeeId)) || (userId && !UUID.test(userId))) fail("Некорректный GUID.");
     if (!employeeId && r.role !== "director") fail("Сотруднику нужна реальная привязка к 1С.");
+    const b24Parsed = parseUserB24UserId(r.b24UserId ?? r.b24_user_id);
+    if (!isInternalLkRole(r.role) || b24Parsed === undefined || b24Parsed === null) {
+      fail("Укажите ID Б24 (целое число больше нуля) для каждого сотрудника.");
+    }
     if (emails.has(email) || (employeeId && employees.has(employeeId)) || (userId && users.has(userId)))
       fail("Повтор email, аккаунта или сотрудника в списке.");
     emails.add(email); if (employeeId) employees.add(employeeId); if (userId) users.add(userId);
-    return { email, fullName, role: r.role, employeeId, userId };
+    return { email, fullName, role: r.role, employeeId, userId, b24UserId: b24Parsed };
   });
   return { id: input.id.toLowerCase(), basis: input.basis.trim(), entries };
 }
@@ -177,15 +183,15 @@ export async function applyEmployeeRollout(actorId: string, id: string, receipt:
       const userId = previous?.id ?? randomUUID();
       appliedUserIds.push(userId);
       if (previous) {
-        await client.query(`UPDATE users SET email=$2,full_name=$3,role=$4,password_hash=$5,
+        await client.query(`UPDATE users SET email=$2,full_name=$3,role=$4,password_hash=$5,b24_user_id=$6,
           password_must_change=TRUE,status='active',updated_at=NOW() WHERE id=$1`,
-        [userId, entry.email, entry.fullName, entry.role, entry.passwordHash]);
+        [userId, entry.email, entry.fullName, entry.role, entry.passwordHash, entry.b24UserId]);
         await client.query("UPDATE sessions SET revoked_at=NOW() WHERE user_id=$1 AND revoked_at IS NULL", [userId]);
       } else {
         await client.query(`INSERT INTO users
-          (id,email,full_name,role,password_hash,password_must_change,status)
-          VALUES ($1,$2,$3,$4,$5,TRUE,'active')`,
-        [userId, entry.email, entry.fullName, entry.role, entry.passwordHash]);
+          (id,email,full_name,role,password_hash,password_must_change,status,b24_user_id)
+          VALUES ($1,$2,$3,$4,$5,TRUE,'active',$6)`,
+        [userId, entry.email, entry.fullName, entry.role, entry.passwordHash, entry.b24UserId]);
       }
       if (entry.employeeId) {
         const link = await client.query("SELECT id FROM user_onec_employee_links WHERE user_id=$1 AND revoked_at IS NULL", [userId]);

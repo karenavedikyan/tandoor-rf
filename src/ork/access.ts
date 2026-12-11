@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import { loadAccessContext } from "../access/context";
+import { EFFECTIVE_USER_B24_SQL } from "../shared/b24-user-id";
 import type { UserRole } from "../shared/user";
 import type { OrkRole } from "./format";
 
@@ -23,9 +24,10 @@ const FULL_VIEW: ReadonlySet<string> = new Set(["ork_head", "sales_head", "ork_e
 export async function loadOrkActor(db: Pool | PoolClient, userId: string): Promise<OrkActor | null> {
   const result = await db.query<{
     id: string; full_name: string; role: string; status: string;
-    ork_role: OrkRole | null; b24_user_id: string | null; max_user_id: string | null; active: boolean | null;
+    ork_role: OrkRole | null; effective_b24_user_id: string | null; max_user_id: string | null; active: boolean | null;
   }>(
-    `SELECT u.id::text, u.full_name, u.role, u.status, p.ork_role, p.b24_user_id::text, p.max_user_id::text, p.active
+    `SELECT u.id::text, u.full_name, u.role, u.status, p.ork_role,
+            ${EFFECTIVE_USER_B24_SQL}::text AS effective_b24_user_id, p.max_user_id::text, p.active
        FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id
       WHERE u.id = $1::uuid`,
     [userId],
@@ -56,7 +58,7 @@ export async function loadOrkActor(db: Pool | PoolClient, userId: string): Promi
     orkRole,
     isAdmin,
     canConfigure,
-    b24UserId: row.b24_user_id ? Number(row.b24_user_id) : null,
+    b24UserId: row.effective_b24_user_id ? Number(row.effective_b24_user_id) : null,
     maxLinked: Boolean(row.max_user_id),
     scope: orkRole === "client_manager" ? "none" : scope,
     hasOrkAccess,
