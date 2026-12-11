@@ -24,6 +24,15 @@
 .ork-test-banner {
   background: #fde68a; color: #6b4e00; font-weight: 600; padding: 10px 14px; border-radius: var(--rf-radius); margin-bottom: 12px;
 }
+.ork-srv-hint {
+  background: #e0f2fe; color: #0c4a6e; font-size: 0.9rem; padding: 8px 12px; border-radius: var(--rf-radius); margin-bottom: 12px;
+}
+.ork-profile-row { border-top: 1px solid var(--rf-border); padding: 12px 0; }
+.ork-profile-row__head { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 8px; }
+.ork-profile-row__grid { display: grid; gap: 8px; }
+.ork-profile-row__checks { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.ork-check--inline { font-size: 0.9rem; }
+.ork-field--compact { max-width: 12rem; }
 .ork-profile { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; align-items: center; }
 .ork-row { border-top: 1px solid var(--rf-border); padding: 12px 0; }
 .ork-row:first-child { border-top: 0; padding-top: 0; }

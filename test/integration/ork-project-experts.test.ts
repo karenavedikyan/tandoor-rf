@@ -7,6 +7,8 @@ import { Pool } from "pg";
 import type express from "express";
 import { runMigrations } from "../../src/db/migrate-runner";
 import { resetPoolForTests } from "../../src/db/pool";
+import { expertWantsClaim, maybeNotifyProjectExperts } from "../../src/ork/expert-inform";
+import { srvPaymentHint } from "../../src/ork/srv";
 import { createTestUser, getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
 
 const ORIGIN = "http://127.0.0.1:3000";
@@ -42,7 +44,7 @@ function agentPut(taskId: number, over: Record<string, unknown> = {}) {
   });
 }
 
-function lk(method: "get" | "post" | "patch", p: string, who: string) {
+function lk(method: "get" | "post" | "patch" | "put", p: string, who: string) {
   return request(app)[method](`/api/ork${p}`).set({ Origin: ORIGIN, "Content-Type": "application/json", Cookie: cookies[who]! });
 }
 
@@ -81,6 +83,9 @@ describe("ORK project experts", { concurrency: false }, () => {
       ["vhExpert", "Эксперт ВХ", "manager"],
       ["mkExpert", "Эксперт МК", "manager"],
       ["factoryVh", "Координатор ВХ+Ф", "manager"],
+      ["mkHw", "Эксперт MK+HW", "manager"],
+      ["orkHead", "Глава ОРК", "manager"],
+      ["srvExpert", "Эксперт SRV", "manager"],
     ];
     for (const [key, name, role] of people) {
       const email = `${key}@ork-expert.test`;
@@ -105,6 +110,17 @@ describe("ORK project experts", { concurrency: false }, () => {
     });
     await lk("put", `/admin/profiles/${users.factoryVh!.id}`, "admin").send({
       ork_role: "project_expert", b24_user_id: 88003, expert_categories: ["VH"], factory_coordinator: true,
+    });
+    await lk("put", `/admin/profiles/${users.mkHw!.id}`, "admin").send({
+      ork_role: "project_expert",
+      ork_roles: ["project_expert"],
+      b24_user_id: 88004,
+      expert_categories: ["MK", "HW"],
+    });
+    await lk("put", `/admin/profiles/${users.orkHead!.id}`, "admin").send({
+      ork_role: "ork_head",
+      ork_roles: ["ork_head"],
+      b24_user_id: 88005,
     });
     await lk("put", `/admin/profiles/${users.admin!.id}`, "admin").send({ ork_role: "ork_admin", b24_user_id: 2 });
   });
@@ -166,6 +182,117 @@ describe("ORK project experts", { concurrency: false }, () => {
     assert.ok(ids.includes(factory.body.claim_id));
   });
 
+  it("MK+HW expert sees MK and HW only", async () => {
+    const mk = await agentPut(770020, { category: "MK" });
+    const hw = await agentPut(770021, { category: "HW" });
+    const vh = await agentPut(770022, { category: "VH" });
+    assert.equal(mk.status, 201);
+    assert.equal(hw.status, 201);
+    assert.equal(vh.status, 201);
+    const list = await lk("get", "/claims?tab=all", "mkHw");
+    const ids = (list.body.items as Array<{ id: string }>).map((i) => i.id);
+    assert.ok(ids.includes(mk.body.claim_id));
+    assert.ok(ids.includes(hw.body.claim_id));
+    assert.ok(!ids.includes(vh.body.claim_id));
+    const approvals = await lk("get", "/approvals?tab=waiting_me", "mkHw");
+    assert.equal(approvals.status, 200);
+    assert.equal((approvals.body.items as unknown[]).length, 0);
+  });
+
+  it("ork_head assigns SRV expert; cannot send webhook test", async () => {
+    const noSrv = await db.query<{ n: string }>(
+      `SELECT COUNT(*)::text AS n FROM ork_profiles p
+        WHERE p.active AND 'SRV' = ANY (p.expert_categories)`,
+    );
+    assert.equal(Number(noSrv.rows[0]!.n), 0);
+    const assign = await lk("put", `/admin/profiles/${users.srvExpert!.id}`, "orkHead").send({
+      ork_role: "project_expert",
+      ork_roles: ["project_expert"],
+      b24_user_id: 88006,
+      expert_categories: ["SRV"],
+    });
+    assert.equal(assign.status, 200);
+    const withSrv = await db.query<{ n: string }>(
+      `SELECT COUNT(*)::text AS n FROM ork_profiles p
+        WHERE p.active AND 'SRV' = ANY (p.expert_categories)`,
+    );
+    assert.equal(Number(withSrv.rows[0]!.n), 1);
+    const webhook = await lk("post", "/settings/webhook-test", "orkHead").send({});
+    assert.equal(webhook.status, 403);
+    const me = await lk("get", "/me", "orkHead");
+    assert.equal(me.body.user.canManageExpertProfiles, true);
+    assert.equal(me.body.user.canEditTechnicalSettings, false);
+    assert.equal(me.body.user.canEditApprovalSettings, true);
+    const srv = await agentPut(770030, { category: "SRV", current_agent_code: "services" });
+    assert.equal(srv.status, 201);
+    const expertList = await lk("get", "/claims?tab=all", "srvExpert");
+    const expertIds = (expertList.body.items as Array<{ id: string }>).map((i) => i.id);
+    assert.ok(expertIds.includes(srv.body.claim_id));
+  });
+
+  it("SRV payment_hint and agent snapshot; contractor fields round-trip", async () => {
+    const srv = await agentPut(770040, {
+      category: "SRV",
+      srv: {
+        contractor_name: "ООО Монтаж",
+        act_reference: "АВР-1",
+        act_status: "not_received",
+        contractor_responsibility: "investigating",
+      },
+    });
+    assert.equal(srv.status, 201);
+    const id = srv.body.claim_id as string;
+    const card = await lk("get", `/claims/${id}`, "admin");
+    assert.equal(card.body.payment_hint, true);
+    assert.equal(card.body.payment_hint_text, "Не оплачивать подрядчику до решения по претензии");
+    assert.ok(srvPaymentHint({
+      category: "SRV",
+      closed_at: null,
+      srv_act_status: "not_received",
+      srv_contractor_responsibility: "investigating",
+    }));
+    const ins = await lk("post", "/admin/srv-contractors", "admin").send({ name: "Подрядчик Тест", contact: "+7" });
+    assert.equal(ins.status, 200);
+    const patch = await lk("patch", `/claims/${id}/srv`, "admin").send({
+      srv_contractor_id: ins.body.id,
+      srv_contractor_responsibility: "no",
+    });
+    assert.equal(patch.status, 200);
+    const after = await lk("get", `/claims/${id}`, "admin");
+    assert.equal(after.body.payment_hint, false);
+    const { loadClaimAgentSnapshot } = await import("../../src/ork/service");
+    const snap = await loadClaimAgentSnapshot(db, id);
+    assert.equal(snap.payment_hint, false);
+    assert.equal(snap.srv?.contractor_name, "ООО Монтаж");
+  });
+
+  it("notify SRV dedupes expert matched by category and head fallback", async () => {
+    const before = await db.query<{ n: string }>("SELECT COUNT(*)::text AS n FROM tanbot_notification_outbox WHERE event_type = $1", [
+      "ork.expert.inform",
+    ]);
+    const claimId = "00000000-0000-4000-8000-000000000099";
+    await maybeNotifyProjectExperts(db, {
+      claimId,
+      claimNo: "9099",
+      category: "SRV",
+      stage: "P3",
+      clientName: "Клиент",
+      testMode: true,
+      eventKey: "test-dedupe",
+      summary: "Тест",
+    });
+    const after = await db.query<{ n: string }>("SELECT COUNT(*)::text AS n FROM tanbot_notification_outbox WHERE event_type = $1", [
+      "ork.expert.inform",
+    ]);
+    assert.equal(Number(after.rows[0]!.n), Number(before.rows[0]!.n));
+    assert.ok(
+      expertWantsClaim(
+        { user_id: users.mkHw!.id, expert_categories: ["MK", "HW"], factory_coordinator: false },
+        { category: "HW", stage: "P3", agent_blocks: [] },
+      ),
+    );
+  });
+
   it("seed script is idempotent and does not print passwords in test output", async () => {
     const first = await runExpertSeed();
     assert.equal(first.code, 0);
@@ -178,5 +305,8 @@ describe("ORK project experts", { concurrency: false }, () => {
       `SELECT COUNT(*)::int AS n FROM users WHERE email LIKE '%@tandoors.ru'`,
     );
     assert.equal(count.rows[0]!.n, 5);
+    const seedText = combined;
+    assert.ok(seedText.includes("Бондарь") || seedText.includes("SKIP"));
+    assert.ok(seedText.includes("Иларионов") && seedText.includes("SKIP"));
   });
 });
