@@ -217,11 +217,17 @@ export async function resolveApprovers(db: Db, input: ResolveInput): Promise<Res
 
   const secondRule = await loadSecondRule(db);
   const secondReasons: string[] = [];
-  if (input.actionCode === "P4") {
-    if (secondRule.on_threshold && input.amount !== null && input.amount > input.thresholdRub) secondReasons.push("threshold");
-    if (secondRule.on_top_or_key && (input.clientIsTop || input.clientIsKey)) secondReasons.push("top_key");
-    if (secondRule.on_repeat && input.repeatReasons.length) secondReasons.push("repeat");
+  const flags = await db.query<{ on_threshold: boolean; on_top_or_key: boolean; on_repeat: boolean }>(
+    `SELECT on_threshold, on_top_or_key, on_repeat FROM ork_approval_second_flags WHERE action_code = $1`,
+    [input.actionCode],
+  );
+  const f = flags.rows[0];
+  const allowSecond = f && (f.on_threshold || f.on_top_or_key || f.on_repeat);
+  if (allowSecond && secondRule.on_threshold && input.amount !== null && input.amount >= input.thresholdRub) {
+    secondReasons.push("threshold");
   }
+  if (allowSecond && secondRule.on_top_or_key && (input.clientIsTop || input.clientIsKey)) secondReasons.push("top_key");
+  if (allowSecond && secondRule.on_repeat && input.repeatReasons.length) secondReasons.push("repeat");
 
   const out: ResolvedApprover[] = [];
   const primarySet = new Set(primaryIds);

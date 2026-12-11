@@ -8,7 +8,12 @@ import { isTanTrackerStaffOutboxEvent } from "../tan-tracker/tan-tracker-outbox-
 import { buildTanTrackerStaffMaxOutboxDelivery } from "../tan-tracker/staff-max-outbox-presentation";
 import { isStaffExternalIntakeOutboxStillPending } from "../tan-tracker/staff-outbox-shared";
 import { withMaxMainMenuButton } from "./main-menu-button";
-import { buildOrkApprovalMaxOutboxDelivery, isOrkApprovalOutboxEvent } from "../ork/messenger/outbox-presentation";
+import {
+  buildOrkAdminCopyOutboxText,
+  buildOrkApprovalMaxOutboxDelivery,
+  isOrkAdminCopyOutboxEvent,
+  isOrkApprovalOutboxEvent,
+} from "../ork/messenger/outbox-presentation";
 import { recordOrkOutboxSent } from "../ork/messenger/delivery";
 import { orkApprovalMessengerStillDue } from "../ork/messenger/outbox-guard";
 
@@ -149,6 +154,8 @@ export async function processTanbotMaxNotificationOutbox(
 
       const delivery = isOrkApprovalOutboxEvent(row.event_type)
         ? await buildOrkApprovalMaxOutboxDelivery(client, row.payload, config.appOrigin)
+        : isOrkAdminCopyOutboxEvent(row.event_type)
+          ? buildOrkAdminCopyOutboxText(row.payload)
         : isTanTrackerStaffOutboxEvent(row.event_type)
           ? buildTanTrackerStaffMaxOutboxDelivery(row.event_type, row.payload, config.appOrigin)
           : { text: "Уведомление Тандор." };
@@ -163,6 +170,8 @@ export async function processTanbotMaxNotificationOutbox(
         text: delivery.text,
         inlineButtons: isOrkApprovalOutboxEvent(row.event_type)
           ? delivery.inlineButtons
+          : isOrkAdminCopyOutboxEvent(row.event_type)
+            ? undefined
           : withMaxMainMenuButton(delivery.inlineButtons),
         shareUrl,
         timeoutMs: config.requestTimeoutMs,
