@@ -152,7 +152,7 @@ export function parseClaimInput(pathTaskId: string, body: unknown): ClaimInput {
   }
   const slaRaw = isObj(body.sla) ? body.sla : {};
   const sla: Record<string, string | null> = {};
-  for (const key of ["client_reply_due", "materials_due", "decision_due"]) {
+  for (const key of ["client_reply_due", "materials_due", "decision_due", "factory_due"]) {
     const value = slaRaw[key];
     sla[key] = typeof value === "string" && value.trim() && value.trim() !== "..." ? dateTime(value, `sla.${key}`) : null;
   }

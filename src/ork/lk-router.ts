@@ -40,6 +40,7 @@ import { formatAgentLinkLine, loadAgentLinkStatus } from "./agent-link-status";
 import { enqueueAgentEvent, buildDeliveryId } from "./agent-webhook";
 import { addClaimComment, loadOrkSettings, OrkError, patchClaimByHuman, recordDecision } from "./service";
 import { srvPaymentHint } from "./srv";
+import { computeClaimSla, slaNormsFromSettings } from "./sla";
 import { OrkValidationError, parseB24Id, parseExpertCategories, parseFactoryCoordinatorFlag, parseOrkRoles, parseText } from "./validate";
 
 async function resolveApprovalActor(
@@ -250,7 +251,15 @@ export function createOrkLkRouter(): express.Router {
       );
       return { items: r.rows };
     }
-    return { items: await inboxFor(pool, actor) };
+    const items = await inboxFor(pool, actor);
+    const reminders = await pool.query(
+      `SELECT id::text, approval_id, claim_id::text, reminder_type, summary, created_at
+         FROM ork_approver_reminder_inbox
+        WHERE user_id = $1::uuid
+        ORDER BY created_at DESC LIMIT 40`,
+      [actor.userId],
+    );
+    return { items, reminders: reminders.rows };
   }));
 
   router.get("/agents", handle(async ({ pool, actor }) => {
@@ -382,8 +391,17 @@ export function createOrkLkRouter(): express.Router {
           ))
       )`);
     } else if (tab === "overdue") {
-      filters.push(`(c.sla->>'decision_due') IS NOT NULL AND (c.sla->>'decision_due')::timestamptz < NOW()`);
+      filters.push(`c.closed_at IS NULL AND (
+        CASE
+          WHEN c.stage LIKE 'F%' THEN NULLIF(c.sla->>'factory_due', '')::timestamptz
+          WHEN c.stage LIKE 'M%' THEN NULLIF(c.sla->>'materials_due', '')::timestamptz
+          WHEN c.stage IN ('P4', 'P5', 'P6', 'P7') THEN NULLIF(c.sla->>'decision_due', '')::timestamptz
+          ELSE NULLIF(c.sla->>'client_reply_due', '')::timestamptz
+        END < NOW()
+      )`);
     }
+    const slaSettings = await loadOrkSettings(pool);
+    const slaNorms = slaNormsFromSettings(slaSettings);
     const catalogRes = await pool.query<{ code: string; title: string; responsibility: string }>(
       `SELECT code, title, responsibility FROM ork_agents WHERE section = 'ork' AND active ORDER BY sort_order, code`,
     );
@@ -419,8 +437,13 @@ export function createOrkLkRouter(): express.Router {
         const cat = row.category ? ORK_CATEGORIES[row.category as string] ?? row.category : "";
         const typ = row.claim_type ? ORK_TYPES[row.claim_type as string] ?? row.claim_type : "";
         const idx = ORK_CLAIM_UI_STAGES.indexOf(row.stage as typeof ORK_CLAIM_UI_STAGES[number]);
-        const due = row.sla && typeof row.sla === "object" ? (row.sla as { decision_due?: string }).decision_due : null;
-        const overdue = due && new Date(due).getTime() < Date.now();
+        const slaComputed = computeClaimSla({
+          stage: row.stage as string | null,
+          sla: row.sla,
+          closedAt: row.closed_at as Date | null,
+          norms: slaNorms,
+        });
+        const overdue = slaComputed.sla === "overdue";
         let listStatus = "В работе";
         if (row.waiting_me) listStatus = "Ждёт вас";
         else if (row.waiting_second) listStatus = "Ждёт второго";
@@ -441,6 +464,9 @@ export function createOrkLkRouter(): express.Router {
           agent_title: stageAgentTitle,
           list_status: listStatus || "В работе",
           overdue: Boolean(overdue && !row.closed_at),
+          sla_targets: row.sla,
+          sla: slaComputed.sla,
+          sla_due_at: slaComputed.sla_due_at,
         };
       }),
     };
@@ -467,6 +493,13 @@ export function createOrkLkRouter(): express.Router {
       claim.client_phone = "";
     }
     const settings = await loadOrkSettings(pool);
+    const slaNorms = slaNormsFromSettings(settings);
+    const claimSla = computeClaimSla({
+      stage: claim.stage as string | null,
+      sla: claim.sla,
+      closedAt: claim.closed_at as Date | null,
+      norms: slaNorms,
+    });
     const approvals = await pool.query(
       `SELECT a.id, a.stage, a.question, a.options, a.amount::float8 AS amount, a.draft_kind, a.draft_text, a.due_at,
               a.status, a.decision, a.decided_at, a.created_at, a.rules_applied,
@@ -557,6 +590,9 @@ export function createOrkLkRouter(): express.Router {
       payment_hint_text: paymentHint ? "Не оплачивать подрядчику до решения по претензии" : null,
       claim: {
         ...claim,
+        sla_targets: claim.sla,
+        sla: claimSla.sla,
+        sla_due_at: claimSla.sla_due_at,
         stage_name: claim.stage ? ORK_STAGES[claim.stage as string] ?? claim.stage : null,
         effective_test_mode: claim.test_mode || settings.globalTestMode,
         stage_index: stageIdx,
