@@ -7,6 +7,10 @@ import { ORK_ADMIN_COPY_OUTBOX_EVENT } from "./messenger/outbox-presentation";
 
 type Db = Pool | PoolClient;
 
+function isPool(db: Db): db is Pool {
+  return typeof (db as Pool).connect === "function";
+}
+
 export type AdminCopyKind = "approval_created" | "approval_decision" | "agent_notify";
 
 export type AdminNotifySettings = {
@@ -44,8 +48,6 @@ export async function maybeSendAdminCopy(
   const settings = await loadAdminNotifySettings(db);
   if (!settings.enabled || !settings.userId) return;
   if (await adminIsApprover(db, input.approvalId ?? null, settings.userId)) return;
-  const config = loadOrkConfig();
-  if (!config.messengerDeliveryEnabled) return;
 
   const prefix = input.testMode ? "[ТЕСТ] " : "";
   const body = redactPersonalData(`${prefix}[копия] ${input.text}`);
@@ -56,17 +58,20 @@ export async function maybeSendAdminCopy(
     [settings.userId, input.kind, input.approvalId ?? null, input.claimId ?? null, summary],
   );
 
-  const client = "connect" in db ? await db.connect() : null;
-  const runner = client ?? db;
+  const config = loadOrkConfig();
+  if (!config.messengerDeliveryEnabled) return;
+
+  let owned: PoolClient | null = null;
+  const runner: PoolClient = isPool(db) ? (owned = await db.connect()) : db;
   try {
     const keyBase = `ork:admin-copy:${input.kind}:${input.approvalId ?? "n"}:${Date.now()}`;
     for (const channel of ["max", "telegram"] as const) {
-      const accounts = (await listMessengerAccounts(runner as PoolClient, channel, settings.userId)).filter(
+      const accounts = (await listMessengerAccounts(runner, channel, settings.userId)).filter(
         (a) => !a.stopped_at && a.notifications_enabled,
       );
       for (const account of accounts) {
         const key = `${keyBase}:${channel}:${account.messenger_user_id}`;
-        await enqueueNotificationOutbox(runner as PoolClient, {
+        await enqueueNotificationOutbox(runner, {
           idempotencyKey: key,
           userId: settings.userId,
           channel,
@@ -76,6 +81,6 @@ export async function maybeSendAdminCopy(
       }
     }
   } finally {
-    client?.release();
+    owned?.release();
   }
 }

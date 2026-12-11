@@ -46,18 +46,3 @@ INSERT INTO ork_approval_second_flags (action_code, on_threshold, on_top_or_key,
   ('M5_REGULAR', FALSE, FALSE, FALSE),
   ('DECISION', FALSE, FALSE, FALSE)
 ON CONFLICT (action_code) DO NOTHING;
-
--- Drop invalid user-based rules only when never changed by an admin (no audit row).
-UPDATE ork_approval_rules r
-   SET approver_kind = 'role',
-       approver_user_id = NULL,
-       approver_role = CASE r.action_code
-         WHEN 'M4' THEN 'rop'
-         WHEN 'M5_KEY' THEN 'rop'
-         ELSE 'ork_specialist'
-       END,
-       broken = FALSE,
-       updated_at = NOW()
- WHERE r.approver_kind = 'user'
-   AND r.approver_user_id IS NOT NULL
-   AND NOT EXISTS (SELECT 1 FROM ork_approval_rule_audit a WHERE a.target = r.action_code);
