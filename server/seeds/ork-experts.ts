@@ -2,7 +2,7 @@
  * Manual seed for ORK project experts. NOT run by migrations.
  * Usage: DATABASE_URL=postgres://... npx tsx server/seeds/ork-experts.ts
  *
- * HW: только Бондарь Юлия. SRV: заготовка Иларионова без B24/email (без создания аккаунта).
+ * HW: только Бондарь Юлия. SRV: Илларионов Роберт (ID Б24 46).
  */
 import crypto from "crypto";
 import { Pool } from "pg";
@@ -23,8 +23,8 @@ const EXPERTS: ExpertSeed[] = [
   { fullName: "Оанца Инна", email: "i.oanca@tandoors.ru", b24UserId: 42, expertCategories: ["MK"], factoryCoordinator: false, orkRoles: ["project_expert"] },
   { fullName: "Яншина Ирина", email: "i.yanshina@tandoors.ru", b24UserId: 133185, expertCategories: ["MK"], factoryCoordinator: false, orkRoles: ["project_expert"] },
   { fullName: "Корниенко Екатерина", email: "e.kornienko@tandoors.ru", b24UserId: 122381, expertCategories: ["NP"], factoryCoordinator: false, orkRoles: ["project_expert"] },
-  { fullName: "Бондарь Юлия", email: "", b24UserId: 119941, expertCategories: ["HW"], factoryCoordinator: false, orkRoles: ["project_expert"] },
-  { fullName: "Иларионов Роберт", email: "", b24UserId: null, expertCategories: ["SRV"], factoryCoordinator: false, orkRoles: ["project_expert"] },
+  { fullName: "Бондарь Юлия", email: "y.bondar@tandoors.ru", b24UserId: 119941, expertCategories: ["HW"], factoryCoordinator: false, orkRoles: ["project_expert"] },
+  { fullName: "Илларионов Роберт", email: "r.illarionov@optovikk.ru", b24UserId: 46, expertCategories: ["SRV"], factoryCoordinator: false, orkRoles: ["project_expert"] },
 ];
 
 function tempPassword(): string {
