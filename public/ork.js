@@ -551,7 +551,9 @@
   function renderSettingsEditor() {
     var el = document.getElementById("ork-settings");
     var data = settingsBundle.data;
-    if (!data) return;
+    var canAppr = meCache && meCache.user && meCache.user.canEditApprovalSettings;
+    if (canAppr && !data) return;
+    if (!canAppr && !settingsBundle.profiles) return;
     var opts = settingsBundle.options || { positions: [], users: [] };
     var withConf = [];
     var without = [];
@@ -559,11 +561,14 @@
       if (a.requires_approval !== false && a.approver_kind !== "none") withConf.push(a);
       else without.push(a);
     });
-    var second = data.second || {};
+    var second = (data && data.second) || {};
     var pickId = "ork-settings-pick";
-    el.innerHTML =
-      '<p id="ork-settings-error" class="ork-settings-error clients-hidden" role="alert"></p>' +
-      '<div class="ork-settings-layout">' +
+    var canTech = meCache && meCache.user && meCache.user.canEditTechnicalSettings;
+    var profilesHtml = settingsBundle.profiles
+      ? renderExpertProfiles(settingsBundle.profiles.items, settingsBundle.profiles)
+      : "";
+    var mainHtml = canAppr
+      ? '<div class="ork-settings-layout">' +
       '<div class="ork-settings-main">' +
       '<table class="ork-settings-table"><thead><tr><th>Действие агента</th><th>Кто подтверждает</th></tr></thead><tbody>' +
       withConf.map(function (a) {
@@ -603,11 +608,13 @@
       '<section class="ork-settings-card"><h3 class="ork-h2">Как приходит запрос</h3>' +
       "<p class=\"ork-muted\">Запрос всегда приходит в личный кабинет, а также в MAX и Telegram, если подключены в профиле. " +
       "Менеджеры, региональные менеджеры и РОП видят запросы только по своим клиентам.</p></section>" +
-      '<section class="ork-settings-card"><h3 class="ork-h2">Журнал доставок вебхука</h3>' +
-      '<label class="ork-field"><span class="ork-field__label">Событие</span><input class="field__input" id="ork-webhook-event-filter" placeholder="approval.decided"></label>' +
-      '<button type="button" class="workspace-button workspace-button--secondary" id="ork-webhook-refresh">Обновить</button>' +
-      '<button type="button" class="workspace-button workspace-button--secondary" id="ork-webhook-test">Отправить тестовое событие</button>' +
-      '<ul class="ork-audit" id="ork-webhook-log"></ul></section>' +
+      (canTech
+        ? '<section class="ork-settings-card"><h3 class="ork-h2">Журнал доставок вебхука</h3>' +
+          '<label class="ork-field"><span class="ork-field__label">Событие</span><input class="field__input" id="ork-webhook-event-filter" placeholder="approval.decided"></label>' +
+          '<button type="button" class="workspace-button workspace-button--secondary" id="ork-webhook-refresh">Обновить</button>' +
+          '<button type="button" class="workspace-button workspace-button--secondary" id="ork-webhook-test">Отправить тестовое событие</button>' +
+          '<ul class="ork-audit" id="ork-webhook-log"></ul></section>'
+        : "") +
       '<section class="ork-settings-card"><h3 class="ork-h2">Журнал изменений</h3><ul class="ork-audit">' +
       ((settingsBundle.audit || []).length
         ? settingsBundle.audit.slice(0, 12).map(function (row) {
@@ -615,12 +622,18 @@
             " — " + esc(auditActionLabel(row.target, data.actions)) + "</li>";
         }).join("")
         : '<li class="ork-audit-empty">Изменений пока нет</li>') +
-      "</ul></section></aside></div>" +
+      "</ul></section></aside></div>"
+      : "";
+    el.innerHTML =
+      '<p id="ork-settings-error" class="ork-settings-error clients-hidden" role="alert"></p>' +
+      profilesHtml +
+      mainHtml +
       '<dialog id="' + pickId + '" class="ork-picker-dialog"><form method="dialog"><h3 class="ork-picker-dialog__title">Кто подтверждает</h3>' +
       '<p class="ork-picker-dialog__error clients-hidden" data-picker-error role="alert"></p>' +
       '<div class="ork-picker-search-wrap"><input type="search" class="field__input ork-picker-search" placeholder="Сотрудник или должность" data-picker-search></div>' +
       '<div data-picker-list class="ork-picker-list"></div><button type="submit" class="workspace-button workspace-button--secondary">Закрыть</button></form></dialog>';
-    bindSettingsUi(el, pickId, opts);
+    bindExpertProfiles(el);
+    if (canAppr) bindSettingsUi(el, pickId, opts);
     var copyEn = el.querySelector("#ork-admin-copy-enabled");
     var copyUser = el.querySelector("#ork-admin-copy-user");
   function saveAdminNotify() {
@@ -652,7 +665,7 @@
       request("/api/ork/settings/webhook-test", { method: "POST", body: {} }).then(loadWebhookLog)
         .catch(function (err) { settingsShowError((err && err.message) || "Не удалось отправить тест."); });
     });
-    loadWebhookLog();
+    if (canTech) loadWebhookLog();
   }
 
   function settingsShowError(msg) {
@@ -755,15 +768,100 @@
     }
   }
 
+  function renderExpertProfiles(items, meta) {
+    var categories = meta.categories || [];
+    var roles = meta.roles || [];
+    return '<section class="ork-settings-card" id="ork-profiles-card"><h3 class="ork-h2">Эксперты проектов</h3>' +
+      '<p class="ork-muted">Несколько категорий и ролей на одного сотрудника. Основная роль — ork_role в запросе (первая отмеченная).</p>' +
+      (items || []).slice(0, 60).map(function (row) {
+        var catBoxes = categories.map(function (c) {
+          var on = (row.categories || []).indexOf(c.code) >= 0;
+          return '<label class="ork-check ork-check--inline"><input type="checkbox" data-field="cat" value="' +
+            esc(c.code) + '"' + (on ? " checked" : "") + "> " + esc(c.code) + "</label>";
+        }).join("");
+        var roleBoxes = roles.map(function (r) {
+          var on = (row.roles || []).indexOf(r.code) >= 0;
+          return '<label class="ork-check ork-check--inline"><input type="checkbox" data-field="role" value="' +
+            esc(r.code) + '"' + (on ? " checked" : "") + "> " + esc(r.label) + "</label>";
+        }).join("");
+        var fc = row.factory_coordinator ? " checked" : "";
+        return '<div class="ork-profile-row" data-user-id="' + esc(row.user_id) + '">' +
+          '<div class="ork-profile-row__head"><strong>' + esc(row.full_name) + '</strong>' +
+          '<span class="ork-muted">' + esc(row.email || "") + "</span></div>" +
+          '<div class="ork-profile-row__grid"><span class="ork-field__label">Роли</span><div class="ork-profile-row__checks">' + roleBoxes + "</div>" +
+          '<span class="ork-field__label">Категории</span><div class="ork-profile-row__checks">' + catBoxes + "</div>" +
+          '<label class="ork-check"><input type="checkbox" data-field="factory"' + fc + "> Координатор фабрики (стадии «Ф»)</label>" +
+          '<label class="ork-field ork-field--compact"><span class="ork-field__label">ID Б24</span>' +
+          '<input class="field__input" data-field="b24" inputmode="numeric" value="' +
+          esc(String(row.ork_b24_user_id || row.user_b24_user_id || "")) + '"></label>' +
+          '<button type="button" class="workspace-button workspace-button--secondary ork-profile-save">Сохранить</button>' +
+          '<span class="ork-status ork-profile-status"></span></div></div>";
+      }).join("") +
+      "</section>";
+  }
+
+  function bindExpertProfiles(el) {
+    var card = el.querySelector("#ork-profiles-card");
+    if (!card) return;
+    card.querySelectorAll(".ork-profile-row").forEach(function (row) {
+      var saveBtn = row.querySelector(".ork-profile-save");
+      if (!saveBtn) return;
+      saveBtn.addEventListener("click", function () {
+        var roles = [];
+        row.querySelectorAll('[data-field="role"]:checked').forEach(function (cb) { roles.push(cb.value); });
+        if (!roles.length) roles = ["project_expert"];
+        var categories = [];
+        row.querySelectorAll('[data-field="cat"]:checked').forEach(function (cb) { categories.push(cb.value); });
+        var b24Raw = (row.querySelector('[data-field="b24"]') || {}).value;
+        var b24 = b24Raw && String(b24Raw).trim() ? Number(String(b24Raw).trim()) : null;
+        if (!b24 || !Number.isFinite(b24)) {
+          row.querySelector(".ork-profile-status").textContent = "Укажите ID Б24.";
+          return;
+        }
+        var body = {
+          ork_role: roles[0],
+          ork_roles: roles,
+          expert_categories: categories,
+          categories: categories,
+          factory_coordinator: row.querySelector('[data-field="factory"]') && row.querySelector('[data-field="factory"]').checked,
+          b24_user_id: b24,
+          active: true,
+        };
+        var statusEl = row.querySelector(".ork-profile-status");
+        statusEl.textContent = "Сохраняем…";
+        request("/api/ork/admin/profiles/" + encodeURIComponent(row.getAttribute("data-user-id")), { method: "PUT", body: body })
+          .then(function () { statusEl.textContent = "Сохранено."; })
+          .catch(function (err) { statusEl.textContent = (err && err.message) || "Ошибка"; });
+      });
+    });
+  }
+
   function loadSettings() {
-    return Promise.all([
-      request("/api/ork/settings/approvals"),
-      request("/api/ork/settings/approver-options"),
-      request("/api/ork/settings/approvals-audit"),
-    ]).then(function (parts) {
-      settingsBundle.data = parts[0];
-      settingsBundle.options = parts[1];
-      settingsBundle.audit = parts[2].items || [];
+    var canAppr = meCache && meCache.user && meCache.user.canEditApprovalSettings;
+    var reqs = [];
+    if (canAppr) {
+      reqs.push(
+        request("/api/ork/settings/approvals"),
+        request("/api/ork/settings/approver-options"),
+        request("/api/ork/settings/approvals-audit"),
+      );
+    }
+    if (meCache && meCache.menu && meCache.menu.profiles) {
+      reqs.push(request("/api/ork/admin/profiles"));
+    }
+    if (!reqs.length) return Promise.resolve();
+    return Promise.all(reqs).then(function (parts) {
+      var i = 0;
+      if (canAppr) {
+        settingsBundle.data = parts[i++];
+        settingsBundle.options = parts[i++];
+        settingsBundle.audit = parts[i++].items || [];
+      } else {
+        settingsBundle.data = null;
+        settingsBundle.options = null;
+        settingsBundle.audit = [];
+      }
+      settingsBundle.profiles = meCache && meCache.menu && meCache.menu.profiles ? parts[i] || null : null;
       settingsShowError("");
       renderSettingsEditor();
     }).catch(function (err) {
@@ -784,7 +882,7 @@
       if (currentSection === "agents") return request("/api/ork/agents").then(renderAgents);
       if (currentSection === "settings") {
         if (!me.menu.settings) {
-          return showState("Нет доступа", "Настройка согласований доступна администратору, директору и РОП.");
+          return showState("Нет доступа", "Настройки ОРК доступны координатору, администратору и директору.");
         }
         return loadSettings();
       }
@@ -942,6 +1040,7 @@
       : "";
     root.innerHTML =
       (c.effective_test_mode ? '<div class="ork-test-banner">ТЕСТ · решения уходят агенту, но он не пишет в Б24, клиентам и фабрике</div>' : "") +
+      (data.payment_hint_text ? '<p class="ork-srv-hint" role="note">' + esc(data.payment_hint_text) + "</p>" : "") +
       '<header class="ork-claim-head"><h1 class="clients-page-title">№' + esc(c.claim_no) + " · " + esc(c.client_name || "") + "</h1>" +
       '<p class="ork-muted">' + esc([c.category_label, c.type_label].filter(Boolean).join(" · ")) + "</p>" +
       '<ol class="ork-pipeline" aria-label="Этапы рекламации">' + stagesHtml + "</ol>" +

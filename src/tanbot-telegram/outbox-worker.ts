@@ -11,6 +11,7 @@ import {
   buildOrkAdminCopyOutboxText,
   buildOrkApprovalTelegramOutboxSendBody,
   isOrkAdminCopyOutboxEvent,
+  isOrkExpertInformOutboxEvent,
   isOrkApprovalOutboxEvent,
 } from "../ork/messenger/outbox-presentation";
 import { recordOrkOutboxSent } from "../ork/messenger/delivery";
@@ -155,7 +156,7 @@ export async function processTanbotNotificationOutbox(
 
       const presentation = isOrkApprovalOutboxEvent(row.event_type)
         ? await buildOrkApprovalTelegramOutboxSendBody(client, row.payload, config.appOrigin)
-        : isOrkAdminCopyOutboxEvent(row.event_type)
+        : isOrkAdminCopyOutboxEvent(row.event_type) || isOrkExpertInformOutboxEvent(row.event_type)
           ? { ...buildOrkAdminCopyOutboxText(row.payload), disable_web_page_preview: true as const }
         : isTanTrackerStaffOutboxEvent(row.event_type)
           ? buildTanTrackerStaffTelegramOutboxSendBody(row.event_type, row.payload, config.appOrigin)

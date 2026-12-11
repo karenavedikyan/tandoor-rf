@@ -21,14 +21,26 @@ export const ORK_STAGES: Readonly<Record<string, string>> = {
 export const ORK_CATEGORIES: Readonly<Record<string, string>> = {
   VH: "ВХ",
   MK: "МК",
-  HW: "фурнитура",
+  HW: "ФУРНИТУРА",
   NP: "НП",
+  SRV: "Доставка и установка",
 };
 
 export const ORK_TYPES: Readonly<Record<string, string>> = {
   defect: "брак",
   mechanical: "механика",
   unclear: "неясно",
+};
+
+export const ORK_EXPERT_CATEGORY_CODES = ["VH", "MK", "HW", "NP", "SRV"] as const;
+export type OrkExpertCategory = (typeof ORK_EXPERT_CATEGORY_CODES)[number];
+
+export const ORK_EXPERT_CATEGORY_LABELS: Readonly<Record<OrkExpertCategory, string>> = {
+  VH: "ВХ",
+  MK: "МК",
+  HW: "ФУРНИТУРА",
+  NP: "НП",
+  SRV: "Доставка и установка",
 };
 
 export const ORK_ROLES = [
@@ -38,6 +50,7 @@ export const ORK_ROLES = [
   "factory_coordinator",
   "client_manager",
   "ork_admin",
+  "project_expert",
 ] as const;
 export type OrkRole = (typeof ORK_ROLES)[number];
 
@@ -50,6 +63,7 @@ export const ORK_ROLE_LABELS: Readonly<Record<OrkRole, string>> = {
   factory_coordinator: "Координатор фабрики",
   client_manager: "Менеджер клиента",
   ork_admin: "Администратор раздела",
+  project_expert: "Эксперт проекта",
 };
 
 const MSK_OFFSET_MS = 3 * 60 * 60 * 1000;
@@ -130,7 +144,9 @@ export function stageAgentTitleFromCatalog(
           ? "factory_agent"
           : stage.startsWith("M")
             ? "mechanics_agent"
-            : "coordinator";
+            : stage.startsWith("P5")
+              ? "services"
+              : "coordinator";
   const byCode = agents.find((a) => a.code === codeHint);
   return byCode?.title?.trim() || null;
 }
