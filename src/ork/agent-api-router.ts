@@ -15,6 +15,7 @@ import {
   listApprovalsForAgent,
   notifyUser,
   OrkError,
+  loadClaimAgentSnapshot,
   upsertClaim,
 } from "./service";
 import { OrkValidationError, parseApprovalInput, parseB24Id, parseClaimInput, parseText } from "./validate";
@@ -126,7 +127,11 @@ export function createOrkAgentApiRouter(): express.Router {
   router.put("/claims/:taskId", run("claims.put", async (pool, req) => {
     const input = parseClaimInput(String(req.params.taskId), req.body);
     const { claimId, created } = await upsertClaim(pool, input);
-    return { status: created ? 201 : 200, body: { claim_id: claimId, lk_url: claimLkUrl(claimId) } };
+    const snapshot = await loadClaimAgentSnapshot(pool, claimId);
+    return {
+      status: created ? 201 : 200,
+      body: { claim_id: claimId, lk_url: claimLkUrl(claimId), payment_hint: snapshot.payment_hint, srv: snapshot.srv },
+    };
   }));
 
   router.post("/claims/:taskId/log", run("claims.log", async (pool, req) => {

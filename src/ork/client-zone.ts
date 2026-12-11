@@ -46,7 +46,7 @@ export async function buildClaimVisibilitySql(
       params: [],
     };
   }
-  if (actor.scope === "expert") {
+  if (actor.scope === "expert" || actor.scope === "combined") {
     return {
       sql: expertClaimVisibilitySql(startParam, actorIncludesFactoryClaims(actor)),
       params: [actor.expertCategories],

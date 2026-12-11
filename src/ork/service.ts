@@ -17,6 +17,7 @@ import { ensureAgentKnown } from "./agents-catalog";
 import { OrkError } from "./errors";
 import { EFFECTIVE_USER_B24_SQL } from "../shared/b24-user-id";
 import { maybeNotifyProjectExperts } from "./expert-inform";
+import { srvFieldsForAgent, srvPaymentHint } from "./srv";
 import { OrkValidationError, type ApprovalInput, type ClaimInput } from "./validate";
 export { OrkError } from "./errors";
 
@@ -49,6 +50,37 @@ export async function loadOrkSettings(db: Db): Promise<OrkSettings> {
 
 export function claimLkUrl(claimId: string): string {
   return `${loadOrkConfig().publicOrigin}/ork/claims/${claimId}`;
+}
+
+export async function loadClaimAgentSnapshot(
+  db: Db,
+  claimId: string,
+): Promise<{ payment_hint: boolean; srv: Record<string, unknown> | null }> {
+  const r = await db.query<{
+    category: string | null; closed_at: Date | null;
+    srv_contractor_id: string | null; srv_contractor_name: string;
+    srv_act_reference: string; srv_act_status: string; srv_contractor_responsibility: string; srv_recommendation: string;
+  }>(
+    `SELECT category, closed_at, srv_contractor_id::text, srv_contractor_name, srv_act_reference,
+            srv_act_status, srv_contractor_responsibility, srv_recommendation
+       FROM ork_claims WHERE id = $1::uuid`,
+    [claimId],
+  );
+  const row = r.rows[0];
+  if (!row) return { payment_hint: false, srv: null };
+  const payment_hint = srvPaymentHint(row);
+  return {
+    payment_hint,
+    srv: srvFieldsForAgent({
+      category: row.category,
+      srv_contractor_id: row.srv_contractor_id,
+      srv_contractor_name: row.srv_contractor_name,
+      srv_act_reference: row.srv_act_reference,
+      srv_act_status: row.srv_act_status as never,
+      srv_contractor_responsibility: row.srv_contractor_responsibility as never,
+      srv_recommendation: row.srv_recommendation as never,
+    }),
+  };
 }
 
 function newApprovalId(): string {
@@ -101,6 +133,28 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
       ],
     );
     const row = r.rows[0]!;
+    if (input.srv) {
+      await db.query(
+        `UPDATE ork_claims SET
+           srv_contractor_id = COALESCE($2::uuid, srv_contractor_id),
+           srv_contractor_name = CASE WHEN $3 <> '' THEN $3 ELSE srv_contractor_name END,
+           srv_act_reference = CASE WHEN $4 <> '' THEN $4 ELSE srv_act_reference END,
+           srv_act_status = $5,
+           srv_contractor_responsibility = $6,
+           srv_recommendation = CASE WHEN $7 <> '' THEN $7 ELSE srv_recommendation END,
+           updated_at = NOW()
+         WHERE id = $1::uuid`,
+        [
+          row.id,
+          input.srv.contractorId,
+          input.srv.contractorName,
+          input.srv.actReference,
+          input.srv.actStatus,
+          input.srv.contractorResponsibility,
+          input.srv.recommendation,
+        ],
+      );
+    }
     await attachClaimClientGuid(db, row.id, input.client.inn);
     await db.query(
       `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, payload, agent_code)
@@ -199,7 +253,10 @@ export async function createApproval(pool: Pool, input: ApprovalInput): Promise<
     const settings = await loadOrkSettings(db);
     const amount = input.amount ?? (claim.amount_estimate !== null ? Number(claim.amount_estimate) : null);
     const repeatHints = await secondApproverReasons(db, claim, input.stage, amount, settings);
-    const actionCode = mapStageToActionCode(input.stage, claim.client_is_top, claim.client_is_key);
+    let actionCode = mapStageToActionCode(input.stage, claim.client_is_top, claim.client_is_key);
+    if (claim.category === "SRV") {
+      actionCode = input.stage === "P4" ? "SRV_P4" : "SRV_DECISION";
+    }
     const resolved = await resolveApprovers(db, {
       actionCode,
       stage: input.stage,

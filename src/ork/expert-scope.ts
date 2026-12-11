@@ -1,21 +1,19 @@
 import type { OrkActor } from "./access";
+import { actorHasFactoryCoordinatorRole, actorIsProjectExpert } from "./profile-roles";
 
-/** Claim categories from agents map to expert lines VH / MK / NP; HW (фурнитура) → MK. */
-export const EXPERT_CLAIM_CATEGORY_CODES = ["VH", "MK", "NP", "HW"] as const;
+export const EXPERT_CLAIM_CATEGORY_CODES = ["VH", "MK", "HW", "NP", "SRV"] as const;
 
 export function claimCategoryVisibleToExpert(
   claimCategory: string | null,
   expertCategories: readonly string[],
 ): boolean {
   if (!claimCategory || !expertCategories.length) return false;
-  if (expertCategories.includes(claimCategory)) return true;
-  return claimCategory === "HW" && expertCategories.includes("MK");
+  return expertCategories.includes(claimCategory);
 }
 
-/** SQL on alias `c` (ork_claims): $categoriesParam = text[], optional factory flag literal. */
+/** SQL on alias `c` (ork_claims): $categoriesParam = text[], optional factory stages OR. */
 export function expertClaimVisibilitySql(categoriesParam: number, includeFactorySql: boolean): string {
-  const categoryMatch =
-    `(c.category = ANY($${categoriesParam}::text[]) OR (c.category = 'HW' AND 'MK' = ANY($${categoriesParam}::text[])))`;
+  const categoryMatch = `c.category = ANY($${categoriesParam}::text[])`;
   if (!includeFactorySql) return categoryMatch;
   return `(${categoryMatch}
     OR c.stage LIKE 'F%'
@@ -23,6 +21,12 @@ export function expertClaimVisibilitySql(categoriesParam: number, includeFactory
     OR c.agent_blocks @> '[{"agent":"factory"}]'::jsonb)`;
 }
 
-export function actorIncludesFactoryClaims(actor: Pick<OrkActor, "orkRole" | "factoryCoordinator">): boolean {
-  return actor.orkRole === "factory_coordinator" || Boolean(actor.factoryCoordinator);
+export function actorIncludesFactoryClaims(
+  actor: Pick<OrkActor, "orkRoles" | "factoryCoordinator">,
+): boolean {
+  return actorHasFactoryCoordinatorRole(actor.orkRoles) || Boolean(actor.factoryCoordinator);
+}
+
+export function actorHasExpertCategoryScope(actor: Pick<OrkActor, "orkRoles" | "expertCategories">): boolean {
+  return actorIsProjectExpert(actor.orkRoles) && actor.expertCategories.length > 0;
 }
