@@ -805,7 +805,7 @@
           '<input class="field__input" data-field="b24" inputmode="numeric" value="' +
           esc(String(row.ork_b24_user_id || row.user_b24_user_id || "")) + '"></label>' +
           '<button type="button" class="workspace-button workspace-button--secondary ork-profile-save">Сохранить</button>' +
-          '<span class="ork-status ork-profile-status"></span></div></div>";
+          '<span class="ork-status ork-profile-status"></span></div></div>';
       }).join("") +
       "</section>";
   }
