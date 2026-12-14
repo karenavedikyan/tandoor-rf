@@ -15,6 +15,8 @@
     "bootstrap-admin:local": "node --env-file=.env dist/cli/bootstrap-admin.js",
     "grant-admin-access": "node dist/cli/grant-admin-access.js",
     "grant-admin-access:local": "node --env-file=.env dist/cli/grant-admin-access.js",
+    "mcp-token": "node dist/cli/mcp-token.js",
+    "mcp-token:local": "node --env-file=.env dist/cli/mcp-token.js",
     "onec-ftp-probe": "node dist/cli/onec-ftp-probe.js",
     "onec-ftp-probe:local": "node --env-file=.env dist/cli/onec-ftp-probe.js",
     "onec-import-job-worker": "node dist/cli/onec-import-job-worker.js",
