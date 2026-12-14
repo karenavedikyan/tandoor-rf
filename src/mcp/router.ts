@@ -4,17 +4,20 @@ import { getPool } from "../db/pool";
 import { setNoStore } from "../http/no-store";
 import { requireDatabaseReady } from "../middleware/database";
 import { apiError } from "../shared/errors";
+import { prefersSseResponse } from "./accept";
 import { writeMcpAudit } from "./audit";
 import { resolveMcpSession } from "./auth";
-import { MCP_JSON_LIMIT, MCP_REQUEST_TIMEOUT_MS } from "./constants";
+import { MCP_JSON_LIMIT, MCP_REQUEST_TIMEOUT_MS, MCP_WWW_AUTHENTICATE } from "./constants";
 import {
   handleMcpMethod,
   jsonRpcError,
   jsonRpcOk,
   JSON_RPC_ERRORS,
+  mcpProtocolState,
   parseJsonRpcBody,
   type JsonRpcId,
   type JsonRpcRequest,
+  type JsonRpcResponse,
 } from "./protocol";
 import { checkMcpRateLimit } from "./rate-limit";
 import { touchMcpTokenLastUsed } from "./tokens";
@@ -22,7 +25,33 @@ import { executeMcpTool } from "./tools/execute";
 
 function sendApiError(res: Response, status: number, code: string, message: string): void {
   setNoStore(res);
+  if (status === 401) {
+    res.set("WWW-Authenticate", MCP_WWW_AUTHENTICATE);
+  }
   res.status(status).json(apiError(code, message));
+}
+
+function sendAccepted(res: Response): void {
+  setNoStore(res);
+  res.status(202).end();
+}
+
+function sendRpcPayload(res: Response, accept: string | undefined, status: number, payload: unknown): void {
+  setNoStore(res);
+  if (prefersSseResponse(accept)) {
+    res.status(status);
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.write(`event: message\ndata: ${JSON.stringify(payload)}\n\n`);
+    res.end();
+    return;
+  }
+  res.status(status).json(payload);
+}
+
+function methodNotAllowed(res: Response, allow: string): void {
+  setNoStore(res);
+  res.set("Allow", allow);
+  res.status(405).json(apiError("METHOD_NOT_ALLOWED", "Метод не поддерживается."));
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
@@ -41,32 +70,39 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-async function auditToolCall(
+async function auditRpc(
   pool: Pool,
-  tokenId: string,
-  label: string,
-  toolName: string,
+  tokenId: string | null,
+  tokenLabel: string,
+  jsonRpcMethod: string,
   statusCode: number,
+  protocolVersion?: string,
 ): Promise<void> {
+  const details: Record<string, unknown> = { jsonRpcMethod };
+  if (protocolVersion) details.protocolVersion = protocolVersion;
   await writeMcpAudit(pool, {
     tokenId,
-    tokenLabel: label,
-    toolName,
+    tokenLabel,
+    toolName: jsonRpcMethod.slice(0, 80),
     statusCode,
-    details: {},
+    details,
   });
 }
 
+type AuthedSession = Awaited<ReturnType<typeof resolveMcpSession>> & { ok: true };
+
 async function dispatchRpc(
   pool: Pool,
-  session: Awaited<ReturnType<typeof resolveMcpSession>> & { ok: true },
+  session: AuthedSession,
   req: JsonRpcRequest,
-): Promise<{ status: number; body: unknown }> {
+): Promise<JsonRpcResponse> {
   const id: JsonRpcId = req.id ?? null;
+  const protocolVersion = mcpProtocolState.getNegotiatedVersion(session.session.token.id);
+
   if (req.method === "tools/call") {
     const params = req.params;
     if (!params || typeof params !== "object" || Array.isArray(params)) {
-      return { status: 200, body: jsonRpcError(id, { code: -32602, message: "Invalid params" }) };
+      return jsonRpcError(id, { code: -32602, message: "Invalid params" });
     }
     const p = params as Record<string, unknown>;
     const name = typeof p.name === "string" ? p.name : "";
@@ -74,49 +110,126 @@ async function dispatchRpc(
       ? (p.arguments as Record<string, unknown>)
       : {};
     if (!name) {
-      return { status: 200, body: jsonRpcError(id, { code: -32602, message: "Tool name required" }) };
+      return jsonRpcError(id, { code: -32602, message: "Tool name required" });
     }
     const outcome = await executeMcpTool(pool, session.session, name, args);
     if (!outcome.ok) {
-      await auditToolCall(pool, session.session.token.id, session.session.token.label, name, outcome.status);
-      return {
-        status: 200,
-        body: jsonRpcOk(id, {
-          content: [{ type: "text", text: JSON.stringify(apiError(outcome.code, outcome.message)) }],
-          isError: true,
-        }),
-      };
+      await writeMcpAudit(pool, {
+        tokenId: session.session.token.id,
+        tokenLabel: session.session.token.label,
+        toolName: name.slice(0, 80),
+        statusCode: outcome.status,
+        details: { jsonRpcMethod: "tools/call", protocolVersion },
+      });
+      return jsonRpcOk(id, {
+        content: [{ type: "text", text: JSON.stringify(apiError(outcome.code, outcome.message)) }],
+        isError: true,
+      });
     }
-    await auditToolCall(pool, session.session.token.id, session.session.token.label, name, 200);
-    return {
-      status: 200,
-      body: jsonRpcOk(id, {
-        content: [{ type: "text", text: JSON.stringify(outcome.data) }],
-      }),
-    };
+    await writeMcpAudit(pool, {
+      tokenId: session.session.token.id,
+      tokenLabel: session.session.token.label,
+      toolName: name.slice(0, 80),
+      statusCode: 200,
+      details: { jsonRpcMethod: "tools/call", protocolVersion },
+    });
+    return jsonRpcOk(id, {
+      content: [{ type: "text", text: JSON.stringify(outcome.data) }],
+    });
   }
 
   const handled = handleMcpMethod(session.session, req.method, req.params);
   if (handled.error) {
-    return { status: 200, body: jsonRpcError(id, handled.error) };
+    await auditRpc(
+      pool,
+      session.session.token.id,
+      session.session.token.label,
+      req.method,
+      200,
+      protocolVersion,
+    );
+    return jsonRpcError(id, handled.error);
   }
-  if (req.method === "tools/list") {
-    await writeMcpAudit(pool, {
-      tokenId: session.session.token.id,
-      tokenLabel: session.session.token.label,
-      toolName: "tools/list",
-      statusCode: 200,
-    });
+
+  let negotiated = protocolVersion;
+  if (handled.negotiatedVersion) {
+    mcpProtocolState.setNegotiatedVersion(session.session.token.id, handled.negotiatedVersion);
+    negotiated = handled.negotiatedVersion;
   }
-  if (req.method === "initialize") {
-    await writeMcpAudit(pool, {
-      tokenId: session.session.token.id,
-      tokenLabel: session.session.token.label,
-      toolName: "initialize",
-      statusCode: 200,
-    });
+
+  await auditRpc(pool, session.session.token.id, session.session.token.label, req.method, 200, negotiated);
+  return jsonRpcOk(id, handled.result);
+}
+
+async function handlePostMcp(req: Request, res: Response, next: NextFunction): Promise<void> {
+  const pool = getPool();
+  if (!pool) {
+    sendApiError(res, 503, "SERVICE_UNAVAILABLE", "База данных недоступна.");
+    return;
   }
-  return { status: 200, body: jsonRpcOk(id, handled.result) };
+
+  const accept = req.header("accept") ?? req.header("Accept");
+  const auth = await resolveMcpSession(pool, req.header("authorization"));
+  if (!auth.ok) {
+    await auditRpc(pool, null, "", "auth", auth.status);
+    sendApiError(res, auth.status, auth.code, auth.message);
+    return;
+  }
+
+  const rate = checkMcpRateLimit(auth.session.token.id);
+  if (!rate.ok) {
+    res.set("Retry-After", String(rate.retryAfterSec));
+    sendApiError(res, 429, "RATE_LIMITED", "Превышен лимит запросов.");
+    await auditRpc(pool, auth.session.token.id, auth.session.token.label, "rate_limit", 429);
+    return;
+  }
+
+  const parsed = parseJsonRpcBody(req.body);
+  if (parsed.kind === "invalid") {
+    setNoStore(res);
+    res.status(400).json(jsonRpcError(null, JSON_RPC_ERRORS.INVALID_REQUEST));
+    return;
+  }
+
+  if (parsed.kind === "client_response") {
+    void touchMcpTokenLastUsed(pool, auth.session.token.id);
+    sendAccepted(res);
+    return;
+  }
+
+  if (parsed.kind === "notification") {
+    void touchMcpTokenLastUsed(pool, auth.session.token.id);
+    await auditRpc(
+      pool,
+      auth.session.token.id,
+      auth.session.token.label,
+      parsed.request.method,
+      202,
+      mcpProtocolState.getNegotiatedVersion(auth.session.token.id),
+    );
+    sendAccepted(res);
+    return;
+  }
+
+  if (parsed.kind === "batch") {
+    if (parsed.allClientResponses || parsed.allNotifications) {
+      void touchMcpTokenLastUsed(pool, auth.session.token.id);
+      sendAccepted(res);
+      return;
+    }
+    const responses: JsonRpcResponse[] = [];
+    for (const message of parsed.requests) {
+      if (message.id === undefined) continue;
+      responses.push(await dispatchRpc(pool, auth, message));
+    }
+    void touchMcpTokenLastUsed(pool, auth.session.token.id);
+    sendRpcPayload(res, accept, 200, responses);
+    return;
+  }
+
+  const body = await dispatchRpc(pool, auth, parsed.request);
+  void touchMcpTokenLastUsed(pool, auth.session.token.id);
+  sendRpcPayload(res, accept, 200, body);
 }
 
 export function createMcpRouter(): express.Router {
@@ -136,59 +249,22 @@ export function createMcpRouter(): express.Router {
     next(err);
   });
 
+  router.options("/", (_req: Request, res: Response) => {
+    setNoStore(res);
+    res.set("Allow", "POST, OPTIONS");
+    res.status(204).end();
+  });
+
+  router.get("/", (_req: Request, res: Response) => {
+    methodNotAllowed(res, "POST");
+  });
+
+  router.delete("/", (_req: Request, res: Response) => {
+    methodNotAllowed(res, "POST");
+  });
+
   router.post("/", (req: Request, res: Response, next: NextFunction): void => {
-    void withTimeout(
-      (async () => {
-        const pool = getPool();
-        if (!pool) {
-          sendApiError(res, 503, "SERVICE_UNAVAILABLE", "База данных недоступна.");
-          return;
-        }
-        const auth = await resolveMcpSession(pool, req.header("authorization"));
-        if (!auth.ok) {
-          await writeMcpAudit(pool, {
-            tokenId: null,
-            tokenLabel: "",
-            toolName: "auth",
-            statusCode: auth.status,
-          });
-          sendApiError(res, auth.status, auth.code, auth.message);
-          return;
-        }
-
-        const rate = checkMcpRateLimit(auth.session.token.id);
-        if (!rate.ok) {
-          res.set("Retry-After", String(rate.retryAfterSec));
-          sendApiError(res, 429, "RATE_LIMITED", "Превышен лимит запросов.");
-          await writeMcpAudit(pool, {
-            tokenId: auth.session.token.id,
-            tokenLabel: auth.session.token.label,
-            toolName: "rate_limit",
-            statusCode: 429,
-          });
-          return;
-        }
-
-        const parsed = parseJsonRpcBody(req.body);
-        if (!parsed) {
-          setNoStore(res);
-          res.status(400).json(jsonRpcError(null, JSON_RPC_ERRORS.INVALID_REQUEST));
-          return;
-        }
-        if (parsed.method.startsWith("notifications/")) {
-          setNoStore(res);
-          res.status(202).end();
-          void touchMcpTokenLastUsed(pool, auth.session.token.id);
-          return;
-        }
-
-        const { status, body } = await dispatchRpc(pool, auth, parsed);
-        void touchMcpTokenLastUsed(pool, auth.session.token.id);
-        setNoStore(res);
-        res.status(status).json(body);
-      })(),
-      MCP_REQUEST_TIMEOUT_MS,
-    ).catch((error) => {
+    void withTimeout(handlePostMcp(req, res, next), MCP_REQUEST_TIMEOUT_MS).catch((error) => {
       if (error instanceof Error && error.message === "timeout") {
         sendApiError(res, 504, "SERVICE_UNAVAILABLE", "Превышено время ожидания запроса.");
         return;
