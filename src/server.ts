@@ -42,6 +42,7 @@ import { loadTanbotMaxStage2Config } from "./tanbot-max/stage2-config";
 import { createTanbotMaxAdminRouter } from "./tanbot-max/admin-router";
 import { createTanbotMaxProfileRouter } from "./tanbot-max/profile-router";
 import { createTanbotMaxWebhookRouter } from "./tanbot-max/webhook-router";
+import { createMcpRouter } from "./mcp/router";
 import { createOrkAgentApiRouter } from "./ork/agent-api-router";
 import { createOrkLkRouter } from "./ork/lk-router";
 import { startOrkAgentWebhookWorker } from "./ork/agent-webhook";
@@ -111,6 +112,7 @@ function isStructuredApi(req: Request): boolean {
     req.path.startsWith("/api/work") ||
     req.path.startsWith("/api/tan-tracker") ||
     req.path.startsWith("/api/ork") ||
+    req.path.startsWith("/api/mcp") ||
     req.path.startsWith("/api/ready")
   );
 }
@@ -205,6 +207,7 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
 
   // ORK agent API parses its own (larger, 256 KB) JSON body after the Bearer check.
   app.use("/api/ork/v1", createOrkAgentApiRouter());
+  app.use("/api/mcp", createMcpRouter());
 
   app.use(express.json({ limit: JSON_BODY_LIMIT }));
 
