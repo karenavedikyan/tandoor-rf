@@ -1357,11 +1357,15 @@
       : '<button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' + esc(d.kind) + '" data-draft-mode="agreed">Согласовать как есть</button>' +
         '<button type="button" class="workspace-button workspace-button--secondary" data-draft-edit="' + esc(d.kind) + '" data-draft-edit-place="need">Править</button>';
     return (
-      '<div class="ork-draft-decision"><p class="ork-muted ork-row__meta">' + esc(draftNeedYouMeta(c, d)) + "</p>" +
+      '<div class="ork-need-you__decision">' +
+      '<div class="ork-need-you__decision-main">' +
+      '<p class="ork-muted ork-row__meta">' + esc(draftNeedYouMeta(c, d)) + "</p>" +
       body +
-      '<div class="ork-action-form__btns">' +
+      "</div>" +
+      '<div class="ork-need-you__decision-aside">' +
+      '<div class="ork-actions ork-actions--decision">' +
       btns +
-      "</div></div>"
+      "</div></div></div>"
     );
   }
 
