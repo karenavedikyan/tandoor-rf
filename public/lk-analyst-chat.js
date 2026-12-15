@@ -268,7 +268,7 @@
       messagesHtml() +
       "</div>" +
       '<form class="lk-tan-form" autocomplete="off">' +
-      '<input type="text" maxlength="4000" placeholder="Спросите о клиентах, продажах или задачах…" aria-label="Сообщение" />' +
+      '<input type="text" maxlength="4000" placeholder="Спросите о клиентах или продажах" aria-label="Сообщение" />' +
       '<button type="submit" aria-label="Отправить">' +
       ico("arrow-up") +
       "</button></form></div>"
@@ -364,15 +364,11 @@
     }
   }
 
-  function historyPayload() {
-    return state.messages
-      .filter(function (m) {
-        return !m.typing && (m.role === "user" || m.role === "assistant") && m.content;
-      })
-      .map(function (m) {
-        return { role: m.role, content: m.content };
-      })
-      .slice(-MAX_STORED);
+  function serializePriorHistory(messages) {
+    var fn =
+      window.LkAnalystChatHistory && window.LkAnalystChatHistory.serializePriorChatHistory;
+    if (fn) return fn(messages, MAX_STORED);
+    return messages;
   }
 
   function updateLog() {
@@ -384,6 +380,7 @@
   }
 
   function sendMessage(text) {
+    var priorHistory = serializePriorHistory(state.messages);
     state.messages.push({ role: "user", content: text });
     state.messages.push({ role: "assistant", content: "", tools: [], typing: true });
     saveStored();
@@ -403,7 +400,7 @@
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
       credentials: "same-origin",
-      body: JSON.stringify({ message: text, history: historyPayload().slice(0, -2) }),
+      body: JSON.stringify({ message: text, history: priorHistory }),
       signal: state.abortCtrl.signal,
     })
       .then(function (res) {
