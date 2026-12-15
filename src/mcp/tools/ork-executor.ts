@@ -50,7 +50,7 @@ export async function mcpOrkEvents(pool: Pool, args: Record<string, unknown>): P
   const r = await pool.query<{ id: string; created_at: Date; event_type: string; payload: unknown }>(
     `SELECT id::text, created_at, event_type, payload
        FROM ork_agent_webhook_outbox
-      WHERE status = 'pending'
+      WHERE status IN ('pending', 'failed')
       ORDER BY id ASC
       LIMIT $1`,
     [limit],
@@ -73,16 +73,27 @@ export async function mcpOrkEventAck(pool: Pool, args: Record<string, unknown>):
   if (!Number.isSafeInteger(id) || id <= 0) {
     return { error: { code: "VALIDATION_ERROR", message: "id: положительное целое." } };
   }
-  const r = await pool.query<{ status: string }>(
-    `UPDATE ork_agent_webhook_outbox
-        SET status = 'delivered', consumed_by = 'cowork', delivered_at = COALESCE(delivered_at, NOW()), updated_at = NOW()
-      WHERE id = $1
-      RETURNING status`,
+  const existing = await pool.query<{ status: string; consumed_by: string | null }>(
+    `SELECT status, consumed_by FROM ork_agent_webhook_outbox WHERE id = $1`,
     [id],
   );
-  if (!r.rowCount) {
+  const row = existing.rows[0];
+  if (!row) {
     return { error: { code: "NOT_FOUND", message: "Событие не найдено." } };
   }
+  if (row.status === "delivered") {
+    if (row.consumed_by === "cowork") return { id, status: "delivered" };
+    return { error: { code: "CONFLICT", message: "Событие уже доставлено агентам." } };
+  }
+  if (row.status !== "pending" && row.status !== "failed") {
+    return { error: { code: "CONFLICT", message: "Событие нельзя подтвердить в текущем статусе." } };
+  }
+  await pool.query(
+    `UPDATE ork_agent_webhook_outbox
+        SET status = 'delivered', consumed_by = 'cowork', delivered_at = COALESCE(delivered_at, NOW()), updated_at = NOW()
+      WHERE id = $1`,
+    [id],
+  );
   return { id, status: "delivered" };
 }
 

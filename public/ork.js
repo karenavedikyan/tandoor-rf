@@ -513,6 +513,21 @@
   function renderAgents(data) {
     var el = document.getElementById("ork-agents");
     renderAgentBanner(data.link);
+    if (data.executor === "cowork") {
+      var openN = typeof data.openClaimsCount === "number" ? data.openClaimsCount : 0;
+      el.innerHTML =
+        '<article class="ork-agent-card ork-agent-card--cowork">' +
+        '<span class="ork-agent-card__icon" aria-hidden="true"></span>' +
+        '<div class="ork-agent-card__main">' +
+        '<strong class="ork-agent-card__title">Cowork</strong>' +
+        '<p class="ork-agent-card__zone">Исполнитель ОРК</p>' +
+        '<p class="ork-agent-card__count">' + esc(claimsCountLabel(openN)) + "</p>" +
+        "</div>" +
+        '<div class="ork-agent-card__status">' +
+        '<span class="ork-status-dot ork-status-dot--works" aria-hidden="true"></span>' +
+        "<span>Работает</span></div></article>";
+      return;
+    }
     var rows = (data.items || []).map(function (a) {
       var claimBadges = (a.claims || []).map(function (c) {
         return '<a class="ork-tag ork-tag--claim" href="/ork/claims/' + esc(c.claim_id) + '">№' + esc(c.claim_no) + "</a>";
@@ -597,7 +612,7 @@
           '<p class="ork-muted">Открытые рекламации (' + openN + ") сразу перейдут к новому исполнителю. " +
           "Прежний перестанет получать решения и не сможет писать в ЛК.</p>" +
           '<div class="ork-executor-confirm__actions">' +
-          '<button type="button" class="workspace-button" id="ork-executor-apply">Переключить</button>' +
+          '<button type="button" class="workspace-button workspace-button--primary" id="ork-executor-apply">Переключить</button>' +
           '<button type="button" class="workspace-button workspace-button--secondary" id="ork-executor-cancel">Отмена</button></div>';
         var cancel = confirmEl.querySelector("#ork-executor-cancel");
         var apply = confirmEl.querySelector("#ork-executor-apply");

@@ -5,7 +5,7 @@ import { Pool } from "pg";
 import type express from "express";
 import { resetPoolForTests } from "../../src/db/pool";
 import { createTestUser, getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
-import { deliverDueAgentEvents, enqueueAgentEvent, setOrkWebhookFetchForTests } from "../../src/ork/agent-webhook";
+import { attemptAgentDelivery, deliverDueAgentEvents, enqueueAgentEvent, setOrkWebhookFetchForTests } from "../../src/ork/agent-webhook";
 import { createMcpToken } from "../../src/mcp/tokens";
 import { resetMcpRateLimitForTests } from "../../src/mcp/rate-limit";
 import { resetMcpProtocolStateForTests } from "../../src/mcp/protocol";
@@ -14,11 +14,15 @@ const ORIGIN = "http://127.0.0.1:3000";
 const PASSWORD = "StrongPass123!";
 const AGENT_KEY = "test-agent-key-0123456789abcdef-XYZ";
 const AGENT_TOKEN = "agent-webhook-token-123";
+const WEBHOOK_URL = "http://127.0.0.1:9/agent-hook";
 
-const hookCalls: Array<{ url: string }> = [];
+const hookCalls: Array<{ url: string; body?: Record<string, unknown> }> = [];
 
-const mockFetch = (async (url: string | URL | Request) => {
-  hookCalls.push({ url: String(url) });
+const mockFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+  hookCalls.push({
+    url: String(url),
+    body: init?.body ? JSON.parse(String(init.body)) : undefined,
+  });
   return new Response("{}", { status: 200 });
 }) as typeof fetch;
 
@@ -47,6 +51,32 @@ function mcpRpc(auth: string, tool: string, args: Record<string, unknown> = {}, 
     .send({ jsonrpc: "2.0", id, method: "tools/call", params: { name: tool, arguments: args } });
 }
 
+function claimPayload(taskId: number) {
+  return {
+    b24_task_id: taskId,
+    claim_no: String(taskId).slice(-4),
+    client: { name: `Клиент ${taskId}` },
+    manager: { name: "Менеджер", b24_id: 991002 },
+    fields: { product: "Дверь", defect_reason: "Брак" },
+    category: "VH",
+    stage: "P4",
+    test_mode: true,
+  };
+}
+
+function approvalPayload(taskId: number) {
+  return {
+    claim_b24_task_id: taskId,
+    stage: "P4",
+    approver_roles: ["ork_head"],
+    approver_b24_ids: [991002],
+    question: "Подтвердить замену?",
+    options: ["ok", "no", "edit"],
+    due_at: "2026-12-20T12:00:00+03:00",
+    priority: "normal",
+  };
+}
+
 async function login(email: string, key: string) {
   const res = await request(app)
     .post("/api/auth/login")
@@ -57,6 +87,10 @@ async function login(email: string, key: string) {
 
 async function setExecutor(value: "agents" | "cowork") {
   await db.query(`UPDATE ork_settings SET executor=$1 WHERE id=1`, [value]);
+}
+
+async function clearWebhookOutbox() {
+  await db.query(`DELETE FROM ork_agent_webhook_outbox`);
 }
 
 describe("ORK executor switch", { concurrency: false }, () => {
@@ -70,8 +104,8 @@ describe("ORK executor switch", { concurrency: false }, () => {
     setIntegrationEnv(url);
     process.env.ORK_ENABLED = "true";
     process.env.ORK_AGENT_API_KEY = AGENT_KEY;
-    process.env.ORK_AGENT_WEBHOOK_URL = "https://agent-hook.test/ork";
-    process.env.ORK_AGENT_WEBHOOK_TOKEN = AGENT_TOKEN;
+    process.env.AGENT_WEBHOOK_URL = WEBHOOK_URL;
+    process.env.AGENT_WEBHOOK_TOKEN = AGENT_TOKEN;
     await prepareDatabase(url);
     await resetPoolForTests();
     db = new Pool({ connectionString: url, max: 3 });
@@ -108,9 +142,7 @@ describe("ORK executor switch", { concurrency: false }, () => {
       [directorId],
     );
 
-    mcpPlain = (
-      await createMcpToken(db, { userId: adminId, label: "plain", createdBy: adminId })
-    ).token;
+    mcpPlain = (await createMcpToken(db, { userId: adminId, label: "plain", createdBy: adminId })).token;
     mcpExecutor = (
       await createMcpToken(db, { userId: adminId, label: "executor", createdBy: adminId, orkExecutor: true })
     ).token;
@@ -131,6 +163,7 @@ describe("ORK executor switch", { concurrency: false }, () => {
 
   beforeEach(async () => {
     hookCalls.length = 0;
+    await clearWebhookOutbox();
     await setExecutor("agents");
   });
 
@@ -171,7 +204,7 @@ describe("ORK executor switch", { concurrency: false }, () => {
     await deliverDueAgentEvents(db, 10);
     assert.equal(hookCalls.length, 0);
     await setExecutor("agents");
-    await deliverDueAgentEvents(db, 10);
+    await attemptAgentDelivery(db, outboxId!);
     assert.equal(hookCalls.length, 1);
     const row = await db.query<{ status: string; consumed_by: string | null }>(
       `SELECT status, consumed_by FROM ork_agent_webhook_outbox WHERE id=$1`,
@@ -194,11 +227,12 @@ describe("ORK executor switch", { concurrency: false }, () => {
     assert.ok(names.includes("ork_executor_status"));
     assert.ok(names.includes("ork_claim_upsert"));
 
-    const plainList = await request(app)
-      .post("/api/mcp")
-      .set("Authorization", `Bearer ${mcpPlain}`)
-      .send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    const plainNames = (plainList.body.result?.tools ?? []).map((t: { name: string }) => t.name);
+    const plainNames = (
+      await request(app)
+        .post("/api/mcp")
+        .set("Authorization", `Bearer ${mcpPlain}`)
+        .send({ jsonrpc: "2.0", id: 2, method: "tools/list" })
+    ).body.result?.tools?.map((t: { name: string }) => t.name) ?? [];
     assert.ok(!plainNames.includes("ork_claim_upsert"));
 
     const statusAgents = await mcpRpc(mcpExecutor, "ork_executor_status", {}, 3);
@@ -210,24 +244,74 @@ describe("ORK executor switch", { concurrency: false }, () => {
     assert.equal(writeAgents.body.result?.structuredContent?.code, "EXECUTOR_INACTIVE");
   });
 
-  it("cowork MCP event ack and write path", async () => {
+  it("ork_event_ack: pending, cowork replay, agent conflict", async () => {
     await setExecutor("cowork");
-    const outboxId = await enqueueAgentEvent(db, "exec-test:3", "approval.decided", { ok: true });
-    const events = await mcpRpc(mcpExecutor, "ork_events", { limit: 10 }, 5);
-    const items = events.body.result?.structuredContent?.items as Array<{ id: number }>;
-    assert.ok(items?.some((row) => row.id === outboxId));
-
-    const ack = await mcpRpc(mcpExecutor, "ork_event_ack", { id: outboxId }, 6);
+    const pendingId = await enqueueAgentEvent(db, "ack:pending", "claim.comment", { a: 1 });
+    const ack = await mcpRpc(mcpExecutor, "ork_event_ack", { id: pendingId }, 20);
     assert.notEqual(ack.body.result?.isError, true);
-    const ack2 = await mcpRpc(mcpExecutor, "ork_event_ack", { id: outboxId }, 7);
-    assert.notEqual(ack2.body.result?.isError, true);
-    const row = await db.query<{ consumed_by: string }>(`SELECT consumed_by FROM ork_agent_webhook_outbox WHERE id=$1`, [outboxId]);
-    assert.equal(row.rows[0]?.consumed_by, "cowork");
+
+    const agentDelivered = await enqueueAgentEvent(db, "ack:agents", "claim.comment", { a: 2 });
+    await db.query(
+      `UPDATE ork_agent_webhook_outbox SET status='delivered', consumed_by='agents', delivered_at=NOW() WHERE id=$1`,
+      [agentDelivered],
+    );
+    const conflict = await mcpRpc(mcpExecutor, "ork_event_ack", { id: agentDelivered }, 21);
+    assert.equal(conflict.body.result?.isError, true);
+    assert.equal(conflict.body.result?.structuredContent?.code, "CONFLICT");
+
+    const replay = await mcpRpc(mcpExecutor, "ork_event_ack", { id: pendingId }, 22);
+    assert.notEqual(replay.body.result?.isError, true);
+
+    const nullConsumed = await enqueueAgentEvent(db, "ack:null", "claim.comment", { a: 3 });
+    await db.query(
+      `UPDATE ork_agent_webhook_outbox SET status='delivered', consumed_by=NULL, delivered_at=NOW() WHERE id=$1`,
+      [nullConsumed],
+    );
+    const nullConflict = await mcpRpc(mcpExecutor, "ork_event_ack", { id: nullConsumed }, 23);
+    assert.equal(nullConflict.body.result?.isError, true);
+    assert.equal(nullConflict.body.result?.structuredContent?.code, "CONFLICT");
   });
 
-  it("PUT executor non-admin forbidden; admin writes audit", async () => {
-    const denied = await lk("put", "/admin/settings", "director").send({ executor: "cowork" });
-    assert.equal(denied.status, 403);
+  it("ork_events includes failed status", async () => {
+    await setExecutor("cowork");
+    const failedId = await enqueueAgentEvent(db, "events:failed", "claim.comment", { x: 1 });
+    await db.query(`UPDATE ork_agent_webhook_outbox SET status='failed' WHERE id=$1`, [failedId]);
+    const res = await mcpRpc(mcpExecutor, "ork_events", { limit: 20 }, 24);
+    const items = res.body.result?.structuredContent?.items as Array<{ id: number }>;
+    assert.ok(items?.some((row) => row.id === failedId));
+  });
+
+  it("mcp ork_approval_request idempotency does not create duplicate", async () => {
+    await setExecutor("cowork");
+    const taskId = 9_900_001;
+    const upsert = await mcpRpc(mcpExecutor, "ork_claim_upsert", claimPayload(taskId), 30);
+    assert.notEqual(upsert.body.result?.isError, true);
+
+    const body = { ...approvalPayload(taskId), idempotency_key: "mcp-apr-dup-1" };
+    const first = await mcpRpc(mcpExecutor, "ork_approval_request", body, 31);
+    assert.notEqual(first.body.result?.isError, true);
+    const approvalId = first.body.result?.structuredContent?.approval_id as string;
+    assert.ok(approvalId);
+
+    const second = await mcpRpc(mcpExecutor, "ork_approval_request", body, 32);
+    assert.notEqual(second.body.result?.isError, true);
+    assert.equal(second.body.result?.structuredContent?.approval_id, approvalId);
+
+    const count = await db.query<{ n: string }>(
+      `SELECT COUNT(*)::text AS n FROM ork_approvals WHERE id=$1`,
+      [approvalId],
+    );
+    assert.equal(count.rows[0]?.n, "1");
+  });
+
+  it("PUT executor non-admin forbidden; invalid threshold does not change executor", async () => {
+    const forbidden = await lk("put", "/admin/settings", "director").send({ executor: "cowork" });
+    assert.equal(forbidden.status, 403);
+
+    const denied = await lk("put", "/admin/settings", "admin").send({ executor: "cowork", thresholdRub: -1 });
+    assert.equal(denied.status, 422);
+    const unchanged = await db.query<{ executor: string }>(`SELECT executor FROM ork_settings WHERE id=1`);
+    assert.equal(unchanged.rows[0]?.executor, "agents");
 
     const ok = await lk("put", "/admin/settings", "admin").send({ executor: "cowork" });
     assert.equal(ok.status, 200);
@@ -242,12 +326,19 @@ describe("ORK executor switch", { concurrency: false }, () => {
     await lk("put", "/admin/settings", "admin").send({ executor: "agents" });
   });
 
-  it("agent-link status hides retry when cowork", async () => {
+  it("agent-link status hides retry when cowork; agents API returns cowork card data", async () => {
     await setExecutor("cowork");
     const res = await lk("get", "/agent-link", "admin");
     assert.equal(res.status, 200);
     assert.equal(res.body.executor, "cowork");
     assert.equal(res.body.canRetry, false);
     assert.match(res.body.message, /Cowork/);
+
+    const agents = await lk("get", "/agents", "admin");
+    assert.equal(agents.status, 200);
+    assert.equal(agents.body.executor, "cowork");
+    assert.ok(Array.isArray(agents.body.items));
+    assert.equal(agents.body.items.length, 0);
+    assert.equal(typeof agents.body.openClaimsCount, "number");
   });
 });

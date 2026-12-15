@@ -37,6 +37,7 @@ import {
   updateSecondRule,
 } from "./approval-settings";
 import { formatAgentLinkLine, loadAgentLinkStatus } from "./agent-link-status";
+import { countOpenOrkClaims } from "./executor";
 import { enqueueAgentEvent, buildDeliveryId } from "./agent-webhook";
 import { addClaimComment, loadOrkSettings, OrkError, patchClaimByHuman, recordDecision } from "./service";
 import { srvPaymentHint } from "./srv";
@@ -262,7 +263,13 @@ export function createOrkLkRouter(): express.Router {
     return { items, reminders: reminders.rows };
   }));
 
-  router.get("/agents", handle(async ({ pool, actor }) => {
+  router.get("/agents", handle(async ({ pool }) => {
+    const settings = await loadOrkSettings(pool);
+    const openClaimsCount = await countOpenOrkClaims(pool);
+    const link = await loadAgentLinkStatus(pool);
+    if (settings.executor === "cowork") {
+      return { executor: settings.executor, openClaimsCount, items: [], link };
+    }
     const r = await pool.query(
       `SELECT code, title, responsibility, active, sort_order, last_seen_at
          FROM ork_agents WHERE section = 'ork' ORDER BY sort_order, code`,
@@ -276,7 +283,6 @@ export function createOrkLkRouter(): express.Router {
       if (!byAgent.has(row.code)) byAgent.set(row.code, []);
       byAgent.get(row.code)!.push({ claim_id: row.claim_id, claim_no: row.claim_no });
     }
-    const link = await loadAgentLinkStatus(pool);
     const items = r.rows.map((agent) => {
       const agentClaims = byAgent.get(agent.code) ?? [];
       let state: keyof typeof ORK_AGENT_STATE_LABELS = "works";
@@ -291,7 +297,7 @@ export function createOrkLkRouter(): express.Router {
         link_line: formatAgentLinkLine(link, agent.last_seen_at as Date | null),
       };
     }).filter((a) => a.active || a.claims.length);
-    return { items, link };
+    return { executor: settings.executor, openClaimsCount, items, link };
   }));
 
   router.get("/agent-link", handle(async ({ pool }) => loadAgentLinkStatus(pool)));
@@ -884,32 +890,37 @@ export function createOrkLkRouter(): express.Router {
 
   router.put("/admin/settings", handle(async ({ pool, actor, req }) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
+    let nextExecutor: "agents" | "cowork" | undefined;
     if (body.executor !== undefined) {
       if (!actor.isAdmin) throw new OrkError(403, "FORBIDDEN", "Исполнителя может менять только администратор.");
-      const next = body.executor;
-      if (next !== "agents" && next !== "cowork") {
+      if (body.executor !== "agents" && body.executor !== "cowork") {
         throw new OrkValidationError("executor: agents | cowork.");
       }
-      const before = (await loadOrkSettings(pool)).executor;
-      if (before !== next) {
-        await pool.query(
-          `UPDATE ork_settings SET executor=$1, executor_changed_at=NOW(), executor_changed_by=$2::uuid,
-             updated_at=NOW(), updated_by=$2::uuid WHERE id=1`,
-          [next, actor.userId],
-        );
-        await writeOrkAudit(pool, {
-          channel: "lk",
-          action: "admin.executor_change",
-          actorUserId: actor.userId,
-          details: { before, after: next },
-        });
-      }
+      nextExecutor = body.executor;
     }
     const threshold = body.thresholdRub;
     if (threshold !== undefined && (typeof threshold !== "number" || !Number.isFinite(threshold) || threshold < 0)) {
       throw new OrkValidationError("thresholdRub: неотрицательное число.");
     }
-    if (body.globalTestMode !== undefined && typeof body.globalTestMode !== "boolean") throw new OrkValidationError("globalTestMode: true/false.");
+    if (body.globalTestMode !== undefined && typeof body.globalTestMode !== "boolean") {
+      throw new OrkValidationError("globalTestMode: true/false.");
+    }
+    if (nextExecutor !== undefined) {
+      const before = (await loadOrkSettings(pool)).executor;
+      if (before !== nextExecutor) {
+        await pool.query(
+          `UPDATE ork_settings SET executor=$1, executor_changed_at=NOW(), executor_changed_by=$2::uuid,
+             updated_at=NOW(), updated_by=$2::uuid WHERE id=1`,
+          [nextExecutor, actor.userId],
+        );
+        await writeOrkAudit(pool, {
+          channel: "lk",
+          action: "admin.executor_change",
+          actorUserId: actor.userId,
+          details: { before, after: nextExecutor },
+        });
+      }
+    }
     if (threshold !== undefined || body.globalTestMode !== undefined) {
       await pool.query(
         `UPDATE ork_settings SET second_approver_threshold_rub=COALESCE($1, second_approver_threshold_rub),

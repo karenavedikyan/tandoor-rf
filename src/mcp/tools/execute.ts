@@ -11,6 +11,7 @@ import {
 import { mcpClientCard, mcpClientsSearch, mcpScopeSummary } from "./clients";
 import { mcpSalesOverview, mcpSalesTopClients, mcpSalesTopSku } from "./sales";
 import { mcpWorkTasks } from "./work";
+import { runMcpIdempotent } from "./mcp-idempotency";
 import {
   mcpOrkApprovalCancel,
   mcpOrkApprovalRequest,
@@ -92,13 +93,13 @@ export async function executeMcpTool(
       case "ork_event_ack":
         return mcpOrkEventAck(pool, args);
       case "ork_claim_upsert":
-        return mcpOrkClaimUpsert(pool, session, args);
+        return runMcpIdempotent(pool, name, args, (payload) => mcpOrkClaimUpsert(pool, session, payload));
       case "ork_claim_log":
-        return mcpOrkClaimLog(pool, args);
+        return runMcpIdempotent(pool, name, args, (payload) => mcpOrkClaimLog(pool, payload));
       case "ork_approval_request":
-        return mcpOrkApprovalRequest(pool, args);
+        return runMcpIdempotent(pool, name, args, (payload) => mcpOrkApprovalRequest(pool, payload));
       case "ork_approval_cancel":
-        return mcpOrkApprovalCancel(pool, args);
+        return runMcpIdempotent(pool, name, args, (payload) => mcpOrkApprovalCancel(pool, payload));
       case "ork_approval_rules":
         return mcpOrkApprovalRules(pool);
       default:
@@ -111,7 +112,7 @@ export async function executeMcpTool(
     const status =
       err.code === "FORBIDDEN" ? 403
       : err.code === "NOT_FOUND" ? 404
-      : err.code === "EXECUTOR_INACTIVE" ? 409
+      : err.code === "EXECUTOR_INACTIVE" || err.code === "IDEMPOTENCY_CONFLICT" || err.code === "CONFLICT" ? 409
       : 400;
     return { ok: false, status, code: err.code, message: err.message };
   }

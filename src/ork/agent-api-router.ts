@@ -1,4 +1,3 @@
-import crypto from "crypto";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { getPool } from "../db/pool";
 import { setNoStore } from "../http/no-store";
@@ -21,18 +20,18 @@ import {
 import { OrkValidationError, parseApprovalInput, parseB24Id, parseClaimInput, parseText } from "./validate";
 import type { Pool } from "pg";
 import { loadOrkExecutor } from "./executor";
+import {
+  idempotencyRequestHash,
+  loadIdempotencyReplay,
+  parseIdempotencyKey,
+  storeIdempotency,
+} from "./api-idempotency";
 
 type Handler = (pool: Pool, req: Request) => Promise<{ status: number; body: unknown }>;
-
-const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
 
 function sendError(res: Response, status: number, code: string, message: string): void {
   setNoStore(res);
   res.status(status).json(apiError(code, message));
-}
-
-function requestHash(req: Request): string {
-  return crypto.createHash("sha256").update(`${req.method} ${req.originalUrl.split("?")[0]}\n${JSON.stringify(req.body ?? null)}`).digest("hex");
 }
 
 function run(route: string, handler: Handler) {
@@ -40,27 +39,28 @@ function run(route: string, handler: Handler) {
     void (async () => {
       const pool = getPool();
       if (!pool) return sendError(res, 503, "SERVICE_UNAVAILABLE", "База данных недоступна.");
-      const key = req.header("idempotency-key")?.trim() ?? "";
       const mutating = req.method !== "GET";
-      if (key && !IDEMPOTENCY_KEY.test(key)) {
-        return sendError(res, 400, "VALIDATION_ERROR", "Idempotency-Key: латиница, цифры, ._:- до 128 символов.");
+      let key: string | null = null;
+      try {
+        key = parseIdempotencyKey(req.header("idempotency-key")?.trim() ?? "");
+      } catch (error) {
+        if (error instanceof OrkValidationError) {
+          return sendError(res, 400, "VALIDATION_ERROR", error.message);
+        }
+        throw error;
       }
       const scopedRoute = `${req.method} ${req.originalUrl.split("?")[0]}`;
-      const hash = requestHash(req);
+      const hash = idempotencyRequestHash(scopedRoute, req.body);
       if (key && mutating) {
-        const prior = await pool.query<{ request_hash: string; response_status: number; response_body: unknown }>(
-          "SELECT request_hash, response_status, response_body FROM ork_api_idempotency WHERE idempotency_key=$1 AND route=$2",
-          [key, scopedRoute],
-        );
-        const row = prior.rows[0];
-        if (row) {
-          if (row.request_hash !== hash) {
-            return sendError(res, 409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key уже использован с другим телом запроса.");
-          }
+        const prior = await loadIdempotencyReplay(pool, key, scopedRoute, hash);
+        if (prior === "conflict") {
+          return sendError(res, 409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key уже использован с другим телом запроса.");
+        }
+        if (prior) {
           setNoStore(res);
           res.set("Idempotent-Replayed", "true");
-          res.status(row.response_status).json(row.response_body);
-          await writeOrkAudit(pool, { channel: "agent_api", action: `${route}.replay`, statusCode: row.response_status, details: { idempotency: true } });
+          res.status(prior.status).json(prior.body);
+          await writeOrkAudit(pool, { channel: "agent_api", action: `${route}.replay`, statusCode: prior.status, details: { idempotency: true } });
           return;
         }
       }
@@ -79,12 +79,8 @@ function run(route: string, handler: Handler) {
           throw error;
         }
       }
-      if (key && mutating && status < 500) {
-        await pool.query(
-          `INSERT INTO ork_api_idempotency (idempotency_key, route, request_hash, response_status, response_body)
-           VALUES ($1,$2,$3,$4,$5::jsonb) ON CONFLICT DO NOTHING`,
-          [key, scopedRoute, hash, status, JSON.stringify(body)],
-        );
+      if (key && mutating) {
+        await storeIdempotency(pool, key, scopedRoute, hash, status, body);
       }
       await writeOrkAudit(pool, {
         channel: "agent_api",

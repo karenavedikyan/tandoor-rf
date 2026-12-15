@@ -1,3 +1,9 @@
+import {
+  MCP_IDEMPOTENCY_KEY_PROPERTY,
+  MCP_ORK_APPROVAL_REQUEST_SCHEMA,
+  MCP_ORK_CLAIM_UPSERT_SCHEMA,
+} from "./ork-executor-schemas";
+
 export const MCP_TOOL_NAMES = [
   "clients_search",
   "client_card",
@@ -149,7 +155,7 @@ export const MCP_ORK_EXECUTOR_TOOL_DEFINITIONS: McpOrkExecutorToolDefinition[] =
   },
   {
     name: "ork_events",
-    description: "Недоставленные события очереди вебхука ОРК (не помечает прочитанными).",
+    description: "Недоставленные события очереди вебхука ОРК (pending и failed; не помечает прочитанными).",
     inputSchema: {
       type: "object",
       properties: { limit: { type: "integer", minimum: 1, maximum: 100, default: 50 } },
@@ -167,7 +173,7 @@ export const MCP_ORK_EXECUTOR_TOOL_DEFINITIONS: McpOrkExecutorToolDefinition[] =
   {
     name: "ork_claim_upsert",
     description: "Создать или обновить рекламацию ОРК (как PUT /api/ork/v1/claims/:taskId).",
-    inputSchema: { type: "object", required: ["b24_task_id"], properties: { b24_task_id: { type: "integer" } } },
+    inputSchema: MCP_ORK_CLAIM_UPSERT_SCHEMA,
   },
   {
     name: "ork_claim_log",
@@ -175,13 +181,17 @@ export const MCP_ORK_EXECUTOR_TOOL_DEFINITIONS: McpOrkExecutorToolDefinition[] =
     inputSchema: {
       type: "object",
       required: ["b24_task_id", "text"],
-      properties: { b24_task_id: { type: "integer" }, text: { type: "string" } },
+      properties: {
+        ...MCP_IDEMPOTENCY_KEY_PROPERTY,
+        b24_task_id: { type: "integer", description: "ID задачи Битрикс24." },
+        text: { type: "string", description: "Текст записи, до 20000 символов." },
+      },
     },
   },
   {
     name: "ork_approval_request",
     description: "Создать запрос согласования (как POST /api/ork/v1/approvals).",
-    inputSchema: { type: "object", properties: {} },
+    inputSchema: MCP_ORK_APPROVAL_REQUEST_SCHEMA,
   },
   {
     name: "ork_approval_cancel",
@@ -189,7 +199,10 @@ export const MCP_ORK_EXECUTOR_TOOL_DEFINITIONS: McpOrkExecutorToolDefinition[] =
     inputSchema: {
       type: "object",
       required: ["approval_id"],
-      properties: { approval_id: { type: "string" } },
+      properties: {
+        ...MCP_IDEMPOTENCY_KEY_PROPERTY,
+        approval_id: { type: "string", description: "ID согласования apr_…" },
+      },
     },
   },
   {
