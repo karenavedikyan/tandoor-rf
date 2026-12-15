@@ -58,4 +58,12 @@ describe("ork claim stage scale", () => {
     assert.equal(branch?.title, "Ветка не нужна");
     assert.equal(branch?.dot, "empty");
   });
+
+  it("does not mark P4+ done while current stage is on factory branch", () => {
+    const scale = buildClaimStageScale({ currentStage: "F2", claimType: "defect", history: [] });
+    const p4 = scale.find((s) => s.code === "P4");
+    const branch = scale.find((s) => s.kind === "branch");
+    assert.equal(branch?.state, "current");
+    assert.equal(p4?.state, "pending");
+  });
 });

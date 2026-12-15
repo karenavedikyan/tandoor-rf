@@ -40,8 +40,9 @@
 }
 .ork-claim-back-link:hover { text-decoration: none; opacity: 0.9; }
 .ork-claim-link-strong { color: var(--rf-primary-hover, #507f22); font-weight: 700; text-decoration: none; }
+.ork-claim-flags { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .ork-claim-flag {
-  font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--rf-text-muted);
+  font-size: 11px; font-weight: 700; letter-spacing: 0.04em; color: var(--rf-text-muted);
 }
 .ork-srv-hint {
   display: flex; gap: 10px; align-items: flex-start; margin: 12px 0 0; padding: 10px 12px;
@@ -55,20 +56,24 @@
 }
 .ork-srv-hint__lead { font-weight: 700; color: #991b1b; }
 .ork-stage-scale-wrap {
-  overflow-x: auto; margin-top: 14px; -webkit-overflow-scrolling: touch; position: relative;
+  overflow-x: auto; margin-top: 14px; -webkit-overflow-scrolling: touch; position: relative; width: 100%;
 }
 .ork-stage-scale {
-  display: flex; align-items: flex-start; list-style: none; padding: 8px 2px 4px; margin: 0; min-width: min-content; position: relative;
+  display: flex; align-items: flex-start; justify-content: space-between; list-style: none;
+  padding: 8px 0 4px; margin: 0; width: 100%; min-width: min-content; position: relative; box-sizing: border-box;
 }
 .ork-stage-scale__track {
-  position: absolute; left: 8px; right: 8px; top: 17px; height: 2px; background: var(--rf-border); z-index: 0;
+  position: absolute;
+  left: calc(50% / var(--ork-scale-steps, 8));
+  right: calc(50% / var(--ork-scale-steps, 8));
+  top: 17px; height: 2px; background: var(--rf-border); z-index: 0;
 }
 .ork-stage-scale__track-fill {
   height: 100%; background: var(--rf-primary-hover, #507f22); width: var(--ork-scale-progress, 0%);
 }
 .ork-stage-scale__step {
-  display: flex; flex-direction: column; align-items: center; min-width: 76px; max-width: 96px; flex: 0 0 auto;
-  position: relative; padding: 0 4px; text-align: center; z-index: 1;
+  display: flex; flex-direction: column; align-items: center; flex: 1 1 0; min-width: 0; max-width: none;
+  position: relative; padding: 0 2px; text-align: center; z-index: 1;
 }
 .ork-stage-scale__dot {
   width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--rf-border); background: var(--rf-surface); flex-shrink: 0;
@@ -78,11 +83,13 @@
 .ork-stage-scale__dot--empty { border-color: var(--rf-border); background: var(--rf-surface); }
 .ork-stage-scale__code { font-size: 12px; font-weight: 700; margin-top: 6px; color: var(--rf-text); }
 .ork-stage-scale__step--current .ork-stage-scale__code, .ork-stage-scale__step--current .ork-stage-scale__title { color: var(--rf-primary-hover, #507f22); font-weight: 700; }
-.ork-stage-scale__title { font-size: 11px; line-height: 1.25; margin-top: 2px; color: var(--rf-text-muted); }
+.ork-stage-scale__title { font-size: 10px; line-height: 1.2; margin-top: 2px; color: var(--rf-text-muted); max-width: 5.5rem; }
 .ork-stage-scale__meta { font-size: 10px; color: var(--rf-text-muted); margin-top: 4px; line-height: 1.2; }
-.ork-stage-scale__subs { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; margin-top: 6px; }
+.ork-stage-scale__subs {
+  display: flex; flex-wrap: nowrap; gap: 2px; justify-content: center; margin-top: 4px; max-width: 100%;
+}
 .ork-stage-scale__sub {
-  font-size: 9px; font-weight: 600; color: var(--rf-text-muted); padding: 1px 4px; border-radius: 4px;
+  font-size: 8px; font-weight: 600; color: var(--rf-text-muted); padding: 0 2px; border-radius: 3px; white-space: nowrap;
 }
 .ork-stage-scale__sub--on { color: var(--rf-primary-hover, #507f22); background: color-mix(in srgb, var(--rf-primary-hover) 12%, transparent); }
 .ork-need-you { margin-bottom: 14px; }
@@ -92,7 +99,10 @@
 }
 .ork-need-you__body--idle { margin: 0; font-size: 14px; line-height: 1.4; }
 .ork-need-you__wait { margin: 4px 0 0; font-size: 14px; color: var(--rf-text-muted); }
-.ork-need-you--decision { border-color: var(--rf-primary-hover, #507f22); background: color-mix(in srgb, var(--rf-primary-hover) 8%, var(--rf-surface)); }
+.ork-need-you--decision.ork-claim-card--accent {
+  border-color: var(--rf-primary-hover, #507f22);
+  background: color-mix(in srgb, var(--rf-primary-hover) 12%, var(--rf-surface));
+}
 .ork-need-you__decision { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
 .ork-need-you__decision-main { flex: 1 1 220px; min-width: 0; }
 .ork-need-you__decision-aside { flex: 0 1 280px; min-width: 200px; }
@@ -131,10 +141,17 @@
 .ork-approval-block:first-child { border-top: 0; padding-top: 0; }
 .ork-approval-block__q { margin: 0 0 10px; font-size: 14px; }
 .ork-approval-block__q-code { font-weight: 700; margin-right: 6px; }
-.ork-approval-person { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--rf-border); font-size: 13px; }
+.ork-approval-person {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; align-items: start;
+  padding: 8px 0; border-top: 1px solid var(--rf-border); font-size: 13px;
+}
 .ork-approval-person:first-of-type { border-top: 0; }
-.ork-approval-person__name { font-weight: 700; }
+.ork-approval-person__who { min-width: 0; }
+.ork-approval-person__name { font-weight: 700; line-height: 1.25; }
 .ork-approval-person__role { font-size: 12px; color: var(--rf-text-muted); }
+.ork-approval-person__meta { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; justify-content: flex-end; text-align: right; }
+.ork-approval-channel { font-size: 12px; color: var(--rf-text-muted); }
+.ork-approval-when { font-size: 12px; color: var(--rf-text-muted); white-space: nowrap; }
 .ork-approval-status { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; }
 .ork-approval-status--wait::before { content: "⏱"; }
 .ork-approval-status--ok::before { content: "✓"; color: var(--rf-primary-hover, #507f22); }
@@ -192,6 +209,10 @@
 @media (max-width: 760px) {
   .ork-claim-cols, .ork-agent-grid { grid-template-columns: 1fr; }
   .ork-need-you__decision-aside { flex: 1 1 100%; min-width: 0; }
+  .ork-stage-scale { min-width: max(100%, 520px); }
+  .ork-stage-scale__step { flex: 0 0 64px; min-width: 64px; }
+  .ork-approval-person { grid-template-columns: 1fr; }
+  .ork-approval-person__meta { justify-content: flex-start; text-align: left; }
 }
 .ork-profile-row { border-top: 1px solid var(--rf-border); padding: 12px 0; }
 .ork-profile-row__head { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 8px; }

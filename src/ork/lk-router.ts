@@ -539,10 +539,17 @@ export function createOrkLkRouter(): express.Router {
       `SELECT code, title, responsibility FROM ork_agents WHERE section = 'ork' AND active ORDER BY sort_order, code`,
     );
     let agentTitle: string | null = null;
-    if (claim.current_agent_code) {
+    const agentCode = String(claim.current_agent_code ?? "").trim() || null;
+    if (agentCode) {
+      const dbTitle =
+        (await pool.query<{ title: string }>("SELECT title FROM ork_agents WHERE code=$1", [agentCode])).rows[0]?.title ?? null;
+      const catalogTitle = catalogRes.rows.find((r) => r.code === agentCode)?.title ?? null;
       agentTitle =
-        (await pool.query<{ title: string }>("SELECT title FROM ork_agents WHERE code=$1", [claim.current_agent_code])).rows[0]
-          ?.title ?? null;
+        dbTitle && dbTitle.trim() && dbTitle.trim() !== agentCode
+          ? dbTitle.trim()
+          : catalogTitle && catalogTitle.trim() !== agentCode
+            ? catalogTitle.trim()
+            : dbTitle?.trim() || catalogTitle?.trim() || null;
     }
     if (!agentTitle) {
       agentTitle = stageAgentTitleFromCatalog(claim.stage as string | null, catalogRes.rows);
@@ -679,6 +686,7 @@ export function createOrkLkRouter(): express.Router {
       waiting_on: waitingOn,
       similar_cases: similarCases,
       sla_norms: enrichTeam ? norms : null,
+      agents_catalog: enrichTeam ? catalogRes.rows.map((r) => ({ code: r.code, title: r.title })) : [],
       canEditSrv: canEditOrkClaimSettings(actor),
       stages: uiStages,
       manager_view: managerView,

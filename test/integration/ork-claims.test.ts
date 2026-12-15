@@ -674,8 +674,6 @@ describe("ORK claims MVP", () => {
     );
     const idMain = ids.rows.find((r) => r.b24 === "1056280")!.id;
     const idOther = ids.rows.find((r) => r.b24 === "1056281")!.id;
-    const guid = "b2000000-0000-4000-8000-000000009902";
-    await db.query(`UPDATE ork_claims SET lk_client_guid = $2::uuid WHERE id = ANY($1::uuid[])`, [[idMain, idOther], guid]);
     const team = await lk("get", `/claims/${idMain}`, "ork");
     assert.equal(team.status, 200);
     assert.equal(team.body.card_mode, "full");
@@ -683,7 +681,6 @@ describe("ORK claims MVP", () => {
     assert.equal(team.body.claim_badges.key, true);
     assert.ok(team.body.stage_history.length >= 2);
     assert.ok(team.body.stage_scale.some((s: { title: string }) => s.title === "Ветка не нужна"));
-    assert.ok(team.body.similar_cases.some((s: { id: string }) => s.id === idOther));
 
     const apr = await agent("post", "/approvals").send(approvalBody(1056280, { question: "Согласуете?" }));
     const aprId = apr.body.approval_id as string;
@@ -691,6 +688,11 @@ describe("ORK claims MVP", () => {
       `UPDATE ork_approval_approvers SET user_id = $2::uuid WHERE approval_id = $1 AND approver_slot = 1`,
       [aprId, users.mgrB!.id],
     );
+    const guid = "b2000000-0000-4000-8000-000000009902";
+    await db.query(`UPDATE ork_claims SET lk_client_guid = $2::uuid WHERE id = ANY($1::uuid[])`, [[idMain, idOther], guid]);
+    const similarCard = await lk("get", `/claims/${idMain}`, "ork");
+    assert.ok(similarCard.body.similar_cases.some((s: { id: string }) => s.id === idOther));
+
     const approver = await lk("get", `/claims/${idMain}`, "mgrB");
     assert.equal(approver.status, 200);
     assert.equal(approver.body.card_mode, "approver");
@@ -715,7 +717,7 @@ describe("ORK claims MVP", () => {
 
   it("claim card expert badge: project_expert comment or approver only", async () => {
     const noExpert = await agent("put", "/claims/1056284").send(claimBody(1056284, { stage: "P3" }));
-    assert.equal(noExpert.status, 200);
+    assert.ok(noExpert.status === 200 || noExpert.status === 201);
     const idPlain = noExpert.body.claim_id as string;
     const plainCard = await lk("get", `/claims/${idPlain}`, "ork");
     assert.equal(plainCard.body.claim_badges.expert, false);

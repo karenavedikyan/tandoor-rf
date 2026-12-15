@@ -37,9 +37,19 @@ const M_CODES = ["M1", "M2", "M3", "M4", "M5"] as const;
 const F_CODES = ["F1", "F2", "F3", "F4", "F5"] as const;
 const MAIN_ORDER = ["P1", "P2", "P3", "BRANCH", "P4", "P5", "P6", "P7"] as const;
 
+/** Shorter labels on the card stage scale (branch sub-stages). */
+const STAGE_SCALE_SHORT: Readonly<Record<string, string>> = {
+  M2: "Склад / логистика",
+  M3: "Чья вина",
+  M4: "Списание",
+  F2: "Ответ фабрики",
+  F3: "Поставка",
+  F4: "Рекламация фабрике",
+};
+
 function stageTitle(code: string): string {
   if (code === "BRANCH") return "";
-  return ORK_STAGES[code] ?? code;
+  return STAGE_SCALE_SHORT[code] ?? ORK_STAGES[code] ?? code;
 }
 
 function detectBranchVariant(input: {
@@ -123,6 +133,8 @@ export function buildClaimStageScale(input: {
   const historyByStage = new Map(input.history.map((h) => [h.stage, h]));
   const currentIdx = linearIndex(input.currentStage);
   const branchIdx = MAIN_ORDER.indexOf("BRANCH");
+  const onBranchStage =
+    Boolean(input.currentStage?.startsWith("M")) || Boolean(input.currentStage?.startsWith("F"));
 
   const steps: ClaimStageScaleStep[] = [];
 
@@ -183,10 +195,12 @@ export function buildClaimStageScale(input: {
     }
 
     let state: ClaimStageScaleStep["state"] = "pending";
-    if (currentIdx >= 0) {
-      const i = MAIN_ORDER.indexOf(code);
-      if (i < currentIdx) state = "done";
-      else if (i === currentIdx) state = "current";
+    const stepIdx = MAIN_ORDER.indexOf(code);
+    if (onBranchStage && code.startsWith("P") && stepIdx > branchIdx) {
+      state = "pending";
+    } else if (currentIdx >= 0) {
+      if (stepIdx < currentIdx) state = "done";
+      else if (stepIdx === currentIdx) state = "current";
     } else if (historyByStage.has(code)) {
       state = "done";
     }
