@@ -657,7 +657,12 @@ describe("ORK claims MVP", () => {
         repeat_of: [],
       }),
     );
-    await agent("put", "/claims/1056280").send(claimBody(1056280, { stage: "P2" }));
+    await agent("put", "/claims/1056280").send(
+      claimBody(1056280, {
+        stage: "P2",
+        client: { name: "ТОП клиент", inn: "239999999991", phone: "+7 900 000-00-01", is_top: true, is_key: true },
+      }),
+    );
     await agent("put", "/claims/1056281").send(
       claimBody(1056281, {
         client: { name: "ТОП клиент", inn: "239999999991", phone: "+7 900 000-00-01", is_top: true, is_key: false },
@@ -677,7 +682,7 @@ describe("ORK claims MVP", () => {
     assert.equal(team.body.claim_badges.top, true);
     assert.equal(team.body.claim_badges.key, true);
     assert.ok(team.body.stage_history.length >= 2);
-    assert.ok(team.body.stage_scale.some((s: { name: string }) => s.name === "Ветка не нужна"));
+    assert.ok(team.body.stage_scale.some((s: { title: string }) => s.title === "Ветка не нужна"));
     assert.ok(team.body.similar_cases.some((s: { id: string }) => s.id === idOther));
 
     const apr = await agent("post", "/approvals").send(approvalBody(1056280, { question: "Согласуете?" }));
@@ -695,6 +700,50 @@ describe("ORK claims MVP", () => {
 
     const foreignCard = await lk("get", `/claims/${idOther}`, "mgrB");
     assert.equal(foreignCard.status, 404);
+  });
+
+  it("claim card GET: repeat_of b24 ids resolve similar repeat without 500", async () => {
+    await agent("put", "/claims/1056282").send(claimBody(1056282));
+    await agent("put", "/claims/1056283").send(claimBody(1056283));
+    const priorId = (await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1056282")).rows[0]!.id;
+    await agent("put", "/claims/1056283").send(claimBody(1056283, { repeat_of: [1056282] }));
+    const mainId = (await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1056283")).rows[0]!.id;
+    const card = await lk("get", `/claims/${mainId}`, "ork");
+    assert.equal(card.status, 200);
+    assert.ok(card.body.similar_cases.some((s: { id: string; relation: string }) => s.id === priorId && s.relation === "repeat"));
+  });
+
+  it("claim card expert badge: project_expert comment or approver only", async () => {
+    const noExpert = await agent("put", "/claims/1056284").send(claimBody(1056284, { stage: "P3" }));
+    assert.equal(noExpert.status, 200);
+    const idPlain = noExpert.body.claim_id as string;
+    const plainCard = await lk("get", `/claims/${idPlain}`, "ork");
+    assert.equal(plainCard.body.claim_badges.expert, false);
+
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active, expert_categories)
+       VALUES ($1::uuid, 'project_expert', 88077, TRUE, ARRAY['VH']::text[])
+       ON CONFLICT (user_id) DO UPDATE SET ork_role='project_expert', expert_categories=ARRAY['VH']::text[], active=TRUE`,
+      [users.outsider!.id],
+    );
+    await agent("put", "/claims/1056285").send(claimBody(1056285));
+    const idC = (await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1056285")).rows[0]!.id;
+    await lk("post", `/claims/${idC}/comments`, "outsider").send({ text: "Мнение эксперта" });
+    const withComment = await lk("get", `/claims/${idC}`, "ork");
+    assert.equal(withComment.body.claim_badges.expert, true);
+
+    await agent("put", "/claims/1056286").send(claimBody(1056286));
+    const apr = await agent("post", "/approvals").send(
+      approvalBody(1056286, { question: "Экспертное согласование?" }),
+    );
+    const aprId = apr.body.approval_id as string;
+    await db.query(
+      `UPDATE ork_approval_approvers SET user_id = $2::uuid WHERE approval_id = $1 AND approver_slot = 1`,
+      [aprId, users.outsider!.id],
+    );
+    const idApr = (await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1056286")).rows[0]!.id;
+    const withApprover = await lk("get", `/claims/${idApr}`, "ork");
+    assert.equal(withApprover.body.claim_badges.expert, true);
   });
 
   it("audit log stores calls without secrets", async () => {

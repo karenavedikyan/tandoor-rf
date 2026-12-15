@@ -7,12 +7,21 @@ export type ClaimStageHistoryEntry = {
   agent_title: string | null;
 };
 
+export type ClaimStageScaleBranch = {
+  variant: "none" | "M" | "F";
+  sub_codes: string[];
+  current_sub: string | null;
+};
+
 export type ClaimStageScaleStep = {
-  code: string | null;
-  name: string;
+  code: string;
+  title: string;
   state: "done" | "current" | "pending";
+  dot: "filled" | "outline" | "empty";
   reached_at: string | null;
   agent_title: string | null;
+  kind: "main" | "branch";
+  branch?: ClaimStageScaleBranch;
 };
 
 type AgentCatalogRow = { code: string; title: string };
@@ -24,18 +33,16 @@ type ClaimEventRow = {
   created_at: Date;
 };
 
-function stageName(code: string | null, fallback?: string): string {
-  if (!code) return fallback ?? "";
+const M_CODES = ["M1", "M2", "M3", "M4", "M5"] as const;
+const F_CODES = ["F1", "F2", "F3", "F4", "F5"] as const;
+const MAIN_ORDER = ["P1", "P2", "P3", "BRANCH", "P4", "P5", "P6", "P7"] as const;
+
+function stageTitle(code: string): string {
+  if (code === "BRANCH") return "";
   return ORK_STAGES[code] ?? code;
 }
 
-function branchCodes(kind: "M" | "F" | "none"): string[] {
-  if (kind === "M") return ["M1", "M2", "M3", "M4", "M5"];
-  if (kind === "F") return ["F1", "F2", "F3", "F4", "F5"];
-  return [];
-}
-
-function detectBranchKind(input: {
+function detectBranchVariant(input: {
   claimType: string | null;
   currentStage: string | null;
   historyStages: string[];
@@ -51,8 +58,26 @@ function detectBranchKind(input: {
 
 function agentTitleForCode(code: string | null, catalog: readonly AgentCatalogRow[]): string | null {
   if (!code) return null;
-  const row = catalog.find((a) => a.code === code);
-  return row?.title?.trim() || null;
+  return catalog.find((a) => a.code === code)?.title?.trim() || null;
+}
+
+function linearIndex(stage: string | null): number {
+  if (!stage) return -1;
+  if (stage.startsWith("P")) return MAIN_ORDER.indexOf(stage as (typeof MAIN_ORDER)[number]);
+  if (stage.startsWith("M") || stage.startsWith("F")) return MAIN_ORDER.indexOf("BRANCH");
+  return -1;
+}
+
+function latestBranchHistory(
+  history: readonly ClaimStageHistoryEntry[],
+  prefix: "M" | "F",
+): ClaimStageHistoryEntry | null {
+  const codeSet = new Set<string>(prefix === "M" ? M_CODES : F_CODES);
+  let picked: ClaimStageHistoryEntry | null = null;
+  for (const h of history) {
+    if (codeSet.has(h.stage)) picked = h;
+  }
+  return picked;
 }
 
 /** First time each stage appears in claim_upsert events (ascending). */
@@ -84,81 +109,104 @@ export function buildClaimStageHistory(
   return out;
 }
 
-function indexInOrder(stage: string | null, order: string[]): number {
-  if (!stage) return -1;
-  return order.indexOf(stage);
-}
-
 export function buildClaimStageScale(input: {
   currentStage: string | null;
   claimType: string | null;
   history: readonly ClaimStageHistoryEntry[];
 }): ClaimStageScaleStep[] {
   const historyStages = input.history.map((h) => h.stage);
-  const branchKind = detectBranchKind({
+  const branchVariant = detectBranchVariant({
     claimType: input.claimType,
     currentStage: input.currentStage,
     historyStages,
   });
   const historyByStage = new Map(input.history.map((h) => [h.stage, h]));
+  const currentIdx = linearIndex(input.currentStage);
+  const branchIdx = MAIN_ORDER.indexOf("BRANCH");
 
-  const linear: Array<{ code: string | null; name: string }> = [
-    { code: "P1", name: stageName("P1") },
-    { code: "P2", name: stageName("P2") },
-    { code: "P3", name: stageName("P3") },
-  ];
-  if (branchKind === "none") {
-    linear.push({ code: null, name: "Ветка не нужна" });
-  } else {
-    for (const code of branchCodes(branchKind)) {
-      linear.push({ code, name: stageName(code) });
+  const steps: ClaimStageScaleStep[] = [];
+
+  for (const code of MAIN_ORDER) {
+    if (code === "BRANCH") {
+      const onBranch = input.currentStage?.startsWith("M") || input.currentStage?.startsWith("F");
+      let state: ClaimStageScaleStep["state"] = "pending";
+      if (currentIdx >= 0) {
+        if (currentIdx > branchIdx) state = "done";
+        else if (currentIdx === branchIdx) state = "current";
+      } else if (historyByStage.has("P4") || historyStages.some((s) => s.startsWith("P4"))) {
+        state = "done";
+      }
+
+      const branch: ClaimStageScaleBranch =
+        branchVariant === "M"
+          ? { variant: "M", sub_codes: [...M_CODES], current_sub: onBranch && input.currentStage?.startsWith("M") ? input.currentStage : null }
+          : branchVariant === "F"
+            ? { variant: "F", sub_codes: [...F_CODES], current_sub: onBranch && input.currentStage?.startsWith("F") ? input.currentStage : null }
+            : { variant: "none", sub_codes: [], current_sub: null };
+
+      const displayCode =
+        branchVariant === "M" ? "M1–M5" : branchVariant === "F" ? "F1–F5" : "M / F";
+      const displayTitle =
+        branchVariant === "none"
+          ? "Ветка не нужна"
+          : onBranch && input.currentStage
+            ? stageTitle(input.currentStage)
+            : branchVariant === "M"
+              ? "Ветка механики"
+              : "Ветка фабрики";
+
+      const branchHist =
+        branchVariant === "M"
+          ? latestBranchHistory(input.history, "M")
+          : branchVariant === "F"
+            ? latestBranchHistory(input.history, "F")
+            : null;
+
+      let dot: ClaimStageScaleStep["dot"] = "empty";
+      if (state === "done") {
+        dot = branchVariant === "none" ? "empty" : "filled";
+      } else if (state === "current") {
+        dot = branchVariant === "none" ? "empty" : "outline";
+      }
+
+      steps.push({
+        code: displayCode,
+        title: displayTitle,
+        state,
+        dot,
+        kind: "branch",
+        branch,
+        reached_at: branchHist?.reached_at ?? null,
+        agent_title: branchHist?.agent_title ?? null,
+      });
+      continue;
     }
-  }
-  for (const code of ["P4", "P5", "P6", "P7"]) {
-    linear.push({ code, name: stageName(code) });
-  }
 
-  const orderCodes = linear.map((x) => x.code).filter((c): c is string => Boolean(c));
-  const currentIdx = indexInOrder(input.currentStage, orderCodes);
-  let pseudoIdx = currentIdx;
-  if (pseudoIdx < 0 && input.currentStage?.startsWith("M") && branchKind === "M") {
-    pseudoIdx = indexInOrder(input.currentStage, orderCodes);
-  }
-  if (pseudoIdx < 0 && input.currentStage?.startsWith("F") && branchKind === "F") {
-    pseudoIdx = indexInOrder(input.currentStage, orderCodes);
-  }
-
-  const p4LinearIdx = linear.findIndex((s) => s.code === "P4");
-  return linear.map((step, i) => {
-    if (!step.code) {
-      const branchDone =
-        pseudoIdx >= p4LinearIdx ||
-        (pseudoIdx < 0 && p4LinearIdx > 0 && historyByStage.has("P4"));
-      return {
-        code: null,
-        name: step.name,
-        state: branchDone ? "done" : pseudoIdx >= 0 && pseudoIdx >= i ? "current" : "pending",
-        reached_at: null,
-        agent_title: null,
-      };
-    }
-    const stepOrderIdx = orderCodes.indexOf(step.code);
     let state: ClaimStageScaleStep["state"] = "pending";
-    if (pseudoIdx >= 0) {
-      if (stepOrderIdx < pseudoIdx) state = "done";
-      else if (step.code === input.currentStage) state = "current";
-    } else if (historyByStage.has(step.code)) {
+    if (currentIdx >= 0) {
+      const i = MAIN_ORDER.indexOf(code);
+      if (i < currentIdx) state = "done";
+      else if (i === currentIdx) state = "current";
+    } else if (historyByStage.has(code)) {
       state = "done";
     }
-    const hist = historyByStage.get(step.code);
-    return {
-      code: step.code,
-      name: step.name,
+
+    const hist = historyByStage.get(code);
+    const dot: ClaimStageScaleStep["dot"] =
+      state === "done" ? "filled" : state === "current" ? "outline" : "empty";
+
+    steps.push({
+      code,
+      title: stageTitle(code),
       state,
+      dot,
+      kind: "main",
       reached_at: hist?.reached_at ?? null,
       agent_title: hist?.agent_title ?? null,
-    };
-  });
+    });
+  }
+
+  return steps;
 }
 
 export type ClaimWaitingOn = {
@@ -196,21 +244,4 @@ export function buildClaimWaitingOn(input: {
     return { kind: "agent", label: input.agentTitle.trim(), due_at: input.slaDueAt };
   }
   return { kind: "none", label: null, due_at: input.slaDueAt };
-}
-
-export function claimExpertEngaged(input: {
-  currentStage: string | null;
-  claimType: string | null;
-  agentBlocks: unknown;
-  history: readonly ClaimStageHistoryEntry[];
-}): boolean {
-  if (Array.isArray(input.agentBlocks)) {
-    for (const block of input.agentBlocks) {
-      if (block && typeof block === "object" && (block as { agent?: string }).agent === "expert") return true;
-    }
-  }
-  const stages = new Set<string>();
-  if (input.currentStage) stages.add(input.currentStage);
-  for (const h of input.history) stages.add(h.stage);
-  return stages.has("P3");
 }

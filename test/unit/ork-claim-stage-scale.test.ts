@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
-  buildClaimStageHistory,
-  buildClaimStageScale,
-  claimExpertEngaged,
-} from "../../src/ork/claim-stage-scale";
+import { buildClaimStageHistory, buildClaimStageScale } from "../../src/ork/claim-stage-scale";
 
 describe("ork claim stage scale", () => {
   const catalog = [
@@ -36,7 +32,7 @@ describe("ork claim stage scale", () => {
     assert.equal(history[1]!.agent_title, "Координатор");
   });
 
-  it("includes M branch when history has M stages", () => {
+  it("collapses M branch into one node", () => {
     const history = buildClaimStageHistory(
       [
         {
@@ -49,31 +45,17 @@ describe("ork claim stage scale", () => {
       catalog,
     );
     const scale = buildClaimStageScale({ currentStage: "M1", claimType: "defect", history });
-    const names = scale.map((s) => s.name);
-    assert.ok(names.some((n) => n.includes("Механика")));
-    assert.ok(!names.includes("Ветка не нужна"));
+    const branchSteps = scale.filter((s) => s.kind === "branch");
+    assert.equal(branchSteps.length, 1);
+    assert.equal(branchSteps[0]!.code, "M1–M5");
+    assert.equal(scale.filter((s) => s.code === "M2").length, 0);
   });
 
   it("shows branch-not-needed for defect without M/F", () => {
     const scale = buildClaimStageScale({ currentStage: "P4", claimType: "defect", history: [] });
-    assert.ok(scale.some((s) => s.name === "Ветка не нужна"));
-  });
-
-  it("detects expert from P3 in history", () => {
-    const history = buildClaimStageHistory(
-      [
-        {
-          kind: "claim_upsert",
-          payload: { stage: "P3" },
-          agent_code: "coordinator",
-          created_at: new Date("2026-12-10T10:00:00Z"),
-        },
-      ],
-      catalog,
-    );
-    assert.equal(
-      claimExpertEngaged({ currentStage: "P4", claimType: "defect", agentBlocks: [], history }),
-      true,
-    );
+    const branch = scale.find((s) => s.kind === "branch");
+    assert.equal(branch?.branch?.variant, "none");
+    assert.equal(branch?.title, "Ветка не нужна");
+    assert.equal(branch?.dot, "empty");
   });
 });

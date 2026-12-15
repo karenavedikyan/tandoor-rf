@@ -41,11 +41,11 @@ import { countOpenOrkClaims } from "./executor";
 import { enqueueAgentEvent, buildDeliveryId } from "./agent-webhook";
 import { addClaimComment, loadOrkSettings, OrkError, patchClaimByHuman, recordDecision } from "./service";
 import { loadSimilarClaimCases } from "./claim-similar";
+import { isClaimProjectExpertEngaged } from "./claim-expert-engaged";
 import {
   buildClaimStageHistory,
   buildClaimStageScale,
   buildClaimWaitingOn,
-  claimExpertEngaged,
 } from "./claim-stage-scale";
 import { srvPaymentHint } from "./srv";
 import { computeClaimSla, slaNormsFromSettings } from "./sla";
@@ -615,17 +615,13 @@ export function createOrkLkRouter(): express.Router {
       ? ((claim.fields as { media: unknown[] }).media.length)
       : 0;
     const enrichTeam = cardMode === "full";
+    const expertEngaged = enrichTeam ? await isClaimProjectExpertEngaged(pool, id) : false;
     const claimBadges = enrichTeam
       ? {
           top: Boolean(claim.client_is_top),
           key: Boolean(claim.client_is_key),
           repeat: repeatOf.length > 0,
-          expert: claimExpertEngaged({
-            currentStage: claim.stage as string | null,
-            claimType: claim.claim_type as string | null,
-            agentBlocks: claim.agent_blocks,
-            history: stageHistory,
-          }),
+          expert: expertEngaged,
         }
       : null;
     const similarCases = enrichTeam
