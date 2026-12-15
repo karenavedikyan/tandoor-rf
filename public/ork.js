@@ -1325,6 +1325,24 @@
       '</div><p class="ork-pre ork-pre--tight">' + esc(ex.question_text || "") + "</p></section>";
   }
 
+  function draftNeedYouMeta(c, d) {
+    var label = DRAFT_LABELS[d.kind] || d.kind || "Черновик";
+    var targets = c.sla_targets || c.sla || {};
+    var dueKey =
+      d.kind === "client_reply" ? "client_reply_due" : d.kind === "factory_request" || d.kind === "warehouse_request"
+        ? "materials_due"
+        : "decision_due";
+    var dueRaw = targets[dueKey] || c.sla_due_at;
+    if (!dueRaw) return label;
+    var dueD = new Date(dueRaw);
+    if (isNaN(dueD.getTime())) return label;
+    var dueStr =
+      fmtDayShort(dueRaw) +
+      " " +
+      dueD.toLocaleString("ru-RU", { timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit" });
+    return label + " · срок " + dueStr;
+  }
+
   function renderDraftDecisionBlock(data, c) {
     var d = data.pending_draft_action;
     if (!d || !data.canEditClaimActions) return "";
@@ -1338,8 +1356,18 @@
         '<button type="button" class="workspace-button workspace-button--secondary" data-draft-cancel-edit>Отмена</button>'
       : '<button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' + esc(d.kind) + '" data-draft-mode="agreed">Согласовать как есть</button>' +
         '<button type="button" class="workspace-button workspace-button--secondary" data-draft-edit="' + esc(d.kind) + '" data-draft-edit-place="need">Править</button>';
-    return '<div class="ork-draft-decision"><div class="ork-draft-readonly__kind">' + esc(DRAFT_LABELS[d.kind] || d.kind) +
-      "</div>" + body + '<div class="ork-action-form__btns">' + btns + "</div></div>";
+    return (
+      '<div class="ork-draft-decision"><p class="ork-muted ork-row__meta">' + esc(draftNeedYouMeta(c, d)) + "</p>" +
+      body +
+      '<div class="ork-action-form__btns">' +
+      btns +
+      "</div></div>"
+    );
+  }
+
+  function hasPendingDraftForNeedYou(data) {
+    var d = data.pending_draft_action;
+    return Boolean(d && data.canEditClaimActions && !d.linked_approval_id);
   }
 
   function renderNeedYouBlock(data, c, mine) {
