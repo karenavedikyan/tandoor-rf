@@ -107,7 +107,9 @@ describe("ORK claim human actions", { concurrency: false }, () => {
     );
     await db.query(`UPDATE users SET b24_user_id=991102 WHERE id=$1::uuid`, [executorUserId]);
 
-    mcpExecutor = (await createMcpToken(db, users.admin!.id, "exec", true)).token;
+    mcpExecutor = (
+      await createMcpToken(db, { userId: users.admin!.id, label: "exec", createdBy: users.admin!.id, orkExecutor: true })
+    ).token;
 
     const put = await agent("put", `/claims/${taskId}`).send(claimBody(taskId));
     assert.equal(put.status, 201);
