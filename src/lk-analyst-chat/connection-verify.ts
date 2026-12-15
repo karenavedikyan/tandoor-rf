@@ -76,10 +76,7 @@ export async function verifyToolProviderConnection(input: {
         break;
       }
       if (chunk.type === "turn_complete" && chunk.turn.kind === "message") {
-        if (input.providerKind === "perplexity") {
-          return "Модель Perplexity не поддерживает вызов функций — чат аналитика недоступен.";
-        }
-        return "Модель не вызвала инструмент scope_summary. Проверьте модель и ключ.";
+        return "Модель не вызвала инструмент ЛК. Проверьте модель и ключ.";
       }
       if (chunk.type === "provider_error") {
         return chunk.message;

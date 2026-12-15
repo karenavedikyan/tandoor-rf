@@ -4,7 +4,7 @@ import { loadLkAnalystChatConfig, isLkAnalystChatConfigured as isEnvConfigured }
 import { loadActiveLkAnalystChatConnection } from "./connection-store";
 import type { LkAnalystChatConnectionCredentials } from "./connection-types";
 
-const PERPLEXITY_DEFAULT_URL = "https://api.perplexity.ai/chat/completions";
+const PERPLEXITY_DEFAULT_URL = "https://api.perplexity.ai/v1/agent";
 
 export type ResolvedLkAnalystChatConfig = {
   config: LkAnalystChatConfig;

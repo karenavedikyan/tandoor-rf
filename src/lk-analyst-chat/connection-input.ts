@@ -2,7 +2,7 @@ import type { LkAnalystChatConnectionType } from "./connection-types";
 import { LK_ANALYST_CHAT_CONNECTION_TYPES } from "./connection-types";
 
 const DEFAULT_EVO_URL = "https://api.evo-ai.ru";
-const PERPLEXITY_URL = "https://api.perplexity.ai/chat/completions";
+const PERPLEXITY_URL = "https://api.perplexity.ai/v1/agent";
 
 function httpsUrl(raw: string, env: NodeJS.ProcessEnv): string | null {
   try {

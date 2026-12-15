@@ -312,6 +312,13 @@
       );
     }).join("");
     var showRemote = state.connectionForm.type !== "evo";
+    var isPerplexity = state.connectionForm.type === "perplexity";
+    var apiUrlPlaceholder = isPerplexity
+      ? "https://api.perplexity.ai/v1/agent"
+      : "https://...";
+    var modelPlaceholder = isPerplexity
+      ? "openai/gpt-5.2, anthropic/claude-sonnet-4-5 или perplexity/sonar"
+      : "";
     var list =
       state.connections.length === 0
         ? '<p class="lk-tan-conn-muted">Сохранённых подключений пока нет.</p>'
@@ -365,10 +372,14 @@
       typeOpts +
       "</select></label>" +
       (showRemote
-        ? '<label>Адрес API<input name="apiUrl" type="url" placeholder="https://..." value="' +
+        ? '<label>Адрес API<input name="apiUrl" type="url" placeholder="' +
+          escapeHtml(apiUrlPlaceholder) +
+          '" value="' +
           escapeHtml(state.connectionForm.apiUrl) +
           '" /></label>' +
-          '<label>Модель<input name="model" type="text" value="' +
+          '<label>Модель<input name="model" type="text" placeholder="' +
+          escapeHtml(modelPlaceholder) +
+          '" value="' +
           escapeHtml(state.connectionForm.model) +
           '" /></label>'
         : '<label>Адрес Evo<input name="apiUrl" type="url" placeholder="https://api.evo-ai.ru" value="' +

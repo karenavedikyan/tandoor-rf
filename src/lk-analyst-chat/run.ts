@@ -135,6 +135,9 @@ export async function* runLkAnalystChatTurn(input: {
         outputChars += piece.length;
         turnText += piece;
         yield { type: "delta", text: piece };
+      } else if (chunk.type === "provider_error") {
+        yield { type: "error", message: chunk.message };
+        return;
       } else if (chunk.type === "turn_complete") {
         completedTurn = chunk.turn;
       }

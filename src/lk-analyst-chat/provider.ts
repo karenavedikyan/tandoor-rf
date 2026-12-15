@@ -2,6 +2,7 @@ import type { McpToolDefinition } from "../mcp/tools/definitions";
 import { anthropicLkAnalystChatProvider } from "./provider-anthropic";
 import { evoLkAnalystChatProvider } from "./provider-evo";
 import { openAiCompatibleProvider } from "./provider-openai-compatible";
+import { perplexityAgentLkAnalystChatProvider } from "./provider-perplexity-agent";
 
 export type LkAnalystChatRole = "system" | "user" | "assistant" | "tool";
 
@@ -59,6 +60,7 @@ export function getLkAnalystChatProvider(kind: string): LkAnalystChatProvider {
   if (providerOverride) return providerOverride;
   if (kind === "evo") return evoLkAnalystChatProvider;
   if (kind === "anthropic") return anthropicLkAnalystChatProvider;
-  if (kind === "perplexity" || kind === "openai_compatible") return openAiCompatibleProvider;
+  if (kind === "perplexity") return perplexityAgentLkAnalystChatProvider;
+  if (kind === "openai_compatible") return openAiCompatibleProvider;
   return openAiCompatibleProvider;
 }
