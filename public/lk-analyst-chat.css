@@ -160,9 +160,13 @@
   min-width: 0;
   font-size: var(--text-xs, 12px);
   opacity: 0.88;
-  white-space: nowrap;
+}
+
+.lk-tan-sub-txt {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .lk-tan-dot {
@@ -351,7 +355,8 @@
   display: flex;
   align-items: flex-end;
   gap: 8px;
-  max-width: 92%;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .lk-tan-ava {
@@ -371,15 +376,21 @@
 }
 
 .lk-tan-msg {
+  min-width: 0;
+  max-width: 100%;
   padding: 10px 13px;
   line-height: 1.5;
   font-size: var(--text-sm, 14px);
   overflow-wrap: anywhere;
 }
 
+.lk-tan-row > .lk-tan-msg {
+  flex: 1 1 0;
+}
+
 .lk-tan-me {
   justify-self: end;
-  max-width: 86%;
+  max-width: 100%;
   border-radius: 16px 16px 5px 16px;
   background: linear-gradient(135deg, var(--green, #507f22), var(--lk-tan-deep));
   color: var(--surface, #fff);
@@ -563,6 +574,12 @@ body.lk-tan-dragging .lk-tan-fab {
   color: #f3f8ec;
 }
 
+.lk-tan-msg .lk-tan-md {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .lk-tan-md p {
   margin: 0 0 0.45em;
 }
@@ -574,6 +591,19 @@ body.lk-tan-dragging .lk-tan-fab {
 
 .lk-tan-md li {
   margin: 0.15em 0;
+}
+
+.lk-tan-msg .lk-tan-md table,
+.lk-tan-msg .lk-tan-md pre,
+.lk-tan-msg .lk-tan-md ul,
+.lk-tan-msg .lk-tan-md ol {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.lk-tan-msg .lk-tan-md code {
+  overflow-wrap: anywhere;
 }
 
 .lk-tan-conn {
@@ -596,19 +626,6 @@ body.lk-tan-dragging .lk-tan-fab {
 .lk-tan-conn-muted {
   margin: 0;
   color: var(--muted);
-  line-height: 1.35;
-}
-
-.lk-tan-warn {
-  display: flex;
-  gap: 6px;
-  align-items: flex-start;
-  margin: 0;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: color-mix(in srgb, #c2410c 8%, var(--surface, #fff));
-  color: var(--text, #1a1f16);
-  font-size: 12px;
   line-height: 1.35;
 }
 
@@ -745,9 +762,5 @@ body.lk-tan-dragging .lk-tan-fab {
 
   .lk-tan-row {
     max-width: 100%;
-  }
-
-  .lk-tan-me {
-    max-width: 92%;
   }
 }
