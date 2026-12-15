@@ -4,9 +4,11 @@ import { canUseMcpTool } from "../mcp/tools/access";
 import { MCP_TOOL_DEFINITIONS } from "../mcp/tools/definitions";
 import { executeMcpTool } from "../mcp/tools/execute";
 import type { LkAnalystChatConfig } from "./config";
+import { rememberEvoDialogId, resolveEvoDialogId } from "./evo-dialog";
 import type { ClientChatHistoryMessage } from "./history";
 import type { LkAnalystChatMessage, LkAnalystChatProvider } from "./provider";
 import { lkChatAuditLabel, mcpSessionFromLkAccess } from "./session";
+import { lkAnalystToolLabel } from "./tool-labels";
 import type { AccessContext } from "../access/types";
 
 export type LkAnalystChatServerEvent =
@@ -72,6 +74,11 @@ export async function* runLkAnalystChatTurn(input: {
   config: LkAnalystChatConfig;
   provider: LkAnalystChatProvider;
 }): AsyncGenerator<LkAnalystChatServerEvent> {
+  if (input.config.provider === "evo") {
+    yield* runLkAnalystChatTurnEvo(input);
+    return;
+  }
+
   const session = mcpSessionFromLkAccess(input.accessContext);
   const auditLabel = lkChatAuditLabel(input.accessContext);
   const tools = toolsForContext(input.accessContext);
@@ -80,6 +87,7 @@ export async function* runLkAnalystChatTurn(input: {
     messageLength: input.userMessage.length,
     historyMessages: input.history.length,
     historyChars: input.history.reduce((n, m) => n + m.content.length, 0),
+    provider: input.config.provider,
   });
 
   const messages: LkAnalystChatMessage[] = buildModelMessages(
@@ -172,6 +180,88 @@ export async function* runLkAnalystChatTurn(input: {
   }
 
   yield { type: "error", message: "Слишком много шагов обработки." };
+}
+
+async function* runLkAnalystChatTurnEvo(input: {
+  pool: Pool;
+  accessContext: AccessContext;
+  userMessage: string;
+  history: ClientChatHistoryMessage[];
+  config: LkAnalystChatConfig;
+  provider: LkAnalystChatProvider;
+}): AsyncGenerator<LkAnalystChatServerEvent> {
+  const auditLabel = lkChatAuditLabel(input.accessContext);
+  const userId = input.accessContext.userId;
+  const startedAt = Date.now();
+  const toolsCalled: string[] = [];
+
+  await auditTool(input.pool, auditLabel, "lk_chat_question", 200, {
+    messageLength: input.userMessage.length,
+    historyMessages: input.history.length,
+    historyChars: input.history.reduce((n, m) => n + m.content.length, 0),
+    provider: "evo",
+  });
+
+  const dialogId = resolveEvoDialogId(userId, input.history.length);
+  let outputChars = 0;
+
+  try {
+    for await (const chunk of input.provider.streamTurn({
+      messages: [],
+      tools: [],
+      model: input.config.model,
+      meta: {
+        kind: "evo",
+        userId,
+        dialogId,
+        text: input.userMessage,
+      },
+    })) {
+      if (chunk.type === "dialog_id") {
+        rememberEvoDialogId(userId, chunk.dialogId);
+        continue;
+      }
+      if (chunk.type === "provider_error") {
+        yield { type: "error", message: chunk.message };
+        return;
+      }
+      if (chunk.type === "tool_reported") {
+        if (!toolsCalled.includes(chunk.name)) toolsCalled.push(chunk.name);
+        yield { type: "tool", name: lkAnalystToolLabel(chunk.name) };
+        continue;
+      }
+      if (chunk.type === "text_delta") {
+        const room = input.config.maxOutputChars - outputChars;
+        if (room <= 0) continue;
+        const piece = chunk.text.slice(0, room);
+        outputChars += piece.length;
+        yield { type: "delta", text: piece };
+        continue;
+      }
+      if (chunk.type === "turn_complete" && chunk.turn.kind === "message") {
+        const trailing = chunk.turn.content.slice(outputChars);
+        if (trailing && outputChars < input.config.maxOutputChars) {
+          const room = input.config.maxOutputChars - outputChars;
+          const piece = trailing.slice(0, room);
+          outputChars += piece.length;
+          yield { type: "delta", text: piece };
+        }
+        yield { type: "done" };
+      }
+    }
+  } catch (err) {
+    const message =
+      err instanceof Error && err.message ? err.message : "Не удалось получить ответ. Повторите позже.";
+    yield { type: "error", message };
+    return;
+  } finally {
+    await auditTool(input.pool, auditLabel, "lk_chat_turn", 200, {
+      channel: "lk-chat",
+      provider: "evo",
+      durationMs: Date.now() - startedAt,
+      toolsCalled,
+    });
+  }
 }
 
 /** Read-only tool surface exposed to the model (no write/send tools). */
