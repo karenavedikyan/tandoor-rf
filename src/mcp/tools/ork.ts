@@ -37,9 +37,9 @@ export async function mcpOrkClaims(pool: Pool, session: McpSession, args: Record
   const scope = await buildClaimVisibilitySql(pool, actor, 1);
   const params = [...scope.params];
   const filters = [`(${scope.sql})`];
-  params.push(actor.userId);
-  const userP = params.length;
   if (status === "waiting_me") {
+    params.push(actor.userId);
+    const userP = params.length;
     filters.push(`EXISTS (
       SELECT 1 FROM ork_approvals a JOIN ork_approval_approvers aa ON aa.approval_id = a.id
       WHERE a.claim_id = c.id AND a.status = 'pending' AND aa.decision IS NULL AND aa.closed_without_decision = FALSE
@@ -62,7 +62,7 @@ export async function mcpOrkClaims(pool: Pool, session: McpSession, args: Record
   const slaNorms = slaNormsFromSettings(slaSettings);
   const r = await pool.query(
     `SELECT c.id::text, c.claim_no, c.client_name, c.manager_name, c.stage, c.category,
-            c.updated_at, c.closed_at, c.sla
+            c.created_at, c.updated_at, c.closed_at, c.sla
        FROM ork_claims c
       WHERE ${filters.join(" AND ")}
       ORDER BY c.updated_at DESC
@@ -85,6 +85,7 @@ export async function mcpOrkClaims(pool: Pool, session: McpSession, args: Record
       stage_name: row.stage ? ORK_STAGES[row.stage as string] ?? row.stage : "",
       category: row.category,
       overdue: Boolean(slaComputed.sla === "overdue" && !row.closed_at),
+      created_at: row.created_at,
       updated_at: row.updated_at,
     };
   });

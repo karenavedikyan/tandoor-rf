@@ -11,6 +11,12 @@ export type McpToolResult =
   | { ok: true; data: unknown }
   | { ok: false; status: number; code: string; message: string };
 
+let toolThrowForTests: Error | null = null;
+
+export function setMcpToolThrowForTests(error: Error | null): void {
+  toolThrowForTests = error;
+}
+
 function isToolName(value: string): value is McpToolName {
   return (MCP_TOOL_NAMES as readonly string[]).includes(value);
 }
@@ -26,6 +32,10 @@ export async function executeMcpTool(
   }
   if (!canUseMcpTool(session.accessContext, name)) {
     return { ok: false, status: 403, code: "FORBIDDEN", message: "Инструмент недоступен для роли токена." };
+  }
+
+  if (toolThrowForTests) {
+    throw toolThrowForTests;
   }
 
   const result = await (async (): Promise<unknown> => {
