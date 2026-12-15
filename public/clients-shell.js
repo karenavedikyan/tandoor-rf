@@ -934,6 +934,12 @@
       hist.defer = true;
       document.body.appendChild(hist);
     }
+    if (!document.querySelector('script[src="/lk-analyst-chat-markdown.js"]')) {
+      var md = document.createElement("script");
+      md.src = "/lk-analyst-chat-markdown.js";
+      md.defer = true;
+      document.body.appendChild(md);
+    }
     if (!document.querySelector('script[src="/lk-analyst-chat.js"]')) {
       var script = document.createElement("script");
       script.src = "/lk-analyst-chat.js";

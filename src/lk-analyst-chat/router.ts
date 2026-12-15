@@ -8,8 +8,12 @@ import { csrfOriginProtection } from "../middleware/csrf";
 import { requireDatabaseReady } from "../middleware/database";
 import { apiError, ERROR_CODES } from "../shared/errors";
 import { canUseLkAnalystChat } from "./access";
-import { isLkAnalystChatConfigured, loadLkAnalystChatConfig } from "./config";
+import { loadLkAnalystChatConfig } from "./config";
+import { createLkAnalystChatConnectionsRouter } from "./connections-router";
+import { credentialsFromLkAnalystConfig } from "./run";
 import { getLkAnalystChatProvider } from "./provider";
+import { isLkAnalystChatSecretConfigured } from "./connection-crypto";
+import { isResolvedLkAnalystChatConfigured, resolveLkAnalystChatConfig } from "./resolve-config";
 import { checkLkAnalystChatRateLimit } from "./rate-limit";
 import { normalizeClientHistory } from "./history";
 import { listReadOnlyAnalystToolNames, runLkAnalystChatTurn } from "./run";
@@ -27,6 +31,7 @@ function writeSse(res: Response, event: string, data: unknown): void {
 
 export function createLkAnalystChatRouter(): express.Router {
   const router = express.Router();
+  router.use("/connections", createLkAnalystChatConnectionsRouter());
 
   router.get(
     "/status",
@@ -46,10 +51,15 @@ export function createLkAnalystChatRouter(): express.Router {
           res.status(403).json(apiError(ERROR_CODES.FORBIDDEN, "Нет доступа к чату аналитика."));
           return;
         }
+        const canManageConnections =
+          context.role === "admin" && isLkAnalystChatSecretConfigured();
         setNoStore(res);
         res.status(200).json({
           enabled: true,
           tools: listReadOnlyAnalystToolNames(context),
+          canManageConnections,
+          connectionsSecretMissing:
+            context.role === "admin" && !isLkAnalystChatSecretConfigured(),
         });
       })().catch(next);
     },
@@ -77,7 +87,9 @@ export function createLkAnalystChatRouter(): express.Router {
           return;
         }
 
-        if (!isLkAnalystChatConfigured(config)) {
+        const pool: Pool | null = getPool();
+        const resolved = await resolveLkAnalystChatConfig(pool, process.env);
+        if (!isResolvedLkAnalystChatConfigured(resolved)) {
           setNoStore(res);
           res.status(503).json(
             apiError(ERROR_CODES.SERVICE_UNAVAILABLE, "Чат аналитика временно не настроен."),
@@ -85,7 +97,7 @@ export function createLkAnalystChatRouter(): express.Router {
           return;
         }
 
-        const pool: Pool | null = getPool();
+        const runtimeConfig = resolved.config;
         if (!pool) {
           setNoStore(res);
           res.status(503).json(
@@ -94,7 +106,7 @@ export function createLkAnalystChatRouter(): express.Router {
           return;
         }
 
-        const rate = checkLkAnalystChatRateLimit(context.userId, config.rateLimitPerMinute);
+        const rate = checkLkAnalystChatRateLimit(context.userId, runtimeConfig.rateLimitPerMinute);
         if (!rate.ok) {
           setNoStore(res);
           res.set("Retry-After", String(rate.retryAfterSec));
@@ -117,7 +129,7 @@ export function createLkAnalystChatRouter(): express.Router {
           res.status(400).json(apiError(ERROR_CODES.VALIDATION_ERROR, "Введите сообщение."));
           return;
         }
-        if (message.length > config.maxUserMessageChars) {
+        if (message.length > runtimeConfig.maxUserMessageChars) {
           setNoStore(res);
           res.status(400).json(apiError(ERROR_CODES.VALIDATION_ERROR, "Слишком длинное сообщение."));
           return;
@@ -130,7 +142,8 @@ export function createLkAnalystChatRouter(): express.Router {
         res.setHeader("Connection", "keep-alive");
         res.flushHeaders?.();
 
-        const provider = getLkAnalystChatProvider(config.provider);
+        const provider = getLkAnalystChatProvider(runtimeConfig.provider);
+        const credentials = credentialsFromLkAnalystConfig(runtimeConfig);
 
         try {
           for await (const event of runLkAnalystChatTurn({
@@ -138,8 +151,9 @@ export function createLkAnalystChatRouter(): express.Router {
             accessContext: context,
             userMessage: message,
             history,
-            config,
+            config: runtimeConfig,
             provider,
+            credentials,
           })) {
             if (event.type === "delta") {
               writeSse(res, "delta", { text: event.text });

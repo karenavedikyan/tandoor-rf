@@ -46,7 +46,9 @@ function toOpenAiTools(tools: McpToolDefinition[]) {
 export const openAiCompatibleProvider: LkAnalystChatProvider = {
   async *streamTurn(input) {
     const config = loadLkAnalystChatConfig();
-    if (!config.apiUrl || !config.apiKey) {
+    const apiUrl = input.credentials?.apiUrl ?? config.apiUrl;
+    const apiKey = input.credentials?.apiKey ?? config.apiKey;
+    if (!apiUrl || !apiKey) {
       yield { type: "turn_complete", turn: { kind: "message", content: "" } };
       return;
     }
@@ -58,11 +60,11 @@ export const openAiCompatibleProvider: LkAnalystChatProvider = {
       stream: true,
     };
 
-    const res = await request(config.apiUrl, {
+    const res = await request(apiUrl, {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        authorization: `Bearer ${config.apiKey}`,
+        authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify(body),
     });

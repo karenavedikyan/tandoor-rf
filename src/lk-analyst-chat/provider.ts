@@ -1,4 +1,5 @@
 import type { McpToolDefinition } from "../mcp/tools/definitions";
+import { anthropicLkAnalystChatProvider } from "./provider-anthropic";
 import { evoLkAnalystChatProvider } from "./provider-evo";
 import { openAiCompatibleProvider } from "./provider-openai-compatible";
 
@@ -32,12 +33,19 @@ export type LkAnalystStreamChunk =
 export type LkAnalystStreamTurnMeta =
   | { kind: "evo"; userId: string; dialogId: string | null; text: string };
 
+export type LkAnalystProviderCredentials = {
+  provider: string;
+  apiUrl: string | null;
+  apiKey: string;
+};
+
 export interface LkAnalystChatProvider {
   streamTurn(input: {
     messages: LkAnalystChatMessage[];
     tools: McpToolDefinition[];
     model: string;
     meta?: LkAnalystStreamTurnMeta;
+    credentials?: LkAnalystProviderCredentials;
   }): AsyncIterable<LkAnalystStreamChunk>;
 }
 
@@ -50,6 +58,7 @@ export function setLkAnalystChatProviderForTests(provider: LkAnalystChatProvider
 export function getLkAnalystChatProvider(kind: string): LkAnalystChatProvider {
   if (providerOverride) return providerOverride;
   if (kind === "evo") return evoLkAnalystChatProvider;
-  if (kind === "openai_compatible") return openAiCompatibleProvider;
+  if (kind === "anthropic") return anthropicLkAnalystChatProvider;
+  if (kind === "perplexity" || kind === "openai_compatible") return openAiCompatibleProvider;
   return openAiCompatibleProvider;
 }
