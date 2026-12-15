@@ -81,6 +81,7 @@
   max-width: calc(100vw - 16px);
   height: min(540px, calc(100vh - 16px));
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   background: var(--surface);
   border: 1px solid var(--line);
@@ -156,6 +157,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   font-size: var(--text-xs, 12px);
   opacity: 0.88;
   white-space: nowrap;
