@@ -719,7 +719,12 @@ export function createOrkLkRouter(): express.Router {
             label: `${names.get(e.user_id) ?? ""} · ${cats}${suffix}`,
           };
         });
-      approvalForm = await buildHumanApprovalForm(pool, id);
+      try {
+        approvalForm = await buildHumanApprovalForm(pool, id);
+      } catch (err) {
+        console.error("ORK claim card: approval_form failed", err);
+        approvalForm = null;
+      }
     }
     const responsibleUserId = claim.responsible_user_id as string | null;
     const responsibleDisplay = responsibleUserId ? String(claim.responsible_full_name ?? "").trim() || null : null;

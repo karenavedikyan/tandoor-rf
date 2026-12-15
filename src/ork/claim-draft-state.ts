@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import { buildDeliveryId, deliverSoon, enqueueAgentEvent } from "./agent-webhook";
-import { draftKindPhrase, toMskIso } from "./format";
+import { draftKindLabel, draftKindPhrase, toMskIso } from "./format";
 import { OrkError } from "./errors";
 import { OrkValidationError } from "./validate";
 import { withTx } from "./service";
@@ -154,7 +154,12 @@ export async function decideUnlinkedDraft(
       author: { name: actorName, user_id: actorUserId },
       updated_at: toMskIso(new Date()),
     });
-    return { message: `№${row.claim_no}: ${phrase} согласована.`, outboxId };
+    const label = draftKindLabel(kind);
+    const message =
+      decision === "agreed"
+        ? `№${row.claim_no}: черновик «${label}» согласован.`
+        : `№${row.claim_no}: черновик «${label}» согласован с правкой.`;
+    return { message, outboxId };
   }).then((r) => {
     deliverSoon(pool, r.outboxId);
     return r;

@@ -5,6 +5,7 @@ import { Pool } from "pg";
 import type express from "express";
 import { resetPoolForTests } from "../../src/db/pool";
 import { createTestUser, getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
+import { linkUserToEmployee } from "../helpers/access-db-fixtures";
 import { setOrkWebhookFetchForTests } from "../../src/ork/agent-webhook";
 import { createMcpToken } from "../../src/mcp/tokens";
 
@@ -206,6 +207,62 @@ describe("ORK claim human actions", { concurrency: false }, () => {
     assert.ok(ids.includes(executorUserId));
   });
 
+  it("GET claim with lk_client_guid returns approval_form with ROP approver", async () => {
+    const url = getIntegrationDatabaseUrl();
+    const clientGuid = "a1111111-1111-4111-8111-111111111111";
+    const managerGuid = "b2222222-2222-4222-8222-222222222222";
+    const teamGuid = "c3333333-3333-4333-8333-333333333333";
+    const leaderGuid = "d4444444-4444-4444-8444-444444444444";
+    const rop = await createTestUser({
+      databaseUrl: url,
+      email: "ork-actions-rop-card@test.local",
+      password: PASSWORD,
+      fullName: "РОП Карточка",
+      role: "manager",
+    });
+    await db.query(`UPDATE users SET role = 'rop' WHERE id = $1::uuid`, [rop.id]);
+    await linkUserToEmployee({
+      databaseUrl: url,
+      userId: rop.id,
+      employeeId: leaderGuid,
+      confirmedByUserId: users.admin!.id,
+    });
+    await db.query(
+      `INSERT INTO onec_v3_legal_entities (guid_client, name_client, managers)
+       VALUES ($1::uuid, 'Клиент тест', $2::jsonb)
+       ON CONFLICT (guid_client) DO UPDATE SET managers = EXCLUDED.managers`,
+      [clientGuid, JSON.stringify({ guidManager: managerGuid })],
+    );
+    await db.query(
+      `INSERT INTO onec_wholesale_employee_roster (guid_manager, name_manager, post, raw_json)
+       VALUES ($1::uuid, 'Менеджер', 'Manager', '{}')
+       ON CONFLICT (guid_manager) DO NOTHING`,
+      [managerGuid],
+    );
+    await db.query(
+      `INSERT INTO onec_wholesale_team_groups (guid_team, name_team, guid_team_leader, name_team_leader)
+       VALUES ($1::uuid, 'Группа', $2::uuid, 'Лидер')
+       ON CONFLICT (guid_team) DO NOTHING`,
+      [teamGuid, leaderGuid],
+    );
+    await db.query(
+      `INSERT INTO onec_wholesale_employee_team_memberships (guid_team, guid_manager, name_team)
+       VALUES ($1::uuid, $2::uuid, 'Группа')
+       ON CONFLICT (guid_team, guid_manager) DO NOTHING`,
+      [teamGuid, managerGuid],
+    );
+    await lk("put", "/settings/approvals/P4", "admin").send({ approver_kind: "role", approver_role: "rop" }).expect(200);
+    await db.query(`UPDATE ork_claims SET lk_client_guid = $2::uuid WHERE id = $1::uuid`, [claimId, clientGuid]);
+    const card = await lk("get", `/claims/${claimId}`, "ork");
+    assert.equal(card.status, 200, JSON.stringify(card.body));
+    assert.ok(card.body.approval_form);
+    const p4 = (card.body.approval_form.approvers_by_stage?.P4 ?? []) as Array<{ user_id: string }>;
+    assert.ok(p4.some((u) => u.user_id === rop.id), "ROP must appear in P4 approvers");
+    await lk("put", "/settings/approvals/P4", "admin")
+      .send({ approver_kind: "role", approver_role: "ork_specialist" })
+      .expect(200);
+  });
+
   it("decides unlinked draft and resets on agent text change", async () => {
     const d = await lk("post", `/claims/${claimId}/drafts/warehouse_request/decision`, "ork").send({ decision: "agreed" });
     assert.equal(d.status, 200);
@@ -215,7 +272,10 @@ describe("ORK claim human actions", { concurrency: false }, () => {
     assert.equal(out.rowCount, 1);
     const body = claimBody(taskId);
     body.drafts = [{ kind: "warehouse_request", text: "Текст черновика v2" }];
-    await agent("put", `/claims/${taskId}`).send(body);
+    await db.query(`UPDATE ork_settings SET executor = 'agents' WHERE id = 1`);
+    const put = await agent("put", `/claims/${taskId}`).send(body);
+    assert.equal(put.status, 200, JSON.stringify(put.body));
+    await db.query(`UPDATE ork_settings SET executor = 'cowork' WHERE id = 1`);
     const row = await db.query(`SELECT draft_decisions FROM ork_claims WHERE id=$1::uuid`, [claimId]);
     assert.equal(Object.keys(row.rows[0]!.draft_decisions || {}).length, 0);
   });

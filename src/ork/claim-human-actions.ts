@@ -4,7 +4,7 @@ import { buildDeliveryId, deliverSoon, enqueueAgentEvent } from "./agent-webhook
 import { enqueueApprovalMessengerDeliveries } from "./messenger/delivery";
 import { maybeSendAdminCopy } from "./admin-copy";
 import { maybeNotifyProjectExperts, listActiveProjectExperts, expertWantsClaim } from "./expert-inform";
-import { collapseApproversPerSlot, mapStageToActionCode, resolveApprovers } from "./approval-resolve";
+import { mapStageToActionCode, pickHumanApprovalInserts, resolveApprovers, uniqueApproversForPicker } from "./approval-resolve";
 import { ORK_STAGES, toMskIso } from "./format";
 import { OrkError } from "./errors";
 import { OrkValidationError } from "./validate";
@@ -316,7 +316,7 @@ export async function buildHumanApprovalForm(
   const approvers_by_stage: Record<string, Array<{ user_id: string; full_name: string }>> = {};
   for (const code of stageCodes) {
     const resolved = await resolveClaimStageApprovers(db, row, code, settings);
-    const picked = collapseApproversPerSlot(resolved);
+    const picked = uniqueApproversForPicker(resolved);
     if (!picked.length) continue;
     const names = await db.query<{ id: string; full_name: string }>(
       `SELECT id::text, full_name FROM users WHERE id = ANY($1::uuid[])`,
@@ -401,11 +401,11 @@ export async function requestApprovalByHuman(
     const resolved = await resolveClaimStageApprovers(db, { ...claimRow, lk_client_guid: row.lk_client_guid }, input.stage, settings);
     if (!resolved.length) throw new OrkError(422, "APPROVER_NOT_FOUND", "Не найден согласующий по правилам.");
     const slot1Ids = new Set(resolved.filter((r) => r.slot === 1).map((r) => r.userId));
-    const approvers = collapseApproversPerSlot(resolved, { slot1UserId: input.approverUserId });
-    if (!approvers.length) throw new OrkError(422, "APPROVER_NOT_FOUND", "Не найден согласующий по правилам.");
     if (input.approverUserId && !slot1Ids.has(input.approverUserId)) {
       throw new OrkValidationError("Согласующий не подходит для выбранного этапа.");
     }
+    const approvers = pickHumanApprovalInserts(resolved, input.approverUserId);
+    if (!approvers.length) throw new OrkError(422, "APPROVER_NOT_FOUND", "Не найден согласующий по правилам.");
     const actionCode = humanApprovalActionCode(row, input.stage);
     const approvalId = newApprovalId();
     const testMode = row.test_mode || settings.globalTestMode;

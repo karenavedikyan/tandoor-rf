@@ -9,7 +9,7 @@ import { loadTanbotMaxStage2Config } from "../tanbot-max/stage2-config";
 import { listMessengerAccounts } from "../tanbot/messenger-accounts";
 import { apiApproverRole } from "./approver-role";
 import { maybeSendAdminCopy } from "./admin-copy";
-import { aggregateDualDecision, collapseApproversPerSlot, mapStageToActionCode, resolveApprovers } from "./approval-resolve";
+import { aggregateDualDecision, mapStageToActionCode, resolveApprovers } from "./approval-resolve";
 import { enqueueApprovalMessengerDeliveries } from "./messenger/delivery";
 import { editApprovalMessengerDeliveries } from "./messenger/edit-deliveries";
 import { attachClaimClientGuid } from "./claim-client";
@@ -306,8 +306,7 @@ export async function createApproval(pool: Pool, input: ApprovalInput): Promise<
       [approvalId, claim.id, input.stage, input.question, input.options, amount, input.draftKind, input.draftText,
         input.dueAt, input.priority, requiredRoles, rules, testMode, input.section, input.objectType, actionCode],
     );
-    const approvers = collapseApproversPerSlot(resolved);
-    for (const c of approvers) {
+    for (const c of resolved) {
       const prof = await db.query<{ ork_role: string | null; effective_b24_user_id: string | null }>(
         `SELECT p.ork_role, ${EFFECTIVE_USER_B24_SQL}::text AS effective_b24_user_id
            FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id AND p.active

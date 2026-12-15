@@ -1126,7 +1126,7 @@
   var claimTimelineExpanded = false;
   var claimActionPanel = null;
   var claimFlashMessage = "";
-  var claimDraftEditKind = null;
+  var claimDraftEdit = null;
 
   var COMMENT_CATEGORY_OPTIONS = [
     { code: "VH", label: "ВХ" },
@@ -1329,55 +1329,47 @@
     var d = data.pending_draft_action;
     if (!d || !data.canEditClaimActions) return "";
     if (d.linked_approval_id) return "";
-    var editing = claimDraftEditKind === d.kind;
+    var editing = claimDraftEdit && claimDraftEdit.kind === d.kind && claimDraftEdit.place === "need";
     var body = editing
       ? '<textarea class="ork-textarea" id="ork-draft-edit-text" rows="4">' + esc(d.text || "") + "</textarea>"
       : '<div class="ork-pre">' + esc(d.text || "") + "</div>";
     var btns = editing
       ? '<button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' + esc(d.kind) + '" data-draft-mode="edited">Согласовать с правкой</button>' +
-        '<button type="button" class="workspace-button" data-draft-cancel-edit>Отмена</button>'
+        '<button type="button" class="workspace-button workspace-button--secondary" data-draft-cancel-edit>Отмена</button>'
       : '<button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' + esc(d.kind) + '" data-draft-mode="agreed">Согласовать как есть</button>' +
-        '<button type="button" class="workspace-button" data-draft-edit="' + esc(d.kind) + '">Править</button>';
+        '<button type="button" class="workspace-button workspace-button--secondary" data-draft-edit="' + esc(d.kind) + '" data-draft-edit-place="need">Править</button>';
     return '<div class="ork-draft-decision"><div class="ork-draft-readonly__kind">' + esc(DRAFT_LABELS[d.kind] || d.kind) +
       "</div>" + body + '<div class="ork-action-form__btns">' + btns + "</div></div>";
   }
 
   function renderNeedYouBlock(data, c, mine) {
-    var sections = [];
     var ex = data.open_expert_request;
     if (ex && ex.expert_user_id === window.__orkViewerUserId) {
-      sections.push(
+      return (
         '<section class="ork-claim-card ork-claim-card--accent ork-need-you ork-need-you--decision">' +
-          needYouTitle() +
-          '<div class="ork-need-you__decision ork-need-you__decision--expert">' +
-          '<div class="ork-need-you__decision-main">' +
-          '<p class="ork-row__q">Запрос ОРК: ' + esc(ex.question_text || "") + "</p>" +
-          '<p class="ork-muted ork-row__meta">Запрошено ' +
-          esc(fmtTimeShort(ex.requested_at) || "—") +
-          ", срок " +
-          esc(expertRequestDueMeta(ex.requested_at)) +
-          "</p></div>" +
-          '<div class="ork-need-you__decision-aside ork-need-you__decision-aside--btn">' +
-          '<button type="button" class="workspace-button workspace-button--primary" data-claim-action="expert-reply">Ответить комментарием</button>' +
-          "</div></div></section>",
+        needYouTitle() +
+        '<div class="ork-need-you__decision ork-need-you__decision--expert">' +
+        '<div class="ork-need-you__decision-main">' +
+        '<p class="ork-row__q">Запрос ОРК: ' + esc(ex.question_text || "") + "</p>" +
+        '<p class="ork-muted ork-row__meta">Запрошено ' +
+        esc(fmtTimeShort(ex.requested_at) || "—") +
+        ", срок " +
+        esc(expertRequestDueMeta(ex.requested_at)) +
+        "</p></div>" +
+        '<div class="ork-need-you__decision-aside ork-need-you__decision-aside--btn">' +
+        '<button type="button" class="workspace-button workspace-button--primary" data-claim-action="expert-reply">Ответить комментарием</button>' +
+        "</div></div></section>"
       );
     }
-    if (data.pending_draft_action && data.canEditClaimActions) {
-      var draftBlock = renderDraftDecisionBlock(data, c);
-      if (draftBlock) {
-        sections.push(
-          '<section class="ork-claim-card ork-need-you ork-need-you--decision">' + needYouTitle() + draftBlock + "</section>",
-        );
-      }
-    }
     if (mine.length) {
-      mine.forEach(function (a) {
-        var drafts = c.drafts || [];
-        var mgr = drafts.find(function (d) { return d.kind === "manager_task"; });
-        var clientDraft = a.draft_text || (drafts.find(function (d) { return d.kind === "client_reply"; }) || {}).text;
-        var controls = decisionControls(Object.assign({}, a, { draft_text: clientDraft, draft_kind: "client_reply" }), true);
-        sections.push(
-          '<section class="ork-claim-card ork-claim-card--accent ork-need-you ork-need-you--decision">' +
+      return mine
+        .map(function (a) {
+          var drafts = c.drafts || [];
+          var mgr = drafts.find(function (d) { return d.kind === "manager_task"; });
+          var clientDraft = a.draft_text || (drafts.find(function (d) { return d.kind === "client_reply"; }) || {}).text;
+          var controls = decisionControls(Object.assign({}, a, { draft_text: clientDraft, draft_kind: "client_reply" }), true);
+          return (
+            '<section class="ork-claim-card ork-claim-card--accent ork-need-you ork-need-you--decision">' +
             needYouTitle() +
             '<div class="ork-need-you__decision"><div class="ork-need-you__decision-main">' +
             '<p class="ork-row__q">' + esc(a.question) + "</p>" +
@@ -1389,11 +1381,19 @@
               : "") +
             '</div><div class="ork-need-you__decision-aside">' +
             controls +
-            "</div></div></section>",
-        );
-      });
+            "</div></div></section>"
+          );
+        })
+        .join("");
     }
-    if (sections.length) return sections.join("");
+    if (data.pending_draft_action && data.canEditClaimActions) {
+      var draftBlock = renderDraftDecisionBlock(data, c);
+      if (draftBlock) {
+        return (
+          '<section class="ork-claim-card ork-need-you ork-need-you--decision">' + needYouTitle() + draftBlock + "</section>"
+        );
+      }
+    }
     if (ex) {
       var exName = ex.expert_name || "эксперт";
       return (
@@ -1437,7 +1437,7 @@
     return readonlyNote + list.map(function (d) {
       var chip = DRAFT_STATUS_CHIPS[d.status] || DRAFT_STATUS_CHIPS.draft;
       var text = d.final_text && (d.status === "agreed" || d.status === "edited") ? d.final_text : d.text;
-      var editing = claimDraftEditKind === d.kind;
+      var editing = claimDraftEdit && claimDraftEdit.kind === d.kind && claimDraftEdit.place === "card";
       var bodyText = editing
         ? '<textarea class="ork-textarea" id="ork-draft-card-edit-' + esc(d.kind) + '" rows="4">' + esc(d.text || "") + "</textarea>"
         : '<div class="ork-pre">' + esc(text || "") + "</div>";
@@ -1456,7 +1456,7 @@
             '" data-draft-mode="agreed">Согласовать как есть</button>' +
             '<button type="button" class="workspace-button workspace-button--secondary" data-draft-edit="' +
             esc(d.kind) +
-            '">Править</button></div>';
+            '" data-draft-edit-place="card">Править</button></div>';
         }
       }
       return '<div class="ork-draft-readonly"><div class="ork-draft-readonly__head"><div class="ork-draft-readonly__kind">' +
@@ -1751,6 +1751,7 @@
         claimTimelineMode = "comments";
         claimTimelineExpanded = false;
       }
+      claimDraftEdit = null;
       closeClaimActionPanel();
       loadClaim();
     }
@@ -1870,12 +1871,15 @@
     }
     root.querySelectorAll("[data-draft-edit]").forEach(function (btn) {
       btn.addEventListener("click", function () {
-        claimDraftEditKind = btn.getAttribute("data-draft-edit");
+        claimDraftEdit = {
+          kind: btn.getAttribute("data-draft-edit"),
+          place: btn.getAttribute("data-draft-edit-place") || "card",
+        };
         renderClaim(data);
       });
     });
     root.querySelectorAll("[data-draft-cancel-edit]").forEach(function (btn) {
-      btn.addEventListener("click", function () { claimDraftEditKind = null; renderClaim(data); });
+      btn.addEventListener("click", function () { claimDraftEdit = null; renderClaim(data); });
     });
     root.querySelectorAll("[data-draft-decide]").forEach(function (btn) {
       btn.addEventListener("click", function () {
