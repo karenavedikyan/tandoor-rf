@@ -151,7 +151,7 @@ describe("MCP analyst read-only API", { concurrency: false }, () => {
   });
 
   it("negotiates initialize protocolVersion with client", async () => {
-    for (const version of ["2025-06-18", "2025-03-26", "2024-11-05"] as const) {
+    for (const version of ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const) {
       const r = await rpc(`Bearer ${adminToken}`, "initialize", { protocolVersion: version }, 100 + version.length);
       assert.equal(r.status, 200);
       assert.equal(r.body.result.protocolVersion, version);
@@ -219,6 +219,26 @@ describe("MCP analyst read-only API", { concurrency: false }, () => {
     const r = await rpc(`Bearer ${adminToken}`, "experimental/unknown");
     assert.equal(r.status, 200);
     assert.equal(r.body.error?.code, -32601);
+  });
+
+  it("accepts unknown MCP-Protocol-Version header without 400 after initialize", async () => {
+    await rpc(`Bearer ${adminToken}`, "initialize", { protocolVersion: "2025-11-25" }, 501);
+    const r = await rpc(`Bearer ${adminToken}`, "tools/list", {}, 502, {
+      "MCP-Protocol-Version": "2099-12-31",
+    });
+    assert.equal(r.status, 200);
+    assert.ok(Array.isArray(r.body.result.tools));
+    for (const tool of r.body.result.tools as Array<{ inputSchema?: { type?: string } }>) {
+      assert.equal(tool.inputSchema?.type, "object");
+    }
+  });
+
+  it("tools/call returns content and structuredContent", async () => {
+    const r = await rpc(`Bearer ${directorToken}`, "tools/call", { name: "scope_summary", arguments: {} });
+    assert.equal(r.status, 200);
+    assert.ok(Array.isArray(r.body.result.content));
+    assert.equal(r.body.result.content[0]?.type, "text");
+    assert.ok(r.body.result.structuredContent && typeof r.body.result.structuredContent === "object");
   });
 
   it("lists empty resources and prompts", async () => {

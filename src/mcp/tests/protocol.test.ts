@@ -11,14 +11,15 @@ import {
 
 describe("mcp negotiateProtocolVersion", () => {
   it("echoes supported client versions", () => {
+    assert.equal(negotiateProtocolVersion("2025-11-25"), "2025-11-25");
     assert.equal(negotiateProtocolVersion("2025-06-18"), "2025-06-18");
     assert.equal(negotiateProtocolVersion("2025-03-26"), "2025-03-26");
     assert.equal(negotiateProtocolVersion("2024-11-05"), "2024-11-05");
   });
 
   it("falls back to latest for unknown versions", () => {
-    assert.equal(negotiateProtocolVersion("2099-01-01"), "2025-06-18");
-    assert.equal(negotiateProtocolVersion(undefined), "2025-06-18");
+    assert.equal(negotiateProtocolVersion("2099-01-01"), "2025-11-25");
+    assert.equal(negotiateProtocolVersion(undefined), "2025-11-25");
   });
 });
 

@@ -9,6 +9,7 @@ export const MCP_SERVER_VERSION = "0.1.0";
 
 /** Поддерживаемые версии MCP (от новой к старой). */
 export const MCP_SUPPORTED_PROTOCOL_VERSIONS = [
+  "2025-11-25",
   "2025-06-18",
   "2025-03-26",
   "2024-11-05",

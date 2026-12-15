@@ -5,6 +5,7 @@ import { setNoStore } from "../http/no-store";
 import { requireDatabaseReady } from "../middleware/database";
 import { apiError } from "../shared/errors";
 import { prefersSseResponse } from "./accept";
+import { readMcpProtocolVersionHeader, resolveEffectiveProtocolVersion } from "./headers";
 import { writeMcpAudit } from "./audit";
 import { resolveMcpSession } from "./auth";
 import { MCP_JSON_LIMIT, MCP_REQUEST_TIMEOUT_MS, MCP_WWW_AUTHENTICATE } from "./constants";
@@ -91,13 +92,22 @@ async function auditRpc(
 
 type AuthedSession = Awaited<ReturnType<typeof resolveMcpSession>> & { ok: true };
 
+function toolCallStructuredContent(data: unknown): Record<string, unknown> {
+  if (data !== null && typeof data === "object" && !Array.isArray(data)) {
+    return data as Record<string, unknown>;
+  }
+  return { value: data };
+}
+
 async function dispatchRpc(
   pool: Pool,
   session: AuthedSession,
   req: JsonRpcRequest,
+  auditProtocolVersion?: string,
 ): Promise<JsonRpcResponse> {
   const id: JsonRpcId = req.id ?? null;
-  const protocolVersion = mcpProtocolState.getNegotiatedVersion(session.session.token.id);
+  const protocolVersion =
+    auditProtocolVersion ?? mcpProtocolState.getNegotiatedVersion(session.session.token.id);
 
   if (req.method === "tools/call") {
     const params = req.params;
@@ -124,6 +134,7 @@ async function dispatchRpc(
       return jsonRpcOk(id, {
         content: [{ type: "text", text: JSON.stringify(apiError(outcome.code, outcome.message)) }],
         isError: true,
+        structuredContent: { code: outcome.code, message: outcome.message },
       });
     }
     await writeMcpAudit(pool, {
@@ -135,6 +146,7 @@ async function dispatchRpc(
     });
     return jsonRpcOk(id, {
       content: [{ type: "text", text: JSON.stringify(outcome.data) }],
+      structuredContent: toolCallStructuredContent(outcome.data),
     });
   }
 
@@ -169,6 +181,7 @@ async function handlePostMcp(req: Request, res: Response, next: NextFunction): P
   }
 
   const accept = req.header("accept") ?? req.header("Accept");
+  const headerProtocolVersion = readMcpProtocolVersionHeader(req);
   const auth = await resolveMcpSession(pool, req.header("authorization"));
   if (!auth.ok) {
     await auditRpc(pool, null, "", "auth", auth.status);
@@ -183,6 +196,11 @@ async function handlePostMcp(req: Request, res: Response, next: NextFunction): P
     await auditRpc(pool, auth.session.token.id, auth.session.token.label, "rate_limit", 429);
     return;
   }
+
+  const effectiveProtocolVersion = resolveEffectiveProtocolVersion(
+    mcpProtocolState.getNegotiatedVersion(auth.session.token.id),
+    headerProtocolVersion,
+  );
 
   const parsed = parseJsonRpcBody(req.body);
   if (parsed.kind === "invalid") {
@@ -205,7 +223,7 @@ async function handlePostMcp(req: Request, res: Response, next: NextFunction): P
       auth.session.token.label,
       parsed.request.method,
       202,
-      mcpProtocolState.getNegotiatedVersion(auth.session.token.id),
+      effectiveProtocolVersion,
     );
     sendAccepted(res);
     return;
@@ -220,14 +238,14 @@ async function handlePostMcp(req: Request, res: Response, next: NextFunction): P
     const responses: JsonRpcResponse[] = [];
     for (const message of parsed.requests) {
       if (message.id === undefined) continue;
-      responses.push(await dispatchRpc(pool, auth, message));
+      responses.push(await dispatchRpc(pool, auth, message, effectiveProtocolVersion));
     }
     void touchMcpTokenLastUsed(pool, auth.session.token.id);
     sendRpcPayload(res, accept, 200, responses);
     return;
   }
 
-  const body = await dispatchRpc(pool, auth, parsed.request);
+  const body = await dispatchRpc(pool, auth, parsed.request, effectiveProtocolVersion);
   void touchMcpTokenLastUsed(pool, auth.session.token.id);
   sendRpcPayload(res, accept, 200, body);
 }
