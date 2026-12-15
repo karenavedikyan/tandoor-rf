@@ -137,13 +137,25 @@ export function createOrkAgentApiRouter(): express.Router {
     })().catch(next);
   });
 
+  router.get("/claims/:taskId", run("claims.get", async (pool, req) => {
+    const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
+    if (!taskId) throw new OrkValidationError("Поле b24_task_id обязательно.");
+    const row = await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
+    if (!row.rows[0]) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const snapshot = await loadClaimAgentSnapshot(pool, row.rows[0].id);
+    return {
+      status: 200,
+      body: { claim_id: row.rows[0].id, lk_url: claimLkUrl(row.rows[0].id), ...snapshot },
+    };
+  }));
+
   router.put("/claims/:taskId", run("claims.put", async (pool, req) => {
     const input = parseClaimInput(String(req.params.taskId), req.body);
     const { claimId, created } = await upsertClaim(pool, input);
     const snapshot = await loadClaimAgentSnapshot(pool, claimId);
     return {
       status: created ? 201 : 200,
-      body: { claim_id: claimId, lk_url: claimLkUrl(claimId), payment_hint: snapshot.payment_hint, srv: snapshot.srv },
+      body: { claim_id: claimId, lk_url: claimLkUrl(claimId), ...snapshot },
     };
   }));
 

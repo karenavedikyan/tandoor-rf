@@ -206,8 +206,73 @@
 .ork-link-more { font-size: 13px; margin-top: 8px; display: inline-block; }
 .ork-card-head-split { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
 .ork-card-head-split .ork-h2 { margin: 0; }
+.ork-claim-head__row--top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.ork-claim-head__top-right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+.ork-claim-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ork-menu-wrap { position: relative; }
+.ork-dropdown {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  min-width: 200px;
+  z-index: 20;
+  background: var(--rf-surface);
+  border: 1px solid var(--rf-border);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px color-mix(in srgb, #000 12%, transparent);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ork-dropdown button {
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font: inherit;
+  cursor: pointer;
+  color: var(--rf-text);
+}
+.ork-dropdown button:hover { background: color-mix(in srgb, var(--rf-accent) 10%, var(--rf-surface)); }
+.ork-action-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  align-items: flex-end;
+  margin: 12px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--rf-border);
+}
+.ork-action-form label { flex: 1 1 180px; min-width: 0; font-size: 13px; color: var(--rf-text-muted); }
+.ork-action-form select,
+.ork-action-form textarea { width: 100%; box-sizing: border-box; margin-top: 4px; font: inherit; }
+.ork-action-form__btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex: 1 1 100%; }
+.ork-claim-flash {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--rf-accent) 12%, var(--rf-surface));
+  border: 1px solid color-mix(in srgb, var(--rf-accent) 28%, var(--rf-border));
+  font-size: 14px;
+}
+.ork-chip {
+  display: inline-block;
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--rf-surface-alt);
+  border: 1px solid var(--rf-border);
+}
+.ork-chip--warn { background: color-mix(in srgb, #c9a227 18%, var(--rf-surface)); border-color: color-mix(in srgb, #c9a227 40%, var(--rf-border)); }
+.ork-chip--ok { background: color-mix(in srgb, #507f22 16%, var(--rf-surface)); border-color: color-mix(in srgb, #507f22 35%, var(--rf-border)); }
+.ork-chip--no { background: color-mix(in srgb, #c0392b 14%, var(--rf-surface)); border-color: color-mix(in srgb, #c0392b 35%, var(--rf-border)); }
+.ork-draft-readonly__head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.ork-field--error { outline: 2px solid color-mix(in srgb, #c0392b 55%, transparent); }
 @media (max-width: 760px) {
   .ork-claim-cols, .ork-agent-grid { grid-template-columns: 1fr; }
+  .ork-action-form label { flex: 1 1 100%; }
   .ork-need-you__decision-aside { flex: 1 1 100%; min-width: 0; }
   .ork-stage-scale { min-width: max(100%, 520px); }
   .ork-stage-scale__step { flex: 0 0 64px; min-width: 64px; }

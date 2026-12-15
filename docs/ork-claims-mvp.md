@@ -43,7 +43,7 @@
 
 ## Вебхук агенту
 
-События: `approval.decided`, `approval.cancelled`, `claim.comment`, `approval.overdue` (один раз при первом пересечении `due_at`; поля `approval_id`, `claim_b24_task_id`, `stage`, `due_at`, `pending_roles`). Повторы доставки: 1/5/30 мин, `x-pplx-webhook-delivery-id` стабилен на повторах. Пользовательский повтор: `POST /api/ork/agent-link/retry`. Статус строки связи: `GET /api/ork/agent-link`.
+События: `approval.decided`, `approval.cancelled`, `approval.requested_by_human`, `approval.overdue` (один раз при первом пересечении `due_at`; поля `approval_id`, `claim_b24_task_id`, `stage`, `due_at`, `pending_roles`), `claim.comment` (поля `text`, `category`, `author`, `claim_b24_task_id`, `claim_no`, `test_mode`, время МСК), `claim.updated_by_human` (поля `changes`, `comment`, `author`, `claim_b24_task_id`, `claim_no`, `test_mode`), `claim.assigned`, `claim.expert_requested`, `claim.expert_answered`, `claim.draft_decided`. Повторы доставки: 1/5/30 мин, `x-pplx-webhook-delivery-id` стабилен на повторах. Пользовательский повтор: `POST /api/ork/agent-link/retry`. Статус строки связи: `GET /api/ork/agent-link`.
 
 ## Напоминания по согласованиям (этап 2)
 
