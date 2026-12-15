@@ -39,6 +39,26 @@ async function login(email: string): Promise<string> {
   return res.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
 }
 
+function collectSseDeltaText(sseBody: string): string {
+  let text = "";
+  for (const block of sseBody.split("\n\n")) {
+    let eventName = "";
+    let dataLine = "";
+    for (const line of block.split("\n")) {
+      if (line.startsWith("event:")) eventName = line.slice(6).trim();
+      if (line.startsWith("data:")) dataLine = line.slice(5).trim();
+    }
+    if (eventName !== "delta" || !dataLine) continue;
+    try {
+      const data = JSON.parse(dataLine) as { text?: string };
+      if (typeof data.text === "string") text += data.text;
+    } catch {
+      /* ignore */
+    }
+  }
+  return text;
+}
+
 describe("LK analyst chat Evo provider", { concurrency: false }, () => {
   before(async () => {
     evoServer = http.createServer((req, res) => {
@@ -121,7 +141,7 @@ describe("LK analyst chat Evo provider", { concurrency: false }, () => {
       .set({ ...authHeaders(cookie), Accept: "text/event-stream" })
       .send({ message: "Вопрос один", history: [] });
     assert.equal(first.status, 200);
-    assert.match(first.text, /Ответ Evo/);
+    assert.equal(collectSseDeltaText(first.text), "Ответ Evo");
     assert.match(first.text, /Поиск клиентов/);
     assert.ok(!first.text.includes(EVO_KEY));
     assert.equal(lastEvoBody?.user_id && typeof lastEvoBody.user_id === "string", true);
