@@ -44,6 +44,7 @@ import { loadSimilarClaimCases } from "./claim-similar";
 import { isClaimProjectExpertEngaged } from "./claim-expert-engaged";
 import {
   assignClaimResponsible,
+  buildHumanApprovalForm,
   listOrkTeamAssignees,
   loadOpenExpertRequest,
   requestApprovalByHuman,
@@ -681,7 +682,7 @@ export function createOrkLkRouter(): express.Router {
     const pendingDraft = enrichTeam && canEditActions ? firstDraftNeedingAction(enrichedDrafts) : null;
     let teamAssignees: Array<{ user_id: string; full_name: string; ork_role: string | null }> = [];
     let projectExperts: Array<{ user_id: string; full_name: string; expert_categories: string[]; factory_coordinator: boolean; label: string }> = [];
-    let approvalStages: Array<{ action_code: string; stage_code: string | null; title: string }> = [];
+    let approvalForm: Awaited<ReturnType<typeof buildHumanApprovalForm>> | null = null;
     if (enrichTeam && canEditActions) {
       teamAssignees = await listOrkTeamAssignees(pool);
       const experts = await listActiveProjectExperts(pool);
@@ -718,19 +719,10 @@ export function createOrkLkRouter(): express.Router {
             label: `${names.get(e.user_id) ?? ""} · ${cats}${suffix}`,
           };
         });
-      const stagesRes = await pool.query<{ action_code: string; stage_code: string | null; title: string }>(
-        `SELECT a.code AS action_code, a.stage_code, a.title
-           FROM ork_approval_actions a
-           JOIN ork_approval_rules r ON r.action_code = a.code
-          WHERE a.section = 'ork' AND a.requires_approval AND r.approver_kind <> 'none'
-          ORDER BY a.sort_order`,
-      );
-      approvalStages = stagesRes.rows;
+      approvalForm = await buildHumanApprovalForm(pool, id);
     }
     const responsibleUserId = claim.responsible_user_id as string | null;
-    const responsibleDisplay = responsibleUserId
-      ? shortPersonName(String(claim.responsible_full_name ?? ""))
-      : null;
+    const responsibleDisplay = responsibleUserId ? String(claim.responsible_full_name ?? "").trim() || null : null;
     return {
       card_mode: cardMode,
       payment_hint: paymentHint,
@@ -746,7 +738,7 @@ export function createOrkLkRouter(): express.Router {
         stage_index: stageIdx,
         agent_title: agentTitle ?? null,
         responsible_user_id: responsibleUserId,
-        responsible_name: responsibleDisplay ?? (agentTitle ? shortPersonName(agentTitle) : null),
+        responsible_name: responsibleDisplay ?? (agentTitle ? agentTitle : null),
         category_label: claim.category ? ORK_CATEGORIES[claim.category as string] ?? claim.category : null,
         type_label: claim.claim_type ? ORK_TYPES[claim.claim_type as string] ?? claim.claim_type : null,
         decision_amount:
@@ -773,9 +765,13 @@ export function createOrkLkRouter(): express.Router {
       canEditSrv: canEditOrkClaimSettings(actor),
       canEditClaimActions: canEditActions,
       isExpertViewer,
-      team_assignees: teamAssignees,
-      project_experts: projectExperts,
-      approval_stages: approvalStages,
+      ...(canEditActions
+        ? {
+            team_assignees: teamAssignees,
+            project_experts: projectExperts,
+            approval_form: approvalForm,
+          }
+        : {}),
       open_expert_request: openExpertRequest
         ? {
             id: openExpertRequest.id,
@@ -921,7 +917,7 @@ export function createOrkLkRouter(): express.Router {
     const expertReply = body.expert_reply === true;
     const r = await addClaimComment(pool, id, actor.userId, text, category, expertReply);
     await writeOrkAudit(pool, { channel: "lk", action: "claim.comment", actorUserId: actor.userId, target: id });
-    return { eventId: r.eventId, open_timeline_comments: true };
+    return { ok: true, message: r.message, eventId: r.eventId, open_timeline_comments: true };
   }));
 
   router.post("/approvals/:id/decision", handle(async ({ pool, actor, req, res }) => {

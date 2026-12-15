@@ -1,5 +1,4 @@
 import type { Pool, PoolClient } from "pg";
-import { shortPersonName } from "./format";
 import { srvFieldsForAgent, srvPaymentHint } from "./srv";
 import { loadOpenExpertRequest } from "./claim-human-actions";
 import { enrichClaimDrafts, type EnrichedDraft } from "./claim-draft-state";
@@ -60,7 +59,7 @@ export async function loadClaimAgentSnapshot(db: Db, claimId: string): Promise<C
     srv_recommendation: row.srv_recommendation as never,
   });
   const responsible = row.responsible_user_id
-    ? { user_id: row.responsible_user_id, name: shortPersonName(row.responsible_name ?? "") }
+    ? { user_id: row.responsible_user_id, name: row.responsible_name ?? "" }
     : null;
   const open = await loadOpenExpertRequest(db, claimId);
   const approvals = await db.query<{

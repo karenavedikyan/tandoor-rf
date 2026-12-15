@@ -108,6 +108,23 @@ export function redactPersonalData(text: string): string {
     .replace(/\b\d{10}(?:\d{2})?\b/g, "[скрыто]");
 }
 
+export const ORK_DRAFT_KIND_LABELS: Readonly<Record<string, string>> = {
+  client_reply: "Ответ клиенту",
+  factory_request: "Письмо на фабрику",
+  warehouse_request: "Запрос складу / логистике",
+  manager_task: "Задача менеджеру",
+};
+
+export function draftKindLabel(kind: string): string {
+  return ORK_DRAFT_KIND_LABELS[kind] ?? kind;
+}
+
+export function draftKindPhrase(kind: string): string {
+  const label = draftKindLabel(kind);
+  if (!label) return kind;
+  return label.charAt(0).toLowerCase() + label.slice(1);
+}
+
 export const ORK_CLAIM_UI_STAGES = ["P1", "P2", "P3", "P4", "P5", "P6", "P7"] as const;
 
 export const ORK_AGENT_STATE_LABELS: Readonly<Record<string, string>> = {

@@ -4,8 +4,8 @@ import { buildDeliveryId, deliverSoon, enqueueAgentEvent } from "./agent-webhook
 import { enqueueApprovalMessengerDeliveries } from "./messenger/delivery";
 import { maybeSendAdminCopy } from "./admin-copy";
 import { maybeNotifyProjectExperts, listActiveProjectExperts, expertWantsClaim } from "./expert-inform";
-import { mapStageToActionCode, resolveApprovers } from "./approval-resolve";
-import { ORK_CATEGORIES, ORK_STAGES, shortPersonName, toMskIso } from "./format";
+import { collapseApproversPerSlot, mapStageToActionCode, resolveApprovers } from "./approval-resolve";
+import { ORK_STAGES, toMskIso } from "./format";
 import { OrkError } from "./errors";
 import { OrkValidationError } from "./validate";
 import { withTx, loadOrkSettings, secondApproverReasons } from "./service";
@@ -129,7 +129,7 @@ export async function assignClaimResponsible(
     const nameById = new Map(names.rows.map((n) => [n.id, n.full_name]));
     const assigneeName = nameById.get(assigneeUserId) ?? "";
     const prevName = prevId ? nameById.get(prevId) ?? null : null;
-    const timeline = `Ответственный: ${shortPersonName(assigneeName)}`;
+    const timeline = `Ответственный: ${assigneeName}`;
     await db.query(
       `INSERT INTO ork_claim_events (claim_id, kind, text, actor_user_id, actor_label, payload)
        VALUES ($1::uuid, 'claim_assigned', $2, $3::uuid, $4, $5::jsonb)`,
@@ -146,7 +146,7 @@ export async function assignClaimResponsible(
       updated_at: toMskIso(new Date()),
     });
     return {
-      message: `№${row.claim_no}: ответственный ${shortPersonName(assigneeName)}.`,
+      message: `№${row.claim_no}: ответственный ${assigneeName}.`,
       outboxId,
     };
   });
@@ -232,6 +232,119 @@ export async function patchClaimStageByHuman(
   return result;
 }
 
+type ClaimApprovalContext = {
+  id: string;
+  b24_task_id: string;
+  claim_no: string;
+  client_name: string;
+  client_is_top: boolean;
+  client_is_key: boolean;
+  stage: string | null;
+  category: string | null;
+  claim_type: string | null;
+  fields: Record<string, unknown>;
+  amount_estimate: string | null;
+  repeat_of: string[];
+  test_mode: boolean;
+  closed_at: Date | null;
+  lk_client_guid: string | null;
+};
+
+function humanApprovalActionCode(
+  row: Pick<ClaimApprovalContext, "category" | "client_is_top" | "client_is_key">,
+  stage: string,
+): string {
+  let actionCode = mapStageToActionCode(stage, row.client_is_top, row.client_is_key);
+  if (row.category === "SRV") actionCode = stage === "P4" ? "SRV_P4" : "SRV_DECISION";
+  return actionCode;
+}
+
+async function resolveClaimStageApprovers(
+  db: Db,
+  row: ClaimApprovalContext,
+  stage: string,
+  settings: Awaited<ReturnType<typeof loadOrkSettings>>,
+) {
+  const amount = row.amount_estimate !== null ? Number(row.amount_estimate) : null;
+  const repeatHints = await secondApproverReasons(db, row, stage, amount, settings);
+  const actionCode = humanApprovalActionCode(row, stage);
+  return resolveApprovers(db, {
+    actionCode,
+    stage,
+    clientGuid: row.lk_client_guid ?? null,
+    amount,
+    thresholdRub: settings.thresholdRub,
+    clientIsTop: row.client_is_top,
+    clientIsKey: row.client_is_key,
+    repeatReasons: repeatHints,
+  });
+}
+
+export async function buildHumanApprovalForm(
+  db: Db,
+  claimId: string,
+): Promise<{
+  stages: Array<{ code: string; name: string }>;
+  approvers_by_stage: Record<string, Array<{ user_id: string; full_name: string }>>;
+  default_stage: string;
+  default_approver_user_id: string | null;
+}> {
+  const claim = await db.query<ClaimApprovalContext>(
+    `SELECT id::text, b24_task_id::text, claim_no, client_name, client_is_top, client_is_key, stage, category, claim_type,
+            fields, amount_estimate::text, repeat_of::text[], test_mode, closed_at, lk_client_guid::text
+       FROM ork_claims WHERE id = $1::uuid`,
+    [claimId],
+  );
+  const row = claim.rows[0];
+  if (!row) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+  const settings = await loadOrkSettings(db);
+  const stageRows = await db.query<{ stage_code: string | null; sort_order: number }>(
+    `SELECT a.stage_code, a.sort_order
+       FROM ork_approval_actions a
+       JOIN ork_approval_rules r ON r.action_code = a.code
+      WHERE a.section = 'ork' AND a.requires_approval AND r.approver_kind <> 'none' AND a.stage_code IS NOT NULL
+      ORDER BY a.sort_order, a.code`,
+  );
+  const stageCodes: string[] = [];
+  const seen = new Set<string>();
+  for (const s of stageRows.rows) {
+    const code = String(s.stage_code || "").trim();
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    stageCodes.push(code);
+  }
+  const approvers_by_stage: Record<string, Array<{ user_id: string; full_name: string }>> = {};
+  for (const code of stageCodes) {
+    const resolved = await resolveClaimStageApprovers(db, row, code, settings);
+    const picked = collapseApproversPerSlot(resolved);
+    if (!picked.length) continue;
+    const names = await db.query<{ id: string; full_name: string }>(
+      `SELECT id::text, full_name FROM users WHERE id = ANY($1::uuid[])`,
+      [picked.map((p) => p.userId)],
+    );
+    const nameById = new Map(names.rows.map((n) => [n.id, n.full_name]));
+    approvers_by_stage[code] = picked.map((p) => ({
+      user_id: p.userId,
+      full_name: nameById.get(p.userId) ?? p.userId,
+    }));
+  }
+  const stagesWithApprovers = stageCodes.filter((c) => (approvers_by_stage[c]?.length ?? 0) > 0);
+  const stages = stagesWithApprovers.map((code) => ({
+    code,
+    name: `${code} · ${ORK_STAGES[code] ?? code}`,
+  }));
+  let defaultStage = row.stage && stagesWithApprovers.includes(row.stage) ? row.stage : null;
+  if (!defaultStage && stagesWithApprovers.includes("P4")) defaultStage = "P4";
+  if (!defaultStage) defaultStage = stagesWithApprovers[0] ?? "P4";
+  const defaultApprover = approvers_by_stage[defaultStage]?.[0]?.user_id ?? null;
+  return {
+    stages,
+    approvers_by_stage,
+    default_stage: defaultStage,
+    default_approver_user_id: defaultApprover,
+  };
+}
+
 export async function requestApprovalByHuman(
   pool: Pool,
   claimId: string,
@@ -285,33 +398,22 @@ export async function requestApprovalByHuman(
       lk_client_guid: row.lk_client_guid,
     };
     const repeatHints = await secondApproverReasons(db, claimRow, input.stage, amount, settings);
-    let actionCode = mapStageToActionCode(input.stage, row.client_is_top, row.client_is_key);
-    if (row.category === "SRV") {
-      actionCode = input.stage === "P4" ? "SRV_P4" : "SRV_DECISION";
-    }
-    const resolved = await resolveApprovers(db, {
-      actionCode,
-      stage: input.stage,
-      clientGuid: row.lk_client_guid,
-      amount,
-      thresholdRub: settings.thresholdRub,
-      clientIsTop: row.client_is_top,
-      clientIsKey: row.client_is_key,
-      repeatReasons: repeatHints,
-    });
+    const resolved = await resolveClaimStageApprovers(db, { ...claimRow, lk_client_guid: row.lk_client_guid }, input.stage, settings);
     if (!resolved.length) throw new OrkError(422, "APPROVER_NOT_FOUND", "Не найден согласующий по правилам.");
-    const slot1 = resolved.find((r) => r.slot === 1) ?? resolved[0]!;
-    const approverUserId = input.approverUserId ?? slot1.userId;
-    if (!resolved.some((r) => r.userId === approverUserId)) {
+    const slot1Ids = new Set(resolved.filter((r) => r.slot === 1).map((r) => r.userId));
+    const approvers = collapseApproversPerSlot(resolved, { slot1UserId: input.approverUserId });
+    if (!approvers.length) throw new OrkError(422, "APPROVER_NOT_FOUND", "Не найден согласующий по правилам.");
+    if (input.approverUserId && !slot1Ids.has(input.approverUserId)) {
       throw new OrkValidationError("Согласующий не подходит для выбранного этапа.");
     }
+    const actionCode = humanApprovalActionCode(row, input.stage);
     const approvalId = newApprovalId();
     const testMode = row.test_mode || settings.globalTestMode;
     const question =
       input.question.trim() ||
       `${ORK_STAGES[input.stage] ?? input.stage}: нужно ваше подтверждение`;
     const slotRoles = new Map<number, string>();
-    for (const c of resolved) {
+    for (const c of approvers) {
       if (!slotRoles.has(c.slot)) slotRoles.set(c.slot, c.lkRole);
     }
     const requiredRoles = [...slotRoles.entries()].sort((a, b) => a[0] - b[0]).map(([, r]) => r);
@@ -334,12 +436,11 @@ export async function requestApprovalByHuman(
         actionCode,
       ],
     );
-    for (const c of resolved) {
-      const uid = c.slot === 1 ? approverUserId : c.userId;
+    for (const c of approvers) {
       const prof = await db.query<{ ork_role: string | null; effective_b24_user_id: string | null }>(
         `SELECT p.ork_role, ${EFFECTIVE_USER_B24_SQL}::text AS effective_b24_user_id
            FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id AND p.active WHERE u.id=$1::uuid`,
-        [uid],
+        [c.userId],
       );
       if (!prof.rows[0]?.effective_b24_user_id) {
         throw new OrkError(422, "APPROVER_NOT_FOUND", "У согласующего нет активного ID Б24 в профиле ОРК.");
@@ -347,7 +448,7 @@ export async function requestApprovalByHuman(
       await db.query(
         `INSERT INTO ork_approval_approvers (approval_id, user_id, ork_role, reason, approver_slot)
          VALUES ($1, $2::uuid, $3, $4, $5)`,
-        [approvalId, uid, prof.rows[0].ork_role, c.reason, c.slot],
+        [approvalId, c.userId, prof.rows[0].ork_role, c.reason, c.slot],
       );
     }
     await db.query(
@@ -438,7 +539,7 @@ export async function requestClaimExpert(
        VALUES ($1::uuid, 'expert_requested', $2, $3::uuid, $4, $5::jsonb)`,
       [
         claimId,
-        `Запрос эксперту ${shortPersonName(expertName)}: ${question}`,
+        `Запрос эксперту ${expertName}: ${question}`,
         actorUserId,
         actorName,
         JSON.stringify({ expert_user_id: expertUserId, request_id: ins.rows[0]!.id }),
@@ -478,7 +579,7 @@ export async function addClaimCommentWithCategory(
   text: string,
   category: string | null,
   options: { expertReply?: boolean },
-): Promise<{ eventId: number; expertClosed: boolean; outboxId: number | null }> {
+): Promise<{ eventId: number; expertClosed: boolean; outboxId: number | null; claimNo: string }> {
   const r = await withTx(pool, async (db) => {
     const claim = await db.query<{ b24_task_id: string; claim_no: string; test_mode: boolean; category: string | null }>(
       `SELECT b24_task_id::text, claim_no, test_mode, category FROM ork_claims WHERE id=$1::uuid`,
@@ -499,14 +600,13 @@ export async function addClaimCommentWithCategory(
       }
       expertClosed = true;
     }
-    const displayText = expertClosed ? text : `[${ORK_CATEGORIES[effectiveCat] ?? effectiveCat}] ${text}`;
     const ev = await db.query<{ id: string; created_at: Date }>(
       `INSERT INTO ork_claim_events (claim_id, kind, text, actor_user_id, actor_label, payload)
        VALUES ($1::uuid, 'comment', $2, $3::uuid, $4, $5::jsonb)
        RETURNING id::text, created_at`,
       [
         claimId,
-        displayText,
+        text,
         userId,
         u.rows[0]?.full_name ?? "",
         JSON.stringify({ category: effectiveCat, raw_text: text, expert_reply: expertClosed || undefined }),
@@ -541,7 +641,7 @@ export async function addClaimCommentWithCategory(
     };
     if (expertClosed && openReq) outboxPayload.request_id = openReq.id;
     const outboxId = await enqueueAgentEvent(db, buildDeliveryId("claim", "comment", eventId), eventType, outboxPayload);
-    return { eventId, expertClosed, outboxId };
+    return { eventId, expertClosed, outboxId, claimNo: claim.rows[0].claim_no };
   });
   deliverSoon(pool, r.outboxId);
   const meta = await pool.query<{

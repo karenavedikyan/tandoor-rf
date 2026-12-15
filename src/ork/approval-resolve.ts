@@ -277,6 +277,34 @@ export async function resolveApprovers(db: Db, input: ResolveInput): Promise<Res
   return out;
 }
 
+/** Один согласующий на слот; для слота 1 можно указать выбранного пользователя. */
+export function collapseApproversPerSlot(
+  resolved: ResolvedApprover[],
+  options?: { slot1UserId?: string | null },
+): ResolvedApprover[] {
+  const bySlot = new Map<number, ResolvedApprover[]>();
+  for (const r of resolved) {
+    const list = bySlot.get(r.slot) ?? [];
+    list.push(r);
+    bySlot.set(r.slot, list);
+  }
+  const used = new Set<string>();
+  const out: ResolvedApprover[] = [];
+  for (const slot of [...bySlot.keys()].sort((a, b) => a - b)) {
+    const candidates = bySlot.get(slot)!;
+    let chosen: ResolvedApprover | undefined;
+    if (slot === 1 && options?.slot1UserId) {
+      chosen = candidates.find((c) => c.userId === options.slot1UserId);
+    }
+    if (!chosen) chosen = candidates.find((c) => !used.has(c.userId));
+    if (!chosen) chosen = candidates[0];
+    if (!chosen || used.has(chosen.userId)) continue;
+    used.add(chosen.userId);
+    out.push(chosen);
+  }
+  return out;
+}
+
 export function aggregateDualDecision(
   approvers: Array<{ slot: number; decision: "ok" | "no" | "edit" }>,
 ): "ok" | "no" | "edit" {

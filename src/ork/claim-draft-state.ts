@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import { buildDeliveryId, deliverSoon, enqueueAgentEvent } from "./agent-webhook";
-import { toMskIso } from "./format";
+import { draftKindPhrase, toMskIso } from "./format";
 import { OrkError } from "./errors";
 import { OrkValidationError } from "./validate";
 import { withTx } from "./service";
@@ -136,11 +136,12 @@ export async function decideUnlinkedDraft(
       claimId,
       JSON.stringify(decisions),
     ]);
-    const label = decision === "agreed" ? "Согласован черновик" : "Согласован черновик с правкой";
+    const phrase = draftKindPhrase(kind);
+    const eventText = decision === "agreed" ? `Согласован черновик: ${phrase}` : `Согласован с правкой: ${phrase}`;
     await db.query(
       `INSERT INTO ork_claim_events (claim_id, kind, text, actor_user_id, actor_label, payload)
        VALUES ($1::uuid, 'draft_decided', $2, $3::uuid, $4, $5::jsonb)`,
-      [claimId, `${label} (${kind})`, actorUserId, actorName, JSON.stringify({ kind, decision, final_text: finalText })],
+      [claimId, eventText, actorUserId, actorName, JSON.stringify({ kind, decision, final_text: finalText })],
     );
     const outboxId = await enqueueAgentEvent(db, buildDeliveryId("draft", claimId, kind, decision), "claim.draft_decided", {
       event: "claim.draft_decided",
@@ -153,7 +154,7 @@ export async function decideUnlinkedDraft(
       author: { name: actorName, user_id: actorUserId },
       updated_at: toMskIso(new Date()),
     });
-    return { message: `№${row.claim_no}: черновик ${kind} согласован.`, outboxId };
+    return { message: `№${row.claim_no}: ${phrase} согласована.`, outboxId };
   }).then((r) => {
     deliverSoon(pool, r.outboxId);
     return r;

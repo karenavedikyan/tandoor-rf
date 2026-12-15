@@ -179,14 +179,31 @@ describe("ORK claim human actions", { concurrency: false }, () => {
   });
 
   it("executor inactive blocks agent GET without writes", async () => {
-    await db.query(`UPDATE ork_settings SET executor='agents' WHERE id=1`);
+    await db.query(`UPDATE ork_settings SET executor='cowork' WHERE id=1`);
     const before = await db.query(`SELECT COUNT(*)::int AS n FROM ork_agent_webhook_outbox`);
     const get = await agent("get", `/claims/${taskId}`);
     assert.equal(get.status, 409);
     assert.equal(get.body.error.code, "EXECUTOR_INACTIVE");
     const after = await db.query(`SELECT COUNT(*)::int AS n FROM ork_agent_webhook_outbox`);
     assert.equal(after.rows[0]!.n, before.rows[0]!.n);
-    await db.query(`UPDATE ork_settings SET executor='cowork' WHERE id=1`);
+  });
+
+  it("approval request inserts one approver per slot with explicit slot-1 user", async () => {
+    const r = await lk("post", `/claims/${claimId}/approval-requests`, "ork").send({
+      stage: "P4",
+      approver_user_id: executorUserId,
+      question: "Нужно подтверждение решения",
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const aprId = r.body.approval_id as string;
+    assert.ok(aprId);
+    const rows = await db.query<{ user_id: string }>(
+      `SELECT user_id::text FROM ork_approval_approvers WHERE approval_id = $1`,
+      [aprId],
+    );
+    const ids = rows.rows.map((x) => x.user_id);
+    assert.equal(new Set(ids).size, ids.length, "duplicate approver user_id");
+    assert.ok(ids.includes(executorUserId));
   });
 
   it("decides unlinked draft and resets on agent text change", async () => {

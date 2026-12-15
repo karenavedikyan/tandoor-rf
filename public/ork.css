@@ -207,6 +207,7 @@
 .ork-card-head-split { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
 .ork-card-head-split .ork-h2 { margin: 0; }
 .ork-claim-head__row--top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.ork-claim-head__top-left { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
 .ork-claim-head__top-right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
 .ork-claim-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .ork-menu-wrap { position: relative; }
@@ -236,6 +237,8 @@
   color: var(--rf-text);
 }
 .ork-dropdown button:hover { background: color-mix(in srgb, var(--rf-accent) 10%, var(--rf-surface)); }
+.ork-claim-action-card { margin-top: 10px; }
+.ork-claim-action-card .ork-action-form { margin-top: 8px; padding-top: 0; border-top: 0; }
 .ork-action-form {
   display: flex;
   flex-wrap: wrap;
@@ -247,7 +250,16 @@
 }
 .ork-action-form label { flex: 1 1 180px; min-width: 0; font-size: 13px; color: var(--rf-text-muted); }
 .ork-action-form select,
-.ork-action-form textarea { width: 100%; box-sizing: border-box; margin-top: 4px; font: inherit; }
+.ork-action-form input.ork-input,
+.ork-action-form textarea { width: 100%; box-sizing: border-box; margin-top: 4px; font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--rf-border); background: var(--rf-surface); color: var(--rf-text); }
+.ork-claim-expert-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 6px; line-height: 1.35; }
+.ork-pre--tight { margin: 0 0 4px; }
+.ork-need-you__decision-aside--btn { flex: 0 0 auto; min-width: 0; align-self: flex-end; }
+.ork-comment-cat { display: inline-block; font-size: 11px; font-weight: normal; margin-left: 8px; padding: 1px 6px; border-radius: 6px; background: var(--rf-surface-alt); border: 1px solid var(--rf-border); color: var(--rf-text-muted); vertical-align: middle; }
+@media (max-width: 420px) {
+  .ork-claim-head__row--top { flex-direction: column; align-items: stretch; }
+  .ork-claim-actions { width: 100%; }
+}
 .ork-action-form__btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex: 1 1 100%; }
 .ork-claim-flash {
   margin: 0 0 10px;
