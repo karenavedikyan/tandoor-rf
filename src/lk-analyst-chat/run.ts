@@ -6,7 +6,11 @@ import { executeMcpTool } from "../mcp/tools/execute";
 import type { LkAnalystChatConfig } from "./config";
 import { rememberEvoDialogId, resolveEvoDialogId } from "./evo-dialog";
 import type { ClientChatHistoryMessage } from "./history";
-import type { LkAnalystChatMessage, LkAnalystChatProvider } from "./provider";
+import type {
+  LkAnalystChatMessage,
+  LkAnalystChatProvider,
+  LkAnalystProviderCredentials,
+} from "./provider";
 import { lkChatAuditLabel, mcpSessionFromLkAccess } from "./session";
 import { lkAnalystToolLabel } from "./tool-labels";
 import type { AccessContext } from "../access/types";
@@ -66,6 +70,17 @@ export function buildModelMessages(
   return messages;
 }
 
+export function credentialsFromLkAnalystConfig(
+  config: LkAnalystChatConfig,
+): LkAnalystProviderCredentials | undefined {
+  if (config.provider === "evo") {
+    if (!config.evoApiKey || !config.evoApiUrl) return undefined;
+    return { provider: "evo", apiUrl: config.evoApiUrl, apiKey: config.evoApiKey };
+  }
+  if (!config.apiKey || !config.apiUrl) return undefined;
+  return { provider: config.provider, apiUrl: config.apiUrl, apiKey: config.apiKey };
+}
+
 export async function* runLkAnalystChatTurn(input: {
   pool: Pool;
   accessContext: AccessContext;
@@ -73,11 +88,14 @@ export async function* runLkAnalystChatTurn(input: {
   history: ClientChatHistoryMessage[];
   config: LkAnalystChatConfig;
   provider: LkAnalystChatProvider;
+  credentials?: LkAnalystProviderCredentials;
 }): AsyncGenerator<LkAnalystChatServerEvent> {
   if (input.config.provider === "evo") {
     yield* runLkAnalystChatTurnEvo(input);
     return;
   }
+
+  const credentials = input.credentials ?? credentialsFromLkAnalystConfig(input.config);
 
   const session = mcpSessionFromLkAccess(input.accessContext);
   const auditLabel = lkChatAuditLabel(input.accessContext);
@@ -108,6 +126,7 @@ export async function* runLkAnalystChatTurn(input: {
       messages,
       tools,
       model: input.config.model,
+      credentials,
     })) {
       if (chunk.type === "text_delta") {
         const room = input.config.maxOutputChars - outputChars;
@@ -189,7 +208,9 @@ async function* runLkAnalystChatTurnEvo(input: {
   history: ClientChatHistoryMessage[];
   config: LkAnalystChatConfig;
   provider: LkAnalystChatProvider;
+  credentials?: LkAnalystProviderCredentials;
 }): AsyncGenerator<LkAnalystChatServerEvent> {
+  const credentials = input.credentials ?? credentialsFromLkAnalystConfig(input.config);
   const auditLabel = lkChatAuditLabel(input.accessContext);
   const userId = input.accessContext.userId;
   const startedAt = Date.now();
@@ -210,6 +231,7 @@ async function* runLkAnalystChatTurnEvo(input: {
       messages: [],
       tools: [],
       model: input.config.model,
+      credentials,
       meta: {
         kind: "evo",
         userId,

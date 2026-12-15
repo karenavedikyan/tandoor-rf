@@ -531,3 +531,125 @@ body.lk-tan-dragging .lk-tan-fab {
   background: linear-gradient(135deg, #4d7d2a, #2f5219);
   color: #f3f8ec;
 }
+
+.lk-tan-md p {
+  margin: 0 0 0.45em;
+}
+
+.lk-tan-md ul {
+  margin: 0.35em 0 0.6em 1.1em;
+  padding: 0;
+}
+
+.lk-tan-md li {
+  margin: 0.15em 0;
+}
+
+.lk-tan-conn {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px 14px;
+  overflow: auto;
+  font-size: 13px;
+}
+
+.lk-tan-conn-lead {
+  margin: 0;
+  font-weight: 600;
+}
+
+.lk-tan-conn-muted {
+  margin: 0;
+  color: var(--muted, #5f6b57);
+  line-height: 1.35;
+}
+
+.lk-tan-warn {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, #c2410c 8%, var(--surface, #fff));
+  color: var(--text, #1a1f16);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.lk-tan-conn-error {
+  margin: 0;
+  color: #b42318;
+}
+
+.lk-tan-conn-form {
+  display: grid;
+  gap: 8px;
+}
+
+.lk-tan-conn-form label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.lk-tan-conn-form input,
+.lk-tan-conn-form select {
+  font: inherit;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line, #e2e8df);
+  background: var(--surface, #fff);
+}
+
+.lk-tan-conn-form button[type="submit"],
+.lk-tan-conn-actions button,
+.lk-tan-conn-back {
+  font: inherit;
+  border-radius: 10px;
+  border: 1px solid var(--line, #e2e8df);
+  background: var(--lk-tan-soft);
+  padding: 8px 10px;
+  cursor: pointer;
+}
+
+.lk-tan-conn-list {
+  display: grid;
+  gap: 8px;
+}
+
+.lk-tan-conn-item {
+  border: 1px solid var(--line, #e2e8df);
+  border-radius: 12px;
+  padding: 8px 10px;
+  display: grid;
+  gap: 6px;
+}
+
+.lk-tan-conn-item.is-active {
+  border-color: color-mix(in srgb, var(--green, #507f22) 45%, var(--line, #e2e8df));
+}
+
+.lk-tan-conn-mask {
+  display: block;
+  font-size: 11px;
+  color: var(--muted, #5f6b57);
+}
+
+.lk-tan-conn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.lk-tan-conn-pill {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--green, #507f22) 14%, var(--surface, #fff));
+}
+
+.lk-tan-conn-pill.is-off {
+  background: color-mix(in srgb, var(--muted, #5f6b57) 12%, var(--surface, #fff));
+}

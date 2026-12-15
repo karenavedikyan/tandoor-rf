@@ -29,7 +29,9 @@ export const evoLkAnalystChatProvider: LkAnalystChatProvider = {
     }
 
     const config = loadLkAnalystChatConfig();
-    if (!config.evoApiUrl || !config.evoApiKey) {
+    const evoApiUrl = input.credentials?.apiUrl ?? config.evoApiUrl;
+    const evoApiKey = input.credentials?.apiKey ?? config.evoApiKey;
+    if (!evoApiUrl || !evoApiKey) {
       yield { type: "turn_complete", turn: { kind: "message", content: "" } };
       return;
     }
@@ -43,11 +45,11 @@ export const evoLkAnalystChatProvider: LkAnalystChatProvider = {
 
     let res;
     try {
-      res = await request(evoChatEndpoint(config.evoApiUrl), {
+      res = await request(evoChatEndpoint(evoApiUrl), {
         method: "POST",
         headers: {
           "content-type": "application/json; charset=utf-8",
-          authorization: `Bearer ${config.evoApiKey}`,
+          authorization: `Bearer ${evoApiKey}`,
         },
         body: JSON.stringify(body),
       });

@@ -15,10 +15,31 @@
     scope_summary: "Зона доступа",
   };
 
+  var CONNECTION_TYPES = ["evo", "openai_compatible", "anthropic", "perplexity"];
+  var TYPE_LABELS = {
+    evo: "Evo AI",
+    openai_compatible: "OpenAI-совместимый",
+    anthropic: "Anthropic",
+    perplexity: "Perplexity",
+  };
+
   var state = {
     user: null,
     roleLabel: "",
     drawerOpen: false,
+    view: "chat",
+    canManageConnections: false,
+    connectionsSecretMissing: false,
+    connections: [],
+    connectionBusy: false,
+    connectionError: "",
+    connectionForm: {
+      type: "openai_compatible",
+      apiUrl: "",
+      model: "",
+      apiKey: "",
+      label: "Подключение",
+    },
     messages: [],
     streaming: false,
     pos: { r: DEFAULT_POS.r, b: DEFAULT_POS.b },
@@ -122,6 +143,39 @@
     return TOOL_LABELS[name] || name;
   }
 
+  function renderBotContent(content) {
+    if (!content) return "…";
+    var fn = window.LkAnalystChatMarkdown && window.LkAnalystChatMarkdown.renderMarkdown;
+    if (fn) return fn(content);
+    return escapeHtml(content);
+  }
+
+  function isAdminUser() {
+    return state.user && state.user.role === "admin";
+  }
+
+  function foreignWarning(type, apiUrl) {
+    if (type === "anthropic" || type === "perplexity") return true;
+    if (type !== "openai_compatible" || !apiUrl) return false;
+    try {
+      var host = new URL(apiUrl).hostname.toLowerCase();
+      if (host === "localhost" || host === "127.0.0.1") return false;
+      if (/\.ru$/i.test(host)) return false;
+      return true;
+    } catch (_e) {
+      return true;
+    }
+  }
+
+  function connectionForeignWarningHtml() {
+    if (!foreignWarning(state.connectionForm.type, state.connectionForm.apiUrl)) return "";
+    return (
+      '<p class="lk-tan-warn">' +
+      ico("alert-triangle") +
+      " При использовании этого подключения тексты запросов и данные клиентов могут передаваться на серверы за пределами РФ.</p>"
+    );
+  }
+
   function formatSrc(tools) {
     if (!tools || !tools.length) return "Данные ЛК";
     return "Данные ЛК · " + tools.map(toolLabel).join(", ");
@@ -166,6 +220,11 @@
       state.roleLabel +
       "</span></div>" +
       '<div class="lk-tan-tools">' +
+      (isAdminUser()
+        ? '<button type="button" data-lk-tan-conn title="Подключение агента" aria-label="Подключение агента">' +
+          ico("plug") +
+          "</button>"
+        : "") +
       (hasMsg
         ? '<button type="button" data-lk-tan-new title="Новый разговор" aria-label="Новый разговор">' +
           ico("rotate-ccw") +
@@ -244,13 +303,108 @@
               "</span>" +
               (m.typing
                 ? '<div class="lk-tan-typing" aria-label="Набирает ответ"><span></span><span></span><span></span></div>'
-                : escapeHtml(m.content || "…")) +
+                : '<span class="lk-tan-md">' + renderBotContent(m.content || "…") + "</span>") +
               "</div></div>",
           );
         }
       });
     }
     return parts.join("");
+  }
+
+  function connectionsPanelHtml() {
+    if (state.connectionsSecretMissing) {
+      return (
+        '<div class="lk-tan-conn">' +
+        '<p class="lk-tan-conn-lead">Подключение агента</p>' +
+        '<p class="lk-tan-conn-muted">На сервере не задан секрет LK_ANALYST_CHAT_SECRET_KEY. Форма недоступна до настройки окружения.</p>' +
+        '<button type="button" class="lk-tan-conn-back" data-lk-tan-conn-back>К чату</button></div>'
+      );
+    }
+    var typeOpts = CONNECTION_TYPES.map(function (t) {
+      return (
+        '<option value="' +
+        t +
+        '"' +
+        (state.connectionForm.type === t ? " selected" : "") +
+        ">" +
+        (TYPE_LABELS[t] || t) +
+        "</option>"
+      );
+    }).join("");
+    var showRemote = state.connectionForm.type !== "evo";
+    var list =
+      state.connections.length === 0
+        ? '<p class="lk-tan-conn-muted">Сохранённых подключений пока нет.</p>'
+        : state.connections
+            .map(function (c) {
+              var actions = "";
+              if (c.isActive) {
+                actions +=
+                  '<span class="lk-tan-conn-pill">Активно</span>' +
+                  '<button type="button" data-lk-tan-disable="' +
+                  c.id +
+                  '">Отключить</button>';
+              } else if (c.disabledAt) {
+                actions += '<span class="lk-tan-conn-pill is-off">Отключено</span>';
+              } else {
+                actions +=
+                  '<button type="button" data-lk-tan-activate="' +
+                  c.id +
+                  '">Сделать активным</button>' +
+                  '<button type="button" data-lk-tan-disable="' +
+                  c.id +
+                  '">Отключить</button>';
+              }
+              return (
+                '<div class="lk-tan-conn-item' +
+                (c.isActive ? " is-active" : "") +
+                '">' +
+                "<b>" +
+                escapeHtml(c.label) +
+                "</b> · " +
+                escapeHtml(TYPE_LABELS[c.type] || c.type) +
+                (c.model ? " · " + escapeHtml(c.model) : "") +
+                '<span class="lk-tan-conn-mask">' +
+                escapeHtml(c.keyMask) +
+                "</span>" +
+                '<div class="lk-tan-conn-actions">' +
+                actions +
+                "</div></div>"
+              );
+            })
+            .join("");
+    return (
+      '<div class="lk-tan-conn">' +
+      '<p class="lk-tan-conn-lead">Подключение агента</p>' +
+      '<p class="lk-tan-conn-muted">Без активного подключения чат использует переменные окружения.</p>' +
+      connectionForeignWarningHtml() +
+      (state.connectionError
+        ? '<p class="lk-tan-conn-error">' + escapeHtml(state.connectionError) + "</p>"
+        : "") +
+      '<form class="lk-tan-conn-form" autocomplete="off">' +
+      '<label>Тип<select name="type">' +
+      typeOpts +
+      "</select></label>" +
+      (showRemote
+        ? '<label>Адрес API<input name="apiUrl" type="url" placeholder="https://..." value="' +
+          escapeHtml(state.connectionForm.apiUrl) +
+          '" /></label>' +
+          '<label>Модель<input name="model" type="text" value="' +
+          escapeHtml(state.connectionForm.model) +
+          '" /></label>'
+        : '<label>Адрес Evo<input name="apiUrl" type="url" placeholder="https://api.evo-ai.ru" value="' +
+          escapeHtml(state.connectionForm.apiUrl) +
+          '" /></label>') +
+      '<label>Ключ API<input name="apiKey" type="password" autocomplete="new-password" /></label>' +
+      '<button type="submit"' +
+      (state.connectionBusy ? " disabled" : "") +
+      ">Проверить и сохранить</button></form>" +
+      '<div class="lk-tan-conn-list">' +
+      list +
+      "</div>" +
+      '<button type="button" class="lk-tan-conn-back" data-lk-tan-conn-back>К чату</button></div>'
+    );
   }
 
   function escapeHtml(value) {
@@ -262,6 +416,9 @@
   }
 
   function chatBodyHtml() {
+    if (state.view === "connections") {
+      return connectionsPanelHtml();
+    }
     return (
       '<div class="lk-tan-chat">' +
       '<div class="lk-tan-log" role="log" aria-live="polite">' +
@@ -273,6 +430,92 @@
       ico("arrow-up") +
       "</button></form></div>"
     );
+  }
+
+  function postJson(url, body) {
+    return fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify(body),
+    });
+  }
+
+  function loadConnections() {
+    if (!state.canManageConnections && !state.connectionsSecretMissing) return Promise.resolve();
+    return fetch("/api/lk-analyst-chat/connections", { credentials: "same-origin" })
+      .then(function (r) {
+        return r.json().then(function (data) {
+          if (r.status !== 200) throw new Error((data.error && data.error.message) || "Ошибка загрузки");
+          state.connections = data.connections || [];
+        });
+      })
+      .catch(function (err) {
+        state.connectionError = (err && err.message) || "Не удалось загрузить список.";
+      });
+  }
+
+  function openConnectionsView() {
+    state.view = "connections";
+    state.connectionError = "";
+    renderDock(false);
+    loadConnections().then(function () {
+      renderDock(false);
+    });
+  }
+
+  function saveConnectionForm(form) {
+    var fd = new FormData(form);
+    var payload = {
+      type: String(fd.get("type") || state.connectionForm.type),
+      label: state.connectionForm.label,
+      apiUrl: String(fd.get("apiUrl") || "").trim(),
+      model: String(fd.get("model") || "").trim(),
+      apiKey: String(fd.get("apiKey") || "").trim(),
+    };
+    state.connectionBusy = true;
+    state.connectionError = "";
+    renderDock(false);
+    postJson("/api/lk-analyst-chat/connections/save", payload)
+      .then(function (r) {
+        return r.json().then(function (data) {
+          if (r.status !== 200) {
+            throw new Error((data.error && data.error.message) || "Не удалось сохранить.");
+          }
+          form.reset();
+          state.connectionForm.apiKey = "";
+          return loadConnections();
+        });
+      })
+      .catch(function (err) {
+        state.connectionError = (err && err.message) || "Ошибка сохранения.";
+      })
+      .finally(function () {
+        state.connectionBusy = false;
+        renderDock(false);
+      });
+  }
+
+  function connectionAction(path) {
+    state.connectionBusy = true;
+    state.connectionError = "";
+    renderDock(false);
+    postJson(path, {})
+      .then(function (r) {
+        return r.json().then(function (data) {
+          if (r.status !== 200) {
+            throw new Error((data.error && data.error.message) || "Операция не выполнена.");
+          }
+          return loadConnections();
+        });
+      })
+      .catch(function (err) {
+        state.connectionError = (err && err.message) || "Ошибка операции.";
+      })
+      .finally(function () {
+        state.connectionBusy = false;
+        renderDock(false);
+      });
   }
 
   function renderDock(fresh) {
@@ -315,6 +558,52 @@
         renderDock(false);
       });
     }
+    var conn = d.querySelector("[data-lk-tan-conn]");
+    if (conn) {
+      conn.addEventListener("click", function () {
+        openConnectionsView();
+      });
+    }
+    var connBack = d.querySelector("[data-lk-tan-conn-back]");
+    if (connBack) {
+      connBack.addEventListener("click", function () {
+        state.view = "chat";
+        state.connectionError = "";
+        renderDock(false);
+      });
+    }
+    var connForm = d.querySelector(".lk-tan-conn-form");
+    if (connForm) {
+      var typeSelect = connForm.querySelector('select[name="type"]');
+      if (typeSelect) {
+        typeSelect.addEventListener("change", function () {
+          state.connectionForm.type = typeSelect.value;
+          state.connectionError = "";
+          renderDock(false);
+        });
+      }
+      connForm.addEventListener("submit", function (e) {
+        e.preventDefault();
+        if (state.connectionBusy) return;
+        saveConnectionForm(connForm);
+      });
+    }
+    d.querySelectorAll("[data-lk-tan-activate]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        if (state.connectionBusy) return;
+        connectionAction(
+          "/api/lk-analyst-chat/connections/" + btn.getAttribute("data-lk-tan-activate") + "/activate",
+        );
+      });
+    });
+    d.querySelectorAll("[data-lk-tan-disable]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        if (state.connectionBusy) return;
+        connectionAction(
+          "/api/lk-analyst-chat/connections/" + btn.getAttribute("data-lk-tan-disable") + "/disable",
+        );
+      });
+    });
     var neu = d.querySelector("[data-lk-tan-new]");
     if (neu) {
       neu.addEventListener("click", function () {
@@ -504,11 +793,16 @@
       if (!user || (user.role !== "admin" && user.role !== "director")) return;
       fetch("/api/lk-analyst-chat/status", { credentials: "same-origin" })
         .then(function (r) {
-          if (r.status === 200) {
-            ensureLucide().then(function () {
-              mountDock(user);
-            });
-          }
+          if (r.status !== 200) return null;
+          return r.json();
+        })
+        .then(function (data) {
+          if (!data) return;
+          state.canManageConnections = !!data.canManageConnections;
+          state.connectionsSecretMissing = !!data.connectionsSecretMissing;
+          ensureLucide().then(function () {
+            mountDock(user);
+          });
         })
         .catch(function () {
           /* off */
