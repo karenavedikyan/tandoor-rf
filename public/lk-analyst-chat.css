@@ -1,12 +1,31 @@
 /* Тан-агент: плавающая кнопка и перетаскиваемая панель */
 #lk-tan-dock {
-  --lk-tan-deep: color-mix(in srgb, var(--green, #507f22) 78%, var(--text, #1a1f16));
-  --lk-tan-soft: color-mix(in srgb, var(--green, #507f22) 9%, var(--surface, #fff));
+  --surface: var(--rf-surface, #ffffff);
+  --text: var(--rf-text, #222631);
+  --muted: var(--rf-text-muted, #5a6178);
+  --line: var(--rf-border, #d8dce8);
+  --bg: var(--rf-bg, #f3f5f6);
+  --tint: var(--rf-green-soft, #eef5e7);
+  --green: #507f22;
+  --lk-tan-deep: color-mix(in srgb, var(--green) 78%, var(--text));
+  --lk-tan-soft: color-mix(in srgb, var(--green) 9%, var(--surface));
   --lk-tan-shadow: 0 1px 2px rgba(20, 30, 20, 0.06), 0 12px 32px rgba(20, 30, 20, 0.14);
   position: fixed;
   right: 20px;
   bottom: 100px;
   z-index: 110;
+  color: var(--text);
+  box-sizing: border-box;
+}
+
+#lk-tan-dock *,
+#lk-tan-dock *::before,
+#lk-tan-dock *::after {
+  box-sizing: border-box;
+}
+
+[data-theme="dark"] #lk-tan-dock {
+  --green: #a8cb78;
 }
 
 #lk-tan-dock[hidden] {
@@ -59,14 +78,22 @@
 
 .lk-tan-drawer {
   width: min(380px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
   height: min(540px, calc(100vh - 16px));
   display: grid;
-  grid-template-rows: auto 1fr;
-  background: var(--surface, #fff);
-  border: 1px solid var(--line, #e2e8df);
+  grid-template-rows: auto minmax(0, 1fr);
+  background: var(--surface);
+  border: 1px solid var(--line);
   border-radius: 20px;
   overflow: hidden;
   box-shadow: var(--lk-tan-shadow);
+}
+
+.lk-tan-drawer > .lk-tan-chat,
+.lk-tan-drawer > .lk-tan-conn {
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
 }
 
 .lk-tan-drawer.is-opening {
@@ -180,7 +207,7 @@
 
 .lk-tan-chat {
   display: grid;
-  grid-template-rows: 1fr auto;
+  grid-template-rows: minmax(0, 1fr) auto;
   gap: 12px;
   min-height: 0;
   padding: 12px;
@@ -191,7 +218,9 @@
   gap: 12px;
   align-content: start;
   min-height: 0;
+  min-width: 0;
   height: 100%;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 2px;
   scrollbar-width: thin;
@@ -548,19 +577,23 @@ body.lk-tan-dragging .lk-tan-fab {
 .lk-tan-conn {
   display: grid;
   gap: 10px;
-  padding: 12px 14px 14px;
-  overflow: auto;
+  padding: 12px 12px 14px;
+  overflow-x: hidden;
+  overflow-y: auto;
   font-size: 13px;
+  color: var(--text);
 }
 
 .lk-tan-conn-lead {
   margin: 0;
   font-weight: 600;
+  color: var(--text);
+  line-height: 1.35;
 }
 
 .lk-tan-conn-muted {
   margin: 0;
-  color: var(--muted, #5f6b57);
+  color: var(--muted);
   line-height: 1.35;
 }
 
@@ -591,15 +624,26 @@ body.lk-tan-dragging .lk-tan-fab {
   display: grid;
   gap: 4px;
   font-size: 12px;
+  color: var(--text);
+  min-width: 0;
 }
 
 .lk-tan-conn-form input,
 .lk-tan-conn-form select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   font: inherit;
   padding: 8px 10px;
   border-radius: 10px;
-  border: 1px solid var(--line, #e2e8df);
-  background: var(--surface, #fff);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.lk-tan-conn-form input::placeholder {
+  color: var(--muted);
+  opacity: 1;
 }
 
 .lk-tan-conn-form button[type="submit"],
@@ -607,10 +651,33 @@ body.lk-tan-dragging .lk-tan-fab {
 .lk-tan-conn-back {
   font: inherit;
   border-radius: 10px;
-  border: 1px solid var(--line, #e2e8df);
+  border: 1px solid var(--line);
   background: var(--lk-tan-soft);
+  color: var(--text);
   padding: 8px 10px;
   cursor: pointer;
+  max-width: 100%;
+}
+
+.lk-tan-conn-form button[type="submit"]:not(:disabled) {
+  border-color: color-mix(in srgb, var(--green) 45%, var(--line));
+  background: linear-gradient(135deg, var(--green), var(--lk-tan-deep));
+  color: #f3f8ec;
+  font-weight: 600;
+}
+
+[data-theme="dark"] .lk-tan-conn-form button[type="submit"]:not(:disabled) {
+  color: #182313;
+}
+
+.lk-tan-conn-form button[type="submit"]:disabled,
+.lk-tan-conn-actions button:disabled,
+.lk-tan-conn-back:disabled {
+  cursor: not-allowed;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--muted) 14%, var(--surface));
+  border-color: var(--line);
+  opacity: 1;
 }
 
 .lk-tan-conn-list {
@@ -619,11 +686,14 @@ body.lk-tan-dragging .lk-tan-fab {
 }
 
 .lk-tan-conn-item {
-  border: 1px solid var(--line, #e2e8df);
+  border: 1px solid var(--line);
   border-radius: 12px;
   padding: 8px 10px;
   display: grid;
   gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
 }
 
 .lk-tan-conn-item.is-active {
@@ -633,7 +703,8 @@ body.lk-tan-dragging .lk-tan-fab {
 .lk-tan-conn-mask {
   display: block;
   font-size: 11px;
-  color: var(--muted, #5f6b57);
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 .lk-tan-conn-actions {
@@ -647,9 +718,34 @@ body.lk-tan-dragging .lk-tan-fab {
   font-size: 11px;
   padding: 2px 8px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--green, #507f22) 14%, var(--surface, #fff));
+  background: color-mix(in srgb, var(--green) 14%, var(--surface));
+  color: var(--text);
 }
 
 .lk-tan-conn-pill.is-off {
-  background: color-mix(in srgb, var(--muted, #5f6b57) 12%, var(--surface, #fff));
+  background: color-mix(in srgb, var(--muted) 12%, var(--surface));
+  color: var(--muted);
+}
+
+@media (max-width: 360px) {
+  .lk-tan-drawer {
+    width: calc(100vw - 12px);
+    max-width: calc(100vw - 12px);
+  }
+
+  .lk-tan-conn {
+    padding-inline: 10px;
+  }
+
+  .lk-tan-prompts {
+    grid-template-columns: 1fr;
+  }
+
+  .lk-tan-row {
+    max-width: 100%;
+  }
+
+  .lk-tan-me {
+    max-width: 92%;
+  }
 }

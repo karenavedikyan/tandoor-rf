@@ -196,7 +196,7 @@
     if (d.querySelector(".lk-tan-drawer") && state.loose) {
       var keep = 110;
       var bar = 58;
-      state.pos.r = clamp(state.pos.r, Math.min(m, keep - w), vw - keep);
+      state.pos.r = clamp(state.pos.r, m, vw - w - m);
       state.pos.b = clamp(state.pos.b, Math.min(m, bar - h), vh - h - m);
     } else {
       state.pos.r = clamp(state.pos.r, m, vw - w - m);
