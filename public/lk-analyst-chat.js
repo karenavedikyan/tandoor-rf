@@ -154,28 +154,6 @@
     return state.user && state.user.role === "admin";
   }
 
-  function foreignWarning(type, apiUrl) {
-    if (type === "anthropic" || type === "perplexity") return true;
-    if (type !== "openai_compatible" || !apiUrl) return false;
-    try {
-      var host = new URL(apiUrl).hostname.toLowerCase();
-      if (host === "localhost" || host === "127.0.0.1") return false;
-      if (/\.ru$/i.test(host)) return false;
-      return true;
-    } catch (_e) {
-      return true;
-    }
-  }
-
-  function connectionForeignWarningHtml() {
-    if (!foreignWarning(state.connectionForm.type, state.connectionForm.apiUrl)) return "";
-    return (
-      '<p class="lk-tan-warn">' +
-      ico("alert-triangle") +
-      " При использовании этого подключения тексты запросов и данные клиентов могут передаваться на серверы за пределами РФ.</p>"
-    );
-  }
-
   function formatSrc(tools) {
     if (!tools || !tools.length) return "Данные ЛК";
     return "Данные ЛК · " + tools.map(toolLabel).join(", ");
@@ -217,8 +195,9 @@
       "</span>" +
       '<div class="lk-tan-title"><b>Тан-агент</b>' +
       '<span class="lk-tan-sub"><i class="lk-tan-dot"></i>' +
+      '<span class="lk-tan-sub-txt">' +
       state.roleLabel +
-      "</span></div>" +
+      "</span></span></div>" +
       '<div class="lk-tan-tools">' +
       (isAdminUser()
         ? '<button type="button" data-lk-tan-conn title="Подключение агента" aria-label="Подключение агента">' +
@@ -378,7 +357,6 @@
       '<div class="lk-tan-conn">' +
       '<p class="lk-tan-conn-lead">Подключение агента</p>' +
       '<p class="lk-tan-conn-muted">Без активного подключения чат использует переменные окружения.</p>' +
-      connectionForeignWarningHtml() +
       (state.connectionError
         ? '<p class="lk-tan-conn-error">' + escapeHtml(state.connectionError) + "</p>"
         : "") +
