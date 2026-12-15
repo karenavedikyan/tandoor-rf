@@ -5,6 +5,7 @@ import request from "supertest";
 import { closePool, resetPoolForTests } from "../../src/db/pool";
 import { createMcpToken, revokeMcpToken } from "../../src/mcp/tokens";
 import { resetMcpRateLimitForTests } from "../../src/mcp/rate-limit";
+import { resetMcpProtocolStateForTests } from "../../src/mcp/protocol";
 import { getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv, createTestUser } from "../helpers/test-db";
 
 const PASSWORD = "SyntheticOnlyPassword123!";
@@ -17,11 +18,18 @@ let adminToken = "";
 let directorToken = "";
 let revokedToken = "";
 
-function rpc(auth: string, method: string, params?: unknown, id = 1) {
-  return request(app)
-    .post("/api/mcp")
-    .set("Authorization", auth)
-    .send({ jsonrpc: "2.0", id, method, params });
+function rpc(
+  auth: string,
+  method: string,
+  params?: unknown,
+  id = 1,
+  extraHeaders: Record<string, string> = {},
+) {
+  let req = request(app).post("/api/mcp").set("Authorization", auth);
+  for (const [key, value] of Object.entries(extraHeaders)) {
+    req = req.set(key, value);
+  }
+  return req.send({ jsonrpc: "2.0", id, method, params });
 }
 
 async function mintToken(userId: string, label: string): Promise<string> {
@@ -66,6 +74,7 @@ describe("MCP analyst read-only API", { concurrency: false }, () => {
     const { createApp } = await import("../../src/server");
     app = createApp();
     resetMcpRateLimitForTests();
+    resetMcpProtocolStateForTests();
   });
 
   after(async () => {
@@ -77,6 +86,12 @@ describe("MCP analyst read-only API", { concurrency: false }, () => {
     assert.equal((await rpc("", "tools/list")).status, 401);
     assert.equal((await rpc("Bearer mcp_invalid", "tools/list")).status, 401);
     assert.equal((await rpc(`Bearer ${revokedToken}`, "tools/list")).status, 401);
+  });
+
+  it("returns 401 with WWW-Authenticate Bearer realm", async () => {
+    const r = await rpc("", "tools/list");
+    assert.equal(r.status, 401);
+    assert.match(String(r.headers["www-authenticate"] ?? ""), /Bearer realm="mcp"/i);
   });
 
   it("returns 403 for disabled token user", async () => {
@@ -119,9 +134,9 @@ describe("MCP analyst read-only API", { concurrency: false }, () => {
   });
 
   it("writes audit without Authorization header value", async () => {
-    await rpc(`Bearer ${adminToken}`, "initialize");
+    await rpc(`Bearer ${adminToken}`, "initialize", { protocolVersion: "2025-03-26" });
     const audit = await db.query(
-      `SELECT token_label, tool_name, status_code, details::text
+      `SELECT token_label, tool_name, status_code, details
          FROM mcp_audit_log
         WHERE tool_name = 'initialize'
         ORDER BY id DESC LIMIT 1`,
@@ -129,7 +144,139 @@ describe("MCP analyst read-only API", { concurrency: false }, () => {
     const row = audit.rows[0];
     assert.equal(row.tool_name, "initialize");
     assert.equal(row.status_code, 200);
-    assert.equal(String(row.details).includes(adminToken), false);
+    const details = row.details as { jsonRpcMethod?: string; protocolVersion?: string };
+    assert.equal(details.jsonRpcMethod, "initialize");
+    assert.equal(details.protocolVersion, "2025-03-26");
+    assert.equal(JSON.stringify(row.details).includes(adminToken), false);
+  });
+
+  it("negotiates initialize protocolVersion with client", async () => {
+    for (const version of ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const) {
+      const r = await rpc(`Bearer ${adminToken}`, "initialize", { protocolVersion: version }, 100 + version.length);
+      assert.equal(r.status, 200);
+      assert.equal(r.body.result.protocolVersion, version);
+      assert.ok(r.body.result.capabilities?.tools !== undefined);
+      assert.equal(r.body.result.serverInfo.name, "tandoor-lk-analyst");
+      assert.ok(typeof r.body.result.serverInfo.version === "string");
+    }
+  });
+
+  it("responds with SSE when Accept is only text/event-stream", async () => {
+    const r = await rpc(`Bearer ${adminToken}`, "ping", {}, 77, {
+      Accept: "text/event-stream",
+    });
+    assert.equal(r.status, 200);
+    assert.match(String(r.headers["content-type"] ?? ""), /text\/event-stream/i);
+    assert.match(r.text, /event: message/);
+    assert.match(r.text, /"result":\{\}/);
+  });
+
+  it("returns 202 for notifications and client JSON-RPC responses", async () => {
+    const note = await request(app)
+      .post("/api/mcp")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    assert.equal(note.status, 202);
+    assert.equal(note.text, "");
+
+    const clientResp = await request(app)
+      .post("/api/mcp")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ jsonrpc: "2.0", id: 9, result: {} });
+    assert.equal(clientResp.status, 202);
+  });
+
+  it("supports JSON-RPC batch arrays", async () => {
+    const r = await request(app)
+      .post("/api/mcp")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send([
+        { jsonrpc: "2.0", id: 1, method: "ping" },
+        { jsonrpc: "2.0", id: 2, method: "prompts/list" },
+      ]);
+    assert.equal(r.status, 200);
+    assert.equal(Array.isArray(r.body), true);
+    assert.equal(r.body.length, 2);
+  });
+
+  it("GET and DELETE return 405 with Allow POST", async () => {
+    const getR = await request(app).get("/api/mcp");
+    assert.equal(getR.status, 405);
+    assert.match(String(getR.headers.allow ?? ""), /POST/);
+
+    const delR = await request(app).delete("/api/mcp");
+    assert.equal(delR.status, 405);
+    assert.match(String(delR.headers.allow ?? ""), /POST/);
+  });
+
+  it("OPTIONS allows POST", async () => {
+    const r = await request(app).options("/api/mcp");
+    assert.equal(r.status, 204);
+    assert.match(String(r.headers.allow ?? ""), /POST/);
+  });
+
+  it("returns JSON-RPC -32601 for unknown methods", async () => {
+    const r = await rpc(`Bearer ${adminToken}`, "experimental/unknown");
+    assert.equal(r.status, 200);
+    assert.equal(r.body.error?.code, -32601);
+  });
+
+  it("accepts unknown MCP-Protocol-Version header without 400 after initialize", async () => {
+    await rpc(`Bearer ${adminToken}`, "initialize", { protocolVersion: "2025-11-25" }, 501);
+    const r = await rpc(`Bearer ${adminToken}`, "tools/list", {}, 502, {
+      "MCP-Protocol-Version": "2099-12-31",
+    });
+    assert.equal(r.status, 200);
+    assert.ok(Array.isArray(r.body.result.tools));
+    for (const tool of r.body.result.tools as Array<{ inputSchema?: { type?: string } }>) {
+      assert.equal(tool.inputSchema?.type, "object");
+    }
+  });
+
+  it("tools/call returns content and structuredContent", async () => {
+    const r = await rpc(`Bearer ${directorToken}`, "tools/call", { name: "scope_summary", arguments: {} });
+    assert.equal(r.status, 200);
+    assert.ok(Array.isArray(r.body.result.content));
+    assert.equal(r.body.result.content[0]?.type, "text");
+    assert.ok(r.body.result.structuredContent && typeof r.body.result.structuredContent === "object");
+  });
+
+  it("lists empty resources and prompts", async () => {
+    const resources = await rpc(`Bearer ${adminToken}`, "resources/list");
+    assert.deepEqual(resources.body.result.resources, []);
+    const prompts = await rpc(`Bearer ${adminToken}`, "prompts/list");
+    assert.deepEqual(prompts.body.result.prompts, []);
+  });
+
+  it("official MCP SDK client connects over Streamable HTTP", async () => {
+    const server = await new Promise<import("node:http").Server>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object");
+    try {
+      const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+      const { StreamableHTTPClientTransport } = await import(
+        "@modelcontextprotocol/sdk/client/streamableHttp.js"
+      );
+      const transport = new StreamableHTTPClientTransport(
+        new URL(`http://127.0.0.1:${addr.port}/api/mcp`),
+        {
+          requestInit: {
+            headers: { Authorization: `Bearer ${adminToken}` },
+          },
+        },
+      );
+      const client = new Client({ name: "mcp-integration-test", version: "1.0.0" });
+      await client.connect(transport);
+      const listed = await client.listTools();
+      assert.ok(listed.tools.some((t) => t.name === "scope_summary"));
+      await client.close();
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
   });
 
   it("enforces rate limit", async () => {
