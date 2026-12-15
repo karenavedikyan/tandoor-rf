@@ -649,6 +649,54 @@ describe("ORK claims MVP", () => {
     process.env.ORK_MESSENGER_DELIVERY_ENABLED = prev ?? "true";
   });
 
+  it("claim card GET: stage history and badges for ORK team; approver without extra fields", async () => {
+    await agent("put", "/claims/1056280").send(
+      claimBody(1056280, {
+        client: { name: "ТОП клиент", inn: "239999999991", phone: "+7 900 000-00-01", is_top: true, is_key: true },
+        stage: "P1",
+        repeat_of: [],
+      }),
+    );
+    await agent("put", "/claims/1056280").send(claimBody(1056280, { stage: "P2" }));
+    await agent("put", "/claims/1056281").send(
+      claimBody(1056281, {
+        client: { name: "ТОП клиент", inn: "239999999991", phone: "+7 900 000-00-01", is_top: true, is_key: false },
+        stage: "P1",
+      }),
+    );
+    const ids = await db.query<{ id: string; b24: string }>(
+      "SELECT id::text, b24_task_id::text AS b24 FROM ork_claims WHERE b24_task_id IN (1056280, 1056281) ORDER BY b24_task_id",
+    );
+    const idMain = ids.rows.find((r) => r.b24 === "1056280")!.id;
+    const idOther = ids.rows.find((r) => r.b24 === "1056281")!.id;
+    const guid = "b2000000-0000-4000-8000-000000009902";
+    await db.query(`UPDATE ork_claims SET lk_client_guid = $2::uuid WHERE id = ANY($1::uuid[])`, [[idMain, idOther], guid]);
+    const team = await lk("get", `/claims/${idMain}`, "ork");
+    assert.equal(team.status, 200);
+    assert.equal(team.body.card_mode, "full");
+    assert.equal(team.body.claim_badges.top, true);
+    assert.equal(team.body.claim_badges.key, true);
+    assert.ok(team.body.stage_history.length >= 2);
+    assert.ok(team.body.stage_scale.some((s: { name: string }) => s.name === "Ветка не нужна"));
+    assert.ok(team.body.similar_cases.some((s: { id: string }) => s.id === idOther));
+
+    const apr = await agent("post", "/approvals").send(approvalBody(1056280, { question: "Согласуете?" }));
+    const aprId = apr.body.approval_id as string;
+    await db.query(
+      `UPDATE ork_approval_approvers SET user_id = $2::uuid WHERE approval_id = $1 AND approver_slot = 1`,
+      [aprId, users.mgrB!.id],
+    );
+    const approver = await lk("get", `/claims/${idMain}`, "mgrB");
+    assert.equal(approver.status, 200);
+    assert.equal(approver.body.card_mode, "approver");
+    assert.equal(approver.body.claim_badges, null);
+    assert.deepEqual(approver.body.similar_cases, []);
+    assert.deepEqual(approver.body.stage_history, []);
+
+    const foreignCard = await lk("get", `/claims/${idOther}`, "mgrB");
+    assert.equal(foreignCard.status, 404);
+  });
+
   it("audit log stores calls without secrets", async () => {
     const r = await db.query<{ details: unknown; target: string | null }>("SELECT details, target FROM ork_audit_log");
     assert.ok(r.rowCount! > 10);
