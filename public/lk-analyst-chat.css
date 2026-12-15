@@ -594,12 +594,25 @@ body.lk-tan-dragging .lk-tan-fab {
 }
 
 .lk-tan-msg .lk-tan-md table,
-.lk-tan-msg .lk-tan-md pre,
+.lk-tan-msg .lk-tan-md pre {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 .lk-tan-msg .lk-tan-md ul,
 .lk-tan-msg .lk-tan-md ol {
   display: block;
   max-width: 100%;
-  overflow-x: auto;
+  margin: 0.3em 0;
+  padding-left: 1.3em;
+  list-style-position: outside;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+
+.lk-tan-msg .lk-tan-md ol {
+  padding-left: 1.6em;
 }
 
 .lk-tan-msg .lk-tan-md code {
