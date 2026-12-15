@@ -10,6 +10,10 @@ export function truncateForMcp(value: unknown, depth = 0): unknown {
     return `${value.slice(0, MAX_STRING)}…`;
   }
   if (typeof value === "number" || typeof value === "boolean") return value;
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isFinite(ms) ? value.toISOString() : null;
+  }
   if (Array.isArray(value)) {
     return value.map((item) => truncateForMcp(item, depth + 1));
   }

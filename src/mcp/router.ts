@@ -22,7 +22,10 @@ import {
 } from "./protocol";
 import { checkMcpRateLimit } from "./rate-limit";
 import { touchMcpTokenLastUsed } from "./tokens";
+import { logServerError } from "../http/safe-server-error-log";
 import { executeMcpTool } from "./tools/execute";
+
+const MCP_TOOL_EXECUTION_ERROR_MESSAGE = "Не удалось выполнить инструмент.";
 
 function sendApiError(res: Response, status: number, code: string, message: string): void {
   setNoStore(res);
@@ -104,6 +107,7 @@ async function dispatchRpc(
   session: AuthedSession,
   req: JsonRpcRequest,
   auditProtocolVersion?: string,
+  httpReq?: Request,
 ): Promise<JsonRpcResponse> {
   const id: JsonRpcId = req.id ?? null;
   const protocolVersion =
@@ -122,7 +126,33 @@ async function dispatchRpc(
     if (!name) {
       return jsonRpcError(id, { code: -32602, message: "Tool name required" });
     }
-    const outcome = await executeMcpTool(pool, session.session, name, args);
+    let outcome: Awaited<ReturnType<typeof executeMcpTool>>;
+    try {
+      outcome = await executeMcpTool(pool, session.session, name, args);
+    } catch (err) {
+      if (httpReq) {
+        logServerError(httpReq, 500, err);
+      } else {
+        console.error("MCP tools/call failed", err);
+      }
+      await writeMcpAudit(pool, {
+        tokenId: session.session.token.id,
+        tokenLabel: session.session.token.label,
+        toolName: name.slice(0, 80),
+        statusCode: 500,
+        details: { jsonRpcMethod: "tools/call", protocolVersion },
+      });
+      return jsonRpcOk(id, {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(apiError("SERVICE_UNAVAILABLE", MCP_TOOL_EXECUTION_ERROR_MESSAGE)),
+          },
+        ],
+        isError: true,
+        structuredContent: { code: "SERVICE_UNAVAILABLE", message: MCP_TOOL_EXECUTION_ERROR_MESSAGE },
+      });
+    }
     if (!outcome.ok) {
       await writeMcpAudit(pool, {
         tokenId: session.session.token.id,
@@ -238,14 +268,14 @@ async function handlePostMcp(req: Request, res: Response, next: NextFunction): P
     const responses: JsonRpcResponse[] = [];
     for (const message of parsed.requests) {
       if (message.id === undefined) continue;
-      responses.push(await dispatchRpc(pool, auth, message, effectiveProtocolVersion));
+      responses.push(await dispatchRpc(pool, auth, message, effectiveProtocolVersion, req));
     }
     void touchMcpTokenLastUsed(pool, auth.session.token.id);
     sendRpcPayload(res, accept, 200, responses);
     return;
   }
 
-  const body = await dispatchRpc(pool, auth, parsed.request, effectiveProtocolVersion);
+  const body = await dispatchRpc(pool, auth, parsed.request, effectiveProtocolVersion, req);
   void touchMcpTokenLastUsed(pool, auth.session.token.id);
   sendRpcPayload(res, accept, 200, body);
 }
