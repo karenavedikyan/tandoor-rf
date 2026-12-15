@@ -1389,6 +1389,14 @@
         "</div></div></section>"
       );
     }
+    if (hasPendingDraftForNeedYou(data)) {
+      var draftBlockEarly = renderDraftDecisionBlock(data, c);
+      if (draftBlockEarly) {
+        return (
+          '<section class="ork-claim-card ork-need-you ork-need-you--decision">' + needYouTitle() + draftBlockEarly + "</section>"
+        );
+      }
+    }
     if (mine.length) {
       return mine
         .map(function (a) {
@@ -1413,14 +1421,6 @@
           );
         })
         .join("");
-    }
-    if (data.pending_draft_action && data.canEditClaimActions) {
-      var draftBlock = renderDraftDecisionBlock(data, c);
-      if (draftBlock) {
-        return (
-          '<section class="ork-claim-card ork-need-you ork-need-you--decision">' + needYouTitle() + draftBlock + "</section>"
-        );
-      }
     }
     if (ex) {
       var exName = ex.expert_name || "эксперт";
