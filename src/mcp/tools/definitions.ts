@@ -10,10 +10,29 @@ export const MCP_TOOL_NAMES = [
   "scope_summary",
 ] as const;
 
+export const MCP_ORK_EXECUTOR_TOOL_NAMES = [
+  "ork_executor_status",
+  "ork_events",
+  "ork_event_ack",
+  "ork_claim_upsert",
+  "ork_claim_log",
+  "ork_approval_request",
+  "ork_approval_cancel",
+  "ork_approval_rules",
+] as const;
+
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number];
+export type McpOrkExecutorToolName = (typeof MCP_ORK_EXECUTOR_TOOL_NAMES)[number];
+export type McpAnyToolName = McpToolName | McpOrkExecutorToolName;
 
 export type McpToolDefinition = {
   name: McpToolName;
+  description: string;
+  inputSchema: Record<string, unknown>;
+};
+
+export type McpOrkExecutorToolDefinition = {
+  name: McpOrkExecutorToolName;
   description: string;
   inputSchema: Record<string, unknown>;
 };
@@ -118,6 +137,64 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
   {
     name: "scope_summary",
     description: "Краткая сводка зоны доступа клиентской базы для пользователя токена.",
+    inputSchema: { type: "object", properties: {} },
+  },
+];
+
+export const MCP_ORK_EXECUTOR_TOOL_DEFINITIONS: McpOrkExecutorToolDefinition[] = [
+  {
+    name: "ork_executor_status",
+    description: "Кто сейчас исполнитель ОРК: agents или cowork.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "ork_events",
+    description: "Недоставленные события очереди вебхука ОРК (не помечает прочитанными).",
+    inputSchema: {
+      type: "object",
+      properties: { limit: { type: "integer", minimum: 1, maximum: 100, default: 50 } },
+    },
+  },
+  {
+    name: "ork_event_ack",
+    description: "Подтвердить получение события очереди (delivered, consumed_by=cowork).",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: { id: { type: "integer", description: "id строки ork_agent_webhook_outbox" } },
+    },
+  },
+  {
+    name: "ork_claim_upsert",
+    description: "Создать или обновить рекламацию ОРК (как PUT /api/ork/v1/claims/:taskId).",
+    inputSchema: { type: "object", required: ["b24_task_id"], properties: { b24_task_id: { type: "integer" } } },
+  },
+  {
+    name: "ork_claim_log",
+    description: "Добавить запись в лог рекламации (как POST /api/ork/v1/claims/:taskId/log).",
+    inputSchema: {
+      type: "object",
+      required: ["b24_task_id", "text"],
+      properties: { b24_task_id: { type: "integer" }, text: { type: "string" } },
+    },
+  },
+  {
+    name: "ork_approval_request",
+    description: "Создать запрос согласования (как POST /api/ork/v1/approvals).",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "ork_approval_cancel",
+    description: "Отменить согласование (как POST /api/ork/v1/approvals/:id/cancel).",
+    inputSchema: {
+      type: "object",
+      required: ["approval_id"],
+      properties: { approval_id: { type: "string" } },
+    },
+  },
+  {
+    name: "ork_approval_rules",
+    description: "Правила согласований для исполнителя ОРК.",
     inputSchema: { type: "object", properties: {} },
   },
 ];

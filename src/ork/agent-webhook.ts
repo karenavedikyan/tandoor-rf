@@ -6,6 +6,7 @@ import {
   loadOrkConfig,
 } from "./config";
 import { writeOrkAudit } from "./audit";
+import { loadOrkExecutor } from "./executor";
 
 type Db = Pool | PoolClient;
 
@@ -56,6 +57,7 @@ export async function enqueueAgentEvent(
 
 /** Attempts one delivery of a due outbox row. Returns the resulting status. */
 export async function attemptAgentDelivery(pool: Pool, outboxId: number): Promise<"delivered" | "pending" | "failed" | "skipped"> {
+  if ((await loadOrkExecutor(pool)) === "cowork") return "skipped";
   const claimed = await pool.query<{ delivery_id: string; event_type: string; payload: unknown; attempts: number }>(
     `UPDATE ork_agent_webhook_outbox
         SET locked_until = NOW() + INTERVAL '30 seconds', updated_at = NOW()
@@ -101,7 +103,7 @@ export async function attemptAgentDelivery(pool: Pool, outboxId: number): Promis
     status = "delivered";
     await pool.query(
       `UPDATE ork_agent_webhook_outbox SET status='delivered', attempts=$2, delivered_at=NOW(),
-         last_http_status=$3, last_error=NULL, locked_until=NULL, updated_at=NOW() WHERE id=$1`,
+         consumed_by='agents', last_http_status=$3, last_error=NULL, locked_until=NULL, updated_at=NOW() WHERE id=$1`,
       [outboxId, attempts, httpStatus],
     );
   } else {

@@ -18,6 +18,7 @@ import { OrkError } from "./errors";
 import { EFFECTIVE_USER_B24_SQL } from "../shared/b24-user-id";
 import { maybeNotifyProjectExperts } from "./expert-inform";
 import { srvFieldsForAgent, srvPaymentHint } from "./srv";
+import { loadOrkExecutorMeta, type OrkExecutorKind } from "./executor";
 import { OrkValidationError, type ApprovalInput, type ClaimInput } from "./validate";
 export { OrkError } from "./errors";
 
@@ -45,6 +46,9 @@ export type OrkSettings = {
   slaMaterialsDays: number;
   slaDecisionDays: number;
   slaFactoryDays: number;
+  executor: OrkExecutorKind;
+  executorChangedAt: string | null;
+  executorChangedBy: { id: string; fullName: string } | null;
 };
 
 export async function loadOrkSettings(db: Db): Promise<OrkSettings> {
@@ -61,6 +65,7 @@ export async function loadOrkSettings(db: Db): Promise<OrkSettings> {
        FROM ork_settings WHERE id = 1`,
   );
   const row = r.rows[0];
+  const executorMeta = await loadOrkExecutorMeta(db);
   return {
     thresholdRub: row ? Number(row.second_approver_threshold_rub) : 20000,
     globalTestMode: row ? row.global_test_mode : true,
@@ -68,6 +73,9 @@ export async function loadOrkSettings(db: Db): Promise<OrkSettings> {
     slaMaterialsDays: row?.sla_materials_days ?? 2,
     slaDecisionDays: row?.sla_decision_days ?? 1,
     slaFactoryDays: row?.sla_factory_days ?? 2,
+    executor: executorMeta.executor,
+    executorChangedAt: executorMeta.executorChangedAt,
+    executorChangedBy: executorMeta.executorChangedBy,
   };
 }
 

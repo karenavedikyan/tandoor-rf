@@ -297,6 +297,10 @@ export function createOrkLkRouter(): express.Router {
   router.get("/agent-link", handle(async ({ pool }) => loadAgentLinkStatus(pool)));
 
   router.post("/agent-link/retry", handle(async ({ pool, actor }) => {
+    const settings = await loadOrkSettings(pool);
+    if (settings.executor === "cowork") {
+      throw new OrkError(409, "EXECUTOR_INACTIVE", "Повторная доставка агентам недоступна: работает Cowork.");
+    }
     const r = await pool.query<{ id: string }>(
       `UPDATE ork_agent_webhook_outbox SET status='pending', attempts=0, next_attempt_at=NOW(), locked_until=NULL, updated_at=NOW()
         WHERE status='failed' RETURNING id::text`,
@@ -880,17 +884,40 @@ export function createOrkLkRouter(): express.Router {
 
   router.put("/admin/settings", handle(async ({ pool, actor, req }) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
+    if (body.executor !== undefined) {
+      if (!actor.isAdmin) throw new OrkError(403, "FORBIDDEN", "Исполнителя может менять только администратор.");
+      const next = body.executor;
+      if (next !== "agents" && next !== "cowork") {
+        throw new OrkValidationError("executor: agents | cowork.");
+      }
+      const before = (await loadOrkSettings(pool)).executor;
+      if (before !== next) {
+        await pool.query(
+          `UPDATE ork_settings SET executor=$1, executor_changed_at=NOW(), executor_changed_by=$2::uuid,
+             updated_at=NOW(), updated_by=$2::uuid WHERE id=1`,
+          [next, actor.userId],
+        );
+        await writeOrkAudit(pool, {
+          channel: "lk",
+          action: "admin.executor_change",
+          actorUserId: actor.userId,
+          details: { before, after: next },
+        });
+      }
+    }
     const threshold = body.thresholdRub;
     if (threshold !== undefined && (typeof threshold !== "number" || !Number.isFinite(threshold) || threshold < 0)) {
       throw new OrkValidationError("thresholdRub: неотрицательное число.");
     }
     if (body.globalTestMode !== undefined && typeof body.globalTestMode !== "boolean") throw new OrkValidationError("globalTestMode: true/false.");
-    await pool.query(
-      `UPDATE ork_settings SET second_approver_threshold_rub=COALESCE($1, second_approver_threshold_rub),
-         global_test_mode=COALESCE($2, global_test_mode), updated_at=NOW(), updated_by=$3::uuid WHERE id=1`,
-      [threshold ?? null, body.globalTestMode ?? null, actor.userId],
-    );
-    await writeOrkAudit(pool, { channel: "lk", action: "admin.settings_update", actorUserId: actor.userId });
+    if (threshold !== undefined || body.globalTestMode !== undefined) {
+      await pool.query(
+        `UPDATE ork_settings SET second_approver_threshold_rub=COALESCE($1, second_approver_threshold_rub),
+           global_test_mode=COALESCE($2, global_test_mode), updated_at=NOW(), updated_by=$3::uuid WHERE id=1`,
+        [threshold ?? null, body.globalTestMode ?? null, actor.userId],
+      );
+      await writeOrkAudit(pool, { channel: "lk", action: "admin.settings_update", actorUserId: actor.userId });
+    }
     return loadOrkSettings(pool);
   }, { admin: true }));
 

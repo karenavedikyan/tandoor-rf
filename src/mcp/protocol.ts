@@ -6,8 +6,8 @@ import {
   type McpSupportedProtocolVersion,
 } from "./constants";
 import type { McpSession } from "./session";
-import { MCP_TOOL_DEFINITIONS } from "./tools/definitions";
-import { canUseMcpTool } from "./tools/access";
+import { MCP_ORK_EXECUTOR_TOOL_DEFINITIONS, MCP_TOOL_DEFINITIONS } from "./tools/definitions";
+import { canUseMcpTool, canUseOrkExecutorMcpTool } from "./tools/access";
 
 export type JsonRpcId = string | number | null;
 
@@ -99,9 +99,12 @@ export function parseJsonRpcBody(body: unknown): ParseJsonRpcBodyResult {
   return { kind: "request", request: single };
 }
 
-export function listToolsForSession(session: McpSession): { tools: typeof MCP_TOOL_DEFINITIONS } {
+export function listToolsForSession(session: McpSession): {
+  tools: Array<(typeof MCP_TOOL_DEFINITIONS)[number] | (typeof MCP_ORK_EXECUTOR_TOOL_DEFINITIONS)[number]>;
+} {
   const tools = MCP_TOOL_DEFINITIONS.filter((tool) => canUseMcpTool(session.accessContext, tool.name));
-  return { tools };
+  const executorTools = MCP_ORK_EXECUTOR_TOOL_DEFINITIONS.filter((tool) => canUseOrkExecutorMcpTool(session, tool.name));
+  return { tools: [...tools, ...executorTools] };
 }
 
 export type InitializeParams = {

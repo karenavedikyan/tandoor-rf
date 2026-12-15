@@ -20,6 +20,7 @@ import {
 } from "./service";
 import { OrkValidationError, parseApprovalInput, parseB24Id, parseClaimInput, parseText } from "./validate";
 import type { Pool } from "pg";
+import { loadOrkExecutor } from "./executor";
 
 type Handler = (pool: Pool, req: Request) => Promise<{ status: number; body: unknown }>;
 
@@ -122,6 +123,22 @@ export function createOrkAgentApiRouter(): express.Router {
     if (err instanceof SyntaxError || e.type === "entity.parse.failed") return sendError(res, 400, "VALIDATION_ERROR", "Некорректный JSON.");
     if (e.type === "entity.too.large" || e.status === 413) return sendError(res, 413, "VALIDATION_ERROR", "Слишком большой запрос.");
     next(err);
+  });
+
+  router.get("/executor", run("executor.get", async (pool) => {
+    const executor = await loadOrkExecutor(pool);
+    return { status: 200, body: { executor, active: executor === "agents" } };
+  }));
+
+  router.use((_req, res, next) => {
+    void (async () => {
+      const pool = getPool();
+      if (!pool) return sendError(res, 503, "SERVICE_UNAVAILABLE", "База данных недоступна.");
+      if ((await loadOrkExecutor(pool)) !== "agents") {
+        return sendError(res, 409, "EXECUTOR_INACTIVE", "Исполнитель ОРК — не агенты.");
+      }
+      next();
+    })().catch(next);
   });
 
   router.put("/claims/:taskId", run("claims.put", async (pool, req) => {

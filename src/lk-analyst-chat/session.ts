@@ -15,6 +15,7 @@ export function mcpSessionFromLkAccess(context: AccessContext): McpSession {
       last_used_at: null,
       revoked_at: null,
       expires_at: null,
+      ork_executor: false,
     },
   };
 }

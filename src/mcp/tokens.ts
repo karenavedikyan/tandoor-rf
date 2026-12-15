@@ -11,6 +11,7 @@ export type McpTokenRow = {
   last_used_at: Date | null;
   revoked_at: Date | null;
   expires_at: Date | null;
+  ork_executor: boolean;
 };
 
 type Db = Pool | PoolClient;
@@ -18,7 +19,7 @@ type Db = Pool | PoolClient;
 export async function findMcpTokenByHash(db: Db, tokenHash: string): Promise<McpTokenRow | null> {
   const r = await db.query<McpTokenRow>(
   `SELECT id::text, user_id::text, label, token_hash, created_by::text,
-          created_at, last_used_at, revoked_at, expires_at
+          created_at, last_used_at, revoked_at, expires_at, ork_executor
      FROM mcp_tokens
     WHERE token_hash = $1 AND revoked_at IS NULL
     LIMIT 1`,
@@ -47,14 +48,15 @@ export async function createMcpToken(db: Db, input: {
   label: string;
   createdBy: string;
   expiresAt?: Date | null;
+  orkExecutor?: boolean;
 }): Promise<{ tokenId: string; token: string }> {
   const token = generateMcpToken();
   const tokenHash = hashMcpToken(token);
   const r = await db.query<{ id: string }>(
-    `INSERT INTO mcp_tokens (user_id, label, token_hash, created_by, expires_at)
-     VALUES ($1::uuid, $2, $3, $4::uuid, $5)
+    `INSERT INTO mcp_tokens (user_id, label, token_hash, created_by, expires_at, ork_executor)
+     VALUES ($1::uuid, $2, $3, $4::uuid, $5, $6)
      RETURNING id::text`,
-    [input.userId, input.label.trim(), tokenHash, input.createdBy, input.expiresAt ?? null],
+    [input.userId, input.label.trim(), tokenHash, input.createdBy, input.expiresAt ?? null, input.orkExecutor === true],
   );
   const tokenId = r.rows[0]?.id;
   if (!tokenId) throw new Error("mcp_tokens insert failed");

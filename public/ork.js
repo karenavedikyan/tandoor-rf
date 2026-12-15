@@ -261,9 +261,10 @@
     }
     el.classList.remove("clients-hidden");
     el.hidden = false;
-    el.classList.toggle("ork-agent-banner--warn", !link.healthy);
-    el.classList.toggle("ork-agent-banner--ok", link.healthy);
-    var dotCls = link.healthy ? "ork-status-dot--works" : "ork-status-dot--nolink";
+    var cowork = link.executor === "cowork";
+    el.classList.toggle("ork-agent-banner--warn", !cowork && !link.healthy);
+    el.classList.toggle("ork-agent-banner--ok", cowork || link.healthy);
+    var dotCls = cowork || link.healthy ? "ork-status-dot--works" : "ork-status-dot--nolink";
     el.innerHTML = '<p class="ork-agent-banner__text"><span class="ork-status-dot ' + dotCls + '" aria-hidden="true"></span>' +
       esc(link.message) + "</p>" +
       (link.canRetry ? '<button type="button" class="workspace-button workspace-button--secondary" id="ork-agent-retry">Повторить сейчас</button>' : "");
@@ -552,6 +553,71 @@
       '</span><span class="ork-picker__chev" aria-hidden="true"></span></button>';
   }
 
+  function executorLabel(code) {
+    return code === "cowork" ? "Cowork" : "Агенты";
+  }
+
+  function renderExecutorCard(data) {
+    var ex = data.executor || "agents";
+    var isAdmin = meCache && meCache.user && meCache.user.isAdmin;
+    var changed = data.executorChangedAt && data.executorChangedBy
+      ? '<p class="ork-muted ork-executor-changed">Переключено ' + fmtDate(data.executorChangedAt) +
+        ", " + esc(data.executorChangedBy.fullName || data.executorChangedBy.full_name || "") + ".</p>"
+      : "";
+  var inactive = !isAdmin
+    ? '<p class="ork-muted">Меняет администратор.</p>'
+    : "";
+    return '<section class="ork-settings-card ork-executor-card" id="ork-executor-card">' +
+      '<h3 class="ork-h2">Исполнитель</h3>' +
+      '<div class="ork-segment" role="group" aria-label="Исполнитель ОРК">' +
+      '<button type="button" class="ork-segment__btn' + (ex === "agents" ? " ork-segment__btn--active" : "") +
+      '" data-executor-pick="agents"' + (isAdmin ? "" : " disabled") + '>Агенты</button>' +
+      '<button type="button" class="ork-segment__btn' + (ex === "cowork" ? " ork-segment__btn--active" : "") +
+      '" data-executor-pick="cowork"' + (isAdmin ? "" : " disabled") + '>Cowork</button></div>' +
+      '<p class="ork-muted">Работает один. Второй не получает решения и не может писать в ЛК.</p>' +
+      inactive + changed +
+      '<div class="ork-executor-confirm clients-hidden" id="ork-executor-confirm" hidden></div></section>';
+  }
+
+  function bindExecutorCard(el, data) {
+    var card = el.querySelector("#ork-executor-card");
+    if (!card || !(meCache && meCache.user && meCache.user.isAdmin)) return;
+    var current = data.executor || "agents";
+    var confirmEl = card.querySelector("#ork-executor-confirm");
+    card.querySelectorAll("[data-executor-pick]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var next = btn.getAttribute("data-executor-pick");
+        if (!next || next === current) return;
+        var openN = typeof data.openClaimsCount === "number" ? data.openClaimsCount : 0;
+        var targetLabel = executorLabel(next);
+        confirmEl.hidden = false;
+        confirmEl.classList.remove("clients-hidden");
+        confirmEl.innerHTML =
+          '<p class="ork-h2 ork-executor-confirm__title">Переключить на «' + esc(targetLabel) + '»?</p>' +
+          '<p class="ork-muted">Открытые рекламации (' + openN + ") сразу перейдут к новому исполнителю. " +
+          "Прежний перестанет получать решения и не сможет писать в ЛК.</p>" +
+          '<div class="ork-executor-confirm__actions">' +
+          '<button type="button" class="workspace-button" id="ork-executor-apply">Переключить</button>' +
+          '<button type="button" class="workspace-button workspace-button--secondary" id="ork-executor-cancel">Отмена</button></div>';
+        var cancel = confirmEl.querySelector("#ork-executor-cancel");
+        var apply = confirmEl.querySelector("#ork-executor-apply");
+        if (cancel) cancel.addEventListener("click", function () {
+          confirmEl.hidden = true;
+          confirmEl.classList.add("clients-hidden");
+          confirmEl.innerHTML = "";
+        });
+        if (apply) apply.addEventListener("click", function () {
+          settingsShowError("");
+          request("/api/ork/admin/settings", { method: "PUT", body: { executor: next } })
+            .then(function () { return loadSettings(); })
+            .catch(function (err) {
+              settingsShowError((err && err.message) || "Не удалось переключить исполнителя.");
+            });
+        });
+      });
+    });
+  }
+
   function auditActionLabel(target, actions) {
     if (target === "second_rule") return "второй ответ на «Решении»";
     var row = (actions || []).find(function (a) { return a.code === target; });
@@ -597,6 +663,7 @@
         : '<li class="ork-muted">Все действия требуют подтверждения.</li>') +
       "</ul></details></div>" +
       '<aside class="ork-settings-aside">' +
+      renderExecutorCard(data) +
       '<section class="ork-settings-card"><h3 class="ork-h2">Второй ответ на «Решении»</h3>' +
       pickerButton(approverDisplay({ approver_kind: second.approver_kind, approver_role: second.approver_role, approver_user_id: second.approver_user_id, requires_approval: true }, opts), ' data-second="1"') +
       '<p class="ork-muted">Подключается при любом из условий. Если ответы разошлись, решает второй ответ.</p>' +
@@ -643,7 +710,10 @@
       '<div class="ork-picker-search-wrap"><input type="search" class="field__input ork-picker-search" placeholder="Сотрудник или должность" data-picker-search></div>' +
       '<div data-picker-list class="ork-picker-list"></div><button type="submit" class="workspace-button workspace-button--secondary">Закрыть</button></form></dialog>';
     bindExpertProfiles(el);
-    if (canAppr) bindSettingsUi(el, pickId, opts);
+    if (canAppr) {
+      bindExecutorCard(el, data);
+      bindSettingsUi(el, pickId, opts);
+    }
     var copyEn = el.querySelector("#ork-admin-copy-enabled");
     var copyUser = el.querySelector("#ork-admin-copy-user");
   function saveAdminNotify() {

@@ -1,10 +1,26 @@
 import type { Pool } from "pg";
 import type { McpSession } from "../session";
-import { canUseMcpTool } from "./access";
-import { type McpToolName, MCP_TOOL_NAMES } from "./definitions";
+import { canUseMcpTool, canUseOrkExecutorMcpTool } from "./access";
+import {
+  type McpAnyToolName,
+  type McpOrkExecutorToolName,
+  type McpToolName,
+  MCP_ORK_EXECUTOR_TOOL_NAMES,
+  MCP_TOOL_NAMES,
+} from "./definitions";
 import { mcpClientCard, mcpClientsSearch, mcpScopeSummary } from "./clients";
 import { mcpSalesOverview, mcpSalesTopClients, mcpSalesTopSku } from "./sales";
 import { mcpWorkTasks } from "./work";
+import {
+  mcpOrkApprovalCancel,
+  mcpOrkApprovalRequest,
+  mcpOrkApprovalRules,
+  mcpOrkClaimLog,
+  mcpOrkClaimUpsert,
+  mcpOrkEventAck,
+  mcpOrkEvents,
+  mcpOrkExecutorStatus,
+} from "./ork-executor";
 import { mcpOrkApprovals, mcpOrkClaims } from "./ork";
 
 export type McpToolResult =
@@ -17,8 +33,15 @@ export function setMcpToolThrowForTests(error: Error | null): void {
   toolThrowForTests = error;
 }
 
-function isToolName(value: string): value is McpToolName {
-  return (MCP_TOOL_NAMES as readonly string[]).includes(value);
+function isToolName(value: string): value is McpAnyToolName {
+  return (
+    (MCP_TOOL_NAMES as readonly string[]).includes(value)
+    || (MCP_ORK_EXECUTOR_TOOL_NAMES as readonly string[]).includes(value)
+  );
+}
+
+function isOrkExecutorToolName(value: string): value is McpOrkExecutorToolName {
+  return (MCP_ORK_EXECUTOR_TOOL_NAMES as readonly string[]).includes(value);
 }
 
 export async function executeMcpTool(
@@ -30,7 +53,11 @@ export async function executeMcpTool(
   if (!isToolName(name)) {
     return { ok: false, status: 400, code: "VALIDATION_ERROR", message: "Неизвестный инструмент." };
   }
-  if (!canUseMcpTool(session.accessContext, name)) {
+  if (isOrkExecutorToolName(name)) {
+    if (!canUseOrkExecutorMcpTool(session, name)) {
+      return { ok: false, status: 403, code: "FORBIDDEN", message: "Инструмент недоступен для этого токена." };
+    }
+  } else if (!canUseMcpTool(session.accessContext, name as McpToolName)) {
     return { ok: false, status: 403, code: "FORBIDDEN", message: "Инструмент недоступен для роли токена." };
   }
 
@@ -58,6 +85,22 @@ export async function executeMcpTool(
         return mcpOrkApprovals(pool, session, args);
       case "scope_summary":
         return mcpScopeSummary(session);
+      case "ork_executor_status":
+        return mcpOrkExecutorStatus(pool);
+      case "ork_events":
+        return mcpOrkEvents(pool, args);
+      case "ork_event_ack":
+        return mcpOrkEventAck(pool, args);
+      case "ork_claim_upsert":
+        return mcpOrkClaimUpsert(pool, session, args);
+      case "ork_claim_log":
+        return mcpOrkClaimLog(pool, args);
+      case "ork_approval_request":
+        return mcpOrkApprovalRequest(pool, args);
+      case "ork_approval_cancel":
+        return mcpOrkApprovalCancel(pool, args);
+      case "ork_approval_rules":
+        return mcpOrkApprovalRules(pool);
       default:
         return { error: { code: "VALIDATION_ERROR", message: "Неизвестный инструмент." } };
     }
@@ -65,7 +108,11 @@ export async function executeMcpTool(
 
   if (result && typeof result === "object" && "error" in (result as Record<string, unknown>)) {
     const err = (result as { error: { code: string; message: string } }).error;
-    const status = err.code === "FORBIDDEN" ? 403 : err.code === "NOT_FOUND" ? 404 : 400;
+    const status =
+      err.code === "FORBIDDEN" ? 403
+      : err.code === "NOT_FOUND" ? 404
+      : err.code === "EXECUTOR_INACTIVE" ? 409
+      : 400;
     return { ok: false, status, code: err.code, message: err.message };
   }
 

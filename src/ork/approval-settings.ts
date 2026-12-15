@@ -2,6 +2,7 @@ import type { Pool } from "pg";
 import { OrkError } from "./errors";
 import { OrkValidationError } from "./validate";
 import { loadAdminNotifySettings } from "./admin-copy";
+import { countOpenOrkClaims } from "./executor";
 import { loadOrkSettings } from "./service";
 
 const LK_APPROVER_ROLE_CODES = new Set([
@@ -29,12 +30,17 @@ export async function listApprovalSettings(pool: Pool) {
         [admin.userId],
       )
     : { rows: [] as Array<{ id: string; full_name: string }> };
+  const openClaimsCount = await countOpenOrkClaims(pool);
   return {
     actions: actions.rows,
     second: second.rows[0] ?? null,
     thresholdRub: settings.thresholdRub,
     adminNotifyCopy: admin.enabled,
     adminNotifyUser: adminUser.rows[0] ?? null,
+    executor: settings.executor,
+    executorChangedAt: settings.executorChangedAt,
+    executorChangedBy: settings.executorChangedBy,
+    openClaimsCount,
   };
 }
 

@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { toMskShort } from "./format";
+import { loadOrkExecutor } from "./executor";
 
 export type AgentLinkStatus = {
   healthy: boolean;
@@ -7,6 +8,8 @@ export type AgentLinkStatus = {
   lastDeliveredAt: string | null;
   failedSince: string | null;
   canRetry: boolean;
+  executor: "agents" | "cowork";
+  lastCoworkFetchAt: string | null;
 };
 
 export function formatAgentLinkLine(
@@ -22,6 +25,27 @@ export function formatAgentLinkLine(
 }
 
 export async function loadAgentLinkStatus(pool: Pool): Promise<AgentLinkStatus> {
+  const executor = await loadOrkExecutor(pool);
+  if (executor === "cowork") {
+    const cowork = await pool.query<{ delivered_at: Date | null }>(
+      `SELECT delivered_at FROM ork_agent_webhook_outbox
+        WHERE consumed_by = 'cowork'
+        ORDER BY delivered_at DESC NULLS LAST LIMIT 1`,
+    );
+    const lastCowork = cowork.rows[0]?.delivered_at ?? null;
+    const fetchLine = lastCowork
+      ? ` Последний забор событий ${toMskShort(lastCowork)}.`
+      : "";
+    return {
+      healthy: true,
+      message: `Работает Cowork.${fetchLine} Агенты остановлены.`,
+      lastDeliveredAt: null,
+      failedSince: null,
+      canRetry: false,
+      executor: "cowork",
+      lastCoworkFetchAt: lastCowork ? lastCowork.toISOString() : null,
+    };
+  }
   const delivered = await pool.query<{ delivered_at: Date | null }>(
     `SELECT delivered_at FROM ork_agent_webhook_outbox WHERE status = 'delivered'
        ORDER BY delivered_at DESC NULLS LAST LIMIT 1`,
@@ -44,6 +68,8 @@ export async function loadAgentLinkStatus(pool: Pool): Promise<AgentLinkStatus> 
       lastDeliveredAt: lastDelivered ? lastDelivered.toISOString() : null,
       failedSince: null,
       canRetry: false,
+      executor: "agents",
+      lastCoworkFetchAt: null,
     };
   }
   const since = failed.rows[0]?.created_at ?? null;
@@ -55,5 +81,7 @@ export async function loadAgentLinkStatus(pool: Pool): Promise<AgentLinkStatus> 
     lastDeliveredAt: lastDelivered ? lastDelivered.toISOString() : null,
     failedSince: since ? since.toISOString() : null,
     canRetry: true,
+    executor: "agents",
+    lastCoworkFetchAt: null,
   };
 }
