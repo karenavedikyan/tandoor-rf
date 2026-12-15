@@ -38,7 +38,7 @@ describe("LK analyst chat connection verify (tool loop)", () => {
     setLkAnalystChatProviderForTests(null);
   });
 
-  it("fails perplexity without function calls", async () => {
+  it("fails perplexity without function calls with neutral message", async () => {
     setLkAnalystChatProviderForTests(
       mockProvider([{ type: "turn_complete", turn: { kind: "message", content: "text only" } }]),
     );
@@ -47,11 +47,11 @@ describe("LK analyst chat connection verify (tool loop)", () => {
       pool,
       accessContext: adminContext,
       providerKind: "perplexity",
-      apiUrl: "https://api.perplexity.ai/chat/completions",
+      apiUrl: "https://api.perplexity.ai/v1/agent",
       apiKey: "synthetic-test-key-32chars-min",
-      model: "sonar",
+      model: "openai/gpt-test",
     });
-    assert.match(message ?? "", /Perplexity не поддерживает/);
+    assert.match(message ?? "", /не вызвала инструмент ЛК/);
     setLkAnalystChatProviderForTests(null);
   });
 });
