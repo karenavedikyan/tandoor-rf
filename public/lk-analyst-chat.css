@@ -1,0 +1,179 @@
+/* ИИ-чат «Тан» в ЛК. Прототип в репозитории не найден — сверка с макетом нужна отдельно. */
+
+.lk-tan-chat-root {
+  position: fixed;
+  z-index: 1200;
+  font-family: var(--font-sans, "Golos Text", system-ui, sans-serif);
+  pointer-events: none;
+}
+
+.lk-tan-chat-root * {
+  pointer-events: auto;
+}
+
+.lk-tan-chat-fab {
+  position: fixed;
+  width: 56px;
+  height: 56px;
+  border-radius: 999px;
+  border: none;
+  cursor: grab;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: 0.02em;
+  color: #fff;
+  background: linear-gradient(145deg, #e85d2b 0%, #c7421a 100%);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  user-select: none;
+  touch-action: none;
+}
+
+.lk-tan-chat-fab:active {
+  cursor: grabbing;
+}
+
+.lk-tan-chat-fab[aria-expanded="true"] {
+  outline: 2px solid rgba(232, 93, 43, 0.65);
+  outline-offset: 3px;
+}
+
+.lk-tan-chat-panel {
+  position: fixed;
+  width: min(400px, calc(100vw - 24px));
+  max-height: min(560px, calc(100vh - 96px));
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #14161a;
+  color: #e8eaed;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  transform: translateY(12px) scale(0.98);
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.lk-tan-chat-panel.is-open {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+
+.lk-tan-chat-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  background: #1c1f26;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  cursor: grab;
+  user-select: none;
+}
+
+.lk-tan-chat-panel__title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.lk-tan-chat-panel__hint {
+  margin: 2px 0 0;
+  font-size: 11px;
+  opacity: 0.65;
+}
+
+.lk-tan-chat-panel__close {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.75;
+  padding: 4px 8px;
+}
+
+.lk-tan-chat-messages {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 200px;
+}
+
+.lk-tan-chat-bubble {
+  max-width: 92%;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 14px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.lk-tan-chat-bubble--user {
+  align-self: flex-end;
+  background: rgba(232, 93, 43, 0.22);
+  border: 1px solid rgba(232, 93, 43, 0.35);
+}
+
+.lk-tan-chat-bubble--assistant {
+  align-self: flex-start;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.lk-tan-chat-bubble--error {
+  align-self: stretch;
+  background: rgba(220, 60, 60, 0.12);
+  border: 1px solid rgba(220, 60, 60, 0.35);
+  font-size: 13px;
+}
+
+.lk-tan-chat-compose {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  padding: 10px 12px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  background: #121418;
+}
+
+.lk-tan-chat-input {
+  flex: 1;
+  min-height: 44px;
+  max-height: 120px;
+  resize: vertical;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #0e1014;
+  color: inherit;
+  padding: 10px 12px;
+  font: inherit;
+}
+
+.lk-tan-chat-send {
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 999px;
+  cursor: pointer;
+  background: linear-gradient(145deg, #e85d2b 0%, #c7421a 100%);
+  color: #fff;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.lk-tan-chat-send:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

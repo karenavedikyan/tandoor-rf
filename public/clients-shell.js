@@ -914,11 +914,28 @@
     }
   }
 
+  function injectLkAnalystChatAssets() {
+    if (typeof document === "undefined") return;
+    if (!document.querySelector('link[href="/lk-analyst-chat.css"]')) {
+      var link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = "/lk-analyst-chat.css";
+      document.head.appendChild(link);
+    }
+    if (!document.querySelector('script[src="/lk-analyst-chat.js"]')) {
+      var script = document.createElement("script");
+      script.src = "/lk-analyst-chat.js";
+      script.defer = true;
+      document.body.appendChild(script);
+    }
+  }
+
   function mountAuthenticatedChrome(active, options) {
     mountShell(active, options || {});
     bindPreviewPicker();
     syncPreviewBanner();
     syncB24Banner();
+    injectLkAnalystChatAssets();
   }
 
   function ensureAuthenticated(onReady) {
@@ -1011,6 +1028,7 @@
       var clientsHref = "/clients";
       if (!showClients || !api) {
         mountShellParts(active, showClients, isAdmin, showAccessWorkspace, clientsHref);
+        injectLkAnalystChatAssets();
         if (typeof onUserReady === "function") {
           onUserReady(user, null);
         }
@@ -1023,12 +1041,14 @@
             clientsHref = result.data.presentation.clientsHref || clientsHref;
           }
           mountShellParts(active, showClients, isAdmin, showAccessWorkspace, clientsHref);
+          injectLkAnalystChatAssets();
           if (typeof onUserReady === "function") {
             onUserReady(user, null);
           }
         })
         .catch(function () {
           mountShellParts(active, showClients, isAdmin, showAccessWorkspace, clientsHref);
+          injectLkAnalystChatAssets();
           if (typeof onUserReady === "function") {
             onUserReady(user, null);
           }

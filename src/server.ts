@@ -29,6 +29,7 @@ import { createClientsRouter } from "./clients/router";
 import { createInternalCatalogRouter } from "./internal-catalog/router";
 import { internalCatalogAccess } from "./internal-catalog/access";
 import { createWorkRouter } from "./work/router";
+import { createLkAnalystChatRouter } from "./lk-analyst-chat/router";
 import { createTanTrackerRouter } from "./tan-tracker/router";
 import { createTanbotTelegramAdminRouter } from "./tanbot-telegram/admin-router";
 import { createTanbotTelegramProfileRouter } from "./tanbot-telegram/profile-router";
@@ -113,6 +114,7 @@ function isStructuredApi(req: Request): boolean {
     req.path.startsWith("/api/tan-tracker") ||
     req.path.startsWith("/api/ork") ||
     req.path.startsWith("/api/mcp") ||
+    req.path.startsWith("/api/lk-analyst-chat") ||
     req.path.startsWith("/api/ready")
   );
 }
@@ -336,6 +338,7 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
   app.use("/api/admin/tanbot-max", createTanbotMaxAdminRouter());
   app.use("/api/access", createAccessRouter());
   app.use("/api/work", createWorkRouter());
+  app.use("/api/lk-analyst-chat", createLkAnalystChatRouter());
   app.use("/api/tan-tracker", createTanTrackerRouter());
   app.use("/api/ork", createOrkLkRouter());
 
