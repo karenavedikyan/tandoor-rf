@@ -4,12 +4,14 @@ import { canUseMcpTool } from "../mcp/tools/access";
 import { MCP_TOOL_DEFINITIONS } from "../mcp/tools/definitions";
 import { executeMcpTool } from "../mcp/tools/execute";
 import type { LkAnalystChatConfig } from "./config";
+import type { ClientChatHistoryMessage } from "./history";
 import type { LkAnalystChatMessage, LkAnalystChatProvider } from "./provider";
 import { lkChatAuditLabel, mcpSessionFromLkAccess } from "./session";
 import type { AccessContext } from "../access/types";
 
 export type LkAnalystChatServerEvent =
   | { type: "delta"; text: string }
+  | { type: "tool"; name: string }
   | { type: "error"; message: string }
   | { type: "done" };
 
@@ -49,10 +51,24 @@ async function auditTool(
   });
 }
 
+export function buildModelMessages(
+  systemPrompt: string,
+  history: ClientChatHistoryMessage[],
+  userMessage: string,
+): LkAnalystChatMessage[] {
+  const messages: LkAnalystChatMessage[] = [{ role: "system", content: systemPrompt }];
+  for (const turn of history) {
+    messages.push({ role: turn.role, content: turn.content });
+  }
+  messages.push({ role: "user", content: userMessage });
+  return messages;
+}
+
 export async function* runLkAnalystChatTurn(input: {
   pool: Pool;
   accessContext: AccessContext;
   userMessage: string;
+  history: ClientChatHistoryMessage[];
   config: LkAnalystChatConfig;
   provider: LkAnalystChatProvider;
 }): AsyncGenerator<LkAnalystChatServerEvent> {
@@ -62,12 +78,15 @@ export async function* runLkAnalystChatTurn(input: {
 
   await auditTool(input.pool, auditLabel, "lk_chat_question", 200, {
     messageLength: input.userMessage.length,
+    historyMessages: input.history.length,
+    historyChars: input.history.reduce((n, m) => n + m.content.length, 0),
   });
 
-  const messages: LkAnalystChatMessage[] = [
-    { role: "system", content: SYSTEM_PROMPT },
-    { role: "user", content: input.userMessage },
-  ];
+  const messages: LkAnalystChatMessage[] = buildModelMessages(
+    SYSTEM_PROMPT,
+    input.history,
+    input.userMessage,
+  );
 
   let outputChars = 0;
   let toolCallsUsed = 0;
@@ -130,6 +149,8 @@ export async function* runLkAnalystChatTurn(input: {
       }
 
       const args = parseToolArgs(call.argumentsJson);
+      yield { type: "tool", name: call.name };
+
       const result = await executeMcpTool(input.pool, session, call.name, args);
       const status = result.ok ? 200 : result.status;
       await auditTool(input.pool, auditLabel, call.name, status, {

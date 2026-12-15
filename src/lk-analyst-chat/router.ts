@@ -11,6 +11,7 @@ import { canUseLkAnalystChat } from "./access";
 import { isLkAnalystChatConfigured, loadLkAnalystChatConfig } from "./config";
 import { getLkAnalystChatProvider } from "./provider";
 import { checkLkAnalystChatRateLimit } from "./rate-limit";
+import { normalizeClientHistory } from "./history";
 import { listReadOnlyAnalystToolNames, runLkAnalystChatTurn } from "./run";
 import { writeMcpAudit } from "../mcp/audit";
 import { lkChatAuditLabel } from "./session";
@@ -108,8 +109,9 @@ export function createLkAnalystChatRouter(): express.Router {
           return;
         }
 
-        const body = req.body as { message?: unknown };
+        const body = req.body as { message?: unknown; history?: unknown };
         const message = typeof body?.message === "string" ? body.message.trim() : "";
+        const history = normalizeClientHistory(body?.history);
         if (!message) {
           setNoStore(res);
           res.status(400).json(apiError(ERROR_CODES.VALIDATION_ERROR, "Введите сообщение."));
@@ -135,11 +137,14 @@ export function createLkAnalystChatRouter(): express.Router {
             pool,
             accessContext: context,
             userMessage: message,
+            history,
             config,
             provider,
           })) {
             if (event.type === "delta") {
               writeSse(res, "delta", { text: event.text });
+            } else if (event.type === "tool") {
+              writeSse(res, "tool", { name: event.name });
             } else if (event.type === "error") {
               writeSse(res, "error", { message: event.message });
             } else if (event.type === "done") {

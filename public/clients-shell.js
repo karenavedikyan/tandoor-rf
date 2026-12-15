@@ -922,6 +922,12 @@
       link.href = "/lk-analyst-chat.css";
       document.head.appendChild(link);
     }
+    if (!document.querySelector('script[src="/brand/lucide.js"]')) {
+      var lucide = document.createElement("script");
+      lucide.src = "/brand/lucide.js";
+      lucide.defer = true;
+      document.body.appendChild(lucide);
+    }
     if (!document.querySelector('script[src="/lk-analyst-chat.js"]')) {
       var script = document.createElement("script");
       script.src = "/lk-analyst-chat.js";

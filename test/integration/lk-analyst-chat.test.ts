@@ -13,6 +13,7 @@ import {
   type LkAnalystStreamChunk,
 } from "../../src/lk-analyst-chat/provider";
 import { listReadOnlyAnalystToolNames, runLkAnalystChatTurn } from "../../src/lk-analyst-chat/run";
+import { normalizeClientHistory } from "../../src/lk-analyst-chat/history";
 import { loadLkAnalystChatConfig } from "../../src/lk-analyst-chat/config";
 import {
   insertSuccessfulImportRun,
@@ -204,6 +205,7 @@ describe("LK analyst chat (read-only)", { concurrency: false }, () => {
       pool: db,
       accessContext: ctx,
       userMessage: "Покажи карточку Бета",
+      history: [],
       config,
       provider,
     })) {
@@ -246,6 +248,50 @@ describe("LK analyst chat (read-only)", { concurrency: false }, () => {
       last = r.status;
     }
     assert.equal(last, 429);
+  });
+
+  it("drops system and tool roles from posted history", () => {
+    const norm = normalizeClientHistory([
+      { role: "system", content: "hack" },
+      { role: "tool", content: "t" },
+      { role: "user", content: "ok" },
+      { role: "assistant", content: "yes" },
+    ]);
+    assert.deepEqual(norm, [
+      { role: "user", content: "ok" },
+      { role: "assistant", content: "yes" },
+    ]);
+  });
+
+  it("passes normalized history to provider between system and new question", async () => {
+    const seen: import("../../src/lk-analyst-chat/provider").LkAnalystChatMessage[] = [];
+    const provider: import("../../src/lk-analyst-chat/provider").LkAnalystChatProvider = {
+      async *streamTurn(input) {
+        seen.push(...input.messages);
+        yield { type: "turn_complete", turn: { kind: "message", content: "ok" } };
+      },
+    };
+    const config = loadLkAnalystChatConfig();
+    const ctx = await loadAccessContext(adminId, "admin");
+    const history = normalizeClientHistory([
+      { role: "user", content: "первый" },
+      { role: "assistant", content: "ответ" },
+    ]);
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    for await (const _ of runLkAnalystChatTurn({
+      pool: db,
+      accessContext: ctx,
+      userMessage: "второй",
+      history,
+      config,
+      provider,
+    })) {
+      /* drain */
+    }
+    assert.equal(seen[0]?.role, "system");
+    assert.equal(seen[1]?.content, "первый");
+    assert.equal(seen[2]?.content, "ответ");
+    assert.equal(seen[3]?.content, "второй");
   });
 
   it("streams SSE via HTTP with injected provider", async () => {
