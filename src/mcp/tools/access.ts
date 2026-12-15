@@ -1,6 +1,7 @@
 import { canReadClientsApi } from "../../access/policy";
 import type { AccessContext } from "../../access/types";
-import type { McpToolName } from "./definitions";
+import type { McpSession } from "../session";
+import type { McpOrkExecutorToolName, McpToolName } from "./definitions";
 
 const STAGE1_ROLES = new Set(["admin", "director"]);
 
@@ -28,4 +29,9 @@ export function canUseMcpTool(context: AccessContext, tool: McpToolName): boolea
     default:
       return false;
   }
+}
+
+export function canUseOrkExecutorMcpTool(session: McpSession, _tool: McpOrkExecutorToolName): boolean {
+  if (!session.token.ork_executor) return false;
+  return assertStage1TokenRole(session.accessContext);
 }

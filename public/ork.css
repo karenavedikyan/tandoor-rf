@@ -245,6 +245,15 @@
 .ork-settings-none__list strong { display: block; margin-bottom: 2px; }
 .ork-settings-none__list .ork-muted { display: block; font-size: 13px; }
 .ork-settings-card { border: 1px solid var(--rf-border); border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
+.ork-segment { display: flex; gap: 0; margin: 8px 0 10px; border: 1px solid var(--rf-border); border-radius: 8px; overflow: hidden; }
+.ork-segment__btn {
+  flex: 1; padding: 8px 10px; border: 0; background: var(--rf-surface); color: var(--rf-text); font: inherit; cursor: pointer;
+}
+.ork-segment__btn--active { background: var(--rf-primary-hover, #507f22); color: #fff; }
+.ork-segment__btn:disabled { cursor: default; opacity: 0.85; }
+.ork-executor-confirm { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--rf-border); }
+.ork-executor-confirm__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.ork-executor-changed { margin-top: 8px; }
 .ork-picker {
   width: 100%; text-align: left; border: 1px solid var(--rf-border); border-radius: 8px; background: var(--rf-surface);
   color: var(--rf-text); padding: 8px 10px 8px 12px; font: inherit; cursor: pointer;

@@ -13,11 +13,19 @@ function readFlag(argv: string[], name: string): string | undefined {
   return undefined;
 }
 
-function parseCmd(argv: string[]): { cmd: Cmd; userId?: string; label?: string; createdBy?: string; tokenId?: string; expiresDays?: number } {
+function parseCmd(argv: string[]): {
+  cmd: Cmd;
+  userId?: string;
+  label?: string;
+  createdBy?: string;
+  tokenId?: string;
+  expiresDays?: number;
+  orkExecutor?: boolean;
+} {
   const cmd = argv[2];
   if (cmd !== "create" && cmd !== "revoke" && cmd !== "list") {
     throw new Error(
-      "Usage: mcp-token create --user-id <uuid> --label <text> --created-by <admin-uuid> [--expires-days N]\n" +
+      "Usage: mcp-token create --user-id <uuid> --label <text> --created-by <admin-uuid> [--expires-days N] [--ork-executor]\n" +
         "       mcp-token revoke --token-id <uuid> --created-by <admin-uuid>\n" +
         "       mcp-token list --created-by <admin-uuid>",
     );
@@ -31,6 +39,7 @@ function parseCmd(argv: string[]): { cmd: Cmd; userId?: string; label?: string; 
     createdBy: readFlag(argv, "--created-by"),
     tokenId: readFlag(argv, "--token-id"),
     expiresDays: Number.isFinite(expiresDays) ? expiresDays : undefined,
+    orkExecutor: argv.includes("--ork-executor"),
   };
 }
 
@@ -86,6 +95,7 @@ async function main(): Promise<void> {
         label: args.label,
         createdBy: args.createdBy,
         expiresAt,
+        orkExecutor: args.orkExecutor === true,
       });
       console.log(JSON.stringify({ status: "ok", tokenId, userId: args.userId, label: args.label }, null, 2));
       console.error("TOKEN (shown once — store securely, not in logs or chat):");
