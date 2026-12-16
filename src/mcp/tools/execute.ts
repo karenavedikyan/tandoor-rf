@@ -16,6 +16,7 @@ import {
   mcpOrkApprovalCancel,
   mcpOrkApprovalRequest,
   mcpOrkApprovalRules,
+  mcpOrkClaimGet,
   mcpOrkClaimLog,
   mcpOrkClaimUpsert,
   mcpOrkEventAck,
@@ -92,6 +93,8 @@ export async function executeMcpTool(
         return mcpOrkEvents(pool, args);
       case "ork_event_ack":
         return mcpOrkEventAck(pool, args);
+      case "ork_claim_get":
+        return mcpOrkClaimGet(pool, args);
       case "ork_claim_upsert":
         return runMcpIdempotent(pool, name, args, (payload) => mcpOrkClaimUpsert(pool, session, payload));
       case "ork_claim_log":

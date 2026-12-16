@@ -17,6 +17,7 @@ export const MCP_TOOL_NAMES = [
 ] as const;
 
 export const MCP_ORK_EXECUTOR_TOOL_NAMES = [
+  "ork_claim_get",
   "ork_executor_status",
   "ork_events",
   "ork_event_ack",
@@ -168,6 +169,17 @@ export const MCP_ORK_EXECUTOR_TOOL_DEFINITIONS: McpOrkExecutorToolDefinition[] =
       type: "object",
       required: ["id"],
       properties: { id: { type: "integer", description: "id строки ork_agent_webhook_outbox" } },
+    },
+  },
+  {
+    name: "ork_claim_get",
+    description: "Снимок рекламации для исполнителя (как GET /api/ork/v1/claims/:taskId).",
+    inputSchema: {
+      type: "object",
+      required: ["b24_task_id"],
+      properties: {
+        b24_task_id: { type: "integer", description: "ID задачи Битрикс24." },
+      },
     },
   },
   {

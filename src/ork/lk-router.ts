@@ -43,6 +43,17 @@ import { addClaimComment, loadOrkSettings, OrkError, patchClaimByHuman, recordDe
 import { loadSimilarClaimCases } from "./claim-similar";
 import { isClaimProjectExpertEngaged } from "./claim-expert-engaged";
 import {
+  assignClaimResponsible,
+  buildHumanApprovalForm,
+  listOrkTeamAssignees,
+  loadOpenExpertRequest,
+  requestApprovalByHuman,
+  requestClaimExpert,
+} from "./claim-human-actions";
+import { expertWantsClaim, listActiveProjectExperts } from "./expert-inform";
+import { enrichClaimDrafts, decideUnlinkedDraft, firstDraftNeedingAction } from "./claim-draft-state";
+import { actorIsProjectExpert } from "./profile-roles";
+import {
   buildClaimStageHistory,
   buildClaimStageScale,
   buildClaimWaitingOn,
@@ -499,8 +510,11 @@ export function createOrkLkRouter(): express.Router {
               c.agent_blocks, c.drafts, c.test_mode, c.closed_at, c.created_at, c.updated_at,
               c.current_agent_code, c.agent_status, c.agent_status_label,
               c.srv_contractor_id::text, c.srv_contractor_name, c.srv_act_reference, c.srv_act_status,
-              c.srv_contractor_responsibility, c.srv_recommendation
-         FROM ork_claims c WHERE c.id=$1::uuid`,
+              c.srv_contractor_responsibility, c.srv_recommendation,
+              c.responsible_user_id::text, ru.full_name AS responsible_full_name, c.draft_decisions
+         FROM ork_claims c
+         LEFT JOIN users ru ON ru.id = c.responsible_user_id
+        WHERE c.id=$1::uuid`,
       [id],
     );
     const claim = r.rows[0];
@@ -622,13 +636,14 @@ export function createOrkLkRouter(): express.Router {
       ? ((claim.fields as { media: unknown[] }).media.length)
       : 0;
     const enrichTeam = cardMode === "full";
+    const openExpertRequest = enrichTeam ? await loadOpenExpertRequest(pool, id) : null;
     const expertEngaged = enrichTeam ? await isClaimProjectExpertEngaged(pool, id) : false;
     const claimBadges = enrichTeam
       ? {
           top: Boolean(claim.client_is_top),
           key: Boolean(claim.client_is_key),
           repeat: repeatOf.length > 0,
-          expert: expertEngaged,
+          expert: expertEngaged || Boolean(openExpertRequest),
         }
       : null;
     const similarCases = enrichTeam
@@ -649,6 +664,70 @@ export function createOrkLkRouter(): express.Router {
       })),
     });
     const norms = slaNormsFromSettings(settings);
+    const canEditActions = canEditOrkClaimSettings(actor);
+    const isExpertViewer = actorIsProjectExpert(actor.orkRoles);
+    const enrichedDrafts = enrichTeam
+      ? enrichClaimDrafts(
+          (claim.drafts as Array<{ kind: string; text: string }>) || [],
+          (claim.draft_decisions as Record<string, { status: string; final_text?: string }>) || {},
+          approvalRows.map((a) => ({
+            id: String(a.id),
+            draft_kind: a.draft_kind as string | null,
+            status: String(a.status),
+            draft_text: a.draft_text as string | null,
+            approvers: (a.approvers as Array<{ decision: string | null }>) ?? [],
+          })),
+        )
+      : [];
+    const pendingDraft = enrichTeam && canEditActions ? firstDraftNeedingAction(enrichedDrafts) : null;
+    let teamAssignees: Array<{ user_id: string; full_name: string; ork_role: string | null }> = [];
+    let projectExperts: Array<{ user_id: string; full_name: string; expert_categories: string[]; factory_coordinator: boolean; label: string }> = [];
+    let approvalForm: Awaited<ReturnType<typeof buildHumanApprovalForm>> | null = null;
+    if (enrichTeam && canEditActions) {
+      teamAssignees = await listOrkTeamAssignees(pool);
+      const experts = await listActiveProjectExperts(pool);
+      const claimBrief = {
+        category: claim.category as string | null,
+        stage: claim.stage as string | null,
+        agent_blocks: claim.agent_blocks,
+      };
+      const filtered = experts.filter((e) => expertWantsClaim(e, claimBrief));
+      const expertUsers = filtered.length
+        ? await pool.query<{ id: string; full_name: string }>(
+            `SELECT id::text, full_name FROM users WHERE id = ANY($1::uuid[])`,
+            [filtered.map((e) => e.user_id)],
+          )
+        : { rows: [] as Array<{ id: string; full_name: string }> };
+      const names = new Map(expertUsers.rows.map((r) => [r.id, r.full_name]));
+      projectExperts = filtered
+        .sort((a, b) => {
+          const aMatch = (a.expert_categories || []).includes(String(claim.category || ""));
+          const bMatch = (b.expert_categories || []).includes(String(claim.category || ""));
+          if (aMatch !== bMatch) return aMatch ? -1 : 1;
+          return (names.get(a.user_id) ?? "").localeCompare(names.get(b.user_id) ?? "", "ru");
+        })
+        .map((e) => {
+          const cats = (e.expert_categories || [])
+            .map((c) => ORK_EXPERT_CATEGORY_LABELS[c as keyof typeof ORK_EXPERT_CATEGORY_LABELS] ?? c)
+            .join(", ");
+          const suffix = e.factory_coordinator ? ", фабрика" : "";
+          return {
+            user_id: e.user_id,
+            full_name: names.get(e.user_id) ?? "",
+            expert_categories: e.expert_categories,
+            factory_coordinator: e.factory_coordinator,
+            label: `${names.get(e.user_id) ?? ""} · ${cats}${suffix}`,
+          };
+        });
+      try {
+        approvalForm = await buildHumanApprovalForm(pool, id);
+      } catch (err) {
+        console.error("ORK claim card: approval_form failed", err);
+        approvalForm = null;
+      }
+    }
+    const responsibleUserId = claim.responsible_user_id as string | null;
+    const responsibleDisplay = responsibleUserId ? String(claim.responsible_full_name ?? "").trim() || null : null;
     return {
       card_mode: cardMode,
       payment_hint: paymentHint,
@@ -663,7 +742,8 @@ export function createOrkLkRouter(): express.Router {
         effective_test_mode: claim.test_mode || settings.globalTestMode,
         stage_index: stageIdx,
         agent_title: agentTitle ?? null,
-        responsible_name: agentTitle ? shortPersonName(agentTitle) : null,
+        responsible_user_id: responsibleUserId,
+        responsible_name: responsibleDisplay ?? (agentTitle ? agentTitle : null),
         category_label: claim.category ? ORK_CATEGORIES[claim.category as string] ?? claim.category : null,
         type_label: claim.claim_type ? ORK_TYPES[claim.claim_type as string] ?? claim.claim_type : null,
         decision_amount:
@@ -688,11 +768,33 @@ export function createOrkLkRouter(): express.Router {
       sla_norms: enrichTeam ? norms : null,
       agents_catalog: enrichTeam ? catalogRes.rows.map((r) => ({ code: r.code, title: r.title })) : [],
       canEditSrv: canEditOrkClaimSettings(actor),
+      canEditClaimActions: canEditActions,
+      isExpertViewer,
+      ...(canEditActions
+        ? {
+            team_assignees: teamAssignees,
+            project_experts: projectExperts,
+            approval_form: approvalForm,
+          }
+        : {}),
+      open_expert_request: openExpertRequest
+        ? {
+            id: openExpertRequest.id,
+            expert_user_id: openExpertRequest.expert_user_id,
+            expert_name: openExpertRequest.expert_name,
+            expert_categories: openExpertRequest.expert_categories,
+            factory_coordinator: openExpertRequest.factory_coordinator,
+            question_text: openExpertRequest.question_text,
+            requested_at: openExpertRequest.requested_at,
+          }
+        : null,
+      enriched_drafts: enrichedDrafts,
+      pending_draft_action: pendingDraft,
       stages: uiStages,
       manager_view: managerView,
       approvals: approvalRows,
       events: events.rows,
-      canComment: teamView || pendingMine,
+      canComment: teamView || pendingMine || Boolean(openExpertRequest && openExpertRequest.expert_user_id === actor.userId),
     };
   }));
 
@@ -726,9 +828,82 @@ export function createOrkLkRouter(): express.Router {
         after: label,
       });
     }
-    const r = await patchClaimByHuman(pool, id, actor.userId, actor.fullName, changes);
+    const workComment = body.work_comment === undefined || body.work_comment === null
+      ? null
+      : parseText(body.work_comment, "work_comment", 4000, false);
+    const r = await patchClaimByHuman(pool, id, actor.userId, actor.fullName, changes, workComment);
+    if (r.unchangedStage) {
+      return { ok: true, message: r.message ?? "Этап не изменился", outbox_id: null };
+    }
     await writeOrkAudit(pool, { channel: "lk", action: "claim.human_patch", actorUserId: actor.userId, target: id });
-    return { ok: true, outbox_id: r.outboxId };
+    return { ok: true, message: r.message ?? null, outbox_id: r.outboxId };
+  }));
+
+  router.patch("/claims/:id/assign", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    if (!canEditOrkClaimSettings(actor)) {
+      throw new OrkError(403, "FORBIDDEN", "Изменять карточку могут только координаторы ОРК.");
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const userId = typeof body.user_id === "string" ? body.user_id.trim() : "";
+    if (!isUuid(userId)) throw new OrkValidationError("user_id: идентификатор сотрудника.");
+    const r = await assignClaimResponsible(pool, id, actor.userId, actor.fullName, userId);
+    await writeOrkAudit(pool, { channel: "lk", action: "claim.assign", actorUserId: actor.userId, target: id });
+    return { ok: true, message: r.message, outbox_id: r.outboxId };
+  }));
+
+  router.post("/claims/:id/approval-requests", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    if (!canEditOrkClaimSettings(actor)) {
+      throw new OrkError(403, "FORBIDDEN", "Изменять карточку могут только координаторы ОРК.");
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const stage = typeof body.stage === "string" ? body.stage.trim() : "";
+    if (!stage) throw new OrkValidationError("stage: код этапа.");
+    const approverUserId = typeof body.approver_user_id === "string" && isUuid(body.approver_user_id.trim())
+      ? body.approver_user_id.trim()
+      : null;
+    const question = body.question === undefined || body.question === null
+      ? ""
+      : parseText(body.question, "question", 2000, false);
+    const r = await requestApprovalByHuman(pool, id, actor.userId, actor.fullName, { stage, approverUserId, question });
+    await writeOrkAudit(pool, { channel: "lk", action: "claim.approval_request", actorUserId: actor.userId, target: id });
+    return { ok: true, message: r.message, approval_id: r.approvalId, outbox_id: r.outboxId };
+  }));
+
+  router.post("/claims/:id/expert-requests", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    if (!canEditOrkClaimSettings(actor)) {
+      throw new OrkError(403, "FORBIDDEN", "Изменять карточку могут только координаторы ОРК.");
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const expertUserId = typeof body.expert_user_id === "string" ? body.expert_user_id.trim() : "";
+    if (!isUuid(expertUserId)) throw new OrkValidationError("expert_user_id: идентификатор эксперта.");
+    const question = body.question === undefined || body.question === null
+      ? ""
+      : parseText(body.question, "question", 4000, false);
+    const r = await requestClaimExpert(pool, id, actor.userId, actor.fullName, expertUserId, question);
+    await writeOrkAudit(pool, { channel: "lk", action: "claim.expert_request", actorUserId: actor.userId, target: id });
+    return { ok: true, message: r.message, outbox_id: r.outboxId };
+  }));
+
+  router.post("/claims/:id/drafts/:kind/decision", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    const kind = String(req.params.kind || "").trim();
+    if (!isUuid(id) || !kind) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    if (!canEditOrkClaimSettings(actor)) {
+      throw new OrkError(403, "FORBIDDEN", "Изменять карточку могут только координаторы ОРК.");
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const decision = body.decision;
+    if (decision !== "agreed" && decision !== "edited") throw new OrkValidationError("decision: agreed | edited.");
+    const editedText = body.text === undefined || body.text === null ? null : parseText(body.text, "text", 20000, false);
+    const r = await decideUnlinkedDraft(pool, id, kind, actor.userId, actor.fullName, decision, editedText);
+    await writeOrkAudit(pool, { channel: "lk", action: "claim.draft_decision", actorUserId: actor.userId, target: id });
+    return { ok: true, message: r.message, outbox_id: r.outboxId };
   }));
 
   router.post("/claims/:id/comments", handle(async ({ pool, actor, req }) => {
@@ -741,10 +916,13 @@ export function createOrkLkRouter(): express.Router {
     if (!row.rows[0] || !(await canViewClaim(pool, actor, { id, ...row.rows[0] }))) {
       throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
     }
-    const text = parseText((req.body as Record<string, unknown> | undefined)?.text, "text", 4000);
-    const r = await addClaimComment(pool, id, actor.userId, text);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const text = parseText(body.text, "text", 4000);
+    const category = typeof body.category === "string" ? body.category : null;
+    const expertReply = body.expert_reply === true;
+    const r = await addClaimComment(pool, id, actor.userId, text, category, expertReply);
     await writeOrkAudit(pool, { channel: "lk", action: "claim.comment", actorUserId: actor.userId, target: id });
-    return { eventId: r.eventId };
+    return { ok: true, message: r.message, eventId: r.eventId, open_timeline_comments: true };
   }));
 
   router.post("/approvals/:id/decision", handle(async ({ pool, actor, req, res }) => {

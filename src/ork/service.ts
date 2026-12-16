@@ -17,7 +17,9 @@ import { ensureAgentKnown } from "./agents-catalog";
 import { OrkError } from "./errors";
 import { EFFECTIVE_USER_B24_SQL } from "../shared/b24-user-id";
 import { maybeNotifyProjectExperts } from "./expert-inform";
-import { srvFieldsForAgent, srvPaymentHint } from "./srv";
+import { srvPaymentHint } from "./srv";
+import { syncDraftDecisionsAfterAgentDrafts } from "./claim-draft-state";
+import { patchClaimStageByHuman, addClaimCommentWithCategory, type ClaimHumanField } from "./claim-human-actions";
 import { loadOrkExecutorMeta, type OrkExecutorKind } from "./executor";
 import { OrkValidationError, type ApprovalInput, type ClaimInput } from "./validate";
 export { OrkError } from "./errors";
@@ -83,36 +85,7 @@ export function claimLkUrl(claimId: string): string {
   return `${loadOrkConfig().publicOrigin}/ork/claims/${claimId}`;
 }
 
-export async function loadClaimAgentSnapshot(
-  db: Db,
-  claimId: string,
-): Promise<{ payment_hint: boolean; srv: Record<string, unknown> | null }> {
-  const r = await db.query<{
-    category: string | null; closed_at: Date | null;
-    srv_contractor_id: string | null; srv_contractor_name: string;
-    srv_act_reference: string; srv_act_status: string; srv_contractor_responsibility: string; srv_recommendation: string;
-  }>(
-    `SELECT category, closed_at, srv_contractor_id::text, srv_contractor_name, srv_act_reference,
-            srv_act_status, srv_contractor_responsibility, srv_recommendation
-       FROM ork_claims WHERE id = $1::uuid`,
-    [claimId],
-  );
-  const row = r.rows[0];
-  if (!row) return { payment_hint: false, srv: null };
-  const payment_hint = srvPaymentHint(row);
-  return {
-    payment_hint,
-    srv: srvFieldsForAgent({
-      category: row.category,
-      srv_contractor_id: row.srv_contractor_id,
-      srv_contractor_name: row.srv_contractor_name,
-      srv_act_reference: row.srv_act_reference,
-      srv_act_status: row.srv_act_status as never,
-      srv_contractor_responsibility: row.srv_contractor_responsibility as never,
-      srv_recommendation: row.srv_recommendation as never,
-    }),
-  };
-}
+export { loadClaimAgentSnapshot } from "./claim-agent-snapshot";
 
 function newApprovalId(): string {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
@@ -135,6 +108,16 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
       const fromBlock = input.agentBlocks.find((b) => b.agent === agentCode)?.title;
       await ensureAgentKnown(db, agentCode, fromBlock ?? undefined);
     }
+    const existing = await db.query<{ drafts: Array<{ kind: string; text: string }>; draft_decisions: Record<string, unknown> }>(
+      `SELECT drafts, draft_decisions FROM ork_claims WHERE b24_task_id = $1`,
+      [input.b24TaskId],
+    );
+    const priorDrafts = existing.rows[0]?.drafts ?? [];
+    const nextDraftDecisions = syncDraftDecisionsAfterAgentDrafts(
+      priorDrafts,
+      input.drafts,
+      (existing.rows[0]?.draft_decisions ?? {}) as Record<string, { source_text?: string; status?: string }>,
+    );
     const r = await db.query<{ id: string; inserted: boolean }>(
       `INSERT INTO ork_claims (b24_task_id, claim_no, b24_url, appeal_created_at, client_name, client_inn, client_phone,
           client_is_top, client_is_key, manager_name, manager_b24_id, fields, category, claim_type, stage, sla,
@@ -164,6 +147,12 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
       ],
     );
     const row = r.rows[0]!;
+    if (JSON.stringify(priorDrafts) !== JSON.stringify(input.drafts)) {
+      await db.query(`UPDATE ork_claims SET draft_decisions = $2::jsonb, updated_at = NOW() WHERE id = $1::uuid`, [
+        row.id,
+        JSON.stringify(nextDraftDecisions),
+      ]);
+    }
     if (input.srv) {
       await db.query(
         `UPDATE ork_claims SET
@@ -756,7 +745,7 @@ export async function notifyUser(pool: Pool, b24UserId: number, text: string, cl
   return { status };
 }
 
-export type ClaimHumanField = "stage" | "amount_estimate" | "decision_label";
+export type { ClaimHumanField } from "./claim-human-actions";
 
 export async function patchClaimByHuman(
   pool: Pool,
@@ -764,97 +753,33 @@ export async function patchClaimByHuman(
   actorUserId: string,
   actorName: string,
   changes: Array<{ field: ClaimHumanField; before: unknown; after: unknown }>,
-): Promise<{ outboxId: number | null }> {
+  workComment?: string | null,
+): Promise<{ outboxId: number | null; message?: string; unchangedStage?: boolean }> {
   if (!changes.length) throw new OrkValidationError("Нет изменений.");
-  const r = await withTx(pool, async (db) => {
-    const claim = await db.query<{ b24_task_id: string; claim_no: string; test_mode: boolean }>(
-      `SELECT b24_task_id::text, claim_no, test_mode FROM ork_claims WHERE id=$1::uuid FOR UPDATE`,
-      [claimId],
-    );
-    const row = claim.rows[0];
-    if (!row) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
-    const setParts: string[] = [];
-    const values: unknown[] = [claimId];
-    let n = 2;
-    for (const ch of changes) {
-      if (ch.field === "stage") {
-        setParts.push(`stage=$${n}`);
-        values.push(ch.after);
-        n += 1;
-      } else if (ch.field === "amount_estimate") {
-        setParts.push(`amount_estimate=$${n}`);
-        values.push(ch.after);
-        n += 1;
-      } else if (ch.field === "decision_label") {
-        setParts.push(`fields = jsonb_set(fields, '{decision_label}', to_jsonb($${n}::text), true)`);
-        values.push(String(ch.after ?? ""));
-        n += 1;
-      }
-    }
-    if (setParts.length) {
-      await db.query(`UPDATE ork_claims SET ${setParts.join(", ")}, updated_at=NOW() WHERE id=$1::uuid`, values);
-    }
-    const outboxId = await enqueueAgentEvent(db, buildDeliveryId("claim", claimId, "human", Date.now()), "claim.updated_by_human", {
-      event: "claim.updated_by_human",
-      claim_b24_task_id: Number(row.b24_task_id),
-      claim_no: row.claim_no,
-      test_mode: row.test_mode,
-      author: { name: actorName, user_id: actorUserId },
-      changes: changes.map((c) => ({ field: c.field, before: c.before, after: c.after })),
-      updated_at: toMskIso(new Date()),
-    });
-    return { outboxId };
-  });
-  deliverSoon(pool, r.outboxId);
-  return r;
+  const stageChange = changes.find((c) => c.field === "stage");
+  const other = changes.filter((c) => c.field !== "stage");
+  const r = await patchClaimStageByHuman(
+    pool,
+    claimId,
+    actorUserId,
+    actorName,
+    stageChange ? String(stageChange.after) : null,
+    workComment ?? null,
+    other as Array<{ field: ClaimHumanField; before: unknown; after: unknown }>,
+  );
+  return { outboxId: r.outboxId, message: r.message ?? undefined, unchangedStage: r.unchangedStage };
 }
 
 /* ---------------------------------------------------------------- comments */
 
-export async function addClaimComment(pool: Pool, claimId: string, userId: string, text: string): Promise<{ eventId: number }> {
-  const r = await withTx(pool, async (db) => {
-    const claim = await db.query<{ b24_task_id: string }>("SELECT b24_task_id::text FROM ork_claims WHERE id=$1::uuid", [claimId]);
-    if (!claim.rows[0]) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
-    const u = await db.query<{ full_name: string; effective_b24_user_id: string | null }>(
-      `SELECT u.full_name, ${EFFECTIVE_USER_B24_SQL}::text AS effective_b24_user_id
-         FROM users u LEFT JOIN ork_profiles p ON p.user_id=u.id AND p.active WHERE u.id=$1::uuid`,
-      [userId],
-    );
-    const ev = await db.query<{ id: string; created_at: Date }>(
-      `INSERT INTO ork_claim_events (claim_id, kind, text, actor_user_id, actor_label) VALUES ($1::uuid, 'comment', $2, $3::uuid, $4)
-       RETURNING id::text, created_at`,
-      [claimId, text, userId, u.rows[0]?.full_name ?? ""],
-    );
-    const eventId = Number(ev.rows[0]!.id);
-    const outboxId = await enqueueAgentEvent(db, buildDeliveryId("claim", "comment", eventId), "claim.comment", {
-      event: "claim.comment",
-      claim_b24_task_id: Number(claim.rows[0].b24_task_id),
-      text,
-      author: { name: u.rows[0]?.full_name ?? "", b24_id: u.rows[0]?.effective_b24_user_id ? Number(u.rows[0].effective_b24_user_id) : null },
-      created_at: toMskIso(ev.rows[0]!.created_at),
-    });
-    return { eventId, outboxId };
-  });
-  deliverSoon(pool, r.outboxId);
-  const meta = await pool.query<{
-    id: string; claim_no: string; category: string | null; stage: string | null; client_name: string; test_mode: boolean;
-  }>(
-    `SELECT id::text, claim_no, category, stage, client_name, test_mode FROM ork_claims WHERE id=$1::uuid`,
-    [claimId],
-  );
-  const c = meta.rows[0];
-  if (c) {
-    await maybeNotifyProjectExperts(pool, {
-      claimId: c.id,
-      claimNo: c.claim_no,
-      category: c.category,
-      stage: c.stage,
-      clientName: c.client_name,
-      testMode: c.test_mode,
-      eventKey: `comment:${r.eventId}`,
-      summary: `Комментарий в претензии: ${text.slice(0, 280)}`,
-      excludeUserId: userId,
-    });
-  }
-  return { eventId: r.eventId };
+export async function addClaimComment(
+  pool: Pool,
+  claimId: string,
+  userId: string,
+  text: string,
+  category?: string | null,
+  expertReply?: boolean,
+): Promise<{ eventId: number; message: string }> {
+  const r = await addClaimCommentWithCategory(pool, claimId, userId, text, category ?? null, { expertReply: Boolean(expertReply) });
+  return { eventId: r.eventId, message: `№${r.claimNo}: комментарий добавлен.` };
 }

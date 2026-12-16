@@ -443,7 +443,7 @@ describe("ORK claims MVP", () => {
     const com = await lk("post", `/claims/${claimId}/comments`, "rop").send({ text: "Овчарову предложить замену створки" });
     assert.equal(com.status, 200);
     const ev = await waitFor(async () => hookCalls.find((h) => h.body.event === "claim.comment" && h.body.claim_b24_task_id === 1056241));
-    assert.deepEqual(ev.body.author, { name: "Гончаренко Дмитрий", b24_id: 12 });
+    assert.deepEqual(ev.body.author, { name: "Гончаренко Дмитрий", b24_id: 12, user_id: users.rop!.id });
     const card = await lk("get", `/claims/${claimId}`, "ork");
     const kinds = card.body.events.map((e: { kind: string }) => e.kind);
     for (const k of ["comment", "agent_log", "approval_cancelled", "approval_created", "claim_upsert"]) assert.ok(kinds.includes(k), k);

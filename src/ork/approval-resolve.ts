@@ -62,7 +62,7 @@ async function ropForClient(db: Db, clientGuid: string | null): Promise<string[]
        JOIN onec_wholesale_employee_team_memberships m
          ON lower(m.guid_manager::text) = lower(NULLIF(TRIM(le.managers->>'guidManager'), ''))
        JOIN onec_wholesale_team_groups g ON g.guid_team = m.guid_team
-       JOIN user_onec_employee_links l ON lower(l.employee_guid::text) = lower(g.guid_team_leader::text) AND l.revoked_at IS NULL
+       JOIN user_onec_employee_links l ON l.employee_id = g.guid_team_leader AND l.revoked_at IS NULL
        JOIN users u ON u.id = l.user_id AND u.status = 'active' AND u.role = 'rop'
       WHERE le.guid_client = $1::uuid`,
     [clientGuid],
@@ -274,6 +274,73 @@ export async function resolveApprovers(db: Db, input: ResolveInput): Promise<Res
     }
   }
 
+  return out;
+}
+
+/** Уникальные пользователи для списка «Кто согласует» (все кандидаты правила). */
+export function uniqueApproversForPicker(resolved: ResolvedApprover[]): ResolvedApprover[] {
+  const seen = new Set<string>();
+  const out: ResolvedApprover[] = [];
+  for (const r of resolved) {
+    if (seen.has(r.userId)) continue;
+    seen.add(r.userId);
+    out.push(r);
+  }
+  return out;
+}
+
+/**
+ * Вставка согласующих для запроса из ЛК: без выбора — как у агентов (все кандидаты);
+ * с выбором — в слоте 1 только выбранный, остальные слоты по правилу, без повтора user_id.
+ */
+export function pickHumanApprovalInserts(
+  resolved: ResolvedApprover[],
+  slot1UserId?: string | null,
+): ResolvedApprover[] {
+  if (!slot1UserId) return resolved;
+  const used = new Set<string>();
+  const out: ResolvedApprover[] = [];
+  const chosen =
+    resolved.find((r) => r.slot === 1 && r.userId === slot1UserId) ??
+    resolved.find((r) => r.userId === slot1UserId);
+  if (chosen) {
+    out.push({ ...chosen, slot: 1, userId: slot1UserId });
+    used.add(slot1UserId);
+  }
+  for (const r of resolved) {
+    if (r.slot === 1) continue;
+    if (used.has(r.userId)) continue;
+    out.push(r);
+    used.add(r.userId);
+  }
+  return out;
+}
+
+/** Один согласующий на слот; для слота 1 можно указать выбранного пользователя. */
+export function collapseApproversPerSlot(
+  resolved: ResolvedApprover[],
+  options?: { slot1UserId?: string | null },
+): ResolvedApprover[] {
+  const bySlot = new Map<number, ResolvedApprover[]>();
+  for (const r of resolved) {
+    const list = bySlot.get(r.slot) ?? [];
+    list.push(r);
+    bySlot.set(r.slot, list);
+  }
+  const used = new Set<string>();
+  const out: ResolvedApprover[] = [];
+  for (const slot of [...bySlot.keys()].sort((a, b) => a - b)) {
+    const candidates = bySlot.get(slot)!;
+    let chosen: ResolvedApprover | undefined;
+    if (slot === 1 && options?.slot1UserId) {
+      chosen = candidates.find((c) => c.userId === options.slot1UserId);
+    }
+    if (!chosen) chosen = candidates.find((c) => !used.has(c.userId));
+    if (!chosen) chosen = candidates[0];
+    if (!chosen || used.has(chosen.userId)) continue;
+    used.add(chosen.userId);
+    out.push(chosen);
+  }
   return out;
 }
 
