@@ -340,6 +340,8 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
       second: apr?.awaiting_second ? 1 : 0,
       channel: channelMap.get(id) ?? null,
       updated_at: row.updated_at,
+      current_agent_code: row.current_agent_code,
+      agent_status: row.agent_status,
       category,
       waiting_me: waitingMe,
       client_is_top: row.client_is_top,
