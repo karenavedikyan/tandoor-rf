@@ -419,8 +419,13 @@
 .ork-pill--warn { border-color: #c48a3a; color: #c48a3a; }
 .ork-agent-banner {
   padding: 12px 16px; border-radius: var(--rf-radius); margin-bottom: 12px; border: 1px solid var(--rf-border);
-  display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+  display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center;
   background: var(--rf-surface);
+}
+.ork-agent-banner--delivery > .workspace-button {
+  flex: 0 0 auto;
+  margin-left: auto;
+  align-self: center;
 }
 .ork-agent-banner--delivery.ork-agent-banner--ok { border-color: var(--rf-border); }
 .ork-agent-banner--delivery.ork-agent-banner--warn { border-color: color-mix(in srgb, #e25252 35%, var(--rf-border)); }
@@ -491,19 +496,23 @@
 .ork-agent-card__zone { margin: 0; font-size: 13px; color: var(--rf-text-muted); line-height: 1.35; }
 .ork-agent-card__status { display: flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; padding-top: 2px; flex-shrink: 0; }
 .ork-agent-card__meta {
-  border-top: 1px solid var(--rf-border); padding-top: 10px; margin-bottom: 10px;
-  display: flex; flex-direction: column; gap: 6px;
+  border-top: 1px solid var(--rf-border); padding-top: 0; margin-bottom: 10px;
+  display: flex; flex-direction: column; gap: 0;
 }
 .ork-agent-card__row {
   display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 8px 12px; align-items: baseline; font-size: 13px;
+  padding: 8px 0; border-bottom: 1px solid var(--rf-border);
 }
-.ork-agent-card__row-label { color: var(--rf-text-muted); width: 110px; max-width: 110px; }
+.ork-agent-card__row:last-child { border-bottom: 0; }
+.ork-agent-card__row-label { color: var(--rf-text-muted); width: 110px; max-width: 110px; font-weight: 400; }
 .ork-agent-card__row-value {
   text-align: left; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-start; align-items: baseline;
+  font-weight: 600; color: var(--rf-text);
 }
+.ork-agent-card__row-value .ork-muted { font-weight: 400; color: var(--rf-text-muted); }
 .ork-agent-stage-pill {
-  display: inline-block; font-size: 11px; line-height: 1.2; padding: 2px 5px; border-radius: 4px;
-  color: var(--rf-text-muted); background: var(--rf-surface-muted); border: 1px solid var(--rf-border);
+  display: inline-block; font-size: 12px; font-weight: 600; line-height: 1.3; padding: 2px 8px; border-radius: 6px;
+  color: var(--rf-text); background: var(--rf-surface-muted); border: 0;
 }
 .ork-agent-overdue { color: #e25252; font-weight: 600; white-space: nowrap; }
 .ork-agent-card__claims { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -639,6 +648,12 @@
   .ork-agents-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {
+  .ork-agent-banner--delivery > .workspace-button {
+    flex: 1 1 100%;
+    margin-left: 0;
+    margin-top: 4px;
+    align-self: flex-start;
+  }
   .ork-settings-table thead { display: none; }
   .ork-settings-table .ork-settings-row { display: block; padding: 12px 0; border-bottom: 1px solid var(--rf-border); }
   .ork-settings-table .ork-settings-row:last-child { border-bottom: 0; }
