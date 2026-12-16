@@ -51,7 +51,11 @@
 
 ## SLA рекламаций в ЛК
 
-В ответах `/api/ork/claims*` поля `sla` (`ok` | `warn` | `overdue`) и `sla_due_at`; исходные даты агента — `sla_targets`. Нормы в `ork_settings`: часы/дни по типу этапа (дефолты 2ч / 2д / 1д / 2д).
+В ответах карточки `/api/ork/claims/:id` поля `sla` (`ok` | `warn` | `overdue`) и `sla_due_at`; исходные даты агента — `sla_targets`. Нормы в `ork_settings`: часы/дни по типу этапа (дефолты 2ч / 2д / 1д / 2д).
+
+`GET /api/ork/claims` отдаёт до 3000 видимых рекламаций с колонками списка (короткие id: `num`, `stage`, `status`, …), `tabs` (open / waiting_me / overdue / closed) и `truncated` при обрезке. Поиск, условия и сортировка — в браузере.
+
+`PUT /api/ork/v1/claims/:taskId` (и `ork_claim_upsert`): необязательные `cause`, `fault`, `decision`, `factory`, `defect`, `service_type`, `business_line` (в корне или в `fields`); неизвестное значение списка → 422; отсутствующее поле не затирает сохранённое. Доп. поля клиента при отсутствии 1С: `client.legal_name`, `client_category`, `city`, `client_status`, `payment_type`, `territory`, `regional_name`, `rop_name`.
 
 ## Переменные окружения
 

@@ -748,6 +748,190 @@ describe("ORK claims MVP", () => {
     assert.equal(withApprover.body.claim_badges.expert, true);
   });
 
+  it("GET /claims list: fields, tabs, expert hides contacts", async () => {
+    const taskMeta = 10_562_90;
+    await agent("put", `/claims/${taskMeta}`).send(claimBody(taskMeta, {
+      cause: "factory",
+      fault: "warehouse",
+      decision: "satisfy",
+      factory: "Linea",
+      defect: "Скол эмали",
+      business_line: "opt",
+      fields: { product: "Дверь X" },
+    }));
+    const list = await lk("get", "/claims", "ork");
+    assert.equal(list.status, 200);
+    assert.ok(Array.isArray(list.body.items));
+    assert.ok(list.body.tabs && typeof list.body.tabs.open === "number");
+    const row = list.body.items.find((i: { num: string }) => String(i.num) === String(taskMeta).slice(-4)) as Record<string, unknown> | undefined;
+    assert.ok(row, "claim in list");
+    assert.equal(row.cause, "Фабрика");
+    assert.equal(row.fault, "Склад");
+    assert.equal(row.decision, "Удовлетворить");
+    assert.equal(row.factory, "Linea");
+    assert.ok(row.inn);
+
+    const partial = await agent("put", `/claims/${taskMeta}`).send({ claim_no: String(taskMeta).slice(-4), fields: { product: "Дверь X2" } });
+    assert.equal(partial.status, 200);
+    const list2 = await lk("get", "/claims", "ork");
+    const row2 = list2.body.items.find((i: { num: string }) => String(i.num) === String(taskMeta).slice(-4)) as Record<string, unknown>;
+    assert.equal(row2.cause, "Фабрика");
+    assert.equal(row2.product, "Дверь X2");
+
+    const bad = await agent("put", `/claims/${taskMeta}`).send({ claim_no: String(taskMeta).slice(-4), cause: "unknown" });
+    assert.equal(bad.status, 422);
+
+    assert.equal((await lk("get", "/claims", "mgrA")).status, 403);
+  });
+
+  it("GET /claims truncated when over list cap", async () => {
+    const prev = process.env.ORK_CLAIMS_LIST_MAX_TEST;
+    process.env.ORK_CLAIMS_LIST_MAX_TEST = "3";
+    try {
+      for (let i = 0; i < 5; i += 1) {
+        const tid = 10_563_00 + i;
+        await agent("put", `/claims/${tid}`).send(claimBody(tid, { claim_no: "T" + i }));
+      }
+      const list = await lk("get", "/claims", "ork");
+      assert.equal(list.status, 200);
+      assert.equal(list.body.truncated, true);
+      assert.equal(list.body.items.length, 3);
+    } finally {
+      if (prev === undefined) delete process.env.ORK_CLAIMS_LIST_MAX_TEST;
+      else process.env.ORK_CLAIMS_LIST_MAX_TEST = prev;
+    }
+  });
+
+  it("GET /claims role visibility unchanged", async () => {
+    const headList = await lk("get", "/claims", "ork");
+    assert.equal(headList.status, 200);
+    const headIds = (headList.body.items as { id: string }[]).map((i) => i.id).sort();
+
+    for (const who of ["ork", "admin", "rop"] as const) {
+      assert.equal((await lk("get", "/claims", who)).status, 200, who);
+    }
+    assert.equal((await lk("get", "/claims", "mgrA")).status, 403);
+
+    const ropList = await lk("get", "/claims", "rop");
+    assert.equal(ropList.status, 200);
+    const ropIds = (ropList.body.items as { id: string }[]).map((i) => i.id).sort();
+    assert.deepEqual(ropIds, headIds, "sales_head (director) list matches ork_head (full view)");
+
+    const listVisExecutorB24 = 993_319;
+    const execUser = await createTestUser({
+      databaseUrl: getIntegrationDatabaseUrl(),
+      email: "claims-list-executor@ork.test",
+      password: PASSWORD,
+      fullName: "Список Видимость Исполнитель",
+      role: "manager",
+    });
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active)
+       VALUES ($1::uuid, 'ork_executor', $2, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET ork_role='ork_executor', b24_user_id=$2, active=TRUE`,
+      [execUser.id, listVisExecutorB24],
+    );
+    const execLogin = await request(app)
+      .post("/api/auth/login")
+      .set({ Origin: ORIGIN, "Content-Type": "application/json" })
+      .send({ email: "claims-list-executor@ork.test", password: PASSWORD });
+    assert.equal(execLogin.status, 200);
+    const execCookie = execLogin.headers["set-cookie"]![0]!.split(";")[0]!;
+    const execList = await request(app)
+      .get("/api/ork/claims")
+      .set({ Origin: ORIGIN, Cookie: execCookie });
+    assert.equal(execList.status, 200);
+    const execIds = (execList.body.items as { id: string }[]).map((i) => i.id).sort();
+    assert.deepEqual(execIds, headIds, "ork_executor list matches ork_head (full view)");
+
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, active, expert_categories)
+       VALUES ($1::uuid, 'project_expert', TRUE, ARRAY['VH']::text[])
+       ON CONFLICT (user_id) DO UPDATE SET ork_role='project_expert', active=TRUE, expert_categories=ARRAY['VH']::text[]`,
+      [users.outsider!.id],
+    );
+    assert.equal((await lk("get", "/claims", "outsider")).status, 200);
+  });
+
+  it("GET /claims p4_at and distinct resolution duration per group", async () => {
+    const tidA = 10_562_90;
+    const tidB = 10_562_91;
+    const tidC = 10_562_92;
+    await agent("put", `/claims/${tidA}`).send(claimBody(tidA, { stage: "P3", manager: { name: "Сводка А", b24_id: 601 } }));
+    await agent("put", `/claims/${tidB}`).send(claimBody(tidB, { stage: "P3", manager: { name: "Сводка Б", b24_id: 602 } }));
+    await agent("put", `/claims/${tidC}`).send(claimBody(tidC, { stage: "P3", manager: { name: "Сводка А", b24_id: 601 } }));
+
+    const ids = await db.query<{ id: string; b24_task_id: string }>(
+      `SELECT id::text, b24_task_id::text FROM ork_claims WHERE b24_task_id = ANY($1::bigint[])`,
+      [[tidA, tidB, tidC]],
+    );
+    const idByTask = Object.fromEntries(ids.rows.map((r) => [r.b24_task_id, r.id]));
+    const created = "2026-12-01T10:00:00+03:00";
+    for (const id of Object.values(idByTask)) {
+      await db.query(`UPDATE ork_claims SET appeal_created_at = $2::timestamptz WHERE id = $1::uuid`, [id, created]);
+    }
+    await db.query(
+      `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, payload, created_at)
+       VALUES ($1::uuid, 'claim_upsert', 'P4', 'test', '{"stage":"P4"}'::jsonb, $2::timestamptz)`,
+      [idByTask[String(tidA)], "2026-12-02T10:00:00+03:00"],
+    );
+    await db.query(
+      `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, payload, created_at)
+       VALUES ($1::uuid, 'claim_upsert', 'P4', 'test', '{"stage":"P4"}'::jsonb, $2::timestamptz)`,
+      [idByTask[String(tidB)], "2026-12-06T10:00:00+03:00"],
+    );
+    await db.query(`UPDATE ork_claims SET stage = 'P4' WHERE id = $1::uuid`, [idByTask[String(tidA)]]);
+    await db.query(`UPDATE ork_claims SET stage = 'P4' WHERE id = $1::uuid`, [idByTask[String(tidB)]]);
+
+    const list = await lk("get", "/claims", "ork");
+    assert.equal(list.status, 200);
+    type Row = { num: string; mgr: string; created: string; p4_at: string | null };
+    const items = list.body.items as Row[];
+    const rowA = items.find((i) => i.num === String(tidA).slice(-4));
+    const rowB = items.find((i) => i.num === String(tidB).slice(-4));
+    const rowC = items.find((i) => i.num === String(tidC).slice(-4));
+    assert.ok(rowA?.p4_at);
+    assert.ok(rowB?.p4_at);
+    assert.equal(rowC?.p4_at, null);
+
+    const dur = (row: Row) => new Date(row.p4_at!).getTime() - new Date(row.created).getTime();
+    assert.ok(Math.abs(dur(rowA!) - dur(rowB!)) > 12 * 3600 * 1000);
+
+    const avgP4Ms = (rows: Row[]) => {
+      let acc = 0;
+      let n = 0;
+      for (const row of rows) {
+        if (!row.p4_at) continue;
+        const ms = new Date(row.p4_at).getTime() - new Date(row.created).getTime();
+        if (ms > 0) { acc += ms; n += 1; }
+      }
+      return n ? acc / n : null;
+    };
+
+    const avgMgrA = avgP4Ms(items.filter((i) => i.mgr === "Сводка А"));
+    const avgMgrB = avgP4Ms(items.filter((i) => i.mgr === "Сводка Б"));
+    assert.ok(avgMgrA != null && avgMgrB != null);
+    assert.ok(Math.abs(avgMgrA - avgMgrB) > 12 * 3600 * 1000);
+    assert.equal(avgP4Ms(items.filter((i) => i.num === rowC!.num)), null);
+  });
+
+  it("GET /claims expert list hides inn, phone and resp", async () => {
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, active, expert_categories)
+       VALUES ($1::uuid, 'project_expert', TRUE, ARRAY['VH']::text[])
+       ON CONFLICT (user_id) DO UPDATE SET ork_role='project_expert', expert_categories=ARRAY['VH']::text[]`,
+      [users.outsider!.id],
+    );
+    const list = await lk("get", "/claims", "outsider");
+    assert.equal(list.status, 200);
+    const row = list.body.items.find((i: { category: string }) => i.category === "VH") as Record<string, unknown> | undefined;
+    if (row) {
+      assert.equal(row.inn, null);
+      assert.equal(row.phone, null);
+      assert.equal(row.resp, null);
+    }
+  });
+
   it("audit log stores calls without secrets", async () => {
     const r = await db.query<{ details: unknown; target: string | null }>("SELECT details, target FROM ork_audit_log");
     assert.ok(r.rowCount! > 10);

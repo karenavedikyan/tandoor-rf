@@ -26,12 +26,49 @@ export type ClaimStageScaleStep = {
 
 type AgentCatalogRow = { code: string; title: string };
 
-type ClaimEventRow = {
+export type ClaimEventRow = {
   kind: string;
   payload: unknown;
   agent_code: string | null;
   created_at: Date;
 };
+
+const P4_OR_LATER_STAGES = new Set(["P4", "P5", "P6", "P7"]);
+
+export function isClaimStageP4OrLater(stage: string | null | undefined): boolean {
+  if (!stage) return false;
+  return P4_OR_LATER_STAGES.has(stage.trim());
+}
+
+function stageFromClaimEventPayload(ev: ClaimEventRow): string {
+  const payload = ev.payload && typeof ev.payload === "object" && !Array.isArray(ev.payload)
+    ? (ev.payload as Record<string, unknown>)
+    : {};
+  const stage = typeof payload.stage === "string" ? payload.stage.trim() : "";
+  return stage;
+}
+
+/** First transition to P4–P7 in claim_upsert / claim_stage_human events (ascending by time). */
+export function firstP4ReachedAtFromEvents(events: readonly ClaimEventRow[]): Date | null {
+  const sorted = events
+    .filter((e) => e.kind === "claim_upsert" || e.kind === "claim_stage_human")
+    .slice()
+    .sort((a, b) => a.created_at.getTime() - b.created_at.getTime());
+  for (const ev of sorted) {
+    const stage = stageFromClaimEventPayload(ev);
+    if (stage && isClaimStageP4OrLater(stage)) return ev.created_at;
+  }
+  return null;
+}
+
+export function fallbackP4ReachedAt(input: {
+  stage: string | null;
+  closed_at: Date | null;
+  updated_at: Date | null;
+}): Date | null {
+  if (!isClaimStageP4OrLater(input.stage)) return null;
+  return input.closed_at ?? input.updated_at ?? null;
+}
 
 const M_CODES = ["M1", "M2", "M3", "M4", "M5"] as const;
 const F_CODES = ["F1", "F2", "F3", "F4", "F5"] as const;

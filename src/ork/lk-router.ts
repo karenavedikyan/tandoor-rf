@@ -59,6 +59,7 @@ import {
   buildClaimWaitingOn,
 } from "./claim-stage-scale";
 import { srvPaymentHint } from "./srv";
+import { loadOrkClaimsList } from "./claims-list";
 import { computeClaimSla, slaNormsFromSettings } from "./sla";
 import { OrkValidationError, parseB24Id, parseExpertCategories, parseFactoryCoordinatorFlag, parseOrkRoles, parseText } from "./validate";
 
@@ -392,112 +393,11 @@ export function createOrkLkRouter(): express.Router {
     return { items: r.rows };
   }, { approvals: true }));
 
-  router.get("/claims", handle(async ({ pool, actor, req }) => {
+  router.get("/claims", handle(async ({ pool, actor }) => {
     if (actor.orkRole === "client_manager" && actor.scope === "none") {
       throw new OrkError(403, "FORBIDDEN", "Список рекламаций недоступен для вашей роли.");
     }
-    const tab = typeof req.query.tab === "string" ? req.query.tab : "all";
-    const qRaw = typeof req.query.q === "string" ? req.query.q.trim() : "";
-    const scope = await buildClaimVisibilitySql(pool, actor, 1);
-    const params = [...scope.params];
-    const filters = [`(${scope.sql})`];
-    let n = params.length + 1;
-    if (qRaw) {
-      filters.push(`(c.claim_no ILIKE $${n} OR c.client_name ILIKE $${n})`);
-      params.push(`%${qRaw.replace(/%/g, "")}%`);
-      n += 1;
-    }
-    params.push(actor.userId);
-    const userP = params.length;
-    if (tab === "waiting_me") {
-      filters.push(`EXISTS (
-        SELECT 1 FROM ork_approvals a JOIN ork_approval_approvers aa ON aa.approval_id = a.id
-        WHERE a.claim_id = c.id AND a.status = 'pending' AND aa.decision IS NULL AND aa.closed_without_decision = FALSE
-          AND (aa.user_id = $${userP}::uuid OR EXISTS (
-            SELECT 1 FROM user_work_settings ws
-            WHERE ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $${userP}::uuid
-          ))
-      )`);
-    } else if (tab === "overdue") {
-      filters.push(`c.closed_at IS NULL AND (
-        CASE
-          WHEN c.stage LIKE 'F%' THEN NULLIF(c.sla->>'factory_due', '')::timestamptz
-          WHEN c.stage LIKE 'M%' THEN NULLIF(c.sla->>'materials_due', '')::timestamptz
-          WHEN c.stage IN ('P4', 'P5', 'P6', 'P7') THEN NULLIF(c.sla->>'decision_due', '')::timestamptz
-          ELSE NULLIF(c.sla->>'client_reply_due', '')::timestamptz
-        END < NOW()
-      )`);
-    }
-    const slaSettings = await loadOrkSettings(pool);
-    const slaNorms = slaNormsFromSettings(slaSettings);
-    const catalogRes = await pool.query<{ code: string; title: string; responsibility: string }>(
-      `SELECT code, title, responsibility FROM ork_agents WHERE section = 'ork' AND active ORDER BY sort_order, code`,
-    );
-    const stageAgents = catalogRes.rows;
-    const r = await pool.query(
-      `SELECT c.id::text, c.claim_no, c.b24_task_id::text, c.b24_url, c.client_name, c.manager_name, c.stage, c.category,
-              c.claim_type, c.fields->>'product' AS product, c.amount_estimate::float8 AS amount_estimate, c.test_mode,
-              c.current_agent_code, c.agent_status, c.agent_status_label, c.client_is_top, c.client_is_key, c.appeal_created_at,
-              c.sla, c.created_at, c.updated_at, c.closed_at,
-              EXISTS (
-                SELECT 1 FROM ork_approvals a JOIN ork_approval_approvers aa ON aa.approval_id = a.id
-                WHERE a.claim_id = c.id AND a.status = 'pending' AND aa.decision IS NULL AND aa.closed_without_decision = FALSE
-                  AND (aa.user_id = $${userP}::uuid OR EXISTS (
-                    SELECT 1 FROM user_work_settings ws
-                    WHERE ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $${userP}::uuid
-                  ))
-              ) AS waiting_me,
-              EXISTS (
-                SELECT 1 FROM ork_approvals a
-                JOIN ork_approval_approvers aa ON aa.approval_id = a.id AND aa.user_id = $${userP}::uuid
-                WHERE a.claim_id = c.id AND a.status = 'pending' AND a.awaiting_second = TRUE AND aa.decision IS NOT NULL
-              ) AS waiting_second,
-              NULLIF(TRIM(ag.title), '') AS stage_agent_title
-         FROM ork_claims c
-         LEFT JOIN ork_agents ag ON ag.code = c.current_agent_code AND ag.section = 'ork'
-        WHERE ${filters.join(" AND ")}
-        ORDER BY c.updated_at DESC LIMIT 200`,
-      params,
-    );
-    return {
-      items: r.rows.map((row) => {
-        const stageName = row.stage ? ORK_STAGES[row.stage as string] ?? row.stage : "";
-        const cat = row.category ? ORK_CATEGORIES[row.category as string] ?? row.category : "";
-        const typ = row.claim_type ? ORK_TYPES[row.claim_type as string] ?? row.claim_type : "";
-        const idx = ORK_CLAIM_UI_STAGES.indexOf(row.stage as typeof ORK_CLAIM_UI_STAGES[number]);
-        const slaComputed = computeClaimSla({
-          stage: row.stage as string | null,
-          sla: row.sla,
-          closedAt: row.closed_at as Date | null,
-          norms: slaNorms,
-        });
-        const overdue = slaComputed.sla === "overdue";
-        let listStatus = "В работе";
-        if (row.waiting_me) listStatus = "Ждёт вас";
-        else if (row.waiting_second) listStatus = "Ждёт второго";
-        else if (overdue && !row.closed_at) listStatus = "Просрочена";
-        const stageAgentCode = row.current_agent_code as string | null;
-        let stageAgentTitle = (row.stage_agent_title as string | null) ?? null;
-        if (!stageAgentTitle) {
-          stageAgentTitle = stageAgentTitleFromCatalog(row.stage as string | null, stageAgents);
-        }
-        return {
-          ...row,
-          stage_name: stageName,
-          category_label: cat,
-          type_label: typ,
-          stage_index: idx,
-          stage_agent_code: stageAgentCode,
-          stage_agent_title: stageAgentTitle,
-          agent_title: stageAgentTitle,
-          list_status: listStatus || "В работе",
-          overdue: Boolean(overdue && !row.closed_at),
-          sla_targets: row.sla,
-          sla: slaComputed.sla,
-          sla_due_at: slaComputed.sla_due_at,
-        };
-      }),
-    };
+    return loadOrkClaimsList(pool, actor);
   }));
 
   router.get("/claims/:id", handle(async ({ pool, actor, req }) => {
