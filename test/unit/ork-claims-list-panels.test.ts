@@ -43,7 +43,7 @@ describe("ork claims list panels", () => {
   });
   const api = loadOrkClaimsList(dom);
   const ctx = { esc: (s: string) => s };
-  const state = { cond: {}, sort: "due", rev: false, cols: ["claim", "client", "stage", "due", "status"] };
+  const state = { cond: { stage: "P4" }, sort: "due", rev: false, cols: ["claim", "client", "stage", "due", "status"] };
   const store = { views: [] };
 
   for (const me of [
@@ -57,6 +57,7 @@ describe("ork claims list panels", () => {
     api.testUi({ panel: "filters", fpGroupsOpen: true, colsDraft: null, fpSearch: "", fpFieldPick: null });
     const filters = api.filterPanelHtml(ctx, state, fields, fieldsCtx, [], store);
     assert.match(filters, /Фильтры/);
+    assert.match(filters, /Сохранить вид/);
     assert.match(filters, /Добавить условие/);
     assert.doesNotMatch(filters, /data-fp-pick-field="claim"/);
 

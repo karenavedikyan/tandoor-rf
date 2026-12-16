@@ -32,6 +32,7 @@
   var ui = {
     panel: null, colPop: null, colPopAnchor: null, colsDraft: null, escBound: false,
     fpGroupsOpen: false, fpFieldPick: null, fpSearch: "", docClickBound: false, colPopLayoutBound: false,
+    saveViewOpen: null, selectedViewIdx: "",
   };
   var allRowsCache = [];
   var LIST_EMPTY_TOKEN = "__empty__";
@@ -559,10 +560,68 @@
     return { lo: "", hi: "" };
   }
 
+  function listScrollTop() {
+    var sc = document.querySelector(".ork-cl-fs-scroll");
+    return sc ? sc.scrollTop : window.scrollY;
+  }
+
+  function setListScrollTop(y) {
+    var sc = document.querySelector(".ork-cl-fs-scroll");
+    if (sc) sc.scrollTop = y;
+    else window.scrollTo(0, y);
+  }
+
   function persistNav(store) {
-    store.scrollY = window.scrollY;
+    store.scrollY = listScrollTop();
     store.listQuery = window.location.search;
     writeStore(store);
+  }
+
+  function condCountOf(state) {
+    return Object.keys(state.cond || {}).length;
+  }
+
+  function hasFilterActivity(state) {
+    return Boolean((state.q || "").trim()) || condCountOf(state) > 0;
+  }
+
+  function saveViewSnapshot(state) {
+    return {
+      tab: state.tab,
+      q: state.q,
+      sort: state.sort,
+      rev: state.rev,
+      cond: Object.assign({}, state.cond),
+      cols: state.cols.slice(),
+      view: state.view,
+      cut: state.cut,
+      cut2: state.cut2,
+      pm: state.pm,
+    };
+  }
+
+  function saveViewFormHtml(esc, place, condCount) {
+    if (!condCount) return "";
+    if (ui.saveViewOpen !== place) {
+      return '<button type="button" class="pc-link ork-cl-save-view-link" data-cl-save-open="' + esc(place) + '">Сохранить вид</button>';
+    }
+    return '<span class="ork-cl-save-view-form">' +
+      '<input type="text" class="field__input ork-cl-save-view-inp" placeholder="Название" data-cl-save-inp maxlength="80" autocomplete="off">' +
+      '<button type="button" class="workspace-button workspace-button--secondary ork-cl-save-view-btn" data-cl-save-ok data-cl-save-place="' + esc(place) + '">Сохранить</button></span>';
+  }
+
+  function applyViewSnapshot(state, snap) {
+    if (!snap) return;
+    state.tab = snap.tab || "open";
+    state.q = snap.q || "";
+    state.sort = snap.sort || "due";
+    state.rev = Boolean(snap.rev);
+    state.cond = Object.assign({}, snap.cond || {});
+    state.cols = (snap.cols || DEFAULT_COLS).slice();
+    state.view = snap.view || "list";
+    state.cut = snap.cut || "cat";
+    state.cut2 = snap.cut2 || "";
+    state.pm = snap.pm || "n";
   }
 
   function normalizeCols(draft, fields) {
@@ -598,7 +657,7 @@
       return ctx.request("/api/ork/claims").then(function (data) {
         var store = readStore();
         if (store.scrollY && store.listQuery === window.location.search) {
-          setTimeout(function () { window.scrollTo(0, store.scrollY); }, 0);
+          setTimeout(function () { setListScrollTop(store.scrollY); }, 0);
         }
         window.OrkClaimsList.render(ctx, data);
       });
@@ -632,7 +691,8 @@
         var rows = filtered();
         sortRows(rows, state.sort, state.rev, fields);
         var sum = rows.reduce(function (acc, r) { return acc + (Number(r.amount) || 0); }, 0);
-        var condCount = Object.keys(state.cond).length;
+        var condCount = condCountOf(state);
+        var resetN = condCount + ((state.q || "").trim() ? 1 : 0);
         var isExpert = fieldsCtx.isExpert;
         var expertNote = isExpert && fieldsCtx.expertCats ? " · только ваши категории" : "";
         document.body.classList.toggle("ork-claims-fs", Boolean(state.fs));
@@ -651,12 +711,19 @@
         }).join("");
 
         var viewsBlock = "";
+        var selView = ui.selectedViewIdx;
         if (store.views && store.views.length) {
-          viewsBlock = '<div class="ork-cl-views"><label class="ork-muted">Виды</label><select data-cl-viewpick><option value="">—</option>' +
+          var selName = selView !== "" && store.views[Number(selView)] ? store.views[Number(selView)].name : "";
+          viewsBlock = '<div class="ork-cl-views"><select class="field__input ork-cl-views__sel" data-cl-viewpick aria-label="Виды">' +
+            '<option value=""' + (selView === "" ? " selected" : "") + '>Виды</option>' +
             store.views.map(function (v, i) {
-              return '<option value="' + i + '">' + esc(v.name) + "</option>";
+              return '<option value="' + i + '"' + (String(i) === String(selView) ? " selected" : "") + ">" + esc(v.name) + "</option>";
             }).join("") +
-            '</select><button type="button" class="ork-cl-views-del" data-cl-viewdel title="Удалить вид" aria-label="Удалить">🗑</button></div>';
+            "</select>" +
+            (selView !== "" && selName
+              ? '<button type="button" class="ork-cl-views-del" data-cl-viewdel>Удалить вид «' + esc(selName) + "»</button>"
+              : "") +
+            "</div>";
         }
 
         var condChips = Object.keys(state.cond).map(function (k) {
@@ -694,32 +761,50 @@
         var colsBtn = state.view === "list"
           ? '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn" data-cl-cols><span class="ork-cl-iconbtn__ico ork-ico-cols" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">Колонки</span></button>'
           : "";
-        var statsHtml = state.view === "list"
-          ? '<span class="ork-muted ork-cl-stats">Показано ' + rows.length + " из " + allRowsCache.length + " · на сумму " + fmtRub(sum) + expertNote + "</span>"
+        var statsLine = '<span class="ork-muted ork-cl-stats">Показано ' + rows.length + " из " + allRowsCache.length + " · на сумму " + fmtRub(sum) + expertNote + "</span>";
+        var searchBlock = '<label class="ork-cl-search"><span class="ork-cl-search__ico" aria-hidden="true"></span>' +
+          '<input type="search" class="field__input" placeholder="Номер, клиент" value="' + esc(state.q) + '" data-cl-search autocomplete="off"></label>';
+        var filtBtn = '<button type="button" class="ork-cl-filtbtn" data-cl-filters><span class="ork-cl-filtbtn__ico" aria-hidden="true"></span>Фильтры' +
+          (condCount ? '<span class="ork-cl-filtbtn__n">' + condCount + "</span>" : "") + "</button>";
+        var viewToggle = '<div class="ork-cl-toggle"><button type="button" data-cl-view="list"' + (state.view === "list" ? ' class="ork-cl-toggle__on"' : "") +
+          '>Список</button><button type="button" data-cl-view="summary"' + (state.view === "summary" ? ' class="ork-cl-toggle__on"' : "") + ">Сводка</button></div>";
+        var fsExitBtn = '<button type="button" class="ork-cl-exit" data-cl-fs-exit>Выйти <span class="ork-cl-exit__esc">Esc</span></button>';
+        var fsBtn = '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn ork-cl-toolbtn--sq" data-cl-fs title="На весь экран" aria-label="На весь экран"><span class="ork-cl-iconbtn__ico ork-ico-fs" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">На весь экран</span></button>';
+        var resetDotBtn = hasFilterActivity(state)
+          ? '<button type="button" class="pc-link ork-cl-reset-n" data-cl-reset>Сбросить · ' + resetN + "</button>"
           : "";
-        var bar3Left = state.view === "summary" ? summaryCtrls : statsHtml;
-        var bar3Cls = "ork-cl-bar3" + (state.view === "summary" ? " ork-cl-bar3--summary" : "");
+        var condsRow = "";
+        if (!state.fs && (condChips || condCount)) {
+          condsRow = '<div class="ork-cl-conds">' + condChips +
+            '<button type="button" class="pc-link" data-cl-reset>Сбросить</button>' +
+            saveViewFormHtml(esc, "chips", condCount) + "</div>";
+        }
 
-        var toolbar =
-          '<div class="ork-cl-shell' + (state.fs ? " ork-cl-shell--fs" : "") + '">' +
-          '<div class="ork-cl-bar1">' +
-          '<div class="ork-cl-seg ork-cl-seg--tabs">' + tabSeg + "</div>" +
-          '<div class="ork-cl-bar1__right">' +
-          '<label class="ork-cl-search"><span class="ork-cl-search__ico" aria-hidden="true"></span>' +
-          '<input type="search" class="field__input" placeholder="Номер, клиент" value="' + esc(state.q) + '" data-cl-search autocomplete="off"></label>' +
-          '<button type="button" class="ork-cl-filtbtn" data-cl-filters><span class="ork-cl-filtbtn__ico" aria-hidden="true"></span>Фильтры' +
-          (condCount ? '<span class="ork-cl-filtbtn__n">' + condCount + "</span>" : "") + "</button></div></div>" +
-          '<div class="ork-cl-bar2">' + quickHtml + viewsBlock + "</div>" +
-          '<div class="' + bar3Cls + '">' +
-          '<div class="ork-cl-bar3__left">' + bar3Left + "</div>" +
-          '<div class="ork-cl-bar3__right">' + colsBtn +
-          '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn ork-cl-toolbtn--sq" data-cl-fs title="На весь экран" aria-label="На весь экран"><span class="ork-cl-iconbtn__ico ork-ico-fs" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">На весь экран</span></button>' +
-          '<div class="ork-cl-toggle"><button type="button" data-cl-view="list"' + (state.view === "list" ? ' class="ork-cl-toggle__on"' : "") +
-          '>Список</button><button type="button" data-cl-view="summary"' + (state.view === "summary" ? ' class="ork-cl-toggle__on"' : "") + ">Сводка</button></div>" +
-          (state.fs ? '<button type="button" class="ork-cl-exit" data-cl-fs-exit>Выйти <span class="ork-cl-exit__esc">Esc</span></button>' : "") +
-          "</div></div>" +
-          (condChips ? '<div class="ork-cl-conds">' + condChips + '<button type="button" class="pc-link" data-cl-reset>Сбросить</button></div>' : "") +
-          (data.truncated ? '<p class="ork-muted ork-cl-trunc">Показаны первые 3000</p>' : "") + "</div>";
+        var toolbar = "";
+        if (state.fs) {
+          toolbar =
+            '<div class="ork-cl-shell ork-cl-shell--fs">' +
+            '<div class="ork-cl-fs-chrome">' +
+            '<div class="ork-cl-fs-row1">' + searchBlock + statsLine + resetDotBtn + filtBtn + colsBtn + viewToggle + fsExitBtn + "</div>" +
+            '<div class="ork-cl-fs-row2"><div class="ork-cl-seg ork-cl-seg--tabs">' + tabSeg + "</div>" + quickHtml + viewsBlock + "</div>" +
+            (state.view === "summary" && summaryCtrls ? '<div class="ork-cl-fs-row3">' + summaryCtrls + "</div>" : "") +
+            "</div>" +
+            (data.truncated ? '<p class="ork-muted ork-cl-trunc">Показаны первые 3000</p>' : "") + "</div>";
+        } else {
+          var bar3Left = state.view === "summary" ? summaryCtrls : statsLine;
+          var bar3Cls = "ork-cl-bar3" + (state.view === "summary" ? " ork-cl-bar3--summary" : "");
+          toolbar =
+            '<div class="ork-cl-shell">' +
+            '<div class="ork-cl-bar1">' +
+            '<div class="ork-cl-seg ork-cl-seg--tabs">' + tabSeg + "</div>" +
+            '<div class="ork-cl-bar1__right">' + searchBlock + filtBtn + "</div></div>" +
+            '<div class="ork-cl-bar2">' + quickHtml + viewsBlock + "</div>" +
+            '<div class="' + bar3Cls + '">' +
+            '<div class="ork-cl-bar3__left">' + bar3Left + "</div>" +
+            '<div class="ork-cl-bar3__right">' + colsBtn + fsBtn + viewToggle + "</div></div>" +
+            condsRow +
+            (data.truncated ? '<p class="ork-muted ork-cl-trunc">Показаны первые 3000</p>' : "") + "</div>";
+        }
 
         var body = "";
         if (!rows.length) {
@@ -734,6 +819,8 @@
         } else {
           body = window.OrkClaimsList.renderTable(ctx, rows, state, fields, fieldsCtx, store);
         }
+
+        if (state.fs && body) body = '<div class="ork-cl-fs-scroll">' + body + "</div>";
 
         var overlays = window.OrkClaimsList.renderOverlays(ctx, state, fields, fieldsCtx, rows, store, rerender);
 
@@ -1153,7 +1240,7 @@
         '<div class="ork-fp__foot"><div class="ork-fp-sort">Порядок <select class="field__input" data-fp-sort>' + sortOpts +
         '</select> <label class="ork-fp-rev"><input type="checkbox" data-fp-rev' + (state.rev ? " checked" : "") + "> по убыванию</label></div>" +
         '<div class="ork-fp__foot-actions"><button type="button" class="workspace-button workspace-button--ghost" data-cl-reset>Сбросить</button>' +
-        '<button type="button" class="workspace-button workspace-button--secondary" data-fp-save>Сохранить вид</button>' +
+        saveViewFormHtml(esc, "filters", Object.keys(state.cond || {}).length) +
         '<button type="button" class="workspace-button workspace-button--primary" data-fp-apply>Показать ' + rows.length + "</button></div></div></div></div>";
     },
 
@@ -1202,6 +1289,9 @@
     },
 
     bind: function (ctx, root, state, fields, fieldsCtx, store, rerender, all) {
+      function clearSelectedView() {
+        if (ui.selectedViewIdx !== "") ui.selectedViewIdx = "";
+      }
       ui._rerender = rerender;
       if (!ui.docClickBound) {
         ui.docClickBound = true;
@@ -1257,12 +1347,13 @@
       }
       bindColPopHandlers(colPortal);
       root.querySelectorAll("[data-cl-tab]").forEach(function (btn) {
-        btn.addEventListener("click", function () { state.tab = btn.getAttribute("data-cl-tab"); rerender(); });
+        btn.addEventListener("click", function () { clearSelectedView(); state.tab = btn.getAttribute("data-cl-tab"); rerender(); });
       });
       var search = root.querySelector("[data-cl-search]");
       if (search) {
         var timer;
         search.addEventListener("input", function () {
+          clearSelectedView();
           state.q = search.value;
           clearTimeout(timer);
           timer = setTimeout(rerender, 200);
@@ -1270,6 +1361,7 @@
       }
       root.querySelectorAll("[data-cl-quick]").forEach(function (btn) {
         btn.addEventListener("click", function () {
+          clearSelectedView();
           var id = btn.getAttribute("data-cl-quick");
           var val = btn.getAttribute("data-cl-qval");
           if (state.cond[id] === val) delete state.cond[id];
@@ -1278,14 +1370,15 @@
         });
       });
       root.querySelectorAll("[data-cl-reset]").forEach(function (btn) {
-        btn.addEventListener("click", function () { state.cond = {}; state.q = ""; rerender(); });
+        btn.addEventListener("click", function () { clearSelectedView(); ui.saveViewOpen = null; state.cond = {}; state.q = ""; rerender(); });
       });
       root.querySelectorAll("[data-cl-rm]").forEach(function (btn) {
-        btn.addEventListener("click", function () { delete state.cond[btn.getAttribute("data-cl-rm")]; rerender(); });
+        btn.addEventListener("click", function () { clearSelectedView(); delete state.cond[btn.getAttribute("data-cl-rm")]; rerender(); });
       });
       root.querySelectorAll("[data-sort]").forEach(function (th) {
         th.addEventListener("click", function (e) {
           if (e.target.closest(".ork-col-filt")) return;
+          clearSelectedView();
           var id = th.getAttribute("data-sort");
           if (state.sort === id) state.rev = !state.rev;
           else { state.sort = id; state.rev = false; }
@@ -1408,20 +1501,31 @@
           rerender();
         });
       });
-      root.querySelectorAll("[data-fp-save]").forEach(function (btn) {
+      function commitSaveView(place) {
+        var inp = root.querySelector("[data-cl-save-inp]");
+        var name = inp && inp.value ? inp.value.trim() : "";
+        if (!name) return;
+        store.views = store.views || [];
+        store.views.push({ name: name, snapshot: saveViewSnapshot(state) });
+        ui.saveViewOpen = null;
+        ui.selectedViewIdx = String(store.views.length - 1);
+        writeStore(store);
+        rerender();
+      }
+      root.querySelectorAll("[data-cl-save-open]").forEach(function (btn) {
         btn.addEventListener("click", function () {
-          var name = window.prompt("Название вида");
-          if (!name) return;
-          store.views = store.views || [];
-          store.views.push({
-            name: name.trim(),
-            snapshot: {
-              tab: state.tab, q: state.q, sort: state.sort, rev: state.rev,
-              cond: Object.assign({}, state.cond), cols: state.cols.slice(), view: state.view,
-            },
-          });
-          writeStore(store);
+          ui.saveViewOpen = btn.getAttribute("data-cl-save-open");
           rerender();
+          var inp = root.querySelector("[data-cl-save-inp]");
+          if (inp) inp.focus();
+        });
+      });
+      root.querySelectorAll("[data-cl-save-ok]").forEach(function (btn) {
+        btn.addEventListener("click", function () { commitSaveView(btn.getAttribute("data-cl-save-place")); });
+      });
+      root.querySelectorAll("[data-cl-save-inp]").forEach(function (inp) {
+        inp.addEventListener("keydown", function (e) {
+          if (e.key === "Enter") { e.preventDefault(); commitSaveView(ui.saveViewOpen); }
         });
       });
       root.querySelectorAll("[data-cl-cols]").forEach(function (btn) {
@@ -1519,7 +1623,7 @@
         });
       });
       root.querySelectorAll("[data-cl-view]").forEach(function (btn) {
-        btn.addEventListener("click", function () { state.view = btn.getAttribute("data-cl-view"); rerender(); });
+        btn.addEventListener("click", function () { clearSelectedView(); state.view = btn.getAttribute("data-cl-view"); rerender(); });
       });
       root.querySelectorAll("[data-cl-fs], [data-cl-fs-exit]").forEach(function (btn) {
         btn.addEventListener("click", function () { state.fs = btn.hasAttribute("data-cl-fs-exit") ? false : !state.fs; rerender(); });
@@ -1574,21 +1678,20 @@
       if (vpick) {
         vpick.addEventListener("change", function () {
           var idx = vpick.value;
-          if (idx === "") return;
+          ui.selectedViewIdx = idx;
+          if (idx === "") { rerender(); return; }
           var v = store.views[Number(idx)];
           if (!v || !v.snapshot) return;
-          Object.assign(state, v.snapshot);
-          state.cond = Object.assign({}, v.snapshot.cond || {});
-          state.cols = (v.snapshot.cols || DEFAULT_COLS).slice();
+          applyViewSnapshot(state, v.snapshot);
           rerender();
         });
       }
       var vdel = root.querySelector("[data-cl-viewdel]");
       if (vdel) {
         vdel.addEventListener("click", function () {
-          var vpick2 = root.querySelector("[data-cl-viewpick]");
-          if (!vpick2 || vpick2.value === "") return;
-          store.views.splice(Number(vpick2.value), 1);
+          if (ui.selectedViewIdx === "") return;
+          store.views.splice(Number(ui.selectedViewIdx), 1);
+          ui.selectedViewIdx = "";
           writeStore(store);
           rerender();
         });

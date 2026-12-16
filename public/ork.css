@@ -875,11 +875,88 @@ html[data-theme="dark"] .ork-cl-wait-you { color: #f0c060; }
 .ork-cl-pick > span { white-space: nowrap; flex-shrink: 0; }
 .ork-cl-pick__sel { min-width: 132px; height: 38px; min-height: 38px; box-sizing: border-box; }
 .ork-cl-summary-card { overflow: hidden; }
-body.ork-claims-fs .legacy-app > .legacy-frame > #workspace-topbar,
+body.ork-claims-fs { overflow: hidden; }
 body.ork-claims-fs #workspace-sidebar,
-body.ork-claims-fs .clients-page-header { display: none !important; }
-body.ork-claims-fs .legacy-content { padding-top: 8px; max-height: 100vh; overflow: auto; }
-body.ork-claims-fs .ork-cl-shell--fs { position: sticky; top: 0; z-index: 5; background: var(--rf-page-bg); padding-bottom: 8px; }
+body.ork-claims-fs #workspace-topbar,
+body.ork-claims-fs .clients-page-header,
+body.ork-claims-fs #ork-agent-banner,
+body.ork-claims-fs #ork-state { display: none !important; }
+@media (min-width: 1024px) {
+  body.ork-claims-fs .legacy-app { display: block !important; height: 100vh; min-height: 100vh; }
+}
+body.ork-claims-fs .legacy-app .legacy-frame {
+  margin: 0 !important;
+  width: 100%;
+  max-width: 100%;
+  min-height: 100vh;
+  height: 100vh;
+  max-height: 100vh;
+}
+body.ork-claims-fs .legacy-content {
+  padding: 0 12px 8px;
+  margin: 0;
+  box-sizing: border-box;
+  height: 100vh;
+  max-height: 100vh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+body.ork-claims-fs #ork-app,
+body.ork-claims-fs [data-ork-panel="claims"],
+body.ork-claims-fs #ork-claims {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+body.ork-claims-fs .ork-cl-shell--fs {
+  flex-shrink: 0;
+  width: 100%;
+}
+body.ork-claims-fs .ork-cl-fs-chrome {
+  position: sticky;
+  top: 0;
+  z-index: 25;
+  background: var(--rf-page-bg);
+  padding-top: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--rf-border);
+}
+body.ork-claims-fs .ork-cl-fs-row1,
+body.ork-claims-fs .ork-cl-fs-row2 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+}
+body.ork-claims-fs .ork-cl-fs-row2 { margin-top: 8px; }
+body.ork-claims-fs .ork-cl-fs-row3 { margin-top: 8px; }
+body.ork-claims-fs .ork-cl-fs-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  width: 100%;
+}
+body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--rf-surface);
+}
+body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
+  z-index: 6;
+}
+.ork-cl-save-view-form { display: inline-flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; vertical-align: middle; }
+.ork-cl-save-view-inp { width: 11rem; max-width: min(11rem, 100%); height: 38px; min-height: 38px; box-sizing: border-box; }
+.ork-cl-views__sel { min-width: 132px; height: 38px; min-height: 38px; box-sizing: border-box; }
+.ork-cl-views-del {
+  border: 0; background: transparent; padding: 0; font: inherit; font-size: 13px;
+  color: var(--rf-text-muted); cursor: pointer; text-decoration: underline; text-underline-offset: 2px;
+}
+.ork-cl-views-del:hover { color: var(--rf-text); }
+.ork-cl-reset-n { flex-shrink: 0; white-space: nowrap; }
 .ork-cl-exit { border: 0; background: transparent; cursor: pointer; color: var(--rf-text-muted); font-size: 13px; }
 @media (max-width: 760px) {
   .ork-cl-desktop { display: none !important; }
@@ -910,5 +987,9 @@ body.ork-claims-fs .ork-cl-shell--fs { position: sticky; top: 0; z-index: 5; bac
   .ork-overlay[data-overlay="cols"] { align-items: flex-end; padding: 0; }
   .ork-fp { width: 100%; max-height: 85vh; height: auto; border-left: 0; border-top: 1px solid var(--rf-border); border-radius: 12px 12px 0 0; }
   .ork-cp { width: 100%; max-height: 85vh; height: auto; border-radius: 12px 12px 0 0; border-left: 0; border-right: 0; border-bottom: 0; }
+  body.ork-claims-fs .ork-cl-fs-row1,
+  body.ork-claims-fs .ork-cl-fs-row2 { flex-direction: column; align-items: stretch; }
+  body.ork-claims-fs .ork-cl-search { max-width: none; width: 100%; }
+  body.ork-claims-fs .ork-cl-exit__esc { display: none; }
   body.ork-page { overflow-x: hidden; }
 }
