@@ -134,7 +134,7 @@ describe("GET /api/ork/dashboard", { concurrency: false }, () => {
       });
     assert.equal(createApr.status, 201);
     const approvalId = createApr.body.id as string;
-    const decided = await lk("patch", `/approvals/${approvalId}`, "ork").send({ decision: "ok", channel: "lk" });
+    const decided = await lk("post", `/approvals/${approvalId}/decision`, "ork").send({ decision: "ok" });
     assert.equal(decided.status, 200);
     const dash = await lk("get", "/dashboard", "ork");
     assert.ok(dash.body.approvers.length >= 1);

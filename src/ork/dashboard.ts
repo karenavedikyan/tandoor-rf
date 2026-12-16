@@ -13,9 +13,16 @@ import {
   type SlaNorms,
 } from "./sla";
 
-const STAGE_ORDER = [
-  "P1", "P2", "P3", "M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5", "P4", "P5", "P6",
-] as const;
+const STAGE_GROUPS: Array<{ code: string; title: string; codes: readonly string[] }> = [
+  { code: "P1", title: "Приём", codes: ["P1"] },
+  { code: "P2", title: "Классификация", codes: ["P2"] },
+  { code: "P3", title: "Проверка", codes: ["P3"] },
+  { code: "M1–M5", title: "Механика", codes: ["M1", "M2", "M3", "M4", "M5"] },
+  { code: "F1–F5", title: "Фабрика", codes: ["F1", "F2", "F3", "F4", "F5"] },
+  { code: "P4", title: "Решение", codes: ["P4"] },
+  { code: "P5", title: "Исполнение", codes: ["P5"] },
+  { code: "P6", title: "Контроль сроков", codes: ["P6"] },
+];
 
 const NORM_STAGE_CODES: Record<ClaimSlaKind, readonly string[]> = {
   client_reply: ["P1", "P2", "P3"],
@@ -64,11 +71,11 @@ function normSubtitle(kind: ClaimSlaKind, norms: SlaNorms): string {
     case "client_reply":
       return `норма ${norms.clientReplyHours} ч · P1–P3`;
     case "materials":
-      return `${norms.materialsDays} дн · M1–M5`;
+      return `норма ${norms.materialsDays} дн · M1–M5`;
     case "decision":
-      return `${norms.decisionDays} дн · P4–P7`;
+      return `норма ${norms.decisionDays} дн · P4–P7`;
     case "factory":
-      return `${norms.factoryDays} дн · F1–F5`;
+      return `норма ${norms.factoryDays} дн · F1–F5`;
   }
 }
 
@@ -201,7 +208,7 @@ export type OrkDashboardResponse = {
     avg_overdue_ms: number | null;
     stage_filter: string;
   }>;
-  stages: Array<{ code: string; title: string; count: number; overdue: number; stage_name: string }>;
+  stages: Array<{ code: string; title: string; count: number; overdue: number; stage_filter: string }>;
   agents: Array<{
     code: string;
     title: string;
@@ -344,30 +351,38 @@ export async function loadOrkDashboard(pool: Pool, actor: OrkActor, now = new Da
   const normStats = computeNormStats(segmentsByClaim, norms, now);
 
   const agentCatalog = await pool.query<{ code: string; title: string }>(
-    `SELECT code, title FROM ork_agents WHERE section = 'ork'`,
+    `SELECT code, title FROM ork_agents WHERE section = 'ork' AND active ORDER BY sort_order, code`,
   );
-  const agentTitleByCode = new Map(agentCatalog.rows.map((r) => [r.code, r.title.trim() || r.code]));
 
-  const agents = [...agentAgg.entries()]
-    .map(([code, v]) => ({
-      code,
-      title: agentTitleByCode.get(code) ?? v.title,
-      count: v.count,
-      overdue: v.overdue,
-      waiting_you: v.waiting_you,
-    }))
-    .sort((a, b) => b.count - a.count || a.title.localeCompare(b.title, "ru"));
-
-  const stages = STAGE_ORDER.map((code) => {
-    const agg = stageAgg.get(code) ?? { count: 0, overdue: 0 };
-    const title = ORK_STAGES[code] ?? code;
-    const shortTitle = title.includes(":") ? title.split(":").slice(1).join(":").trim() : title;
+  const agents = agentCatalog.rows.map((ag) => {
+    const bucket = agentAgg.get(ag.code);
     return {
-      code,
-      title: shortTitle,
-      count: agg.count,
-      overdue: agg.overdue,
-      stage_name: title,
+      code: ag.code,
+      title: ag.title.trim() || ag.code,
+      count: bucket?.count ?? 0,
+      overdue: bucket?.overdue ?? 0,
+      waiting_you: bucket?.waiting_you ?? 0,
+    };
+  });
+
+  const stages = STAGE_GROUPS.map((group) => {
+    let count = 0;
+    let overdue = 0;
+    const names: string[] = [];
+    for (const code of group.codes) {
+      const agg = stageAgg.get(code);
+      if (agg) {
+        count += agg.count;
+        overdue += agg.overdue;
+      }
+      names.push(ORK_STAGES[code] ?? code);
+    }
+    return {
+      code: group.code,
+      title: group.title,
+      count,
+      overdue,
+      stage_filter: names.join("|"),
     };
   });
 
