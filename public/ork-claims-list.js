@@ -4,6 +4,7 @@
 
   var STORAGE_KEY = "orkClaimsListV1";
   var DEFAULT_COLS = ["claim", "client", "stage", "due", "status"];
+  var GROUP_ORDER = ["Работа", "Товар", "Продажи", "Клиент", "Сроки и суммы", "Согласования"];
   var QUICK = [
     { id: "sla", value: "overdue", label: "Просрочено" },
     { id: "repeat", value: "1", label: "Повторные" },
@@ -11,15 +12,35 @@
     { id: "amount", value: "20000..", label: "Свыше 20 000 ₽" },
     { id: "biz", value: "retail", label: "Розница" },
   ];
+  var SORT_OPTS = [
+    { id: "due", label: "Срок" },
+    { id: "num", label: "Номер" },
+    { id: "amount", label: "Сумма" },
+    { id: "upd", label: "Обновлено" },
+    { id: "client", label: "Клиент" },
+    { id: "stage", label: "Этап" },
+    { id: "status", label: "Статус" },
+  ];
+  var PM_OPTS = [
+    { id: "n", label: "Количество" },
+    { id: "sum", label: "Сумма" },
+    { id: "late", label: "Просрочено" },
+    { id: "avg", label: "Средний срок решения" },
+    { id: "rep", label: "Доля повторов" },
+  ];
+
+  var ui = { panel: null, colPop: null, colsDraft: null, escBound: false, fpGroupsOpen: false };
+  var allRowsCache = [];
 
   function fieldsForExpert(me) {
     var isExpert = me && me.user && (me.user.orkRoles || []).indexOf("project_expert") >= 0;
-    return {
-      claim: { id: "claim", label: "Рекламация", group: "Работа", type: "text", pinned: true },
+    var f = {
+      claim: { id: "claim", label: "Рекламация · сумма", group: "Работа", type: "text", pinned: true },
       num: { id: "num", label: "Номер", group: "Работа", type: "text" },
       type: { id: "type", label: "Вид обращения", group: "Работа", type: "list", key: "type_label" },
       stage: { id: "stage", label: "Этап", group: "Работа", type: "list", key: "stage_name" },
-      status: { id: "status", label: "Статус", group: "Работа", type: "list" },
+      status: { id: "status", label: "Статус", group: "Работа", type: "list",
+        extraList: ["Ждёт решения (вас или других)"] },
       agent: { id: "agent", label: "Агент", group: "Работа", type: "list", empty: "Нет (закрыта)" },
       resp: { id: "resp", label: "Ответственный", group: "Работа", type: "list", hidden: isExpert },
       cause: { id: "cause", label: "Причина", group: "Работа", type: "list" },
@@ -47,7 +68,8 @@
       pay: { id: "pay", label: "Вид оплаты", group: "Клиент", type: "list" },
       inn: { id: "inn", label: "ИНН", group: "Клиент", type: "text", hidden: isExpert },
       phone: { id: "phone", label: "Телефон", group: "Клиент", type: "text", hidden: isExpert },
-      sla: { id: "sla", label: "Срок SLA", group: "Сроки и суммы", type: "list", slaLabels: { overdue: "Просрочено", warn: "На грани", ok: "В норме", "": "Закрыта" } },
+      sla: { id: "sla", label: "Срок SLA", group: "Сроки и суммы", type: "list",
+        slaLabels: { overdue: "Просрочено", warn: "На грани", ok: "В норме", "": "Закрыта" } },
       amount: { id: "amount", label: "Сумма", group: "Сроки и суммы", type: "number" },
       created: { id: "created", label: "Принята", group: "Сроки и суммы", type: "date" },
       due: { id: "due", label: "Срок", group: "Сроки и суммы", type: "date" },
@@ -57,15 +79,26 @@
       second: { id: "second", label: "Второй согласующий", group: "Согласования", type: "bool" },
       channel: { id: "channel", label: "Канал решения", group: "Согласования", type: "list", empty: "Решения нет" },
     };
+    f._isExpert = isExpert;
+    f._expertCats = isExpert && me.user.expertCategoryLabels ? me.user.expertCategoryLabels : null;
+    return f;
+  }
+
+  function colsEqual(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
   }
 
   function readStore() {
     try {
       var raw = window.name && window.name.indexOf(STORAGE_KEY) === 0 ? window.name.slice(STORAGE_KEY.length + 1) : "";
-      if (!raw) return { views: [] };
-      return JSON.parse(decodeURIComponent(raw));
+      if (!raw) return { views: [], scrollY: 0, listQuery: "" };
+      var p = JSON.parse(decodeURIComponent(raw));
+      if (!p.views) p.views = [];
+      return p;
     } catch (e) {
-      return { views: [] };
+      return { views: [], scrollY: 0, listQuery: "" };
     }
   }
 
@@ -75,9 +108,18 @@
     } catch (e) { /* ignore */ }
   }
 
-  function parseQuery() {
+  function fieldIds() {
+    var f = fieldsForExpert(null);
+    return Object.keys(f).filter(function (k) { return k[0] !== "_" && f[k] && !f[k].hidden; });
+  }
+
+  function parseQuery(me) {
+    var fields = fieldsForExpert(me);
     var q = new URLSearchParams(window.location.search);
-    var out = { cond: {}, cols: null, sort: "due", rev: false, view: "list", tab: "open", q: "", fs: false, cut: "", cut2: "", pm: "n" };
+    var out = {
+      cond: {}, cols: null, sort: "due", rev: false, view: "list", tab: "open", q: "", fs: false,
+      cut: "cat", cut2: "", pm: "n",
+    };
     q.forEach(function (v, k) {
       if (k === "sort") out.sort = v;
       else if (k === "rev" && v === "1") out.rev = true;
@@ -86,10 +128,10 @@
       else if (k === "q") out.q = v;
       else if (k === "fs" && v === "1") out.fs = true;
       else if (k === "cols") out.cols = v.split("|").filter(Boolean);
-      else if (k === "cut") out.cut = v;
+      else if (k === "cut" && v) out.cut = v;
       else if (k === "cut2") out.cut2 = v;
       else if (k === "pm") out.pm = v;
-      else if (fieldsForExpert(null)[k] && !fieldsForExpert(null)[k].hidden) out.cond[k] = v;
+      else if (fields[k] && !fields[k].hidden) out.cond[k] = v;
     });
     return out;
   }
@@ -100,12 +142,14 @@
     if (state.q) p.set("q", state.q);
     if (state.sort && state.sort !== "due") p.set("sort", state.sort);
     if (state.rev) p.set("rev", "1");
-    if (state.view === "summary") p.set("view", "summary");
+    if (state.view === "summary") {
+      p.set("view", "summary");
+      if (state.cut && state.cut !== "cat") p.set("cut", state.cut);
+      if (state.cut2) p.set("cut2", state.cut2);
+      if (state.pm && state.pm !== "n") p.set("pm", state.pm);
+    }
     if (state.fs) p.set("fs", "1");
-    if (state.cut) p.set("cut", state.cut);
-    if (state.cut2) p.set("cut2", state.cut2);
-    if (state.pm && state.pm !== "n") p.set("pm", state.pm);
-    if (state.cols && state.cols.length) p.set("cols", state.cols.join("|"));
+    if (state.cols && !colsEqual(state.cols, DEFAULT_COLS)) p.set("cols", state.cols.join("|"));
     Object.keys(state.cond).forEach(function (k) {
       if (fields[k] && !fields[k].hidden) p.set(k, state.cond[k]);
     });
@@ -117,9 +161,10 @@
   }
 
   function fieldVal(row, f) {
+    if (!f) return "";
     if (f.id === "claim") return (row.num || "") + " " + (row.amount || "");
     if (f.key) return row[f.key];
-  if (f.id === "waits" && Array.isArray(row.waits)) return row.waits.join(", ");
+    if (f.id === "waits" && Array.isArray(row.waits)) return row.waits.join(", ");
     var v = row[f.id];
     if (f.type === "bool") return v ? "1" : "0";
     if (f.id === "sla" && f.slaLabels) return f.slaLabels[v] || f.slaLabels[""];
@@ -167,9 +212,7 @@
     return opts.some(function (o) { return s === o || (o === "" && !s); });
   }
 
-  function isClosed(row) {
-    return Boolean(row.closed);
-  }
+  function isClosed(row) { return Boolean(row.closed); }
 
   function applyTab(row, tab) {
     if (tab === "closed") return isClosed(row);
@@ -187,7 +230,7 @@
       if (sort === "amount" || sort === "repeat") {
         av = Number(a[sort]) || 0;
         bv = Number(b[sort]) || 0;
-      } else if (sort === "sla") {
+      } else if (sort === "sla" || sort === "due") {
         av = a.sla_due_at || "";
         bv = b.sla_due_at || "";
       } else if (sort === "upd") {
@@ -206,12 +249,64 @@
     });
   }
 
+  function fmtDuration(ms) {
+    if (!(ms > 0)) return "0 мин";
+    var m = Math.floor(ms / 60000);
+    var h = Math.floor(m / 60);
+    var d = Math.floor(h / 24);
+    m %= 60;
+    h %= 24;
+    var parts = [];
+    if (d) parts.push(d + " дн");
+    if (h) parts.push(h + " ч");
+    if (m || !parts.length) parts.push(m + " мин");
+    return parts.join(" ");
+  }
+
+  function listValues(rows, fieldId, fields) {
+    var f = fields[fieldId];
+    if (!f) return [];
+    var set = {};
+    rows.forEach(function (row) {
+      var v = fieldVal(row, f);
+      if (v) set[String(v)] = true;
+    });
+    var arr = Object.keys(set).sort(function (a, b) { return a.localeCompare(b, "ru"); });
+    if (f.extraList) arr = f.extraList.concat(arr.filter(function (x) { return f.extraList.indexOf(x) < 0; }));
+    if (fieldId === "cat" && fields._expertCats) {
+      arr = arr.filter(function (v) { return fields._expertCats.indexOf(v) >= 0; });
+    }
+    return arr;
+  }
+
+  function persistNav(store) {
+    store.scrollY = window.scrollY;
+    store.listQuery = window.location.search;
+    writeStore(store);
+  }
+
+  function bindEsc(state, rerender) {
+    if (ui.escBound) return;
+    ui.escBound = true;
+    document.addEventListener("keydown", function (e) {
+      if (e.key !== "Escape") return;
+      if (ui.colPop) { ui.colPop = null; rerender(); return; }
+      if (ui.panel === "cols") { ui.panel = null; ui.colsDraft = null; rerender(); return; }
+      if (ui.panel === "filters") { ui.panel = null; rerender(); return; }
+      if (state.fs) { state.fs = false; rerender(); }
+    });
+  }
+
   window.OrkClaimsList = {
     load: function (ctx) {
       var root = document.getElementById("ork-claims");
       if (!root) return Promise.resolve();
       root.innerHTML = '<p class="ork-muted">Загрузка списка…</p>';
       return ctx.request("/api/ork/claims").then(function (data) {
+        var store = readStore();
+        if (store.scrollY && store.listQuery === window.location.search) {
+          setTimeout(function () { window.scrollTo(0, store.scrollY); }, 0);
+        }
         window.OrkClaimsList.render(ctx, data);
       });
     },
@@ -222,21 +317,19 @@
       var fmtRub = ctx.fmtRub;
       var me = ctx.meCache;
       var fields = fieldsForExpert(me);
-      var state = parseQuery();
-      if (!state.cols) state.cols = DEFAULT_COLS.slice();
-      state.cols = state.cols.filter(function (id) { return fields[id] && !fields[id].hidden; });
-      if (!state.cols.length) state.cols = DEFAULT_COLS.slice();
+      var state = parseQuery(me);
+      var cols = state.cols ? state.cols.filter(function (id) { return fields[id] && !fields[id].hidden; }) : DEFAULT_COLS.slice();
+      if (!cols.length) cols = DEFAULT_COLS.slice();
+      state.cols = cols;
       var store = readStore();
-      var all = data.items || [];
+      allRowsCache = data.items || [];
       var tabs = data.tabs || { open: 0, waiting_me: 0, overdue: 0, closed: 0 };
 
       function filtered() {
         var needle = (state.q || "").trim().toLowerCase();
-        return all.filter(function (row) {
+        return allRowsCache.filter(function (row) {
           if (!applyTab(row, state.tab)) return false;
-          if (needle && !(String(row.num).toLowerCase().indexOf(needle) >= 0 || String(row.client).toLowerCase().indexOf(needle) >= 0)) {
-            return false;
-          }
+          if (needle && !(String(row.num).toLowerCase().indexOf(needle) >= 0 || String(row.client).toLowerCase().indexOf(needle) >= 0)) return false;
           return Object.keys(state.cond).every(function (k) { return matchCond(row, k, state.cond[k], fields); });
         });
       }
@@ -246,22 +339,16 @@
         sortRows(rows, state.sort, state.rev, fields);
         var sum = rows.reduce(function (acc, r) { return acc + (Number(r.amount) || 0); }, 0);
         var condCount = Object.keys(state.cond).length;
-        var isExpert = me && me.user && (me.user.orkRoles || []).indexOf("project_expert") >= 0;
-        var expertNote = isExpert && me.user.expertCategoryLabels && me.user.expertCategoryLabels.length
-          ? " · только ваши категории" : "";
+        var isExpert = fields._isExpert;
+        var expertNote = isExpert && fields._expertCats ? " · только ваши категории" : "";
+        document.body.classList.toggle("ork-claims-fs", Boolean(state.fs));
 
-        if (state.fs) document.body.classList.add("ork-claims-fs");
-        else document.body.classList.remove("ork-claims-fs");
-
-        var tabBtns = [
-          ["open", "Открытые", tabs.open],
-          ["waiting_me", "Ждут меня", tabs.waiting_me],
-          ["overdue", "Просрочены", tabs.overdue],
-          ["closed", "Закрытые", tabs.closed],
-        ].map(function (t) {
-          var act = state.tab === t[0] ? " ork-subtabs__btn--active" : "";
-          return '<button type="button" class="ork-subtabs__btn' + act + '" data-cl-tab="' + t[0] + '">' + esc(t[1]) +
-            (t[2] ? '<span class="ork-tab-count">' + t[2] + "</span>" : "") + "</button>";
+        var tabSeg = ["open", "waiting_me", "overdue", "closed"].map(function (id) {
+          var labels = { open: "Открытые", waiting_me: "Ждут меня", overdue: "Просрочены", closed: "Закрытые" };
+          var n = tabs[id] || 0;
+          var act = state.tab === id ? " ork-cl-seg__btn--active" : "";
+          return '<button type="button" class="ork-cl-seg__btn' + act + '" data-cl-tab="' + id + '">' + esc(labels[id]) +
+            '<span class="ork-cl-seg__count">' + n + "</span></button>";
         }).join("");
 
         var quickHtml = QUICK.map(function (q) {
@@ -269,9 +356,14 @@
           return '<button type="button" class="ork-chip' + on + '" data-cl-quick="' + esc(q.id) + '" data-cl-qval="' + esc(q.value) + '">' + esc(q.label) + "</button>";
         }).join("");
 
-        var viewsOpts = (store.views || []).map(function (v, i) {
-          return '<option value="' + i + '">' + esc(v.name) + "</option>";
-        }).join("");
+        var viewsBlock = "";
+        if (store.views && store.views.length) {
+          viewsBlock = '<div class="ork-cl-views"><label class="ork-muted">Виды</label><select data-cl-viewpick><option value="">—</option>' +
+            store.views.map(function (v, i) {
+              return '<option value="' + i + '">' + esc(v.name) + "</option>";
+            }).join("") +
+            '</select><button type="button" class="ork-cl-views-del" data-cl-viewdel title="Удалить вид" aria-label="Удалить">🗑</button></div>';
+        }
 
         var condChips = Object.keys(state.cond).map(function (k) {
           var f = fields[k];
@@ -280,148 +372,341 @@
             '<button type="button" class="ork-chip__x" data-cl-rm="' + esc(k) + '" aria-label="Убрать">×</button></span>';
         }).join("");
 
-        var truncated = data.truncated ? '<p class="ork-muted ork-claims-trunc">Показаны первые 3000</p>' : "";
-
-        var head = '<div class="ork-cl-toolbar' + (state.fs ? " ork-cl-toolbar--fs" : "") + '">' +
-          '<div class="ork-cl-row1">' +
-          '<input type="search" class="field__input ork-search-input" placeholder="Поиск" value="' + esc(state.q) + '" data-cl-search>' +
-          '<span class="ork-muted ork-cl-stats">Показано ' + rows.length + " из " + all.length + " · на сумму " + fmtRub(sum) + expertNote + "</span>" +
-          (condCount || state.q ? '<button type="button" class="workspace-button workspace-button--ghost" data-cl-reset>Сбросить · ' + (condCount + (state.q ? 1 : 0)) + "</button>" : "") +
-          '<button type="button" class="workspace-button workspace-button--secondary" data-cl-filters>Фильтры' + (condCount ? " " + condCount : "") + "</button>" +
-          '<button type="button" class="workspace-button workspace-button--secondary" data-cl-cols>Колонки</button>' +
-          '<div class="ork-segment ork-cl-viewseg"><button type="button" data-cl-view="list"' + (state.view === "list" ? ' class="ork-segment__btn ork-segment__btn--active"' : ' class="ork-segment__btn"') + '>Список</button>' +
-          '<button type="button" data-cl-view="summary"' + (state.view === "summary" ? ' class="ork-segment__btn ork-segment__btn--active"' : ' class="ork-segment__btn"') + '>Сводка</button></div>' +
-          (state.fs ? '<button type="button" class="workspace-button workspace-button--ghost ork-cl-exit" data-cl-fs>Выйти Esc</button>' : '<button type="button" class="workspace-button workspace-button--ghost ork-cl-fs" data-cl-fs>На весь экран</button>') +
-          "</div>" +
-          '<div class="ork-cl-row2"><div class="ork-subtabs">' + tabBtns + "</div>" +
-          '<div class="ork-cl-quick">' + quickHtml +
-          (store.views && store.views.length ? '<label class="ork-cl-views">Виды <select data-cl-viewpick><option value="">—</option>' + viewsOpts + "</select></label>" : "") +
-          "</div></div>" +
-          (condChips ? '<div class="ork-cl-conds">' + condChips + '<button type="button" class="pc-link" data-cl-reset>Сбросить</button></div>' : "") +
-          truncated + "</div>";
-
-        var body = state.view === "summary"
-          ? window.OrkClaimsList.renderSummary(ctx, rows, state, fields)
-          : window.OrkClaimsList.renderTable(ctx, rows, state, fields);
-
-        if (!rows.length) {
-          body = '<div class="ork-empty-block"><p>Нет совпадений</p><button type="button" class="workspace-button workspace-button--secondary" data-cl-reset>Сбросить поиск и условия</button></div>';
+        var summaryCtrls = "";
+        if (state.view === "summary") {
+          var listF = Object.keys(fields).filter(function (k) { return fields[k].type === "list" && !fields[k].hidden && k[0] !== "_"; });
+          var o1 = listF.map(function (k) {
+            return '<option value="' + esc(k) + '"' + (state.cut === k ? " selected" : "") + ">" + esc(fields[k].label) + "</option>";
+          }).join("");
+          var o2 = '<option value="">—</option>' + listF.map(function (k) {
+            return '<option value="' + esc(k) + '"' + (state.cut2 === k ? " selected" : "") + ">" + esc(fields[k].label) + "</option>";
+          }).join("");
+          var oPm = PM_OPTS.map(function (p) {
+            return '<option value="' + p.id + '"' + (state.pm === p.id ? " selected" : "") + ">" + esc(p.label) + "</option>";
+          }).join("");
+          summaryCtrls = '<div class="ork-cl-summary-ctrl">' +
+            '<label class="ork-cl-pick"><span>Группировать по</span><select class="field__input" data-cl-cut>' + o1 + "</select></label>" +
+            '<label class="ork-cl-pick"><span>и по</span><select class="field__input" data-cl-cut2>' + o2 + "</select></label>" +
+            '<label class="ork-cl-pick"><span>Показатель</span><select class="field__input" data-cl-pm>' + oPm + "</select></label></div>";
         }
 
-        root.innerHTML = head + body;
+        var colsBtn = state.view === "list"
+          ? '<button type="button" class="ork-cl-iconbtn" data-cl-cols><span class="ork-cl-iconbtn__ico ork-ico-cols" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">Колонки</span></button>'
+          : "";
+
+        var toolbar =
+          '<div class="ork-cl-shell' + (state.fs ? " ork-cl-shell--fs" : "") + '">' +
+          '<div class="ork-cl-bar1">' +
+          '<div class="ork-cl-seg ork-cl-seg--tabs">' + tabSeg + "</div>" +
+          '<div class="ork-cl-bar1__right">' +
+          '<label class="ork-cl-search"><span class="ork-cl-search__ico" aria-hidden="true"></span>' +
+          '<input type="search" class="field__input" placeholder="Номер, клиент" value="' + esc(state.q) + '" data-cl-search autocomplete="off"></label>' +
+          '<button type="button" class="ork-cl-filtbtn" data-cl-filters><span class="ork-cl-filtbtn__ico" aria-hidden="true"></span>Фильтры' +
+          (condCount ? '<span class="ork-cl-filtbtn__n">' + condCount + "</span>" : "") + "</button></div></div>" +
+          '<div class="ork-cl-bar2">' + quickHtml + viewsBlock + "</div>" +
+          '<div class="ork-cl-bar3">' +
+          '<div class="ork-cl-bar3__left">' + (state.view === "summary" ? summaryCtrls : "") +
+          '<span class="ork-muted ork-cl-stats">Показано ' + rows.length + " из " + allRowsCache.length + " · на сумму " + fmtRub(sum) + expertNote + "</span></div>" +
+          '<div class="ork-cl-bar3__right">' + colsBtn +
+          '<button type="button" class="ork-cl-iconbtn" data-cl-fs><span class="ork-cl-iconbtn__ico ork-ico-fs" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">На весь экран</span></button>' +
+          '<div class="ork-cl-toggle"><button type="button" data-cl-view="list"' + (state.view === "list" ? ' class="ork-cl-toggle__on"' : "") +
+          '>Список</button><button type="button" data-cl-view="summary"' + (state.view === "summary" ? ' class="ork-cl-toggle__on"' : "") + ">Сводка</button></div>" +
+          (state.fs ? '<button type="button" class="ork-cl-exit" data-cl-fs-exit>Выйти <span class="ork-cl-exit__esc">Esc</span></button>' : "") +
+          "</div></div>" +
+          (condChips ? '<div class="ork-cl-conds">' + condChips + '<button type="button" class="pc-link" data-cl-reset>Сбросить</button></div>' : "") +
+          (data.truncated ? '<p class="ork-muted ork-cl-trunc">Показаны первые 3000</p>' : "") + "</div>";
+
+        var body = "";
+        if (!rows.length) {
+          body = '<div class="ork-cl-card ork-empty-block"><p>Нет совпадений</p><button type="button" class="workspace-button workspace-button--secondary" data-cl-reset>Сбросить поиск и условия</button></div>';
+        } else if (state.view === "summary") {
+          body = window.OrkClaimsList.renderSummary(ctx, rows, state, fields, allRowsCache);
+        } else {
+          body = window.OrkClaimsList.renderTable(ctx, rows, state, fields, store);
+        }
+
+        var overlays = window.OrkClaimsList.renderOverlays(ctx, state, fields, rows, store, rerender);
+
+        root.innerHTML = toolbar + body + overlays;
         syncQuery(state, fields);
-        window.OrkClaimsList.bind(ctx, root, state, fields, store, function () { renderMain(); }, all);
+        bindEsc(state, renderMain);
+        window.OrkClaimsList.bind(ctx, root, state, fields, store, renderMain, allRowsCache);
       }
 
+      function rerender() { renderMain(); }
       renderMain();
     },
-    renderTable: function (ctx, rows, state, fields) {
+
+    renderTable: function (ctx, rows, state, fields, store) {
       var esc = ctx.esc;
       var fmtRub = ctx.fmtRub;
       var cols = state.cols;
+      var q = window.location.search;
       var head = cols.map(function (id, idx) {
         var f = fields[id];
-        var active = state.sort === id ? " ork-th--sorted" : "";
-        var arrow = state.sort === id ? (state.rev ? " ↓" : " ↑") : "";
-        var filt = id !== "claim" ? '<button type="button" class="ork-col-filt" data-col-filt="' + esc(id) + '" title="Условие">▾</button>' : "";
-        return "<th class=\"ork-th" + active + (idx === 0 ? " ork-th--pin" : "") + "\" data-sort=\"" + esc(id) + "\">" + esc(f ? f.label : id) + arrow + filt + "</th>";
+        var hasCond = Boolean(state.cond[id]);
+        var sorted = state.sort === id;
+        var cls = "ork-th" + (idx === 0 ? " ork-th--pin" : "") + (hasCond ? " ork-th--filt" : "") + (sorted ? " ork-th--sorted" : "");
+        var arrow = sorted ? (state.rev ? " ↓" : " ↑") : "";
+        var filt = '<button type="button" class="ork-col-filt" data-col-filt="' + esc(id) + '" title="Условие" aria-label="Условие"><span class="ork-ico-funnel"></span></button>';
+        return '<th class="' + cls + '" data-sort="' + esc(id) + '"><span class="ork-th__label">' + esc(f ? f.label : id) + arrow + "</span>" + filt + "</th>";
       }).join("");
+
       var trs = rows.map(function (row) {
-        var href = "/ork/claims/" + encodeURIComponent(row.id) + window.location.search;
+        var href = "/ork/claims/" + encodeURIComponent(row.id) + q;
         var cells = cols.map(function (id, idx) {
-          if (id === "claim") {
-            var meta = [row.cat, row.type_label, row.amount > 0 ? fmtRub(row.amount) : ""].filter(Boolean).join(" · ");
-            return "<td class=\"ork-td-pin\"><a class=\"pc-link\" href=\"" + esc(href) + "\">№" + esc(row.num) + "</a>" +
-              (meta ? '<div class="ork-muted">' + esc(meta) + "</div>" : "") + "</td>";
-          }
-          if (id === "client") {
-            var tags = [];
-            if (row.client_is_top) tags.push('<span class="ork-tag ork-tag--top">ТОП</span>');
-            if (row.client_is_key) tags.push('<span class="ork-tag ork-tag--key">Ключевой</span>');
-            if (row.repeat) tags.push('<span class="ork-tag">Повтор</span>');
-            if (row.expert === "Да") tags.push('<span class="ork-tag">Эксперт</span>');
-            return "<td><a class=\"pc-link\" href=\"" + esc(href) + "\">" + esc(row.client) + "</a> " + tags.join(" ") + "</td>";
-          }
-          if (id === "stage") {
-            return "<td><strong>" + esc(row.stage_name) + "</strong>" + (row.agent ? '<div class="ork-muted">' + esc(row.agent) + "</div>" : "") + "</td>";
-          }
-          if (id === "due") {
-            return "<td>" + window.OrkClaimsList.slaHtml(row) + "</td>";
-          }
-          if (id === "status") {
-            var cls = row.status === "Ждёт вас" ? "ork-status ork-status--waiting-you" : "ork-muted";
-            return "<td><span class=\"" + cls + "\">" + esc(row.status) + "</span></td>";
-          }
+          if (id === "claim") return "<td class=\"ork-td-pin\">" + window.OrkClaimsList.claimCell(esc, fmtRub, row) + "</td>";
+          if (id === "client") return "<td>" + window.OrkClaimsList.clientCell(esc, row) + "</td>";
+          if (id === "stage") return "<td>" + window.OrkClaimsList.stageCell(esc, row) + "</td>";
+          if (id === "due") return "<td>" + window.OrkClaimsList.slaHtml(row, fmtRub) + "</td>";
+          if (id === "status") return "<td>" + window.OrkClaimsList.statusCell(esc, row) + "</td>";
           var val = fieldVal(row, fields[id] || { id: id });
           return "<td>" + esc(val) + "</td>";
         }).join("");
-        return "<tr class=\"ork-claim-row\" data-href=\"" + esc(href) + "\">" + cells + "</tr>";
+        return '<tr class="ork-claim-row" tabindex="0" data-href="' + esc(href) + '">' + cells + "</tr>";
       }).join("");
-      return '<div class="ork-table-wrap ork-cl-table-wrap"><table class="ork-table ork-cl-table"><thead><tr>' + head +
-        "</tr></thead><tbody>" + trs + "</tbody></table></div>";
+
+      var mobile = rows.map(function (row) {
+        return window.OrkClaimsList.mobileCard(esc, fmtRub, row, cols, fields, q);
+      }).join("");
+
+      return '<div class="ork-cl-card ork-cl-desktop"><div class="ork-cl-table-wrap"><table class="ork-table ork-cl-table"><thead><tr>' +
+        head + "</tr></thead><tbody>" + trs + "</tbody></table></div></div>" +
+        '<div class="ork-cl-mobile">' + mobile + "</div>";
+    },
+
+    claimCell: function (esc, fmtRub, row) {
+      var meta = [row.cat, row.type_label, row.amount > 0 ? fmtRub(row.amount) : ""].filter(Boolean).join(" · ");
+      return '<div class="ork-cl-num">№' + esc(row.num) + "</div>" + (meta ? '<div class="ork-cl-meta">' + esc(meta) + "</div>" : "");
+    },
+    clientCell: function (esc, row) {
+      var tags = "";
+      if (row.client_is_top) tags += ' <span class="ork-cl-lbl">ТОП</span>';
+      if (row.client_is_key) tags += ' <span class="ork-cl-lbl">КЛЮЧЕВОЙ</span>';
+      if (row.repeat) tags += ' <span class="ork-cl-lbl ork-cl-lbl--repeat">ПОВТОР</span>';
+      if (row.expert === "Да") tags += ' <span class="ork-cl-lbl">ЭКСПЕРТ</span>';
+      var sub = [row.mgr, row.regional || row.terr].filter(Boolean).join(" · ");
+      return '<div class="ork-cl-client"><strong>' + esc(row.client) + "</strong>" + tags + "</div>" +
+        (sub ? '<div class="ork-cl-meta">' + esc(sub) + "</div>" : "");
+    },
+    stageCell: function (esc, row) {
+      var code = row.stage || "";
+      var name = row.stage_name || "";
+      var html = code ? "<strong>" + esc(code) + "</strong> " + esc(name) : esc(name);
+      if (row.agent) html += '<div class="ork-cl-meta">' + esc(row.agent) + "</div>";
+      return html;
+    },
+    statusCell: function (esc, row) {
+      if (row.status === "Ждёт вас") {
+        return '<span class="ork-cl-wait-you"><span class="ork-ico-bell" aria-hidden="true"></span>' + esc(row.status) + "</span>";
+      }
+      return '<span class="ork-cl-status-txt">' + esc(row.status) + "</span>";
     },
     slaHtml: function (row) {
-      if (row.closed) return '<span class="ork-muted">Закрыта</span>';
-      if (row.sla === "overdue") return '<span class="ork-overdue">Просрочено</span>';
-      if (row.sla === "warn" && row.sla_due_at) {
-        var left = Math.max(0, new Date(row.sla_due_at).getTime() - Date.now());
-        var h = Math.ceil(left / 3600000);
-        return '<span class="ork-due ork-due--soon">Осталось ' + h + " ч</span>";
+      if (row.closed) {
+        var d = new Date(row.closed);
+        var ds = isNaN(d.getTime()) ? "—" : d.toLocaleDateString("ru-RU");
+        return '<span class="ork-sla ork-sla--ok"><span class="ork-sla__dot"></span>' + ds + "</span>";
       }
-      if (row.sla_due_at) return '<span class="ork-due">' + new Date(row.sla_due_at).toLocaleDateString("ru-RU") + "</span>";
+      var due = row.sla_due_at ? new Date(row.sla_due_at).getTime() : NaN;
+      if (row.sla === "overdue" && Number.isFinite(due)) {
+        var over = fmtDuration(Date.now() - due);
+        return '<span class="ork-sla ork-sla--late"><span class="ork-sla__dot"></span>Просрочено ' + over + "</span>";
+      }
+      if (row.sla === "warn" && Number.isFinite(due)) {
+        var left = fmtDuration(due - Date.now());
+        return '<span class="ork-sla ork-sla--warn"><span class="ork-sla__dot"></span>Осталось ' + left + "</span>";
+      }
+      if (Number.isFinite(due)) {
+        return '<span class="ork-sla ork-sla--ok"><span class="ork-sla__dot"></span>' + new Date(due).toLocaleDateString("ru-RU") + "</span>";
+      }
       return '<span class="ork-muted">—</span>';
     },
+    mobileCard: function (esc, fmtRub, row, cols, fields, q) {
+      var href = "/ork/claims/" + encodeURIComponent(row.id) + q;
+      var extra = cols.filter(function (c) { return ["claim", "client", "stage", "due", "status"].indexOf(c) < 0; });
+      var extraHtml = extra.map(function (id) {
+        var f = fields[id];
+        if (!f) return "";
+        return '<div class="ork-mcard__row"><span class="ork-muted">' + esc(f.label) + "</span><span>" + esc(fieldVal(row, f)) + "</span></div>";
+      }).join("");
+      var meta = [row.cat, row.type_label, row.amount > 0 ? fmtRub(row.amount) : ""].filter(Boolean).join(" · ");
+      return '<article class="ork-mcard" data-href="' + esc(href) + '">' +
+        '<div class="ork-mcard__top"><span class="ork-cl-num">№' + esc(row.num) + "</span>" + window.OrkClaimsList.slaHtml(row) + "</div>" +
+        (meta ? '<div class="ork-cl-meta">' + esc(meta) + "</div>" : "") +
+        '<div class="ork-mcard__client">' + window.OrkClaimsList.clientCell(esc, row) + "</div>" +
+        '<div class="ork-mcard__foot"><span>' + window.OrkClaimsList.stageCell(esc, row) + "</span><span>" +
+        window.OrkClaimsList.statusCell(esc, row) + "</span></div>" + extraHtml + "</article>";
+    },
+
     renderSummary: function (ctx, rows, state, fields) {
       var esc = ctx.esc;
+      var fmtRub = ctx.fmtRub;
       var cut = state.cut || "cat";
       var cut2 = state.cut2 || "";
-      var pm = state.pm || "n";
-      var listFields = Object.keys(fields).filter(function (k) { return fields[k].type === "list" && !fields[k].hidden; });
-      var opts = listFields.map(function (k) {
-        return '<option value="' + esc(k) + '"' + (cut === k ? " selected" : "") + ">" + esc(fields[k].label) + "</option>";
-      }).join("");
-      var opts2 = '<option value="">—</option>' + listFields.map(function (k) {
-        return '<option value="' + esc(k) + '"' + (cut2 === k ? " selected" : "") + ">" + esc(fields[k].label) + "</option>";
-      }).join("");
       var groups = {};
       rows.forEach(function (row) {
-        var k1 = fieldVal(row, fields[cut] || { id: cut });
-        var k2 = cut2 ? fieldVal(row, fields[cut2] || { id: cut2 }) : "";
+        var k1 = fieldVal(row, fields[cut] || { id: cut }) || "—";
+        var k2 = cut2 ? (fieldVal(row, fields[cut2] || { id: cut2 }) || "—") : "";
         var key = String(k1) + "§" + String(k2);
         if (!groups[key]) groups[key] = { k1: k1, k2: k2, rows: [] };
         groups[key].rows.push(row);
       });
-      function metric(gs) {
-        var late = gs.rows.filter(function (r) { return r.sla === "overdue"; }).length;
-        var sum = gs.rows.reduce(function (a, r) { return a + (Number(r.amount) || 0); }, 0);
-        var rep = gs.rows.filter(function (r) { return r.repeat; }).length;
-        if (pm === "sum") return fmtRub(sum);
-        if (pm === "late") return late;
-        if (pm === "rep") return gs.rows.length ? Math.round((rep / gs.rows.length) * 100) + "%" : "—";
-        return gs.rows.length;
+      var keys = Object.keys(groups).sort(function (a, b) { return a.localeCompare(b, "ru"); });
+      var maxN = 0;
+      keys.forEach(function (k) { maxN = Math.max(maxN, groups[k].rows.length); });
+
+      function avgDays(gs) {
+        var acc = 0;
+        var n = 0;
+        gs.rows.forEach(function (r) {
+          if (!r.closed || !r.created) return;
+          var ms = new Date(r.closed).getTime() - new Date(r.created).getTime();
+          if (ms > 0) { acc += ms; n += 1; }
+        });
+        return n ? Math.round(acc / n / 86400000) + " дн" : "—";
       }
-      var fmtRub = ctx.fmtRub;
-      var body = Object.keys(groups).sort().map(function (key) {
+
+      function fmtNum(n) { return n > 0 ? String(n) : "—"; }
+      function fmtMoney(n) { return n > 0 ? fmtRub(n) : "—"; }
+
+      var colTitle = (fields[cut] && fields[cut].label) || "Группа";
+      var body = keys.map(function (key) {
         var g = groups[key];
         var lateN = g.rows.filter(function (r) { return r.sla === "overdue"; }).length;
-        return "<tr data-cut=\"" + esc(String(g.k1)) + "\" data-cut2=\"" + esc(String(g.k2)) + "\"><td>" + esc(g.k1) + (g.k2 ? " / " + esc(g.k2) : "") +
-          "</td><td>" + g.rows.length + "</td><td>" + fmtRub(g.rows.reduce(function (a, r) { return a + (Number(r.amount) || 0); }, 0)) +
-          '</td><td class="' + (lateN ? "ork-overdue" : "") + '">' + lateN + "</td><td>—</td><td>—</td></tr>";
+        var sum = g.rows.reduce(function (a, r) { return a + (Number(r.amount) || 0); }, 0);
+        var rep = g.rows.length ? Math.round((g.rows.filter(function (r) { return r.repeat; }).length / g.rows.length) * 100) : 0;
+        var barW = maxN ? Math.round((g.rows.length / maxN) * 100) : 0;
+        var label = esc(String(g.k1)) + (g.k2 ? " / " + esc(String(g.k2)) : "");
+        return '<tr class="ork-sum-row" data-cut-val="' + esc(String(g.k1)) + '" data-cut2-val="' + esc(String(g.k2)) + '">' +
+          '<td><button type="button" class="ork-sum-link" data-sum-cut="' + esc(cut) + '" data-sum-val="' + esc(String(g.k1)) + '">' + label + "</button></td>" +
+          '<td class="ork-num"><div class="ork-sum-bar-wrap"><div class="ork-sum-bar" style="width:' + barW + '%"></div><span>' + fmtNum(g.rows.length) + "</span></div></td>" +
+          '<td class="ork-num">' + fmtMoney(sum) + "</td>" +
+          '<td class="ork-num' + (lateN ? " ork-overdue" : "") + '">' + fmtNum(lateN) + "</td>" +
+          '<td class="ork-num">' + avgDays(g) + "</td>" +
+          '<td class="ork-num">' + (rep ? rep + "%" : "—") + "</td></tr>";
       }).join("");
-      return '<div class="ork-cl-summary"><label>Группировать по <select data-cl-cut>' + opts +
-        '</select></label> <label>и по <select data-cl-cut2>' + opts2 +
-        '</select></label> <label>Показатель <select data-cl-pm>' +
-        '<option value="n"' + (pm === "n" ? " selected" : "") + '>Количество</option>' +
-        '<option value="sum"' + (pm === "sum" ? " selected" : "") + '>Сумма</option>' +
-        '<option value="late"' + (pm === "late" ? " selected" : "") + '>Просрочено</option>' +
-        '<option value="rep"' + (pm === "rep" ? " selected" : "") + '>Доля повторов</option>' +
-        "</select></label></div>" +
-        '<div class="ork-table-wrap"><table class="ork-table"><thead><tr><th>Группа</th><th>Рекламаций</th><th>Сумма</th><th>Просрочено</th><th>Срок</th><th>Повторы</th></tr></thead><tbody>' +
-        body + '<tr class="ork-total"><td>Итого</td><td>' + rows.length + "</td><td>" + fmtRub(rows.reduce(function (a, r) { return a + (Number(r.amount) || 0); }, 0) ) +
-        "</td><td>" + rows.filter(function (r) { return r.sla === "overdue"; }).length + "</td><td>—</td><td>—</td></tr></tbody></table></div>";
+
+      var tLate = rows.filter(function (r) { return r.sla === "overdue"; }).length;
+      var tSum = rows.reduce(function (a, r) { return a + (Number(r.amount) || 0); }, 0);
+      return '<div class="ork-cl-card ork-cl-summary-card"><div class="ork-cl-table-wrap"><table class="ork-table ork-sum-table"><thead><tr>' +
+        "<th>" + esc(colTitle) + "</th><th>Рекламаций</th><th>Сумма</th><th>Просрочено</th><th>Срок решения</th><th>Повторы</th></tr></thead><tbody>" +
+        body + '<tr class="ork-sum-total"><td>Итого</td><td class="ork-num">' + fmtNum(rows.length) + '</td><td class="ork-num">' + fmtMoney(tSum) +
+        '</td><td class="ork-num' + (tLate ? " ork-overdue" : "") + '">' + fmtNum(tLate) + '</td><td class="ork-num">—</td><td class="ork-num">—</td></tr></tbody></table></div>' +
+        '<p class="ork-cl-footnote">Считается по текущим условиям. Срок решения: от приёма до P4. Повторы: доля повторных обращений.</p></div>';
     },
-    bind: function (ctx, root, state, fields, store, rerender, all) {
+
+    colPopoverHtml: function (ctx, state, fields, fieldId, rows) {
       var esc = ctx.esc;
+      var f = fields[fieldId];
+      var cur = state.cond[fieldId] || "";
+      var inner = window.OrkClaimsList.condEditorHtml(esc, f, fieldId, cur, listValues(rows, fieldId, fields));
+      return '<div class="ork-colpop-backdrop" data-colpop-close><div class="ork-colpop" role="dialog" data-colpop-inner>' +
+        "<h3>" + esc(f.label) + "</h3>" + inner +
+        '<div class="ork-colpop__actions"><button type="button" class="workspace-button workspace-button--ghost" data-colpop-clear>Сбросить</button>' +
+        '<button type="button" class="workspace-button workspace-button--primary" data-colpop-apply>Применить</button></div></div></div>';
+    },
+
+    condEditorHtml: function (esc, f, fieldId, cur, values) {
+      if (!f) return "";
+      if (f.type === "text") {
+        return '<input class="field__input" data-cond-inp="' + esc(fieldId) + '" value="' + esc(cur) + '" placeholder="содержит">';
+      }
+      if (f.type === "number") {
+        var parts = (cur || "..").split("..");
+        return '<div class="ork-cond-range"><label>от <input class="field__input" data-cond-lo="' + esc(fieldId) + '" value="' + esc(parts[0] || "") + '"></label>' +
+          '<label>до <input class="field__input" data-cond-hi="' + esc(fieldId) + '" value="' + esc(parts[1] || "") + '"></label></div>';
+      }
+      if (f.type === "date") {
+        var dr = (cur || "..").split("..");
+        return '<div class="ork-cond-range"><label>от <input type="date" class="field__input" data-cond-lo="' + esc(fieldId) + '" value="' + esc((dr[0] || "").slice(0, 10)) + '"></label>' +
+          '<label>до <input type="date" class="field__input" data-cond-hi="' + esc(fieldId) + '" value="' + esc((dr[1] || "").slice(0, 10)) + '"></label></div>';
+      }
+      if (f.type === "bool") {
+        var on = cur === "1";
+        return '<label><input type="radio" name="cb' + esc(fieldId) + '" data-cond-bool="' + esc(fieldId) + '" value="1"' + (on ? " checked" : "") + '> Да</label> ' +
+          '<label><input type="radio" name="cb' + esc(fieldId) + '" data-cond-bool="' + esc(fieldId) + '" value="0"' + (!on && cur ? " checked" : "") + "> Нет</label>";
+      }
+      var selected = cur ? cur.split("|") : [];
+      return '<div class="ork-cond-list" data-cond-list="' + esc(fieldId) + '">' + values.map(function (v) {
+        var chk = selected.indexOf(v) >= 0 ? " checked" : "";
+        return '<label class="ork-cond-opt"><input type="checkbox" value="' + esc(v) + '"' + chk + "> " + esc(v) + "</label>";
+      }).join("") + "</div>";
+    },
+
+    renderOverlays: function (ctx, state, fields, rows, store, rerender) {
+      var esc = ctx.esc;
+      var html = "";
+      if (ui.panel === "filters") {
+        html += window.OrkClaimsList.filterPanelHtml(ctx, state, fields, rows, store);
+      }
+      if (ui.panel === "cols") {
+        html += window.OrkClaimsList.colsPanelHtml(ctx, state, fields);
+      }
+      if (ui.colPop && fields[ui.colPop]) {
+        html += window.OrkClaimsList.colPopoverHtml(ctx, state, fields, ui.colPop, allRowsCache.filter(function (row) {
+          return Object.keys(state.cond).every(function (k) { return matchCond(row, k, state.cond[k], fields); });
+        }));
+      }
+      return html;
+    },
+
+    filterPanelHtml: function (ctx, state, fields, rows, store) {
+      var esc = ctx.esc;
+      var condLines = Object.keys(state.cond).map(function (k) {
+        var f = fields[k];
+        if (!f) return "";
+        return '<div class="ork-fp-cond"><span>' + esc(f.label) + ": " + esc(state.cond[k]) + '</span><button type="button" data-fp-rm="' + esc(k) + '">×</button></div>';
+      }).join("");
+      var groups = GROUP_ORDER.map(function (g) {
+        var items = Object.keys(fields).filter(function (k) { return fields[k].group === g && !fields[k].hidden && k[0] !== "_"; });
+        if (!items.length) return "";
+        return '<div class="ork-fp-group"><div class="ork-fp-group__title">' + esc(g) + "</div>" + items.map(function (id) {
+          return '<button type="button" class="ork-fp-add" data-fp-add="' + esc(id) + '">' + esc(fields[id].label) + "</button>";
+        }).join("") + "</div>";
+      }).join("");
+      var sortOpts = SORT_OPTS.map(function (s) {
+        return '<option value="' + s.id + '"' + (state.sort === s.id ? " selected" : "") + ">" + esc(s.label) + "</option>";
+      }).join("");
+      return '<div class="ork-overlay" data-overlay="filters"><div class="ork-fp"><div class="ork-fp__head"><h2>Фильтры</h2><button type="button" class="ork-fp__close" data-fp-close aria-label="Закрыть">×</button></div>' +
+        '<input class="field__input ork-fp-search" placeholder="Найти поле: клиент, фабрика, сумма" data-fp-search>' +
+        (condLines ? '<div class="ork-fp-conds">' + condLines + "</div>" : '<p class="ork-muted ork-fp-empty">Условий пока нет. Добавьте поле, по которому нужно отобрать рекламации.</p>') +
+        '<button type="button" class="ork-fp-addmain" data-fp-toggle>+ Добавить условие</button>' +
+        '<div class="ork-fp-groups' + (ui.fpGroupsOpen ? " ork-fp-groups--open" : "") + '">' + groups + "</div>" +
+        '<div class="ork-fp-sort">Порядок <select class="field__input" data-fp-sort>' + sortOpts + '</select> <label class="ork-fp-rev"><input type="checkbox" data-fp-rev' + (state.rev ? " checked" : "") + "> по убыванию</label></div>" +
+        '<div class="ork-fp__foot"><button type="button" class="workspace-button workspace-button--ghost" data-cl-reset>Сбросить</button>' +
+        '<button type="button" class="workspace-button workspace-button--secondary" data-fp-save>Сохранить вид</button>' +
+        '<button type="button" class="workspace-button workspace-button--primary" data-fp-apply>Показать ' + rows.length + "</button></div></div></div>";
+    },
+
+    colsPanelHtml: function (ctx, state, fields) {
+      var esc = ctx.esc;
+      var draft = ui.colsDraft || state.cols.slice();
+      var inTable = draft.map(function (id, i) {
+        var f = fields[id];
+        var pin = id === "claim" ? " ork-cp-pin" : "";
+        return '<li class="ork-cp-item' + pin + '" draggable="true" data-cp-idx="' + i + '" data-cp-id="' + esc(id) + '">' +
+          '<span>' + esc(f ? f.label : id) + '</span><span class="ork-cp-arrows"><button type="button" data-cp-up="' + i + '">↑</button><button type="button" data-cp-down="' + i + '">↓</button></span></li>';
+      }).join("");
+      var avail = Object.keys(fields).filter(function (k) {
+        return !fields[k].hidden && k[0] !== "_" && draft.indexOf(k) < 0;
+      });
+      var byGroup = GROUP_ORDER.map(function (g) {
+        var items = avail.filter(function (id) { return fields[id].group === g; });
+        if (!items.length) return "";
+        return '<div class="ork-fp-group"><div class="ork-fp-group__title">' + esc(g) + "</div>" + items.map(function (id) {
+          return '<label class="ork-cp-check"><input type="checkbox" data-cp-add="' + esc(id) + '"> ' + esc(fields[id].label) + "</label>";
+        }).join("") + "</div>";
+      }).join("");
+      return '<div class="ork-overlay" data-overlay="cols"><div class="ork-cp"><div class="ork-cp__head"><h2>Колонки</h2><button type="button" class="ork-cp__close" data-cp-close>×</button></div>' +
+        '<div class="ork-cp-cols"><div class="ork-cp-half"><h3>В таблице</h3><ul class="ork-cp-list">' + inTable + "</ul></div>" +
+        '<div class="ork-cp-half"><h3>Добавить</h3>' + byGroup + "</div></div>" +
+        '<div class="ork-cp__foot"><button type="button" class="workspace-button workspace-button--ghost" data-cp-all>Выбрать все</button>' +
+        '<button type="button" class="workspace-button workspace-button--ghost" data-cp-def>По умолчанию</button>' +
+        '<button type="button" class="workspace-button workspace-button--primary" data-cp-ok>Готово</button></div></div></div>';
+    },
+
+    bind: function (ctx, root, state, fields, store, rerender, all) {
       root.querySelectorAll("[data-cl-tab]").forEach(function (btn) {
         btn.addEventListener("click", function () { state.tab = btn.getAttribute("data-cl-tab"); rerender(); });
       });
@@ -431,7 +716,7 @@
         search.addEventListener("input", function () {
           state.q = search.value;
           clearTimeout(timer);
-          timer = setTimeout(rerender, 250);
+          timer = setTimeout(rerender, 200);
         });
       }
       root.querySelectorAll("[data-cl-quick]").forEach(function (btn) {
@@ -446,35 +731,278 @@
       root.querySelectorAll("[data-cl-reset]").forEach(function (btn) {
         btn.addEventListener("click", function () { state.cond = {}; state.q = ""; rerender(); });
       });
+      root.querySelectorAll("[data-cl-rm]").forEach(function (btn) {
+        btn.addEventListener("click", function () { delete state.cond[btn.getAttribute("data-cl-rm")]; rerender(); });
+      });
       root.querySelectorAll("[data-sort]").forEach(function (th) {
         th.addEventListener("click", function (e) {
-          if (e.target && e.target.closest && e.target.closest(".ork-col-filt")) return;
+          if (e.target.closest(".ork-col-filt")) return;
           var id = th.getAttribute("data-sort");
           if (state.sort === id) state.rev = !state.rev;
           else { state.sort = id; state.rev = false; }
           rerender();
         });
       });
-      root.querySelectorAll(".ork-claim-row").forEach(function (tr) {
-        tr.addEventListener("click", function (e) {
-          if (e.target.closest("a")) return;
-          var href = tr.getAttribute("data-href");
-          if (href) window.location.href = href;
-        });
-      });
-      var fsBtn = root.querySelector("[data-cl-fs]");
-      if (fsBtn) fsBtn.addEventListener("click", function () { state.fs = !state.fs; rerender(); });
-      var exitFs = root.querySelector(".ork-cl-exit");
-      if (exitFs) exitFs.addEventListener("click", function () { state.fs = false; rerender(); });
-      root.querySelectorAll("[data-cl-view]").forEach(function (btn) {
-        btn.addEventListener("click", function () {
-          state.view = btn.getAttribute("data-cl-view");
+      root.querySelectorAll("[data-col-filt]").forEach(function (btn) {
+        btn.addEventListener("click", function (e) {
+          e.stopPropagation();
+          ui.colPop = btn.getAttribute("data-col-filt");
           rerender();
         });
       });
-      document.addEventListener("keydown", function onKey(e) {
-        if (e.key === "Escape" && state.fs) { state.fs = false; rerender(); }
+      root.querySelectorAll("[data-colpop-close]").forEach(function (el) {
+        el.addEventListener("click", function () { ui.colPop = null; rerender(); });
       });
+      root.querySelectorAll("[data-colpop-inner]").forEach(function (el) {
+        el.addEventListener("click", function (e) { e.stopPropagation(); });
+      });
+      root.querySelectorAll("[data-colpop-apply]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var id = ui.colPop;
+          if (!id) return;
+          var f = fields[id];
+          var v = window.OrkClaimsList.readCondInput(root, id, f);
+          if (v) state.cond[id] = v; else delete state.cond[id];
+          ui.colPop = null;
+          if (ui.panel !== "filters") ui.panel = null;
+          rerender();
+        });
+      });
+      root.querySelectorAll("[data-colpop-clear]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          if (ui.colPop) delete state.cond[ui.colPop];
+          ui.colPop = null;
+          rerender();
+        });
+      });
+      root.querySelectorAll("[data-fp-rm]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          delete state.cond[btn.getAttribute("data-fp-rm")];
+          rerender();
+        });
+      });
+      function go(href) {
+        persistNav(store);
+        window.location.href = href;
+      }
+      root.querySelectorAll(".ork-claim-row, .ork-mcard").forEach(function (el) {
+        el.addEventListener("click", function () { go(el.getAttribute("data-href")); });
+        el.addEventListener("keydown", function (e) { if (e.key === "Enter") go(el.getAttribute("data-href")); });
+      });
+      root.querySelectorAll("[data-cl-filters]").forEach(function (btn) {
+        btn.addEventListener("click", function () { ui.panel = "filters"; ui.fpGroupsOpen = false; rerender(); });
+      });
+      root.querySelectorAll(".ork-fp, .ork-cp").forEach(function (el) {
+        el.addEventListener("click", function (e) { e.stopPropagation(); });
+      });
+      var fpSearch = root.querySelector("[data-fp-search]");
+      if (fpSearch) {
+        fpSearch.addEventListener("input", function () {
+          var needle = fpSearch.value.toLowerCase().trim();
+          root.querySelectorAll(".ork-fp-groups .ork-fp-add").forEach(function (btn) {
+            var show = !needle || (btn.textContent || "").toLowerCase().indexOf(needle) >= 0;
+            btn.style.display = show ? "" : "none";
+          });
+          root.querySelectorAll(".ork-fp-group").forEach(function (grp) {
+            var visible = grp.querySelector('.ork-fp-add[style=""], .ork-fp-add:not([style])');
+            grp.style.display = visible ? "" : "none";
+          });
+        });
+      }
+      root.querySelectorAll("[data-fp-close], [data-overlay]").forEach(function (el) {
+        el.addEventListener("click", function (e) {
+          if (e.target === el) { ui.panel = null; rerender(); }
+        });
+      });
+      root.querySelectorAll("[data-fp-close]").forEach(function (btn) {
+        btn.addEventListener("click", function () { ui.panel = null; rerender(); });
+      });
+      root.querySelectorAll("[data-fp-toggle]").forEach(function (btn) {
+        btn.addEventListener("click", function () { ui.fpGroupsOpen = !ui.fpGroupsOpen; rerender(); });
+      });
+      root.querySelectorAll("[data-fp-add]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          ui.colPop = btn.getAttribute("data-fp-add");
+          ui.panel = "filters";
+          rerender();
+        });
+      });
+      root.querySelectorAll("[data-fp-apply]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var sortSel = root.querySelector("[data-fp-sort]");
+          if (sortSel) state.sort = sortSel.value;
+          var rev = root.querySelector("[data-fp-rev]");
+          state.rev = rev && rev.checked;
+          ui.panel = null;
+          rerender();
+        });
+      });
+      root.querySelectorAll("[data-fp-save]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var name = window.prompt("Название вида");
+          if (!name) return;
+          store.views = store.views || [];
+          store.views.push({
+            name: name.trim(),
+            snapshot: {
+              tab: state.tab, q: state.q, sort: state.sort, rev: state.rev,
+              cond: Object.assign({}, state.cond), cols: state.cols.slice(), view: state.view,
+            },
+          });
+          writeStore(store);
+          rerender();
+        });
+      });
+      root.querySelectorAll("[data-cl-cols]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          ui.panel = "cols";
+          ui.colsDraft = state.cols.slice();
+          rerender();
+        });
+      });
+      root.querySelectorAll("[data-cp-close]").forEach(function (btn) {
+        btn.addEventListener("click", function () { ui.panel = null; ui.colsDraft = null; rerender(); });
+      });
+      var draft = ui.colsDraft || state.cols.slice();
+      root.querySelectorAll("[data-cp-up]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var i = Number(btn.getAttribute("data-cp-up"));
+          if (i <= 0 || draft[i] === "claim") return;
+          var t = draft[i - 1]; draft[i - 1] = draft[i]; draft[i] = t;
+          ui.colsDraft = draft;
+          rerender();
+        });
+      });
+      root.querySelectorAll("[data-cp-down]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var i = Number(btn.getAttribute("data-cp-down"));
+          if (i >= draft.length - 1 || draft[i] === "claim") return;
+          var t = draft[i + 1]; draft[i + 1] = draft[i]; draft[i] = t;
+          ui.colsDraft = draft;
+          rerender();
+        });
+      });
+      var dragFrom = null;
+      root.querySelectorAll(".ork-cp-item[draggable]").forEach(function (li) {
+        li.addEventListener("dragstart", function (e) {
+          dragFrom = Number(li.getAttribute("data-cp-idx"));
+          if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+        });
+        li.addEventListener("dragover", function (e) { e.preventDefault(); });
+        li.addEventListener("drop", function (e) {
+          e.preventDefault();
+          var to = Number(li.getAttribute("data-cp-idx"));
+          if (dragFrom === null || dragFrom === to || dragFrom === 0 || to === 0) return;
+          var id = draft[dragFrom];
+          draft.splice(dragFrom, 1);
+          draft.splice(to, 0, id);
+          ui.colsDraft = draft;
+          dragFrom = null;
+          rerender();
+        });
+      });
+      root.querySelectorAll("[data-cp-add]").forEach(function (inp) {
+        inp.addEventListener("change", function () {
+          if (inp.checked) draft.push(inp.getAttribute("data-cp-add"));
+          ui.colsDraft = draft;
+          rerender();
+        });
+      });
+      root.querySelectorAll("[data-cp-def]").forEach(function (btn) {
+        btn.addEventListener("click", function () { ui.colsDraft = DEFAULT_COLS.slice(); rerender(); });
+      });
+      root.querySelectorAll("[data-cp-all]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          ui.colsDraft = Object.keys(fields).filter(function (k) { return !fields[k].hidden && k[0] !== "_"; });
+          rerender();
+        });
+      });
+      root.querySelectorAll("[data-cp-ok]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          state.cols = (ui.colsDraft || draft).filter(function (id) { return id === "claim" || fields[id]; });
+          if (state.cols.indexOf("claim") !== 0) {
+            state.cols = ["claim"].concat(state.cols.filter(function (c) { return c !== "claim"; }));
+          }
+          ui.panel = null;
+          ui.colsDraft = null;
+          rerender();
+        });
+      });
+      root.querySelectorAll("[data-cl-view]").forEach(function (btn) {
+        btn.addEventListener("click", function () { state.view = btn.getAttribute("data-cl-view"); rerender(); });
+      });
+      root.querySelectorAll("[data-cl-fs], [data-cl-fs-exit]").forEach(function (btn) {
+        btn.addEventListener("click", function () { state.fs = btn.hasAttribute("data-cl-fs-exit") ? false : !state.fs; rerender(); });
+      });
+      root.querySelectorAll("[data-cl-cut]").forEach(function (sel) {
+        sel.addEventListener("change", function () { state.cut = sel.value; rerender(); });
+      });
+      root.querySelectorAll("[data-cl-cut2]").forEach(function (sel) {
+        sel.addEventListener("change", function () { state.cut2 = sel.value; rerender(); });
+      });
+      root.querySelectorAll("[data-cl-pm]").forEach(function (sel) {
+        sel.addEventListener("change", function () { state.pm = sel.value; rerender(); });
+      });
+      root.querySelectorAll(".ork-sum-link").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var fid = btn.getAttribute("data-sum-cut");
+          var val = btn.getAttribute("data-sum-val");
+          state.view = "list";
+          state.cond[fid] = val;
+          if (state.cut2) {
+            var tr = btn.closest(".ork-sum-row");
+            if (tr) state.cond[state.cut2] = tr.getAttribute("data-cut2-val") || "";
+          }
+          rerender();
+        });
+      });
+      var vpick = root.querySelector("[data-cl-viewpick]");
+      if (vpick) {
+        vpick.addEventListener("change", function () {
+          var idx = vpick.value;
+          if (idx === "") return;
+          var v = store.views[Number(idx)];
+          if (!v || !v.snapshot) return;
+          Object.assign(state, v.snapshot);
+          state.cond = Object.assign({}, v.snapshot.cond || {});
+          state.cols = (v.snapshot.cols || DEFAULT_COLS).slice();
+          rerender();
+        });
+      }
+      var vdel = root.querySelector("[data-cl-viewdel]");
+      if (vdel) {
+        vdel.addEventListener("click", function () {
+          var vpick2 = root.querySelector("[data-cl-viewpick]");
+          if (!vpick2 || vpick2.value === "") return;
+          store.views.splice(Number(vpick2.value), 1);
+          writeStore(store);
+          rerender();
+        });
+      }
+    },
+
+    readCondInput: function (root, id, f) {
+      if (!f) return "";
+      if (f.type === "text") {
+        var inp = root.querySelector('[data-cond-inp="' + id + '"]');
+        return inp && inp.value.trim() ? inp.value.trim() : "";
+      }
+      if (f.type === "number" || f.type === "date") {
+        var lo = root.querySelector('[data-cond-lo="' + id + '"]');
+        var hi = root.querySelector('[data-cond-hi="' + id + '"]');
+        var a = lo && lo.value ? lo.value : "";
+        var b = hi && hi.value ? hi.value : "";
+        return a || b ? a + ".." + b : "";
+      }
+      if (f.type === "bool") {
+        var checked = root.querySelector('[data-cond-bool="' + id + '"]:checked');
+        return checked ? checked.value : "";
+      }
+      var list = root.querySelector('[data-cond-list="' + id + '"]') || root.querySelector(".ork-colpop");
+      if (!list) return "";
+      var vals = [];
+      list.querySelectorAll('input[type="checkbox"]:checked').forEach(function (cb) { vals.push(cb.value); });
+      return vals.join("|");
     },
   };
 })();

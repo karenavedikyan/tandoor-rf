@@ -23,6 +23,11 @@ import { computeClaimSla, slaNormsFromSettings, type SlaState } from "./sla";
 
 export const CLAIMS_LIST_MAX_ROWS = 3000;
 
+function claimsListFetchLimit(): number {
+  const testCap = Number(process.env.ORK_CLAIMS_LIST_MAX_TEST);
+  return testCap > 0 ? testCap : CLAIMS_LIST_MAX_ROWS;
+}
+
 const MSK_MONTHS = [
   "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
   "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь",
@@ -94,8 +99,8 @@ export type OrkClaimsListResponse = {
 
 export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<OrkClaimsListResponse> {
   const scope = await buildClaimVisibilitySql(pool, actor, 1);
-  const params = [...scope.params, actor.userId];
-  const userP = params.length;
+  const params = [...scope.params];
+  const limitParam = params.length + 1;
   const slaSettings = await loadOrkSettings(pool);
   const slaNorms = slaNormsFromSettings(slaSettings);
   const isExpert = actorIsProjectExpert(actor.orkRoles);
@@ -105,7 +110,7 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
     `SELECT c.id::text, c.claim_no, c.b24_task_id::text, c.client_name, c.client_inn, c.client_phone,
             c.client_is_top, c.client_is_key, c.manager_name, c.stage, c.category, c.claim_type,
             c.fields, c.amount_estimate::float8 AS amount_estimate, c.repeat_of::text[],
-            c.current_agent_code, c.agent_status_label, c.appeal_created_at, c.created_at, c.updated_at,
+            c.current_agent_code, c.agent_status, c.agent_status_label, c.appeal_created_at, c.created_at, c.updated_at,
             c.closed_at, c.sla, c.lk_client_guid::text,
             c.srv_contractor_name, c.responsible_user_id::text, ru.full_name AS responsible_full_name,
             NULLIF(TRIM(ag.title), '') AS stage_agent_title
@@ -114,11 +119,12 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
        LEFT JOIN users ru ON ru.id = c.responsible_user_id
       WHERE (${scope.sql})
       ORDER BY c.updated_at DESC
-      LIMIT $${userP + 1}`,
-    [...params, CLAIMS_LIST_MAX_ROWS + 1],
+      LIMIT $${limitParam}`,
+    [...params, claimsListFetchLimit() + 1],
   );
-  const truncated = r.rows.length > CLAIMS_LIST_MAX_ROWS;
-  const rows = truncated ? r.rows.slice(0, CLAIMS_LIST_MAX_ROWS) : r.rows;
+  const fetchLimit = claimsListFetchLimit();
+  const truncated = r.rows.length > fetchLimit;
+  const rows = truncated ? r.rows.slice(0, fetchLimit) : r.rows;
   const claimIds = rows.map((row) => row.id as string);
   const guids = [...new Set(rows.map((row) => row.lk_client_guid as string | null).filter(Boolean))] as string[];
 
@@ -232,9 +238,16 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
     const category = row.category as string | null;
     const catLabel = category ? ORK_CATEGORIES[category] ?? category : "";
     const typeCode = row.claim_type as string | null;
-    const agentTitle = closed
-      ? null
-      : (row.stage_agent_title as string | null) ?? (row.current_agent_code ? String(row.current_agent_code) : null);
+    const agentStatusCode = String(row.agent_status ?? "").trim();
+    const stageAgentTitle = closed ? null : (row.stage_agent_title as string | null);
+    const agentFault = !closed && Boolean(row.current_agent_code) && (
+      agentStatusCode === "error"
+      || agentStatusCode === "stuck"
+      || (!stageAgentTitle && agentStatusCode !== "" && agentStatusCode !== "ok")
+    );
+    const agentTitle = agentFault
+      ? (stageAgentTitle ?? String(row.current_agent_code))
+      : null;
 
     const item: OrkClaimListItem = {
       id,

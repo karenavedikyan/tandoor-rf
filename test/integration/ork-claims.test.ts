@@ -784,6 +784,38 @@ describe("ORK claims MVP", () => {
     assert.equal((await lk("get", "/claims", "mgrA")).status, 403);
   });
 
+  it("GET /claims truncated when over list cap", async () => {
+    const prev = process.env.ORK_CLAIMS_LIST_MAX_TEST;
+    process.env.ORK_CLAIMS_LIST_MAX_TEST = "3";
+    try {
+      for (let i = 0; i < 5; i += 1) {
+        const tid = 10_563_00 + i;
+        await agent("put", `/claims/${tid}`).send(claimBody(tid, { claim_no: "T" + i }));
+      }
+      const list = await lk("get", "/claims", "ork");
+      assert.equal(list.status, 200);
+      assert.equal(list.body.truncated, true);
+      assert.equal(list.body.items.length, 3);
+    } finally {
+      if (prev === undefined) delete process.env.ORK_CLAIMS_LIST_MAX_TEST;
+      else process.env.ORK_CLAIMS_LIST_MAX_TEST = prev;
+    }
+  });
+
+  it("GET /claims role visibility unchanged", async () => {
+    for (const who of ["ork", "admin", "rop"] as const) {
+      assert.equal((await lk("get", "/claims", who)).status, 200, who);
+    }
+    assert.equal((await lk("get", "/claims", "mgrA")).status, 403);
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, active, expert_categories)
+       VALUES ($1::uuid, 'project_expert', TRUE, ARRAY['VH']::text[])
+       ON CONFLICT (user_id) DO UPDATE SET ork_role='project_expert', active=TRUE, expert_categories=ARRAY['VH']::text[]`,
+      [users.outsider!.id],
+    );
+    assert.equal((await lk("get", "/claims", "outsider")).status, 200);
+  });
+
   it("GET /claims expert list hides inn, phone and resp", async () => {
     await db.query(
       `INSERT INTO ork_profiles (user_id, ork_role, active, expert_categories)
