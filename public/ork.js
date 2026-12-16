@@ -2052,10 +2052,10 @@
     if (!canEdit && !isExpert && !data.canComment) return "";
     var closed = Boolean(c.closed_at);
     var needs = needYouRequiresAction(data, mine);
-    var stagePrimary = needs ? "" : " workspace-button--primary";
+    var stageButtonVariant = needs ? "workspace-button--secondary" : "workspace-button--primary";
     var actions = "";
     if (canEdit && !closed) {
-      actions += '<button type="button" class="workspace-button workspace-button--secondary' + stagePrimary + '" data-claim-action="stage">Сменить этап</button>';
+      actions += '<button type="button" class="workspace-button ' + stageButtonVariant + '" data-claim-action="stage">Сменить этап</button>';
     }
     if (canEdit && !closed) {
       actions += '<div class="ork-menu-wrap"><button type="button" class="workspace-button workspace-button--secondary" id="ork-more-menu-btn" aria-expanded="false" aria-haspopup="true">Ещё ▾</button>' +
