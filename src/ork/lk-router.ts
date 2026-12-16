@@ -15,8 +15,8 @@ import { attemptAgentDelivery } from "./agent-webhook";
 import { writeOrkAudit } from "./audit";
 import { loadAdminNotifySettings } from "./admin-copy";
 import { loadOrkConfig } from "./config";
+import { loadOrkAgentsList } from "./agents-screen";
 import {
-  ORK_AGENT_STATE_LABELS,
   ORK_CATEGORIES,
   ORK_CLAIM_UI_STAGES,
   ORK_EXPERT_CATEGORY_LABELS,
@@ -36,8 +36,7 @@ import {
   updateApprovalRule,
   updateSecondRule,
 } from "./approval-settings";
-import { formatAgentLinkLine, loadAgentLinkStatus } from "./agent-link-status";
-import { countOpenOrkClaims } from "./executor";
+import { loadAgentLinkStatus } from "./agent-link-status";
 import { enqueueAgentEvent, buildDeliveryId } from "./agent-webhook";
 import { addClaimComment, loadOrkSettings, OrkError, patchClaimByHuman, recordDecision } from "./service";
 import { loadSimilarClaimCases } from "./claim-similar";
@@ -282,42 +281,7 @@ export function createOrkLkRouter(): express.Router {
     return { items, reminders: reminders.rows };
   }));
 
-  router.get("/agents", handle(async ({ pool }) => {
-    const settings = await loadOrkSettings(pool);
-    const openClaimsCount = await countOpenOrkClaims(pool);
-    const link = await loadAgentLinkStatus(pool);
-    if (settings.executor === "cowork") {
-      return { executor: settings.executor, openClaimsCount, items: [], link };
-    }
-    const r = await pool.query(
-      `SELECT code, title, responsibility, active, sort_order, last_seen_at
-         FROM ork_agents WHERE section = 'ork' ORDER BY sort_order, code`,
-    );
-    const claims = await pool.query<{ code: string; claim_id: string; claim_no: string }>(
-      `SELECT current_agent_code AS code, id::text AS claim_id, claim_no
-         FROM ork_claims WHERE closed_at IS NULL AND current_agent_code IS NOT NULL`,
-    );
-    const byAgent = new Map<string, Array<{ claim_id: string; claim_no: string }>>();
-    for (const row of claims.rows) {
-      if (!byAgent.has(row.code)) byAgent.set(row.code, []);
-      byAgent.get(row.code)!.push({ claim_id: row.claim_id, claim_no: row.claim_no });
-    }
-    const items = r.rows.map((agent) => {
-      const agentClaims = byAgent.get(agent.code) ?? [];
-      let state: keyof typeof ORK_AGENT_STATE_LABELS = "works";
-      if (!link.healthy) state = "no_link";
-      else if (!agentClaims.length) state = "idle";
-      return {
-        ...agent,
-        claims: agentClaims,
-        state,
-        state_label: ORK_AGENT_STATE_LABELS[state] ?? "Работает",
-        claims_count: agentClaims.length,
-        link_line: formatAgentLinkLine(link, agent.last_seen_at as Date | null),
-      };
-    }).filter((a) => a.active || a.claims.length);
-    return { executor: settings.executor, openClaimsCount, items, link };
-  }));
+  router.get("/agents", handle(async ({ pool, actor }) => loadOrkAgentsList(pool, actor.userId)));
 
   router.get("/agent-link", handle(async ({ pool }) => loadAgentLinkStatus(pool)));
 

@@ -130,10 +130,19 @@ export const ORK_CLAIM_UI_STAGES = ["P1", "P2", "P3", "P4", "P5", "P6", "P7"] as
 export const ORK_AGENT_STATE_LABELS: Readonly<Record<string, string>> = {
   works: "Работает",
   idle: "Свободен",
-  no_link: "Нет связи",
   waiting_you: "Ждёт вас",
+  waiting_reply: "Ждёт ответа",
+  failure: "Сбой",
+  no_link: "Сбой",
   disabled: "Нет связи",
 };
+
+/** Moscow clock HH:MM for delivery banners. */
+export function toMskClock(date: Date): string {
+  const MSK_OFFSET_MS = 3 * 60 * 60 * 1000;
+  const d = new Date(date.getTime() + MSK_OFFSET_MS);
+  return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+}
 
 type StageAgentCatalogRow = { code: string; title: string; responsibility: string };
 

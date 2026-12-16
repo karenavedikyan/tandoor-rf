@@ -233,7 +233,7 @@
     });
     var titles = { approvals: "Согласования", claims: "Рекламации", agents: "Агенты", settings: "Настройка согласований" };
     var subs = {
-      agents: "Кто над чем работает",
+      agents: "Зона ответственности и рекламации каждого агента",
       settings: "Когда агент спрашивает человека. Настраивают администратор и директор.",
     };
     document.title = (titles[name] || "Согласования") + " | Тандор";
@@ -264,10 +264,23 @@
     var cowork = link.executor === "cowork";
     el.classList.toggle("ork-agent-banner--warn", !cowork && !link.healthy);
     el.classList.toggle("ork-agent-banner--ok", cowork || link.healthy);
+    el.classList.toggle("ork-agent-banner--delivery", true);
     var dotCls = cowork || link.healthy ? "ork-status-dot--works" : "ork-status-dot--nolink";
-    el.innerHTML = '<p class="ork-agent-banner__text"><span class="ork-status-dot ' + dotCls + '" aria-hidden="true"></span>' +
-      esc(link.message) + "</p>" +
-      (link.canRetry ? '<button type="button" class="workspace-button workspace-button--secondary" id="ork-agent-retry">Повторить сейчас</button>' : "");
+    var title = esc(link.title || link.message || "");
+    var subtitle = link.subtitle ? '<span class="ork-agent-banner__subtitle">' + esc(link.subtitle) + "</span>" : "";
+    var settingsLink = cowork
+      ? '<a class="pc-link ork-agent-banner__settings" href="/ork/settings">Настройка</a>'
+      : "";
+    var retryBtn = link.canRetry
+      ? '<button type="button" class="workspace-button workspace-button--secondary" id="ork-agent-retry">Повторить сейчас</button>'
+      : "";
+    el.innerHTML =
+      '<div class="ork-agent-banner__main">' +
+      '<p class="ork-agent-banner__text">' +
+      '<span class="ork-status-dot ' + dotCls + '" aria-hidden="true"></span>' +
+      '<span class="ork-agent-banner__copy"><strong class="ork-agent-banner__title">' + title + "</strong>" + subtitle + "</span></p>" +
+      settingsLink +
+      "</div>" + retryBtn;
     var btn = document.getElementById("ork-agent-retry");
     if (btn) btn.addEventListener("click", function () {
       request("/api/ork/agent-link/retry", { method: "POST", body: {} }).then(loadHub);
@@ -408,48 +421,106 @@
   }
 
   function agentStateDot(state) {
-    if (state === "no_link" || state === "disabled") return "ork-status-dot--nolink";
+    if (state === "failure" || state === "no_link" || state === "disabled") return "ork-status-dot--nolink";
     if (state === "idle") return "ork-status-dot--idle";
+    if (state === "waiting_you" || state === "waiting_reply") return "ork-status-dot--wait";
     return "ork-status-dot--works";
+  }
+
+  function agentCategoriesLabel(codes) {
+    if (!codes || !codes.length) return "Все категории";
+    var map = { VH: "ВХ", MK: "МК", HW: "ФУРНИТУРА", NP: "НП", SRV: "Доставка и установка" };
+    return codes.map(function (c) { return map[c] || c; }).join(", ");
+  }
+
+  function agentStagePills(stages) {
+    if (!stages || !stages.length) return '<span class="ork-muted">—</span>';
+    return stages.map(function (s) {
+      return '<span class="ork-agent-stage-pill">' + esc(s) + "</span>";
+    }).join("");
+  }
+
+  function agentMetaRow(label, valueHtml) {
+    return '<div class="ork-agent-card__row"><span class="ork-agent-card__row-label">' + esc(label) +
+      '</span><span class="ork-agent-card__row-value">' + valueHtml + "</span></div>";
+  }
+
+  function agentClaimPills(claims) {
+    if (!claims || !claims.length) return '<p class="ork-muted ork-agent-card__no-claims">Сейчас нет рекламаций</p>';
+    return '<div class="ork-agent-card__claims">' + claims.map(function (c) {
+      var stage = c.stage ? '<span class="ork-agent-claim-pill__stage">' + esc(c.stage) + "</span>" : "";
+      return '<a class="ork-agent-claim-pill" href="/ork/claims/' + esc(c.claim_id) + '">' +
+        "<strong>№" + esc(c.claim_no) + "</strong>" + stage + "</a>";
+    }).join("") + "</div>";
+  }
+
+  function agentLeadsNowRow(count, overdue) {
+    var n = Number(count) || 0;
+    var over = Number(overdue) || 0;
+    var overHtml = over > 0 ? ' <span class="ork-agent-overdue">' + over + " просрочено</span>" : "";
+    return String(n) + overHtml;
+  }
+
+  function renderAgentCard(a, opts) {
+    opts = opts || {};
+    var title = opts.title || a.title || a.code;
+    var zone = opts.zone || a.responsibility || "";
+    var stages = opts.stages != null ? opts.stages : a.stages;
+    var categories = opts.categories != null ? opts.categories : a.categories;
+    var claims = opts.claims != null ? opts.claims : a.claims;
+    var count = opts.claims_count != null ? opts.claims_count : a.claims_count;
+    var overdue = opts.overdue_count != null ? opts.overdue_count : a.overdue_count;
+    var state = opts.state || a.state;
+    var stateLabel = opts.state_label || a.state_label || "—";
+    var extraCls = opts.extraClass ? " " + opts.extraClass : "";
+    return '<article class="ork-agent-card' + extraCls + '">' +
+      '<div class="ork-agent-card__head">' +
+      '<span class="ork-agent-card__icon" aria-hidden="true"></span>' +
+      '<div class="ork-agent-card__head-main">' +
+      '<strong class="ork-agent-card__title">' + esc(title) + "</strong>" +
+      (zone ? '<p class="ork-agent-card__zone">' + esc(zone) + "</p>" : "") +
+      "</div>" +
+      '<div class="ork-agent-card__status">' +
+      '<span class="ork-status-dot ' + agentStateDot(state) + '" aria-hidden="true"></span>' +
+      "<span>" + esc(stateLabel) + "</span></div></div>" +
+      '<div class="ork-agent-card__meta">' +
+      agentMetaRow("Этапы", agentStagePills(stages)) +
+      agentMetaRow("Категории", esc(agentCategoriesLabel(categories))) +
+      agentMetaRow("Ведёт сейчас", agentLeadsNowRow(count, overdue)) +
+      "</div>" +
+      agentClaimPills(claims) +
+      "</article>";
   }
 
   function renderAgents(data) {
     var el = document.getElementById("ork-agents");
     renderAgentBanner(data.link);
     if (data.executor === "cowork") {
-      var openN = typeof data.openClaimsCount === "number" ? data.openClaimsCount : 0;
+      var coworkClaims = data.cowork_claims || [];
       el.innerHTML =
-        '<article class="ork-agent-card ork-agent-card--cowork">' +
-        '<span class="ork-agent-card__icon" aria-hidden="true"></span>' +
-        '<div class="ork-agent-card__main">' +
-        '<strong class="ork-agent-card__title">Cowork</strong>' +
-        '<p class="ork-agent-card__zone">Исполнитель ОРК</p>' +
-        '<p class="ork-agent-card__count">' + esc(claimsCountLabel(openN)) + "</p>" +
+        '<div class="ork-agents-grid">' +
+        renderAgentCard({
+          title: "Cowork",
+          responsibility: "Исполнитель ОРК",
+          stages: [],
+          categories: [],
+          claims: coworkClaims,
+          claims_count: coworkClaims.length,
+          overdue_count: 0,
+          state: "works",
+          state_label: "Работает",
+        }, { extraClass: "ork-agent-card--cowork", zone: "Исполнитель ОРК" }) +
         "</div>" +
-        '<div class="ork-agent-card__status">' +
-        '<span class="ork-status-dot ork-status-dot--works" aria-hidden="true"></span>' +
-        "<span>Работает</span></div></article>";
+        '<p class="ork-muted ork-agents-foot">Состав команды приходит от агентов: новый агент появится здесь сам.</p>';
       return;
     }
     var rows = (data.items || []).map(function (a) {
-      var claimBadges = (a.claims || []).map(function (c) {
-        return '<a class="ork-tag ork-tag--claim" href="/ork/claims/' + esc(c.claim_id) + '">№' + esc(c.claim_no) + "</a>";
-      }).join("");
-      var linkLine = a.link_line ? '<p class="ork-agent-card__link-line">' + esc(a.link_line) + "</p>" : "";
-      return '<article class="ork-agent-card">' +
-        '<span class="ork-agent-card__icon" aria-hidden="true"></span>' +
-        '<div class="ork-agent-card__main">' +
-        '<strong class="ork-agent-card__title">' + esc(a.title || a.code) + "</strong>" +
-        '<p class="ork-agent-card__zone">' + esc(a.responsibility || "—") + "</p>" +
-        '<p class="ork-agent-card__count">' + esc(claimsCountLabel(a.claims_count)) + "</p>" +
-        (claimBadges ? '<div class="ork-agent-card__claims">' + claimBadges + "</div>" : "") +
-        linkLine +
-        "</div>" +
-        '<div class="ork-agent-card__status">' +
-        '<span class="ork-status-dot ' + agentStateDot(a.state) + '" aria-hidden="true"></span>' +
-        '<span>' + esc(a.state_label || "—") + "</span></div></article>";
+      return renderAgentCard(a);
     }).join("");
-    el.innerHTML = '<div class="ork-agents-list">' + (rows || '<p class="ork-muted ork-agents-empty">Агенты появятся после первой синхронизации состава.</p>') + "</div>" +
+    el.innerHTML =
+      '<div class="ork-agents-grid">' +
+      (rows || '<p class="ork-muted ork-agents-empty">Агенты появятся после первой синхронизации состава.</p>') +
+      "</div>" +
       '<p class="ork-muted ork-agents-foot">Состав команды приходит от агентов: новый агент появится здесь сам.</p>';
   }
 

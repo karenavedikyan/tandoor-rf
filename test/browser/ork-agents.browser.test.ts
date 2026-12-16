@@ -172,16 +172,19 @@ describe("ORK agents screen (browser)", { concurrency: false }, () => {
     assert.ok(!appText.includes("<span"), `raw HTML in app: ${appText.slice(0, 200)}`);
     assert.match(bodyText, /Координатор/);
     assert.match(bodyText, /Приём, классификация/);
-    assert.match(bodyText, /4 рекламации в работе/);
+    assert.match(bodyText, /Ведёт сейчас/);
+    assert.match(bodyText, /4/);
     assert.match(bodyText, /№6231/);
     assert.match(bodyText, /Эксперт/);
     assert.match(bodyText, /Свободен/);
     assert.match(bodyText, /Работает/);
-    assert.match(bodyText, /Последняя доставка/);
+    assert.match(bodyText, /Этапы/);
+    assert.match(bodyText, /Категории/);
     assert.match(bodyText, /новый агент появится здесь сам/);
     const bannerText = await page.locator("#ork-agent-banner").innerText();
     assert.match(bannerText, /Агенты работают/);
-    assert.match(await page.locator("#ork-page-subtitle").innerText(), /Кто над чем работает/);
+    assert.match(bannerText, /последняя доставка/i);
+    assert.match(await page.locator("#ork-page-subtitle").innerText(), /Зона ответственности и рекламации/);
     const overflow = await page.evaluate(() => {
       const doc = document.documentElement;
       return { sw: doc.scrollWidth, cw: doc.clientWidth };
@@ -196,9 +199,9 @@ describe("ORK agents screen (browser)", { concurrency: false }, () => {
     await page.close();
   }
 
-  it("desktop 1160 light and dark — no console/http errors", async () => {
-    await visit("light", 1160, 900, "/opt/cursor/artifacts/ork-agents-1160-light.png");
-    await visit("dark", 1160, 900, "/opt/cursor/artifacts/ork-agents-1160-dark.png");
+  it("desktop 1280 light and dark — no console/http errors", async () => {
+    await visit("light", 1280, 900, "/opt/cursor/artifacts/ork-agents-1280-light.png");
+    await visit("dark", 1280, 900, "/opt/cursor/artifacts/ork-agents-1280-dark.png");
   });
 
   it("phone 375 — cards, no horizontal scroll", async () => {

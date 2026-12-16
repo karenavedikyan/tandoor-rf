@@ -19,7 +19,8 @@
 ## API агента
 
 - `PUT /api/ork/v1/claims/{b24_task_id}` — карточка; связывает клиента ЛК по ИНН (`lk_client_guid`).
-- `PUT /api/ork/v1/agents` — полный состав справочника агентов.
+- `PUT /api/ork/v1/agents` — полный состав справочника агентов (`code`, `title`, `responsibility`, `sort_order`, `active`; необязательно `stages[]` — коды P1–P7, M1–M5, F1–F5; `categories[]` — VH, MK, HW, NP, SRV; пустой массив категорий = «Все категории»; если поле не передано — в БД не меняется).
+- `GET /api/ork/agents` (ЛК) — карточки агентов: `stages`, `categories`, `responsibility`, `state`, `claims` (`claim_id`, `claim_no`, `stage`), `overdue_count`.
 - `GET /api/ork/v1/approval-rules` — действующие правила согласования.
 - `POST /api/ork/v1/approvals` — запрос согласования; согласующие определяет ЛК по правилам (`section=ork`, `object_type=claim`). Иные разделы/типы → `422 SECTION_UNSUPPORTED`.
 - Остальные маршруты без изменений по смыслу MVP.
