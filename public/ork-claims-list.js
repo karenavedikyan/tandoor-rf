@@ -424,6 +424,19 @@
     writeStore(store);
   }
 
+  function normalizeCols(draft, fields) {
+    var cols = draft.filter(function (id) { return id === "claim" || fields[id]; });
+    if (cols.indexOf("claim") !== 0) {
+      cols = ["claim"].concat(cols.filter(function (c) { return c !== "claim"; }));
+    }
+    return cols;
+  }
+
+  function applyColsDraft(state, fields, draft) {
+    state.cols = normalizeCols(draft, fields);
+    ui.colsDraft = state.cols.slice();
+  }
+
   function bindEsc(state, rerender) {
     if (ui.escBound) return;
     ui.escBound = true;
@@ -600,7 +613,7 @@
       var colgroup = stdLayout
         ? '<colgroup><col class="ork-cl-w-claim"><col class="ork-cl-w-client"><col class="ork-cl-w-stage"><col class="ork-cl-w-due"><col class="ork-cl-w-status"></colgroup>'
         : "";
-      var tableCls = "ork-table ork-cl-table" + (stdLayout ? " ork-cl-table--std" : "");
+      var tableCls = "ork-table ork-cl-table" + (stdLayout ? " ork-cl-table--std" : " ork-cl-table--wide");
 
       var trs = rows.map(function (row) {
         var href = "/ork/claims/" + encodeURIComponent(row.id) + q;
@@ -675,18 +688,30 @@
     },
     mobileCard: function (esc, fmtRub, row, cols, fields, q) {
       var href = "/ork/claims/" + encodeURIComponent(row.id) + q;
-      var extra = cols.filter(function (c) { return ["claim", "client", "stage", "due", "status"].indexOf(c) < 0; });
+      var prim = { claim: true, client: true, stage: true, due: true, status: true };
+      var showClient = cols.indexOf("client") >= 0;
+      var showStage = cols.indexOf("stage") >= 0;
+      var showDue = cols.indexOf("due") >= 0;
+      var showStatus = cols.indexOf("status") >= 0;
+      var extra = cols.filter(function (c) { return !prim[c]; });
       var extraHtml = extra.map(function (id) {
         var f = fields[id];
         if (!f) return "";
-        return '<div class="ork-mcard__row"><span class="ork-muted">' + esc(f.label) + "</span><span>" + esc(fieldVal(row, f)) + "</span></div>";
+        return '<div class="ork-mcard__row"><span class="ork-muted">' + esc(f.label) + '</span><span class="ork-mcard__val">' + esc(fieldVal(row, f)) + "</span></div>";
       }).join("");
+      var foot = "";
+      if (showStage || showStatus) {
+        foot = '<div class="ork-mcard__foot">' +
+          (showStage ? "<span>" + window.OrkClaimsList.stageCell(esc, row) + "</span>" : "<span></span>") +
+          (showStatus ? "<span>" + window.OrkClaimsList.statusCell(esc, row) + "</span>" : "<span></span>") +
+          "</div>";
+      }
       return '<article class="ork-mcard" data-href="' + esc(href) + '">' +
-        '<div class="ork-mcard__top"><span class="ork-cl-num">№' + esc(row.num) + "</span>" + window.OrkClaimsList.slaHtml(row) + "</div>" +
-        claimMetaLineHtml(esc, fmtRub, row) +
-        '<div class="ork-mcard__client">' + window.OrkClaimsList.clientCell(esc, row) + "</div>" +
-        '<div class="ork-mcard__foot"><span>' + window.OrkClaimsList.stageCell(esc, row) + "</span><span>" +
-        window.OrkClaimsList.statusCell(esc, row) + "</span></div>" + extraHtml + "</article>";
+        '<div class="ork-mcard__top"><span class="ork-cl-num">№' + esc(row.num) + "</span>" +
+        (showDue ? window.OrkClaimsList.slaHtml(row, fmtRub) : "") + "</div>" +
+        (cols.indexOf("claim") >= 0 ? claimMetaLineHtml(esc, fmtRub, row) : "") +
+        (showClient ? '<div class="ork-mcard__client">' + window.OrkClaimsList.clientCell(esc, row) + "</div>" : "") +
+        foot + extraHtml + "</article>";
     },
 
     renderSummary: function (ctx, rows, state, fields) {
@@ -912,24 +937,39 @@
       var draft = ui.colsDraft || state.cols.slice();
       var inTable = draft.map(function (id, i) {
         var f = fields[id];
-        var pin = id === "claim" ? " ork-cp-pin" : "";
-        return '<li class="ork-cp-item' + pin + '" draggable="true" data-cp-idx="' + i + '" data-cp-id="' + esc(id) + '">' +
-          '<span>' + esc(f ? f.label : id) + '</span><span class="ork-cp-arrows"><button type="button" data-cp-up="' + i + '">↑</button><button type="button" data-cp-down="' + i + '">↓</button></span></li>';
+        var label = esc(f ? f.label : id);
+        if (id === "claim") {
+          return '<li class="ork-cp-item ork-cp-item--lock" data-cp-idx="' + i + '" data-cp-id="claim">' +
+            '<span class="ork-cp-lock" aria-hidden="true" title="Закреплено"></span>' +
+            '<span class="ork-cp-item__label">' + label + "</span></li>";
+        }
+        return '<li class="ork-cp-item" draggable="true" data-cp-idx="' + i + '" data-cp-id="' + esc(id) + '">' +
+          '<span class="ork-cp-drag" aria-hidden="true" title="Перетащить"></span>' +
+          '<span class="ork-cp-item__label">' + label + '</span>' +
+          '<span class="ork-cp-item__actions">' +
+          '<button type="button" class="ork-cp-arrow" data-cp-up="' + i + '" aria-label="Выше">↑</button>' +
+          '<button type="button" class="ork-cp-arrow" data-cp-down="' + i + '" aria-label="Ниже">↓</button>' +
+          '<button type="button" class="ork-cp-rm" data-cp-rm="' + esc(id) + '" aria-label="Убрать">×</button>' +
+          "</span></li>";
       }).join("");
       var avail = fieldKeys(fields, {}).filter(function (k) { return draft.indexOf(k) < 0; });
       var byGroup = GROUP_ORDER.map(function (g) {
         var items = avail.filter(function (id) { return fields[id].group === g; });
         if (!items.length) return "";
-        return '<div class="ork-fp-group"><div class="ork-fp-group__title">' + esc(g) + "</div>" + items.map(function (id) {
-          return '<label class="ork-cp-check"><input type="checkbox" data-cp-add="' + esc(id) + '"> ' + esc(fields[id].label) + "</label>";
+        return '<div class="ork-cp-group"><div class="ork-cp-group__title">' + esc(g) + "</div>" + items.map(function (id) {
+          return '<label class="ork-cp-check"><input type="checkbox" data-cp-add="' + esc(id) + '"><span>' + esc(fields[id].label) + "</span></label>";
         }).join("") + "</div>";
       }).join("");
-      return '<div class="ork-overlay" data-overlay="cols"><div class="ork-cp"><div class="ork-cp__head"><h2>Колонки</h2><button type="button" class="ork-cp__close" data-cp-close>×</button></div>' +
-        '<div class="ork-cp-cols"><div class="ork-cp-half"><h3>В таблице</h3><ul class="ork-cp-list">' + inTable + "</ul></div>" +
-        '<div class="ork-cp-half"><h3>Добавить</h3>' + byGroup + "</div></div>" +
-        '<div class="ork-cp__foot"><button type="button" class="workspace-button workspace-button--ghost" data-cp-all>Выбрать все</button>' +
+      return '<div class="ork-overlay" data-overlay="cols"><div class="ork-cp" role="dialog" aria-labelledby="ork-cp-title">' +
+        '<div class="ork-cp__head"><h2 id="ork-cp-title">Колонки</h2><button type="button" class="ork-cp__close" data-cp-close aria-label="Закрыть">×</button></div>' +
+        '<div class="ork-cp__scroll"><div class="ork-cp-cols">' +
+        '<div class="ork-cp-half"><h3 class="ork-cp-half__title">В таблице</h3><ul class="ork-cp-list">' + inTable + "</ul></div>" +
+        '<div class="ork-cp-half"><h3 class="ork-cp-half__title">Добавить</h3><div class="ork-cp-add">' + byGroup + "</div></div>" +
+        "</div></div>" +
+        '<div class="ork-cp__foot"><div class="ork-cp__foot-left">' +
+        '<button type="button" class="workspace-button workspace-button--ghost" data-cp-all>Выбрать все</button>' +
         '<button type="button" class="workspace-button workspace-button--ghost" data-cp-def>По умолчанию</button>' +
-        '<button type="button" class="workspace-button workspace-button--primary" data-cp-ok>Готово</button></div></div></div>';
+        '</div><button type="button" class="workspace-button workspace-button--primary" data-cp-ok>Готово</button></div></div></div>';
     },
 
     bind: function (ctx, root, state, fields, fieldsCtx, store, rerender, all) {
@@ -1165,23 +1205,30 @@
       root.querySelectorAll("[data-cp-close]").forEach(function (btn) {
         btn.addEventListener("click", function () { ui.panel = null; ui.colsDraft = null; rerender(); });
       });
-      var draft = ui.colsDraft || state.cols.slice();
+      function cpDraftMutate(mut) {
+        var draft = (ui.colsDraft || state.cols).slice();
+        var before = draft.join("\0");
+        mut(draft);
+        if (draft.join("\0") === before) return;
+        applyColsDraft(state, fields, draft);
+        rerender();
+      }
       root.querySelectorAll("[data-cp-up]").forEach(function (btn) {
         btn.addEventListener("click", function () {
           var i = Number(btn.getAttribute("data-cp-up"));
-          if (i <= 0 || draft[i] === "claim") return;
-          var t = draft[i - 1]; draft[i - 1] = draft[i]; draft[i] = t;
-          ui.colsDraft = draft;
-          rerender();
+          cpDraftMutate(function (draft) {
+            if (i <= 1 || draft[i] === "claim") return;
+            var t = draft[i - 1]; draft[i - 1] = draft[i]; draft[i] = t;
+          });
         });
       });
       root.querySelectorAll("[data-cp-down]").forEach(function (btn) {
         btn.addEventListener("click", function () {
           var i = Number(btn.getAttribute("data-cp-down"));
-          if (i >= draft.length - 1 || draft[i] === "claim") return;
-          var t = draft[i + 1]; draft[i + 1] = draft[i]; draft[i] = t;
-          ui.colsDraft = draft;
-          rerender();
+          cpDraftMutate(function (draft) {
+            if (i >= draft.length - 1 || draft[i] === "claim") return;
+            var t = draft[i + 1]; draft[i + 1] = draft[i]; draft[i] = t;
+          });
         });
       });
       var dragFrom = null;
@@ -1195,36 +1242,46 @@
           e.preventDefault();
           var to = Number(li.getAttribute("data-cp-idx"));
           if (dragFrom === null || dragFrom === to || dragFrom === 0 || to === 0) return;
-          var id = draft[dragFrom];
-          draft.splice(dragFrom, 1);
-          draft.splice(to, 0, id);
-          ui.colsDraft = draft;
+          cpDraftMutate(function (draft) {
+            var id = draft[dragFrom];
+            draft.splice(dragFrom, 1);
+            draft.splice(to, 0, id);
+          });
           dragFrom = null;
-          rerender();
+        });
+      });
+      root.querySelectorAll("[data-cp-rm]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var id = btn.getAttribute("data-cp-rm");
+          if (!id || id === "claim") return;
+          cpDraftMutate(function (draft) {
+            var ix = draft.indexOf(id);
+            if (ix >= 0) draft.splice(ix, 1);
+          });
         });
       });
       root.querySelectorAll("[data-cp-add]").forEach(function (inp) {
         inp.addEventListener("change", function () {
-          if (inp.checked) draft.push(inp.getAttribute("data-cp-add"));
-          ui.colsDraft = draft;
-          rerender();
+          if (!inp.checked) return;
+          var id = inp.getAttribute("data-cp-add");
+          cpDraftMutate(function (draft) {
+            if (draft.indexOf(id) < 0) draft.push(id);
+          });
         });
       });
       root.querySelectorAll("[data-cp-def]").forEach(function (btn) {
-        btn.addEventListener("click", function () { ui.colsDraft = DEFAULT_COLS.slice(); rerender(); });
+        btn.addEventListener("click", function () { applyColsDraft(state, fields, DEFAULT_COLS.slice()); rerender(); });
       });
       root.querySelectorAll("[data-cp-all]").forEach(function (btn) {
         btn.addEventListener("click", function () {
-          ui.colsDraft = fieldKeys(fields, {});
+          var all = fieldKeys(fields, {});
+          if (all.indexOf("claim") < 0) all.unshift("claim");
+          applyColsDraft(state, fields, all);
           rerender();
         });
       });
       root.querySelectorAll("[data-cp-ok]").forEach(function (btn) {
         btn.addEventListener("click", function () {
-          state.cols = (ui.colsDraft || draft).filter(function (id) { return id === "claim" || fields[id]; });
-          if (state.cols.indexOf("claim") !== 0) {
-            state.cols = ["claim"].concat(state.cols.filter(function (c) { return c !== "claim"; }));
-          }
           ui.panel = null;
           ui.colsDraft = null;
           rerender();

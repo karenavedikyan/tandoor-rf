@@ -64,6 +64,15 @@ describe("ork claims list panels", () => {
     const cols = api.colsPanelHtml(ctx, state, fields);
     assert.match(cols, /Колонки/);
     assert.match(cols, /Выбрать все/);
+    assert.match(cols, /data-overlay="cols"/);
+    assert.match(cols, /ork-cp-drag/);
+    assert.match(cols, /ork-cp-lock/);
+    assert.match(cols, /ork-cp-check/);
+    if (me.user.orkRoles && me.user.orkRoles[0] === "project_expert") {
+      assert.doesNotMatch(cols, /ИНН/);
+      assert.doesNotMatch(cols, /Телефон/);
+      assert.doesNotMatch(cols, />Ответственный</);
+    }
 
     const listFields = api.fieldKeys(fields, { type: "list" });
     assert.ok(listFields.length > 5);
