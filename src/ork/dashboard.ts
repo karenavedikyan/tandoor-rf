@@ -215,6 +215,7 @@ export type OrkDashboardResponse = {
     count: number;
     overdue: number;
     waiting_you: number;
+    agent_filter: string;
   }>;
   approvers: Array<{
     user_id: string;
@@ -297,7 +298,7 @@ export async function loadOrkDashboard(pool: Pool, actor: OrkActor, now = new Da
       };
       bucket.count += 1;
       if (row.sla === "overdue") bucket.overdue += 1;
-      if (String(row.agent_status ?? "") === "waiting_you") bucket.waiting_you += 1;
+      if (row.waiting_me) bucket.waiting_you += 1;
       agentAgg.set(key, bucket);
     }
   }
@@ -356,12 +357,14 @@ export async function loadOrkDashboard(pool: Pool, actor: OrkActor, now = new Da
 
   const agents = agentCatalog.rows.map((ag) => {
     const bucket = agentAgg.get(ag.code);
+    const title = ag.title.trim() || ag.code;
     return {
       code: ag.code,
-      title: ag.title.trim() || ag.code,
+      title,
       count: bucket?.count ?? 0,
       overdue: bucket?.overdue ?? 0,
       waiting_you: bucket?.waiting_you ?? 0,
+      agent_filter: title,
     };
   });
 

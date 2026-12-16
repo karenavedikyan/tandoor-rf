@@ -133,7 +133,7 @@ describe("GET /api/ork/dashboard", { concurrency: false }, () => {
         priority: "normal",
       });
     assert.equal(createApr.status, 201);
-    const approvalId = createApr.body.id as string;
+    const approvalId = createApr.body.approval_id as string;
     const decided = await lk("post", `/approvals/${approvalId}/decision`, "ork").send({ decision: "ok" });
     assert.equal(decided.status, 200);
     const dash = await lk("get", "/dashboard", "ork");

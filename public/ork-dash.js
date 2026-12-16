@@ -151,8 +151,7 @@
   }
 
   function renderShareBar(n, max) {
-    var pct = max > 0 ? Math.max(2, Math.round((n / max) * 100)) : 0;
-    if (!n) pct = 0;
+    var pct = n > 0 && max > 0 ? Math.round((n / max) * 100) : 0;
     return '<span class="ork-dash-share" aria-hidden="true"><span class="ork-dash-share__fill" style="width:' + pct + '%"></span></span>';
   }
 
@@ -187,9 +186,9 @@
     box.innerHTML = agg.items.slice(0, 12).map(function (row) {
       return '<button type="button" class="ork-dash-slice-row" data-dash-link data-href="' + esc(sliceRowHref(agg.cutId, row)) + '">' +
         '<span class="ork-dash-slice-row__label">' + esc(row.label) + "</span>" +
-        renderShareBar(row.n, maxN) +
-        '<span class="ork-dash-slice-row__nums">' +
+        '<span class="ork-dash-bar-slot">' + renderShareBar(row.n, maxN) + "</span>" +
         '<span class="ork-dash-slice-row__n">' + row.n + "</span>" +
+        '<span class="ork-dash-slice-row__tags">' +
         (row.overdue ? '<span class="ork-dash-danger">' + row.overdue + " просрочено</span>" : "") +
         '<span class="ork-dash-slice-row__sum">' + esc(fmtAmountShort(row.sum)) + "</span></span></button>";
     }).join("") || '<p class="ork-dash-muted">Нет открытых рекламаций.</p>';
@@ -216,7 +215,7 @@
     var avgLate = n.avg_overdue_ms != null ? " · просрочка в среднем " + fmtDuration(n.avg_overdue_ms) : "";
     var tags = "";
     if (n.overdue) tags += '<span class="ork-dash-danger">' + n.overdue + " просрочено</span>";
-    if (n.warn) tags += '<span class="ork-dash-warn">' + n.warn + " на грани</span>';
+    if (n.warn) tags += '<span class="ork-dash-warn">' + n.warn + " на грани</span>";
     return '<button type="button" class="ork-dash-norm" data-dash-link data-href="' + esc(claimsHref("stage=" + encodeURIComponent(n.stage_filter))) + '">' +
       '<div class="ork-dash-norm__row"><strong class="ork-dash-norm__title">' + esc(n.title) + '</strong>' +
       '<span class="ork-dash-norm__tags"><span class="ork-dash-norm__open">' + (n.open || 0) + "</span>" + tags + "</span></div>" +
@@ -255,9 +254,9 @@
       ) +
       '<p class="ork-dash-legend">' +
       '<span class="ork-dash-legend__item"><span class="ork-dash-legend__dot ork-dash-legend__dot--ok"></span>Ок ' + (tot.ok_pct || 0) + "%</span> " +
-      '<span class="ork-dash-legend__sep">·</span> " +
+      '<span class="ork-dash-legend__sep">·</span> ' +
       '<span class="ork-dash-legend__item"><span class="ork-dash-legend__dot ork-dash-legend__dot--edit"></span>Правка ' + (tot.edit_pct || 0) + "%</span> " +
-      '<span class="ork-dash-legend__sep">·</span> " +
+      '<span class="ork-dash-legend__sep">·</span> ' +
       '<span class="ork-dash-legend__item"><span class="ork-dash-legend__dot ork-dash-legend__dot--no"></span>Нет ' + (tot.no_pct || 0) + "%</span></p></div>";
     return head + rows + foot;
   }
@@ -319,9 +318,9 @@
       return '<button type="button" class="ork-dash-stage-row" data-dash-link data-href="' +
         esc(claimsHref("stage=" + encodeURIComponent(st.stage_filter))) + '">' +
         '<span class="ork-dash-stage-row__label"><strong>' + esc(st.code) + "</strong> " + esc(st.title) + "</span>" +
-        renderShareBar(st.count, stageMax) +
-        '<span class="ork-dash-stage-row__tail">' +
+        '<span class="ork-dash-bar-slot">' + renderShareBar(st.count, stageMax) + "</span>" +
         '<span class="ork-dash-stage-row__n">' + st.count + "</span>" +
+        '<span class="ork-dash-stage-row__tags">' +
         (st.overdue ? '<span class="ork-dash-danger">' + st.overdue + " просрочено</span>" : "") +
         "</span></button>";
     }).join("");
@@ -333,10 +332,11 @@
       if (a.overdue) meta += '<span class="ork-dash-danger">' + a.overdue + " просрочено</span>";
       if (a.waiting_you) meta += '<span class="ork-dash-warn">' + a.waiting_you + " ждут вас</span>";
       meta += "</span>";
+      var agentFilter = a.agent_filter || a.title;
       return '<button type="button" class="ork-dash-agent-row" data-dash-link data-href="' +
-        esc(claimsHref("agent=" + encodeURIComponent(a.title))) + '">' +
+        esc(claimsHref("agent=" + encodeURIComponent(agentFilter))) + '">' +
         '<span class="ork-dash-agent-row__title">' + esc(a.title) + "</span>" +
-        renderShareBar(a.count, agentMax || 1) +
+        '<span class="ork-dash-bar-slot">' + renderShareBar(a.count, agentMax || 1) + "</span>" +
         '<span class="ork-dash-agent-row__tail"><span class="ork-dash-agent-row__n">' + a.count + "</span>" + meta + "</span></button>";
     }).join("");
 
