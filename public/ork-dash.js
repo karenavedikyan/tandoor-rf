@@ -187,8 +187,8 @@
       return '<button type="button" class="ork-dash-slice-row" data-dash-link data-href="' + esc(sliceRowHref(agg.cutId, row)) + '">' +
         '<span class="ork-dash-slice-row__label">' + esc(row.label) + "</span>" +
         '<span class="ork-dash-bar-slot">' + renderShareBar(row.n, maxN) + "</span>" +
+        '<span class="ork-dash-slice-row__tail">' +
         '<span class="ork-dash-slice-row__n">' + row.n + "</span>" +
-        '<span class="ork-dash-slice-row__tags">' +
         (row.overdue ? '<span class="ork-dash-danger">' + row.overdue + " просрочено</span>" : "") +
         '<span class="ork-dash-slice-row__sum">' + esc(fmtAmountShort(row.sum)) + "</span></span></button>";
     }).join("") || '<p class="ork-dash-muted">Нет открытых рекламаций.</p>';
@@ -328,16 +328,17 @@
     var agentMax = 0;
     (data.agents || []).forEach(function (a) { if (a.count > agentMax) agentMax = a.count; });
     var agentsHtml = (data.agents || []).map(function (a) {
-      var meta = '<span class="ork-dash-agent-row__meta">';
+      var meta = "";
       if (a.overdue) meta += '<span class="ork-dash-danger">' + a.overdue + " просрочено</span>";
       if (a.waiting_you) meta += '<span class="ork-dash-warn">' + a.waiting_you + " ждут вас</span>";
-      meta += "</span>";
       var agentFilter = a.agent_filter || a.title;
       return '<button type="button" class="ork-dash-agent-row" data-dash-link data-href="' +
         esc(claimsHref("agent=" + encodeURIComponent(agentFilter))) + '">' +
         '<span class="ork-dash-agent-row__title">' + esc(a.title) + "</span>" +
         '<span class="ork-dash-bar-slot">' + renderShareBar(a.count, agentMax || 1) + "</span>" +
-        '<span class="ork-dash-agent-row__tail"><span class="ork-dash-agent-row__n">' + a.count + "</span>" + meta + "</span></button>";
+        '<span class="ork-dash-agent-row__n">' + a.count + "</span>" +
+        (meta ? '<span class="ork-dash-agent-row__meta">' + meta + "</span>" : "") +
+        "</button>";
     }).join("");
 
     var m = data.more || {};
