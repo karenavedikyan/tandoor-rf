@@ -420,7 +420,8 @@ export function createOrkLkRouter(): express.Router {
               a.status, a.decision, a.decided_at, a.created_at, a.rules_applied,
               COALESCE((SELECT json_agg(json_build_object('userId', aa.user_id, 'name', u.full_name, 'role', aa.ork_role,
                   'reason', aa.reason, 'decision', aa.decision, 'comment', aa.comment, 'channel', aa.channel,
-                  'decidedAt', aa.decided_at, 'maxDelivery', aa.max_delivery_status) ORDER BY aa.created_at)
+                  'decidedAt', aa.decided_at, 'maxDelivery', aa.max_delivery_status, 'edited_draft_text', aa.edited_draft_text)
+                  ORDER BY aa.created_at)
                  FROM ork_approval_approvers aa JOIN users u ON u.id=aa.user_id WHERE aa.approval_id=a.id), '[]'::json) AS approvers
          FROM ork_approvals a WHERE a.claim_id=$1::uuid ORDER BY a.created_at DESC`,
       [id],
@@ -566,7 +567,8 @@ export function createOrkLkRouter(): express.Router {
             draft_kind: a.draft_kind as string | null,
             status: String(a.status),
             draft_text: a.draft_text as string | null,
-            approvers: (a.approvers as Array<{ decision: string | null }>) ?? [],
+            decision: (a.decision as string | null) ?? null,
+            approvers: (a.approvers as Array<{ decision: string | null; edited_draft_text?: string | null }>) ?? [],
           })),
         )
       : [];

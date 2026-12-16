@@ -67,12 +67,14 @@ export async function loadClaimAgentSnapshot(db: Db, claimId: string): Promise<C
     draft_kind: string | null;
     status: string;
     draft_text: string | null;
-    approvers: Array<{ decision: string | null }>;
+    decision: string | null;
+    approvers: Array<{ decision: string | null; edited_draft_text: string | null }>;
   }>(
-    `SELECT a.id, a.draft_kind, a.status, a.draft_text,
-            COALESCE((SELECT json_agg(json_build_object('decision', aa.decision))
+    `SELECT a.id, a.draft_kind, a.status, a.draft_text, a.decision,
+            COALESCE((SELECT json_agg(json_build_object('decision', aa.decision, 'edited_draft_text', aa.edited_draft_text)
+                      ORDER BY aa.created_at)
                       FROM ork_approval_approvers aa WHERE aa.approval_id = a.id), '[]'::json) AS approvers
-       FROM ork_approvals a WHERE a.claim_id = $1::uuid`,
+       FROM ork_approvals a WHERE a.claim_id = $1::uuid ORDER BY a.created_at DESC`,
     [claimId],
   );
   const drafts = enrichClaimDrafts(row.drafts || [], row.draft_decisions || {}, approvals.rows);

@@ -963,6 +963,48 @@ describe("ORK claims MVP", () => {
     assert.match(String(decided.body.stage_title), /Ф1/);
   });
 
+  it("claim card: decided draft approval updates enriched draft status", async () => {
+    const taskId = 10_562_95;
+    const put = await agent("put", `/claims/${taskId}`).send(
+      claimBody(taskId, { drafts: [{ kind: "client_reply", text: "Здравствуйте! Заменим сердцевину." }] }),
+    );
+    assert.equal(put.status, 201, JSON.stringify(put.body));
+    const claimId = put.body.claim_id as string;
+    const before = await lk("get", `/claims/${claimId}`, "ork");
+    assert.equal(before.body.pending_draft_action?.kind, "client_reply");
+    assert.equal(before.body.enriched_drafts[0]!.status, "draft");
+
+    const created = await agent("post", "/approvals").send(approvalBody(taskId));
+    const aprId = created.body.approval_id as string;
+    const during = await lk("get", `/claims/${claimId}`, "ork");
+    const clientDuring = during.body.enriched_drafts.find((d: { kind: string }) => d.kind === "client_reply");
+    assert.equal(clientDuring.status, "pending");
+    assert.equal(clientDuring.linked_approval_id, aprId);
+    assert.equal(during.body.pending_draft_action, null);
+
+    await lk("post", `/approvals/${aprId}/decision`, "ork").send({ decision: "ok" });
+    const afterOk = await lk("get", `/claims/${claimId}`, "ork");
+    const clientOk = afterOk.body.enriched_drafts.find((d: { kind: string }) => d.kind === "client_reply");
+    assert.equal(clientOk.status, "agreed");
+    assert.equal(clientOk.final_text, "Здравствуйте! Заменим сердцевину.");
+    assert.equal(afterOk.body.pending_draft_action, null);
+
+    const aprNo = (await agent("post", "/approvals").send(approvalBody(taskId, { draft_kind: "client_reply", question: "Отклонить?" })))
+      .body.approval_id as string;
+    await lk("post", `/approvals/${aprNo}/decision`, "ork").send({ decision: "no" });
+    const afterNo = await lk("get", `/claims/${claimId}`, "ork");
+    const clientNo = afterNo.body.enriched_drafts.find((d: { kind: string }) => d.kind === "client_reply");
+    assert.equal(clientNo.status, "rejected");
+
+    await agent("put", `/claims/${taskId}`).send(
+      claimBody(taskId, { drafts: [{ kind: "client_reply", text: "Агент прислал новую версию письма." }] }),
+    );
+    const afterRewrite = await lk("get", `/claims/${claimId}`, "ork");
+    const clientNew = afterRewrite.body.enriched_drafts.find((d: { kind: string }) => d.kind === "client_reply");
+    assert.equal(clientNew.status, "draft");
+    assert.equal(afterRewrite.body.pending_draft_action?.kind, "client_reply");
+  });
+
   it("audit log stores calls without secrets", async () => {
     const r = await db.query<{ details: unknown; target: string | null }>("SELECT details, target FROM ork_audit_log");
     assert.ok(r.rowCount! > 10);
