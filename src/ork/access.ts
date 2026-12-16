@@ -141,6 +141,12 @@ export function canEditOrkClaimSettings(actor: OrkActor): boolean {
   return actor.scope === "all" || actor.canConfigure;
 }
 
+/** Создание рекламации вручную в ЛК. */
+export function canCreateOrkClaim(actor: OrkActor): boolean {
+  if (actor.lkRole === "admin") return true;
+  return actor.orkRoles.some((r) => r === "ork_head" || r === "ork_executor" || r === "ork_admin");
+}
+
 /** Дашборд рекламаций: руководитель ОРК и администратор (ЛК или раздела). */
 export function canSeeOrkDashboard(actor: OrkActor): boolean {
   if (actor.lkRole === "admin") return true;

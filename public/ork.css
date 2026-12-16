@@ -1446,3 +1446,31 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
   .ml-row__holder, .ml-row__status, .ml-row__action { grid-column: 2 / -1; }
   .ml-row__release { width: 100%; }
 }
+
+.ork-cl-new { white-space: nowrap; }
+.ork-new-claim-card {
+  margin-bottom: 12px; padding: 14px 16px; border: 1px solid var(--rf-border); border-radius: var(--rf-radius);
+  background: var(--rf-surface);
+}
+.ork-new-claim-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; align-items: end;
+}
+.ork-new-claim-desc { grid-column: 1 / -1; }
+.ork-new-claim-lead { grid-column: 1 / -1; border: 0; padding: 0; display: flex; gap: 16px; flex-wrap: wrap; }
+.ork-new-claim-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+.ork-new-client-suggest { list-style: none; padding: 0; margin: 8px 0 0; }
+.ork-manual-lead__btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+.ork-manual-failure-banner {
+  margin-bottom: 12px; padding: 12px 14px; border-radius: var(--rf-radius);
+  border: 1px solid #e25252; background: color-mix(in srgb, #e25252 8%, var(--rf-surface));
+}
+.ork-manual-failure-banner__text { margin: 0 0 10px; font-size: 14px; }
+.ork-manual-exec { display: inline-flex; align-items: center; gap: 6px; }
+.ork-manual-exec__icon {
+  width: 14px; height: 14px; border-radius: 50%; background: currentColor; opacity: 0.85;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='black' d='M12 12a4 4 0 1 0-4-4 4 4 0 0 0 4 4Zm0 2c-4.42 0-8 1.79-8 4v2h16v-2c0-2.21-3.58-4-8-4Z'/%3E%3C/svg%3E") center / contain no-repeat;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='black' d='M12 12a4 4 0 1 0-4-4 4 4 0 0 0 4 4Zm0 2c-4.42 0-8 1.79-8 4v2h16v-2c0-2.21-3.58-4-8-4Z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.ork-cl-agent-down { color: #e25252; font-size: 12px; }
+.ork-agent-card--manual-lead { border-color: var(--rf-primary-hover, #507f22); }
+.ork-agent-card__manual-links { margin: 8px 0 4px; display: flex; flex-wrap: wrap; gap: 8px; }
