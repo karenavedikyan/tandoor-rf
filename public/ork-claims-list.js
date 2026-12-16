@@ -29,13 +29,17 @@
     { id: "rep", label: "Доля повторов" },
   ];
 
-  var ui = { panel: null, colPop: null, colsDraft: null, escBound: false, fpGroupsOpen: false };
+  var ui = {
+    panel: null, colPop: null, colPopAnchor: null, colsDraft: null, escBound: false,
+    fpGroupsOpen: false, fpFieldPick: null, fpSearch: "", docClickBound: false,
+  };
   var allRowsCache = [];
+  var LIST_EMPTY_TOKEN = "__empty__";
 
   function buildFieldsContext(me) {
     var isExpert = me && me.user && (me.user.orkRoles || []).indexOf("project_expert") >= 0;
     var fields = {
-      claim: { id: "claim", label: "Рекламация · сумма", group: "Работа", type: "text", pinned: true },
+      claim: { id: "claim", label: "Рекламация · сумма", group: "Работа", type: "text", pinned: true, noFilter: true },
       num: { id: "num", label: "Номер", group: "Работа", type: "text" },
       type: { id: "type", label: "Вид обращения", group: "Работа", type: "list", key: "type_label" },
       stage: { id: "stage", label: "Этап", group: "Работа", type: "list", key: "stage_name" },
@@ -92,6 +96,7 @@
       var f = fields[k];
       if (!f || typeof f !== "object" || !f.id) return false;
       if (f.hidden) return false;
+      if (opts.noFilter && f.noFilter) return false;
       if (opts.type && f.type !== opts.type) return false;
       return true;
     });
@@ -221,7 +226,13 @@
     if (id === "status" && opts.indexOf("Ждёт решения (вас или других)") >= 0) {
       return row.status === "Ждёт вас" || row.status === "Ждёт согласования";
     }
-    return opts.some(function (o) { return s === o || (o === "" && !s); });
+    return opts.some(function (o) {
+      if (o === LIST_EMPTY_TOKEN) {
+        var emptyRaw = fieldVal(row, f);
+        return emptyRaw === "" || emptyRaw === null || emptyRaw === undefined;
+      }
+      return s === o || (o === "" && !s);
+    });
   }
 
   function isClosed(row) { return Boolean(row.closed); }
@@ -304,6 +315,104 @@
     return arr;
   }
 
+  function tabRowsForState(state) {
+    return allRowsCache.filter(function (row) { return applyTab(row, state.tab); });
+  }
+
+  function listValueEntries(rows, fieldId, fields, expertCats) {
+    var f = fields[fieldId];
+    if (!f) return [];
+    var counts = {};
+    rows.forEach(function (row) {
+      var raw = fieldVal(row, f);
+      var empty = raw === "" || raw === null || raw === undefined;
+      var key = empty ? LIST_EMPTY_TOKEN : String(raw);
+      counts[key] = (counts[key] || 0) + 1;
+    });
+    var keys = Object.keys(counts);
+    keys.sort(function (a, b) {
+      if (a === LIST_EMPTY_TOKEN) return 1;
+      if (b === LIST_EMPTY_TOKEN) return -1;
+      return a.localeCompare(b, "ru");
+    });
+    return keys.map(function (key) {
+      return {
+        store: key,
+        label: key === LIST_EMPTY_TOKEN ? (f.empty || "—") : key,
+        count: counts[key],
+      };
+    });
+  }
+
+  function bindCondWidgets(root) {
+    root.querySelectorAll("[data-cond-bool-set]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var id = btn.getAttribute("data-cond-bool-set");
+        var val = btn.getAttribute("data-val");
+        var wrap = btn.closest("[data-cond-bool-wrap]");
+        if (!wrap) return;
+        var hid = wrap.querySelector('[data-cond-bool-val="' + id + '"]');
+        if (hid) hid.value = val;
+        wrap.querySelectorAll("[data-cond-bool-set]").forEach(function (b) {
+          b.classList.toggle("ork-bool3__btn--on", b === btn);
+        });
+      });
+    });
+    root.querySelectorAll("[data-cond-preset]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var pid = btn.getAttribute("data-cond-pid");
+        var pr = datePresetRange(btn.getAttribute("data-cond-preset"));
+        var lo = root.querySelector('[data-cond-lo="' + pid + '"]');
+        var hi = root.querySelector('[data-cond-hi="' + pid + '"]');
+        if (lo) lo.value = pr.lo;
+        if (hi) hi.value = pr.hi;
+      });
+    });
+    root.querySelectorAll("[data-cond-val-search]").forEach(function (inp) {
+      inp.addEventListener("input", function () {
+        var fid = inp.getAttribute("data-cond-val-search");
+        var q = inp.value.toLowerCase().trim();
+        var list = root.querySelector('[data-cond-list="' + fid + '"]');
+        if (!list) return;
+        list.querySelectorAll(".ork-cond-opt").forEach(function (lab) {
+          var t = lab.getAttribute("data-cond-opt-q") || "";
+          lab.style.display = !q || t.indexOf(q) >= 0 ? "" : "none";
+        });
+        list.querySelectorAll(".ork-cond-stage-hd").forEach(function (hd) {
+          var sib = hd.nextElementSibling;
+          var any = false;
+          while (sib && !sib.classList.contains("ork-cond-stage-hd")) {
+            if (sib.classList.contains("ork-cond-opt") && sib.style.display !== "none") any = true;
+            sib = sib.nextElementSibling;
+          }
+          hd.style.display = any ? "" : "none";
+        });
+      });
+    });
+  }
+
+  function datePresetRange(kind) {
+    var now = new Date();
+    var y = now.getFullYear();
+    var m = now.getMonth();
+    var d = now.getDate();
+    function iso(dt) { return dt.toISOString().slice(0, 10); }
+    if (kind === "today") return { lo: iso(now), hi: iso(now) };
+    if (kind === "week") {
+      var day = now.getDay();
+      var diff = day === 0 ? 6 : day - 1;
+      var mon = new Date(y, m, d - diff);
+      var sun = new Date(y, m, d - diff + 6);
+      return { lo: iso(mon), hi: iso(sun) };
+    }
+    if (kind === "month") return { lo: iso(new Date(y, m, 1)), hi: iso(new Date(y, m + 1, 0)) };
+    if (kind === "quarter") {
+      var q = Math.floor(m / 3);
+      return { lo: iso(new Date(y, q * 3, 1)), hi: iso(new Date(y, q * 3 + 3, 0)) };
+    }
+    return { lo: "", hi: "" };
+  }
+
   function persistNav(store) {
     store.scrollY = window.scrollY;
     store.listQuery = window.location.search;
@@ -315,9 +424,9 @@
     ui.escBound = true;
     document.addEventListener("keydown", function (e) {
       if (e.key !== "Escape") return;
-      if (ui.colPop) { ui.colPop = null; rerender(); return; }
+      if (ui.colPop) { ui.colPop = null; ui.colPopAnchor = null; rerender(); return; }
       if (ui.panel === "cols") { ui.panel = null; ui.colsDraft = null; rerender(); return; }
-      if (ui.panel === "filters") { ui.panel = null; rerender(); return; }
+      if (ui.panel === "filters") { ui.panel = null; ui.fpFieldPick = null; rerender(); return; }
       if (state.fs) { state.fs = false; rerender(); }
     });
   }
@@ -448,34 +557,38 @@
         } else if (state.view === "summary") {
           body = window.OrkClaimsList.renderSummary(ctx, rows, state, fields, allRowsCache);
         } else {
-          body = window.OrkClaimsList.renderTable(ctx, rows, state, fields, store);
+          body = window.OrkClaimsList.renderTable(ctx, rows, state, fields, fieldsCtx, store);
         }
 
-        var overlays = window.OrkClaimsList.renderOverlays(ctx, state, fields, fieldsCtx.expertCats, rows, store, rerender);
+        var overlays = window.OrkClaimsList.renderOverlays(ctx, state, fields, fieldsCtx, rows, store, rerender);
 
         root.innerHTML = toolbar + body + overlays;
         syncQuery(state, fields);
         bindEsc(state, renderMain);
-        window.OrkClaimsList.bind(ctx, root, state, fields, store, renderMain, allRowsCache);
+        window.OrkClaimsList.bind(ctx, root, state, fields, fieldsCtx, store, renderMain, allRowsCache);
       }
 
       function rerender() { renderMain(); }
       renderMain();
     },
 
-    renderTable: function (ctx, rows, state, fields, store) {
+    renderTable: function (ctx, rows, state, fields, fieldsCtx, store) {
       var esc = ctx.esc;
       var fmtRub = ctx.fmtRub;
       var cols = state.cols;
       var q = window.location.search;
+      var tabRows = tabRowsForState(state);
       var head = cols.map(function (id, idx) {
         var f = fields[id];
         var hasCond = Boolean(state.cond[id]);
         var sorted = state.sort === id;
-        var cls = "ork-th" + (idx === 0 ? " ork-th--pin" : "") + (hasCond ? " ork-th--filt" : "") + (sorted ? " ork-th--sorted" : "");
+        var cls = "ork-th ork-th-wrap" + (idx === 0 ? " ork-th--pin" : "") + (hasCond ? " ork-th--filt" : "") + (sorted ? " ork-th--sorted" : "");
         var arrow = sorted ? (state.rev ? " ↓" : " ↑") : "";
-        var filt = '<button type="button" class="ork-col-filt" data-col-filt="' + esc(id) + '" title="Условие" aria-label="Условие"><span class="ork-ico-funnel"></span></button>';
-        return '<th class="' + cls + '" data-sort="' + esc(id) + '"><span class="ork-th__label">' + esc(f ? f.label : id) + arrow + "</span>" + filt + "</th>";
+        var filt = '<button type="button" class="ork-col-filt" data-col-filt="' + esc(id) + '" title="Условие" aria-label="Условие"><span class="ork-cl-filtbtn__ico" aria-hidden="true"></span></button>';
+        var pop = (ui.colPop === id && ui.colPopAnchor === "header")
+          ? window.OrkClaimsList.colPopoverAnchoredHtml(ctx, state, fields, fieldsCtx, id, tabRows)
+          : "";
+        return '<th class="' + cls + '" data-sort="' + esc(id) + '"><span class="ork-th__label">' + esc(f ? f.label : id) + arrow + "</span>" + filt + pop + "</th>";
       }).join("");
 
       var stdLayout = cols.length === 5 && cols[0] === "claim" && cols[1] === "client" && cols[2] === "stage" && cols[3] === "due" && cols[4] === "status";
@@ -628,18 +741,52 @@
         '<p class="ork-cl-footnote">Считается по текущим условиям. Срок решения: от приёма до P4. Повторы: доля повторных обращений.</p></div>';
     },
 
-    colPopoverHtml: function (ctx, state, fields, fieldId, rows, expertCats) {
+    colPopoverAnchoredHtml: function (ctx, state, fields, fieldsCtx, fieldId, tabRows) {
       var esc = ctx.esc;
       var f = fields[fieldId];
+      if (!f) return "";
       var cur = state.cond[fieldId] || "";
-      var inner = window.OrkClaimsList.condEditorHtml(esc, f, fieldId, cur, listValues(rows, fieldId, fields, expertCats));
-      return '<div class="ork-colpop-backdrop" data-colpop-close><div class="ork-colpop" role="dialog" data-colpop-inner>' +
-        "<h3>" + esc(f.label) + "</h3>" + inner +
+      var inner = window.OrkClaimsList.condEditorHtml(esc, f, fieldId, cur, tabRows, fields, fieldsCtx.expertCats);
+      return '<div class="ork-colpop ork-colpop--anchored" role="dialog" data-colpop-inner data-colpop-for="' + esc(fieldId) + '">' +
+        '<div class="ork-colpop__title">' + esc(f.label) + "</div>" + inner +
         '<div class="ork-colpop__actions"><button type="button" class="workspace-button workspace-button--ghost" data-colpop-clear>Сбросить</button>' +
-        '<button type="button" class="workspace-button workspace-button--primary" data-colpop-apply>Применить</button></div></div></div>';
+        '<button type="button" class="workspace-button workspace-button--primary" data-colpop-apply>Применить</button></div></div>';
     },
 
-    condEditorHtml: function (esc, f, fieldId, cur, values) {
+    listCondOptionsHtml: function (esc, fieldId, cur, rows, fields, expertCats) {
+      var selected = cur ? cur.split("|") : [];
+      var entries = listValueEntries(rows, fieldId, fields, expertCats);
+      function optRow(e) {
+        var chk = selected.indexOf(e.store) >= 0 ? " checked" : "";
+        var q = (e.label || "").toLowerCase();
+        return '<label class="ork-cond-opt" data-cond-opt-q="' + esc(q) + '"><input type="checkbox" value="' + esc(e.store) + '"' + chk +
+          '><span class="ork-cond-opt__lbl">' + esc(e.label) + '</span><span class="ork-cond-opt__n">' + e.count + "</span></label>";
+      }
+      if (fieldId !== "stage") {
+        return '<input class="field__input ork-cond-val-search" data-cond-val-search="' + esc(fieldId) + '" placeholder="Найти значение">' +
+          '<div class="ork-cond-list" data-cond-list="' + esc(fieldId) + '">' + entries.map(optRow).join("") + "</div>";
+      }
+      var nameToGroup = {};
+      rows.forEach(function (row) {
+        var n = fieldVal(row, fields.stage);
+        if (n) nameToGroup[n] = row.stage_group || String(row.stage || "P").charAt(0) || "P";
+      });
+      var buckets = { P: [], M: [], F: [] };
+      entries.forEach(function (e) {
+        var g = nameToGroup[e.label] || "P";
+        if (!buckets[g]) buckets[g] = [];
+        buckets[g].push(e);
+      });
+      var titles = { P: "P", M: "M", F: "F" };
+      var body = ["P", "M", "F"].map(function (g) {
+        if (!buckets[g].length) return "";
+        return '<div class="ork-cond-stage-hd">' + titles[g] + "</div>" + buckets[g].map(optRow).join("");
+      }).join("");
+      return '<input class="field__input ork-cond-val-search" data-cond-val-search="' + esc(fieldId) + '" placeholder="Найти значение">' +
+        '<div class="ork-cond-list" data-cond-list="' + esc(fieldId) + '">' + body + "</div>";
+    },
+
+    condEditorHtml: function (esc, f, fieldId, cur, rows, fields, expertCats) {
       if (!f) return "";
       if (f.type === "text") {
         return '<input class="field__input" data-cond-inp="' + esc(fieldId) + '" value="' + esc(cur) + '" placeholder="содержит">';
@@ -651,63 +798,80 @@
       }
       if (f.type === "date") {
         var dr = (cur || "..").split("..");
-        return '<div class="ork-cond-range"><label>от <input type="date" class="field__input" data-cond-lo="' + esc(fieldId) + '" value="' + esc((dr[0] || "").slice(0, 10)) + '"></label>' +
+        var block = '<div class="ork-cond-range"><label>от <input type="date" class="field__input" data-cond-lo="' + esc(fieldId) + '" value="' + esc((dr[0] || "").slice(0, 10)) + '"></label>' +
           '<label>до <input type="date" class="field__input" data-cond-hi="' + esc(fieldId) + '" value="' + esc((dr[1] || "").slice(0, 10)) + '"></label></div>';
+        return block + '<div class="ork-cond-presets">' +
+          '<button type="button" data-cond-preset="today" data-cond-pid="' + esc(fieldId) + '">Сегодня</button>' +
+          '<button type="button" data-cond-preset="week" data-cond-pid="' + esc(fieldId) + '">Неделя</button>' +
+          '<button type="button" data-cond-preset="month" data-cond-pid="' + esc(fieldId) + '">Месяц</button>' +
+          '<button type="button" data-cond-preset="quarter" data-cond-pid="' + esc(fieldId) + '">Квартал</button></div>';
       }
       if (f.type === "bool") {
-        var on = cur === "1";
-        return '<label><input type="radio" name="cb' + esc(fieldId) + '" data-cond-bool="' + esc(fieldId) + '" value="1"' + (on ? " checked" : "") + '> Да</label> ' +
-          '<label><input type="radio" name="cb' + esc(fieldId) + '" data-cond-bool="' + esc(fieldId) + '" value="0"' + (!on && cur ? " checked" : "") + "> Нет</label>";
+        var boolVal = cur === "1" ? "1" : cur === "0" ? "0" : "";
+        return '<div class="ork-bool3" data-cond-bool-wrap="' + esc(fieldId) + '">' +
+          '<button type="button" class="ork-bool3__btn' + (boolVal === "" ? " ork-bool3__btn--on" : "") + '" data-cond-bool-set="' + esc(fieldId) + '" data-val="">Все</button>' +
+          '<button type="button" class="ork-bool3__btn' + (boolVal === "1" ? " ork-bool3__btn--on" : "") + '" data-cond-bool-set="' + esc(fieldId) + '" data-val="1">Да</button>' +
+          '<button type="button" class="ork-bool3__btn' + (boolVal === "0" ? " ork-bool3__btn--on" : "") + '" data-cond-bool-set="' + esc(fieldId) + '" data-val="0">Нет</button>' +
+          '<input type="hidden" data-cond-bool-val="' + esc(fieldId) + '" value="' + esc(boolVal) + '"></div>';
       }
-      var selected = cur ? cur.split("|") : [];
-      return '<div class="ork-cond-list" data-cond-list="' + esc(fieldId) + '">' + values.map(function (v) {
-        var chk = selected.indexOf(v) >= 0 ? " checked" : "";
-        return '<label class="ork-cond-opt"><input type="checkbox" value="' + esc(v) + '"' + chk + "> " + esc(v) + "</label>";
-      }).join("") + "</div>";
+      if (f.type === "list") {
+        return window.OrkClaimsList.listCondOptionsHtml(esc, fieldId, cur, rows, fields, expertCats);
+      }
+      return window.OrkClaimsList.listCondOptionsHtml(esc, fieldId, cur, rows, fields, expertCats);
     },
 
-    renderOverlays: function (ctx, state, fields, expertCats, rows, store, rerender) {
+    renderOverlays: function (ctx, state, fields, fieldsCtx, rows, store, rerender) {
       var html = "";
       if (ui.panel === "filters") {
-        html += window.OrkClaimsList.filterPanelHtml(ctx, state, fields, rows, store);
+        html += window.OrkClaimsList.filterPanelHtml(ctx, state, fields, fieldsCtx, rows, store);
       }
       if (ui.panel === "cols") {
         html += window.OrkClaimsList.colsPanelHtml(ctx, state, fields);
       }
-      if (ui.colPop && fields[ui.colPop]) {
-        html += window.OrkClaimsList.colPopoverHtml(ctx, state, fields, ui.colPop, allRowsCache.filter(function (row) {
-          return Object.keys(state.cond).every(function (k) { return matchCond(row, k, state.cond[k], fields); });
-        }), expertCats);
-      }
       return html;
     },
 
-    filterPanelHtml: function (ctx, state, fields, rows, store) {
+    filterPanelHtml: function (ctx, state, fields, fieldsCtx, rows, store) {
       var esc = ctx.esc;
+      var tabRows = tabRowsForState(state);
+      var needle = (ui.fpSearch || "").toLowerCase().trim();
+      var groupsOpen = ui.fpGroupsOpen || Boolean(needle);
       var condLines = Object.keys(state.cond).map(function (k) {
         var f = fields[k];
         if (!f) return "";
         return '<div class="ork-fp-cond"><span>' + esc(f.label) + ": " + esc(state.cond[k]) + '</span><button type="button" data-fp-rm="' + esc(k) + '">×</button></div>';
       }).join("");
       var groups = GROUP_ORDER.map(function (g) {
-        var items = fieldKeys(fields, {}).filter(function (k) { return fields[k].group === g; });
+        var items = fieldKeys(fields, { noFilter: true }).filter(function (k) { return fields[k].group === g; });
+        if (needle) items = items.filter(function (id) { return (fields[id].label || "").toLowerCase().indexOf(needle) >= 0; });
         if (!items.length) return "";
         return '<div class="ork-fp-group"><div class="ork-fp-group__title">' + esc(g) + "</div>" + items.map(function (id) {
-          return '<button type="button" class="ork-fp-add" data-fp-add="' + esc(id) + '">' + esc(fields[id].label) + "</button>";
+          var open = ui.fpFieldPick === id;
+          var pickCls = "ork-fp-pick" + (open ? " ork-fp-pick--open" : "");
+          var editor = open
+            ? '<div class="ork-fp-field-edit" data-fp-editor="' + esc(id) + '">' +
+              window.OrkClaimsList.condEditorHtml(esc, fields[id], id, state.cond[id] || "", tabRows, fields, fieldsCtx.expertCats) +
+              '<div class="ork-fp-field-edit__actions"><button type="button" class="workspace-button workspace-button--ghost" data-fp-cond-clear="' + esc(id) + '">Сбросить</button>' +
+              '<button type="button" class="workspace-button workspace-button--primary" data-fp-cond-apply="' + esc(id) + '">Применить</button></div></div>'
+            : "";
+          return '<button type="button" class="' + pickCls + '" data-fp-pick-field="' + esc(id) + '">' + esc(fields[id].label) + "</button>" + editor;
         }).join("") + "</div>";
       }).join("");
       var sortOpts = SORT_OPTS.map(function (s) {
         return '<option value="' + s.id + '"' + (state.sort === s.id ? " selected" : "") + ">" + esc(s.label) + "</option>";
       }).join("");
-      return '<div class="ork-overlay" data-overlay="filters"><div class="ork-fp"><div class="ork-fp__head"><h2>Фильтры</h2><button type="button" class="ork-fp__close" data-fp-close aria-label="Закрыть">×</button></div>' +
-        '<input class="field__input ork-fp-search" placeholder="Найти поле: клиент, фабрика, сумма" data-fp-search>' +
+      return '<div class="ork-overlay" data-overlay="filters"><div class="ork-fp">' +
+        '<div class="ork-fp__head"><h2>Фильтры</h2><button type="button" class="ork-fp__close" data-fp-close aria-label="Закрыть">×</button></div>' +
+        '<div class="ork-fp__scroll">' +
+        '<input class="field__input ork-fp-search" placeholder="Найти поле: клиент, фабрика, сумма" data-fp-search value="' + esc(ui.fpSearch || "") + '">' +
         (condLines ? '<div class="ork-fp-conds">' + condLines + "</div>" : '<p class="ork-muted ork-fp-empty">Условий пока нет. Добавьте поле, по которому нужно отобрать рекламации.</p>') +
         '<button type="button" class="ork-fp-addmain" data-fp-toggle>+ Добавить условие</button>' +
-        '<div class="ork-fp-groups' + (ui.fpGroupsOpen ? " ork-fp-groups--open" : "") + '">' + groups + "</div>" +
-        '<div class="ork-fp-sort">Порядок <select class="field__input" data-fp-sort>' + sortOpts + '</select> <label class="ork-fp-rev"><input type="checkbox" data-fp-rev' + (state.rev ? " checked" : "") + "> по убыванию</label></div>" +
-        '<div class="ork-fp__foot"><button type="button" class="workspace-button workspace-button--ghost" data-cl-reset>Сбросить</button>' +
+        '<div class="ork-fp-groups' + (groupsOpen ? " ork-fp-groups--open" : "") + '">' + groups + "</div></div>" +
+        '<div class="ork-fp__foot"><div class="ork-fp-sort">Порядок <select class="field__input" data-fp-sort>' + sortOpts +
+        '</select> <label class="ork-fp-rev"><input type="checkbox" data-fp-rev' + (state.rev ? " checked" : "") + "> по убыванию</label></div>" +
+        '<div class="ork-fp__foot-actions"><button type="button" class="workspace-button workspace-button--ghost" data-cl-reset>Сбросить</button>' +
         '<button type="button" class="workspace-button workspace-button--secondary" data-fp-save>Сохранить вид</button>' +
-        '<button type="button" class="workspace-button workspace-button--primary" data-fp-apply>Показать ' + rows.length + "</button></div></div></div>";
+        '<button type="button" class="workspace-button workspace-button--primary" data-fp-apply>Показать ' + rows.length + "</button></div></div></div></div>";
     },
 
     colsPanelHtml: function (ctx, state, fields) {
@@ -735,7 +899,19 @@
         '<button type="button" class="workspace-button workspace-button--primary" data-cp-ok>Готово</button></div></div></div>';
     },
 
-    bind: function (ctx, root, state, fields, store, rerender, all) {
+    bind: function (ctx, root, state, fields, fieldsCtx, store, rerender, all) {
+      ui._rerender = rerender;
+      if (!ui.docClickBound) {
+        ui.docClickBound = true;
+        document.addEventListener("mousedown", function (e) {
+          if (!ui.colPop || ui.colPopAnchor !== "header") return;
+          if (e.target.closest(".ork-colpop--anchored") || e.target.closest(".ork-col-filt")) return;
+          ui.colPop = null;
+          ui.colPopAnchor = null;
+          if (typeof ui._rerender === "function") ui._rerender();
+        });
+      }
+      bindCondWidgets(root);
       root.querySelectorAll("[data-cl-tab]").forEach(function (btn) {
         btn.addEventListener("click", function () { state.tab = btn.getAttribute("data-cl-tab"); rerender(); });
       });
@@ -775,32 +951,40 @@
       root.querySelectorAll("[data-col-filt]").forEach(function (btn) {
         btn.addEventListener("click", function (e) {
           e.stopPropagation();
-          ui.colPop = btn.getAttribute("data-col-filt");
+          var id = btn.getAttribute("data-col-filt");
+          if (ui.colPop === id && ui.colPopAnchor === "header") {
+            ui.colPop = null;
+            ui.colPopAnchor = null;
+          } else {
+            ui.colPop = id;
+            ui.colPopAnchor = "header";
+          }
           rerender();
         });
-      });
-      root.querySelectorAll("[data-colpop-close]").forEach(function (el) {
-        el.addEventListener("click", function () { ui.colPop = null; rerender(); });
       });
       root.querySelectorAll("[data-colpop-inner]").forEach(function (el) {
         el.addEventListener("click", function (e) { e.stopPropagation(); });
       });
       root.querySelectorAll("[data-colpop-apply]").forEach(function (btn) {
-        btn.addEventListener("click", function () {
+        btn.addEventListener("click", function (e) {
+          e.stopPropagation();
           var id = ui.colPop;
           if (!id) return;
           var f = fields[id];
-          var v = window.OrkClaimsList.readCondInput(root, id, f);
+          var scope = root.querySelector('[data-colpop-for="' + id + '"]');
+          var v = window.OrkClaimsList.readCondInput(root, id, f, scope);
           if (v) state.cond[id] = v; else delete state.cond[id];
           ui.colPop = null;
-          if (ui.panel !== "filters") ui.panel = null;
+          ui.colPopAnchor = null;
           rerender();
         });
       });
       root.querySelectorAll("[data-colpop-clear]").forEach(function (btn) {
-        btn.addEventListener("click", function () {
+        btn.addEventListener("click", function (e) {
+          e.stopPropagation();
           if (ui.colPop) delete state.cond[ui.colPop];
           ui.colPop = null;
+          ui.colPopAnchor = null;
           rerender();
         });
       });
@@ -819,40 +1003,79 @@
         el.addEventListener("keydown", function (e) { if (e.key === "Enter") go(el.getAttribute("data-href")); });
       });
       root.querySelectorAll("[data-cl-filters]").forEach(function (btn) {
-        btn.addEventListener("click", function () { ui.panel = "filters"; ui.fpGroupsOpen = false; rerender(); });
+        btn.addEventListener("click", function () {
+          ui.panel = "filters";
+          ui.fpGroupsOpen = false;
+          ui.fpFieldPick = null;
+          rerender();
+        });
       });
       root.querySelectorAll(".ork-fp, .ork-cp").forEach(function (el) {
         el.addEventListener("click", function (e) { e.stopPropagation(); });
       });
+      root.querySelectorAll('[data-overlay="cols"]').forEach(function (el) {
+        el.addEventListener("click", function (e) {
+          if (e.target === el) {
+            ui.panel = null;
+            ui.colsDraft = null;
+            rerender();
+          }
+        });
+      });
       var fpSearch = root.querySelector("[data-fp-search]");
       if (fpSearch) {
         fpSearch.addEventListener("input", function () {
-          var needle = fpSearch.value.toLowerCase().trim();
-          root.querySelectorAll(".ork-fp-groups .ork-fp-add").forEach(function (btn) {
-            var show = !needle || (btn.textContent || "").toLowerCase().indexOf(needle) >= 0;
-            btn.style.display = show ? "" : "none";
-          });
-          root.querySelectorAll(".ork-fp-group").forEach(function (grp) {
-            var visible = grp.querySelector('.ork-fp-add[style=""], .ork-fp-add:not([style])');
-            grp.style.display = visible ? "" : "none";
-          });
+          ui.fpSearch = fpSearch.value;
+          if (ui.fpSearch.trim() && !ui.fpGroupsOpen) {
+            ui.fpGroupsOpen = true;
+            rerender();
+            return;
+          }
+          rerender();
         });
       }
-      root.querySelectorAll("[data-fp-close], [data-overlay]").forEach(function (el) {
+      root.querySelectorAll('[data-overlay="filters"]').forEach(function (el) {
         el.addEventListener("click", function (e) {
-          if (e.target === el) { ui.panel = null; rerender(); }
+          if (e.target === el) {
+            ui.panel = null;
+            ui.fpFieldPick = null;
+            rerender();
+          }
         });
       });
       root.querySelectorAll("[data-fp-close]").forEach(function (btn) {
-        btn.addEventListener("click", function () { ui.panel = null; rerender(); });
+        btn.addEventListener("click", function () {
+          ui.panel = null;
+          ui.fpFieldPick = null;
+          rerender();
+        });
       });
       root.querySelectorAll("[data-fp-toggle]").forEach(function (btn) {
         btn.addEventListener("click", function () { ui.fpGroupsOpen = !ui.fpGroupsOpen; rerender(); });
       });
-      root.querySelectorAll("[data-fp-add]").forEach(function (btn) {
+      root.querySelectorAll("[data-fp-pick-field]").forEach(function (btn) {
         btn.addEventListener("click", function () {
-          ui.colPop = btn.getAttribute("data-fp-add");
-          ui.panel = "filters";
+          var id = btn.getAttribute("data-fp-pick-field");
+          ui.fpFieldPick = ui.fpFieldPick === id ? null : id;
+          rerender();
+        });
+      });
+      root.querySelectorAll("[data-fp-cond-apply]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var id = btn.getAttribute("data-fp-cond-apply");
+          var f = fields[id];
+          var scope = root.querySelector('[data-fp-editor="' + id + '"]');
+          var v = window.OrkClaimsList.readCondInput(root, id, f, scope);
+          if (v) state.cond[id] = v; else delete state.cond[id];
+          ui.fpFieldPick = null;
+          rerender();
+        });
+      });
+      root.querySelectorAll("[data-fp-cond-clear]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var id = btn.getAttribute("data-fp-cond-clear");
+          delete state.cond[id];
+          ui.fpFieldPick = null;
           rerender();
         });
       });
@@ -863,6 +1086,7 @@
           var rev = root.querySelector("[data-fp-rev]");
           state.rev = rev && rev.checked;
           ui.panel = null;
+          ui.fpFieldPick = null;
           rerender();
         });
       });
@@ -1014,24 +1238,25 @@
     fieldKeys: fieldKeys,
     testUi: function (patch) { Object.assign(ui, patch); },
 
-    readCondInput: function (root, id, f) {
+    readCondInput: function (root, id, f, scope) {
       if (!f) return "";
+      var base = scope || root;
       if (f.type === "text") {
-        var inp = root.querySelector('[data-cond-inp="' + id + '"]');
+        var inp = base.querySelector('[data-cond-inp="' + id + '"]');
         return inp && inp.value.trim() ? inp.value.trim() : "";
       }
       if (f.type === "number" || f.type === "date") {
-        var lo = root.querySelector('[data-cond-lo="' + id + '"]');
-        var hi = root.querySelector('[data-cond-hi="' + id + '"]');
+        var lo = base.querySelector('[data-cond-lo="' + id + '"]');
+        var hi = base.querySelector('[data-cond-hi="' + id + '"]');
         var a = lo && lo.value ? lo.value : "";
         var b = hi && hi.value ? hi.value : "";
         return a || b ? a + ".." + b : "";
       }
       if (f.type === "bool") {
-        var checked = root.querySelector('[data-cond-bool="' + id + '"]:checked');
-        return checked ? checked.value : "";
+        var hid = base.querySelector('[data-cond-bool-val="' + id + '"]');
+        return hid && hid.value ? hid.value : "";
       }
-      var list = root.querySelector('[data-cond-list="' + id + '"]') || root.querySelector(".ork-colpop");
+      var list = base.querySelector('[data-cond-list="' + id + '"]');
       if (!list) return "";
       var vals = [];
       list.querySelectorAll('input[type="checkbox"]:checked').forEach(function (cb) { vals.push(cb.value); });

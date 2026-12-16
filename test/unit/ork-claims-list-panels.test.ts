@@ -16,6 +16,7 @@ type OrkClaimsListApi = {
     ctx: { esc: (s: string) => string },
     state: Record<string, unknown>,
     fields: Record<string, unknown>,
+    fieldsCtx: { expertCats: string[] | null },
     rows: unknown[],
     store: Record<string, unknown>,
   ) => string;
@@ -49,13 +50,15 @@ describe("ork claims list panels", () => {
     { user: { orkRoles: ["ork_head"] } },
     { user: { orkRoles: ["project_expert"], expertCategoryLabels: ["ВХ"] } },
   ]) {
-    const { fields } = api.buildFieldsContext(me);
+    const fieldsCtx = api.buildFieldsContext(me);
+    const { fields } = fieldsCtx;
     assert.ok(!("_expertCats" in fields));
     assert.ok(!("_isExpert" in fields));
-    api.testUi({ panel: "filters", fpGroupsOpen: true, colsDraft: null });
-    const filters = api.filterPanelHtml(ctx, state, fields, [], store);
+    api.testUi({ panel: "filters", fpGroupsOpen: true, colsDraft: null, fpSearch: "", fpFieldPick: null });
+    const filters = api.filterPanelHtml(ctx, state, fields, fieldsCtx, [], store);
     assert.match(filters, /Фильтры/);
     assert.match(filters, /Добавить условие/);
+    assert.doesNotMatch(filters, /data-fp-pick-field="claim"/);
 
     api.testUi({ panel: "cols", colsDraft: state.cols });
     const cols = api.colsPanelHtml(ctx, state, fields);
