@@ -93,9 +93,9 @@ export async function loadAgentLinkStatus(pool: Pool): Promise<AgentLinkStatus> 
   return {
     healthy: false,
     message: since
-      ? `Сбой доставки с ${toMskShort(since)}. ${subtitle}`
-      : `Сбой доставки. ${subtitle}`,
-    title: "Сбой доставки",
+      ? `Сбой связи с ${toMskShort(since)}. ${subtitle}`
+      : `Сбой связи. ${subtitle}`,
+    title: "Сбой связи",
     subtitle,
     lastDeliveredAt: lastDelivered ? lastDelivered.toISOString() : null,
     failedSince: since ? since.toISOString() : null,

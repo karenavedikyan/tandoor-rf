@@ -468,6 +468,13 @@
 .ork-claim-layout--manager { grid-template-columns: 1fr; max-width: 36rem; }
 .ork-comment-form .workspace-button { margin-top: 8px; }
 .ork-card-head .clients-page-title { margin: 0 0 6px; }
+.ork-panel[data-ork-panel="agents"] {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+  margin-bottom: 0;
+}
 .ork-agents-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .ork-agent-card {
   border: 1px solid var(--rf-border); border-radius: var(--rf-radius); padding: 14px 16px;
@@ -487,9 +494,13 @@
   border-top: 1px solid var(--rf-border); padding-top: 10px; margin-bottom: 10px;
   display: flex; flex-direction: column; gap: 6px;
 }
-.ork-agent-card__row { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; font-size: 13px; }
-.ork-agent-card__row-label { color: var(--rf-text-muted); flex-shrink: 0; }
-.ork-agent-card__row-value { text-align: right; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+.ork-agent-card__row {
+  display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 8px 12px; align-items: baseline; font-size: 13px;
+}
+.ork-agent-card__row-label { color: var(--rf-text-muted); width: 110px; max-width: 110px; }
+.ork-agent-card__row-value {
+  text-align: left; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-start; align-items: baseline;
+}
 .ork-agent-stage-pill {
   display: inline-block; font-size: 11px; line-height: 1.2; padding: 2px 5px; border-radius: 4px;
   color: var(--rf-text-muted); background: var(--rf-surface-muted); border: 1px solid var(--rf-border);
