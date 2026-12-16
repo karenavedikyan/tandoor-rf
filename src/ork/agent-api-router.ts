@@ -4,7 +4,12 @@ import { setNoStore } from "../http/no-store";
 import { apiError } from "../shared/errors";
 import { writeOrkAudit } from "./audit";
 import { constantTimeEqual, loadOrkConfig, ORK_AGENT_JSON_LIMIT } from "./config";
-import { syncAgentCatalog, type AgentCatalogItem } from "./agents-catalog";
+import {
+  parseAgentZoneCategories,
+  parseAgentZoneStages,
+  syncAgentCatalog,
+  type AgentCatalogItem,
+} from "./agents-catalog";
 import { listApprovalRulesForAgent } from "./approval-settings";
 import {
   addClaimLog,
@@ -204,6 +209,7 @@ export function createOrkAgentApiRouter(): express.Router {
       const o = row as Record<string, unknown>;
       const code = String(o.code ?? "").trim();
       if (!/^[a-z][a-z0-9_]{1,31}$/.test(code)) throw new OrkValidationError(`agents[${i}].code: латиница.`);
+      const prefix = `agents[${i}]`;
       return {
         code,
         section: String(o.section ?? "ork"),
@@ -211,6 +217,8 @@ export function createOrkAgentApiRouter(): express.Router {
         responsibility: String(o.responsibility ?? o.zone ?? ""),
         sort_order: Number(o.sort_order ?? i + 1),
         active: o.active !== false,
+        stages: parseAgentZoneStages(o.stages, `${prefix}.stages`),
+        categories: parseAgentZoneCategories(o.categories, `${prefix}.categories`),
       };
     });
     const r = await syncAgentCatalog(pool, items);

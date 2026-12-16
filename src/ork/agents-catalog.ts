@@ -1,7 +1,18 @@
 import type { Pool, PoolClient } from "pg";
+import { ORK_EXPERT_CATEGORY_CODES } from "./format";
 import { OrkError } from "./errors";
+import { OrkValidationError } from "./validate";
 
 type Db = Pool | PoolClient;
+
+export const ORK_AGENT_ZONE_STAGE_CODES = [
+  "P1", "P2", "P3", "P4", "P5", "P6", "P7",
+  "M1", "M2", "M3", "M4", "M5",
+  "F1", "F2", "F3", "F4", "F5",
+] as const;
+
+const ZONE_STAGE_SET = new Set<string>(ORK_AGENT_ZONE_STAGE_CODES);
+const ZONE_CATEGORY_SET = new Set<string>(ORK_EXPERT_CATEGORY_CODES);
 
 export type AgentCatalogItem = {
   code: string;
@@ -10,26 +21,69 @@ export type AgentCatalogItem = {
   responsibility: string;
   sort_order: number;
   active: boolean;
+  stages?: string[];
+  categories?: string[];
 };
+
+export function parseAgentZoneStages(raw: unknown, fieldPath: string): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) throw new OrkValidationError(`${fieldPath}: ожидается массив кодов этапов.`);
+  const out: string[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = String(raw[i] ?? "").trim();
+    if (!code) continue;
+    if (!ZONE_STAGE_SET.has(code)) throw new OrkValidationError(`${fieldPath}[${i}]: неизвестный этап ${code}.`);
+    if (!out.includes(code)) out.push(code);
+  }
+  return out;
+}
+
+export function parseAgentZoneCategories(raw: unknown, fieldPath: string): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) throw new OrkValidationError(`${fieldPath}: ожидается массив категорий.`);
+  const out: string[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = String(raw[i] ?? "").trim().toUpperCase();
+    if (!code) continue;
+    if (!ZONE_CATEGORY_SET.has(code)) throw new OrkValidationError(`${fieldPath}[${i}]: неизвестная категория ${code}.`);
+    if (!out.includes(code)) out.push(code);
+  }
+  return out;
+}
 
 export async function syncAgentCatalog(db: Db, items: AgentCatalogItem[]): Promise<{ created: number; deactivated: number }> {
   if (!items.length) throw new OrkError(422, "VALIDATION_ERROR", "Список агентов пуст.");
   const codes = items.map((i) => i.code);
   let created = 0;
   for (const item of items) {
+    const stages = item.stages ?? [];
+    const categories = item.categories ?? [];
     const r = await db.query(
-      `INSERT INTO ork_agents (code, section, title, responsibility, sort_order, active, last_seen_at)
-       VALUES ($1,$2,$3,$4,$5,$6,NOW())
+      `INSERT INTO ork_agents (code, section, title, responsibility, sort_order, active, stages, categories, last_seen_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())
        ON CONFLICT (code) DO UPDATE SET
          section = EXCLUDED.section,
          title = EXCLUDED.title,
          responsibility = EXCLUDED.responsibility,
          sort_order = EXCLUDED.sort_order,
          active = TRUE,
+         stages = CASE WHEN $9::boolean THEN EXCLUDED.stages ELSE ork_agents.stages END,
+         categories = CASE WHEN $10::boolean THEN EXCLUDED.categories ELSE ork_agents.categories END,
          last_seen_at = NOW(),
          updated_at = NOW()
        RETURNING (xmax = 0) AS inserted`,
-      [item.code, item.section, item.title, item.responsibility, item.sort_order, item.active],
+      [
+        item.code,
+        item.section,
+        item.title,
+        item.responsibility,
+        item.sort_order,
+        item.active,
+        stages,
+        categories,
+        item.stages !== undefined,
+        item.categories !== undefined,
+      ],
     );
     if (r.rows[0]?.inserted) created += 1;
   }
