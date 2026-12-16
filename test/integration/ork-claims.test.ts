@@ -853,6 +853,68 @@ describe("ORK claims MVP", () => {
     assert.equal((await lk("get", "/claims", "outsider")).status, 200);
   });
 
+  it("GET /claims p4_at and distinct resolution duration per group", async () => {
+    const tidA = 10_562_90;
+    const tidB = 10_562_91;
+    const tidC = 10_562_92;
+    await agent("put", `/claims/${tidA}`).send(claimBody(tidA, { stage: "P3", manager: { name: "Сводка А", b24_id: 601 } }));
+    await agent("put", `/claims/${tidB}`).send(claimBody(tidB, { stage: "P3", manager: { name: "Сводка Б", b24_id: 602 } }));
+    await agent("put", `/claims/${tidC}`).send(claimBody(tidC, { stage: "P3", manager: { name: "Сводка А", b24_id: 601 } }));
+
+    const ids = await db.query<{ id: string; b24_task_id: string }>(
+      `SELECT id::text, b24_task_id::text FROM ork_claims WHERE b24_task_id = ANY($1::bigint[])`,
+      [[tidA, tidB, tidC]],
+    );
+    const idByTask = Object.fromEntries(ids.rows.map((r) => [r.b24_task_id, r.id]));
+    const created = "2026-12-01T10:00:00+03:00";
+    for (const id of Object.values(idByTask)) {
+      await db.query(`UPDATE ork_claims SET appeal_created_at = $2::timestamptz WHERE id = $1::uuid`, [id, created]);
+    }
+    await db.query(
+      `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, payload, created_at)
+       VALUES ($1::uuid, 'claim_upsert', 'P4', 'test', '{"stage":"P4"}'::jsonb, $2::timestamptz)`,
+      [idByTask[String(tidA)], "2026-12-02T10:00:00+03:00"],
+    );
+    await db.query(
+      `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, payload, created_at)
+       VALUES ($1::uuid, 'claim_upsert', 'P4', 'test', '{"stage":"P4"}'::jsonb, $2::timestamptz)`,
+      [idByTask[String(tidB)], "2026-12-06T10:00:00+03:00"],
+    );
+    await db.query(`UPDATE ork_claims SET stage = 'P4' WHERE id = $1::uuid`, [idByTask[String(tidA)]]);
+    await db.query(`UPDATE ork_claims SET stage = 'P4' WHERE id = $1::uuid`, [idByTask[String(tidB)]]);
+
+    const list = await lk("get", "/claims", "ork");
+    assert.equal(list.status, 200);
+    type Row = { num: string; mgr: string; created: string; p4_at: string | null };
+    const items = list.body.items as Row[];
+    const rowA = items.find((i) => i.num === String(tidA).slice(-4));
+    const rowB = items.find((i) => i.num === String(tidB).slice(-4));
+    const rowC = items.find((i) => i.num === String(tidC).slice(-4));
+    assert.ok(rowA?.p4_at);
+    assert.ok(rowB?.p4_at);
+    assert.equal(rowC?.p4_at, null);
+
+    const dur = (row: Row) => new Date(row.p4_at!).getTime() - new Date(row.created).getTime();
+    assert.ok(Math.abs(dur(rowA!) - dur(rowB!)) > 12 * 3600 * 1000);
+
+    const avgP4Ms = (rows: Row[]) => {
+      let acc = 0;
+      let n = 0;
+      for (const row of rows) {
+        if (!row.p4_at) continue;
+        const ms = new Date(row.p4_at).getTime() - new Date(row.created).getTime();
+        if (ms > 0) { acc += ms; n += 1; }
+      }
+      return n ? acc / n : null;
+    };
+
+    const avgMgrA = avgP4Ms(items.filter((i) => i.mgr === "Сводка А"));
+    const avgMgrB = avgP4Ms(items.filter((i) => i.mgr === "Сводка Б"));
+    assert.ok(avgMgrA != null && avgMgrB != null);
+    assert.ok(Math.abs(avgMgrA - avgMgrB) > 12 * 3600 * 1000);
+    assert.equal(avgP4Ms(items.filter((i) => i.num === rowC!.num)), null);
+  });
+
   it("GET /claims expert list hides inn, phone and resp", async () => {
     await db.query(
       `INSERT INTO ork_profiles (user_id, ork_role, active, expert_categories)

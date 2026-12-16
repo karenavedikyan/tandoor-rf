@@ -320,20 +320,33 @@
   }
 
   var SUMMARY_EMPTY_LABEL = "не указано";
-  var STAGE_MAIN_ORDER = ["P1", "P2", "P3", "BRANCH", "P4", "P5", "P6", "P7"];
+  var STAGE_CODES_ORDER = ["P1", "P2", "P3", "M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5", "P4", "P5", "P6", "P7"];
+  var SLA_SORT_ORDER = { overdue: 0, warn: 1, ok: 2, "": 3 };
+  var STATUS_SORT_ORDER = { "Ждёт вас": 0, "Ждёт согласования": 1, "В работе": 2, Закрыта: 3 };
+  var CTYPE_SORT_ORDER = { ТОП: 0, Ключевой: 1, Обычный: 2 };
 
   function stageSortKey(code) {
     if (!code) return 99999;
-    var idx = STAGE_MAIN_ORDER.indexOf(code);
-    if (idx >= 0) return idx;
-    if (code.indexOf("M") === 0) return 80 + (parseInt(code.slice(1), 10) || 0);
-    if (code.indexOf("F") === 0) return 120 + (parseInt(code.slice(1), 10) || 0);
-    return 500;
+    var idx = STAGE_CODES_ORDER.indexOf(code);
+    return idx >= 0 ? idx : 500;
+  }
+
+  function summaryFieldSortKey(fieldId, row) {
+    if (fieldId === "stage") return stageSortKey(row.stage);
+    if (fieldId === "sla") return SLA_SORT_ORDER[row.sla] != null ? SLA_SORT_ORDER[row.sla] : 50;
+    if (fieldId === "status") return STATUS_SORT_ORDER[row.status] != null ? STATUS_SORT_ORDER[row.status] : 50;
+    if (fieldId === "ctype") return CTYPE_SORT_ORDER[row.ctype] != null ? CTYPE_SORT_ORDER[row.ctype] : 50;
+    return null;
+  }
+
+  function fieldUsesOrderedGroups(fieldId) {
+    return fieldId === "stage" || fieldId === "sla" || fieldId === "status" || fieldId === "ctype";
   }
 
   function summaryBucket(row, fieldId, fields) {
     var f = fields[fieldId];
-    if (!f) return { label: SUMMARY_EMPTY_LABEL, filter: "", empty: true, stageKey: 99999 };
+    var sortKey = summaryFieldSortKey(fieldId, row);
+    if (!f) return { label: SUMMARY_EMPTY_LABEL, filter: "", empty: true, sortKey: sortKey != null ? 99998 : null };
     var raw = f.key ? row[f.key] : row[f.id];
     if (f.id === "waits" && Array.isArray(row.waits)) raw = row.waits.length ? row.waits.join(", ") : "";
     if (raw === null || raw === undefined || raw === "") {
@@ -341,7 +354,7 @@
         label: SUMMARY_EMPTY_LABEL,
         filter: LIST_EMPTY_TOKEN,
         empty: true,
-        stageKey: stageSortKey(row.stage),
+        sortKey: sortKey != null ? 99998 : null,
       };
     }
     var label = String(raw);
@@ -349,20 +362,13 @@
       label: label,
       filter: label,
       empty: false,
-      stageKey: fieldId === "stage" ? stageSortKey(row.stage) : 0,
+      sortKey: sortKey,
     };
   }
 
-  function p4Reached(row) {
-    var st = row.stage || "";
-    if (st === "P4" || st === "P5" || st === "P6" || st === "P7") return true;
-    if (st.indexOf("M") === 0 || st.indexOf("F") === 0) return true;
-    return false;
-  }
-
   function p4ResolveMs(row) {
-    if (!p4Reached(row) || !row.created) return NaN;
-    var end = row.closed ? new Date(row.closed).getTime() : Date.now();
+    if (!row.p4_at || !row.created) return NaN;
+    var end = new Date(row.p4_at).getTime();
     var start = new Date(row.created).getTime();
     if (!Number.isFinite(end) || !Number.isFinite(start) || end <= start) return NaN;
     return end - start;
@@ -409,19 +415,15 @@
   }
 
   function sortSummaryKeys(keys, groups, cut) {
-    var SLA_ORDER = { Просрочено: 0, "На грани": 1, "В норме": 2, Закрыта: 3 };
+    var ordered = fieldUsesOrderedGroups(cut);
     keys.sort(function (a, b) {
       var ga = groups[a];
       var gb = groups[b];
       if (ga.empty !== gb.empty) return ga.empty ? 1 : -1;
-      if (cut === "stage") {
-        var sk = ga.stageKey - gb.stageKey;
+      if (ordered && ga.sortKey != null && gb.sortKey != null) {
+        var sk = ga.sortKey - gb.sortKey;
         if (sk) return sk;
-      }
-      if (cut === "sla") {
-        var sa = SLA_ORDER[ga.label] != null ? SLA_ORDER[ga.label] : 50;
-        var sb = SLA_ORDER[gb.label] != null ? SLA_ORDER[gb.label] : 50;
-        if (sa !== sb) return sa - sb;
+        return ga.label.localeCompare(gb.label, "ru");
       }
       var ca = ga.rows.length;
       var cb = gb.rows.length;
@@ -889,11 +891,15 @@
           var b2 = summaryBucket(row, cut2, fields);
           var rk = b1.label;
           var ck = b2.label;
-          if (!rowMap[rk]) rowMap[rk] = { label: b1.label, filter: b1.filter, empty: b1.empty, stageKey: b1.stageKey, rows: [] };
-          if (!colMap[ck]) colMap[ck] = { label: b2.label, filter: b2.filter, empty: b2.empty, stageKey: b2.stageKey };
-          else colMap[ck].stageKey = Math.min(colMap[ck].stageKey, b2.stageKey);
+          if (!rowMap[rk]) rowMap[rk] = { label: b1.label, filter: b1.filter, empty: b1.empty, sortKey: b1.sortKey, rows: [] };
+          if (!colMap[ck]) colMap[ck] = { label: b2.label, filter: b2.filter, empty: b2.empty, sortKey: b2.sortKey };
+          else if (b2.sortKey != null && (colMap[ck].sortKey == null || b2.sortKey < colMap[ck].sortKey)) {
+            colMap[ck].sortKey = b2.sortKey;
+          }
           rowMap[rk].rows.push(row);
-          rowMap[rk].stageKey = Math.min(rowMap[rk].stageKey, b1.stageKey);
+          if (b1.sortKey != null && (rowMap[rk].sortKey == null || b1.sortKey < rowMap[rk].sortKey)) {
+            rowMap[rk].sortKey = b1.sortKey;
+          }
           var mkey = rk + "§" + ck;
           if (!matrix[mkey]) matrix[mkey] = [];
           matrix[mkey].push(row);
@@ -901,16 +907,7 @@
         var rowKeys = Object.keys(rowMap);
         var colKeys = Object.keys(colMap);
         sortSummaryKeys(rowKeys, rowMap, cut);
-        colKeys.sort(function (a, b) {
-          var ga = colMap[a];
-          var gb = colMap[b];
-          if (ga.empty !== gb.empty) return ga.empty ? 1 : -1;
-          if (cut2 === "stage") {
-            var sk = ga.stageKey - gb.stageKey;
-            if (sk) return sk;
-          }
-          return ga.label.localeCompare(gb.label, "ru");
-        });
+        sortSummaryKeys(colKeys, colMap, cut2);
         var colTitle = (f1 ? f1.label : cut) + " / " + (f2 ? f2.label : cut2);
         var head = colKeys.map(function (ck) {
           var c = colMap[ck];
@@ -922,7 +919,7 @@
             var cellRows = matrix[rk + "§" + ck] || [];
             var late = cellRows.some(function (r) { return r.sla === "overdue"; });
             var val = metricRaw(cellRows, pm);
-            var txt = cellRows.length ? metricCellText(val, pm, fmtRub) : '<span class="ork-sum-dot">·</span>';
+            var txt = cellRows.length ? esc(metricCellText(val, pm, fmtRub)) : '<span class="ork-sum-dot">·</span>';
             return '<td class="ork-num ork-sum-pivot-cell' + (late ? " ork-sum-pivot-cell--late" : "") + (cellRows.length ? "" : " ork-sum-pivot-cell--empty") + '">' +
               (cellRows.length
                 ? '<button type="button" class="ork-sum-pivot-btn" data-sum-drill data-sum-cut="' + esc(cut) + '" data-sum-val="' + esc(rg.filter) + '" data-sum-cut2="' + esc(cut2) + '" data-sum-val2="' + esc(colMap[ck].filter) + '">' + txt + "</button>"
@@ -934,7 +931,7 @@
             '<td class="ork-sum-row-hd"><button type="button" class="ork-sum-link" data-sum-drill data-sum-cut="' + esc(cut) + '" data-sum-val="' + esc(rg.filter) + '">' + esc(rg.label) + "</button></td>" +
             cells +
             '<td class="ork-num ork-sum-pivot-cell' + (rowLate ? " ork-sum-pivot-cell--late" : "") + '"><button type="button" class="ork-sum-pivot-btn" data-sum-drill data-sum-cut="' + esc(cut) + '" data-sum-val="' + esc(rg.filter) + '">' +
-            metricCellText(rowTotal, pm, fmtRub) + "</button></td></tr>";
+            esc(metricCellText(rowTotal, pm, fmtRub)) + "</button></td></tr>";
         }).join("");
         var footCells = colKeys.map(function (ck) {
           var colRows = [];
@@ -944,13 +941,13 @@
           });
           var late = colRows.some(function (r) { return r.sla === "overdue"; });
           return '<td class="ork-num ork-sum-pivot-cell' + (late ? " ork-sum-pivot-cell--late" : "") + '"><button type="button" class="ork-sum-pivot-btn" data-sum-drill data-sum-cut="' + esc(cut2) + '" data-sum-val="' + esc(colMap[ck].filter) + '">' +
-            metricCellText(metricRaw(colRows, pm), pm, fmtRub) + "</button></td>";
+            esc(metricCellText(metricRaw(colRows, pm), pm, fmtRub)) + "</button></td>";
         }).join("");
         var grandLate = rows.some(function (r) { return r.sla === "overdue"; });
         return '<div class="ork-cl-card ork-cl-summary-card"><div class="ork-cl-table-wrap ork-sum-wrap"><table class="ork-table ork-sum-table ork-sum-table--pivot"><thead><tr>' +
           "<th>" + esc(colTitle) + "</th>" + head + "</tr></thead><tbody>" + body +
           '<tr class="ork-sum-total"><td>Итого</td>' + footCells +
-          '<td class="ork-num ork-sum-pivot-cell' + (grandLate ? " ork-sum-pivot-cell--late" : "") + '">' + metricCellText(metricRaw(rows, pm), pm, fmtRub) + "</td>" +
+          '<td class="ork-num ork-sum-pivot-cell' + (grandLate ? " ork-sum-pivot-cell--late" : "") + '">' + esc(metricCellText(metricRaw(rows, pm), pm, fmtRub)) + "</td>" +
           "</tr></tbody></table></div><p class=\"ork-cl-footnote\">" + esc(summaryFootnote(isExpert, true, pmLabel)) + "</p></div>";
       }
 
@@ -958,9 +955,11 @@
       rows.forEach(function (row) {
         var b = summaryBucket(row, cut, fields);
         var key = b.label;
-        if (!groups[key]) groups[key] = { label: b.label, filter: b.filter, empty: b.empty, stageKey: b.stageKey, rows: [] };
+        if (!groups[key]) groups[key] = { label: b.label, filter: b.filter, empty: b.empty, sortKey: b.sortKey, rows: [] };
         groups[key].rows.push(row);
-        if (b.stageKey < groups[key].stageKey) groups[key].stageKey = b.stageKey;
+        if (b.sortKey != null && (groups[key].sortKey == null || b.sortKey < groups[key].sortKey)) {
+          groups[key].sortKey = b.sortKey;
+        }
       });
       var keys = Object.keys(groups);
       sortSummaryKeys(keys, groups, cut);

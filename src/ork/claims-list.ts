@@ -19,6 +19,7 @@ import {
 } from "./format";
 import { actorIsProjectExpert } from "./profile-roles";
 import { loadOrkSettings } from "./service";
+import { fallbackP4ReachedAt, firstP4ReachedAtFromEvents, type ClaimEventRow } from "./claim-stage-scale";
 import { computeClaimSla, slaNormsFromSettings, type SlaState } from "./sla";
 
 export const CLAIMS_LIST_MAX_ROWS = 3000;
@@ -188,6 +189,45 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
     for (const row of ex.rows) expertSet.add(row.claim_id);
   }
 
+  const p4AtMap = new Map<string, Date>();
+  if (claimIds.length) {
+    const evRows = await pool.query<{
+      claim_id: string;
+      kind: string;
+      payload: unknown;
+      agent_code: string | null;
+      created_at: Date;
+    }>(
+      `SELECT claim_id::text, kind, payload, agent_code, created_at
+         FROM ork_claim_events
+        WHERE claim_id = ANY($1::uuid[])
+          AND kind IN ('claim_upsert', 'claim_stage_human')
+        ORDER BY claim_id, created_at ASC`,
+      [claimIds],
+    );
+    const eventsByClaim = new Map<string, ClaimEventRow[]>();
+    for (const row of evRows.rows) {
+      const list = eventsByClaim.get(row.claim_id) ?? [];
+      list.push({
+        kind: row.kind,
+        payload: row.payload,
+        agent_code: row.agent_code,
+        created_at: row.created_at,
+      });
+      eventsByClaim.set(row.claim_id, list);
+    }
+    for (const row of rows) {
+      const id = row.id as string;
+      const fromEvents = firstP4ReachedAtFromEvents(eventsByClaim.get(id) ?? []);
+      const p4At = fromEvents ?? fallbackP4ReachedAt({
+        stage: row.stage as string | null,
+        closed_at: row.closed_at as Date | null,
+        updated_at: row.updated_at as Date | null,
+      });
+      if (p4At) p4AtMap.set(id, p4At);
+    }
+  }
+
   const channelMap = new Map<string, string>();
   if (claimIds.length) {
     const ch = await pool.query<{ claim_id: string; channel: string }>(
@@ -292,6 +332,7 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
       sla_due_at: slaComputed.sla_due_at,
       amount: row.amount_estimate ?? null,
       created: row.appeal_created_at ?? row.created_at,
+      p4_at: p4AtMap.get(id) ?? null,
       due: slaComputed.sla_due_at,
       closed: row.closed_at,
       month: formatAcceptMonth((row.appeal_created_at ?? row.created_at) as Date | null),
