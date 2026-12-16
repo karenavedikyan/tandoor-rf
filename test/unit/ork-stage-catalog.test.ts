@@ -7,6 +7,7 @@ import {
   expertAgentCodeForCategory,
   formatOrkStageAgentLine,
   isKnownOrkAgentCode,
+  orkStageScaleShortTitle,
   orkStageTitle,
   resolveOrkAgentTitle,
   resolveStageAgentCode,
@@ -40,6 +41,15 @@ describe("ork stage catalog", () => {
     assert.equal(resolveOrkAgentTitle("expert_vh", [{ code: "expert_vh", title: "expert_vh" }]), ORK_AGENT_FALLBACK_TITLES.expert_vh);
     assert.equal(resolveOrkAgentTitle("expert_vh", [{ code: "expert_vh", title: "Коваленко И." }]), "Коваленко И.");
     assert.ok(isKnownOrkAgentCode("mechanics"));
+  });
+
+  it("uses prototype scaleShort labels on card stage scale", () => {
+    assert.equal(orkStageScaleShortTitle("P6"), "Контроль сроков");
+    assert.equal(orkStageScaleShortTitle("F1"), "Запрос на фабрику");
+    assert.equal(orkStageScaleShortTitle("M5"), "Оценка клиента");
+    assert.equal(orkStageScaleShortTitle("F5"), "Возмещение получено");
+    assert.equal(orkStageScaleShortTitle("P1"), "Приём");
+    assert.equal(orkStageTitle("P6"), "⑥ Контроль сроков и исполнения");
   });
 
   it("formats stage line with agent", () => {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { buildClaimStageHistory, buildClaimStageScale } from "../../src/ork/claim-stage-scale";
+import { orkStageScaleShortTitle } from "../../src/ork/stage-catalog";
 
 describe("ork claim stage scale", () => {
   const catalog = [
@@ -65,5 +66,12 @@ describe("ork claim stage scale", () => {
     const branch = scale.find((s) => s.kind === "branch");
     assert.equal(branch?.state, "current");
     assert.equal(p4?.state, "pending");
+  });
+
+  it("uses catalog scaleShort on main scale steps", () => {
+    const scale = buildClaimStageScale({ currentStage: "P6", claimType: "defect", history: [] });
+    const p6 = scale.find((s) => s.code === "P6");
+    assert.equal(p6?.title, orkStageScaleShortTitle("P6"));
+    assert.equal(p6?.title, "Контроль сроков");
   });
 });
