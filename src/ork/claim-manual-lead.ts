@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from "pg";
+import { canCreateOrkClaim, type OrkActor } from "./access";
 import { userCanAccessClientGuid } from "./client-zone";
-import type { OrkActor } from "./access";
 import { buildDeliveryId, deliverSoon, enqueueAgentEvent } from "./agent-webhook";
 import { applyAgentMetaToFields, type ClaimAgentMetaPatch } from "./claim-agent-fields";
 import { OrkError } from "./errors";
@@ -61,8 +61,10 @@ async function loadClientForNewClaim(
   manager_name: string;
   manager_b24_id: number | null;
 }> {
-  const allowed = await userCanAccessClientGuid(db, actor.userId, actor.lkRole as never, lkClientGuid);
-  if (!allowed) throw new OrkError(403, "FORBIDDEN", "Нет доступа к выбранному клиенту.");
+  if (!canCreateOrkClaim(actor)) {
+    const allowed = await userCanAccessClientGuid(db, actor.userId, actor.lkRole as never, lkClientGuid);
+    if (!allowed) throw new OrkError(403, "FORBIDDEN", "Нет доступа к выбранному клиенту.");
+  }
   const r = await db.query<{
     guid_client: string;
     name_client: string;
@@ -174,7 +176,7 @@ export async function createManualOrkClaim(
          $12, $13, 'P1', $14::jsonb, $15, $16, 'lk',
          CASE WHEN $17 THEN $18::uuid ELSE NULL END,
          CASE WHEN $17 THEN NOW() ELSE NULL END,
-         CASE WHEN $17 THEN 'В работе' ELSE NULL END,
+         CASE WHEN $17 THEN 'В работе' ELSE '' END,
          NULL
        )
        RETURNING id::text`,

@@ -6,7 +6,7 @@ import type express from "express";
 import { randomUUID } from "node:crypto";
 import { resetPoolForTests } from "../../src/db/pool";
 import { createTestUser, getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
-import { setOrkWebhookFetchForTests } from "../../src/ork/agent-webhook";
+import { attemptAgentDelivery, setOrkWebhookFetchForTests } from "../../src/ork/agent-webhook";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const PASSWORD = "StrongPass123!";
@@ -32,6 +32,12 @@ function lk(method: "get" | "post" | "patch", path: string, who: string) {
   });
 }
 
+async function flushAgentWebhook(outboxId: number | null | undefined): Promise<void> {
+  if (outboxId != null && Number.isFinite(outboxId)) {
+    await attemptAgentDelivery(db, outboxId);
+  }
+}
+
 describe("ORK manual lead", { concurrency: false }, () => {
   let orkUserId = "";
   let managerUserId = "";
@@ -42,7 +48,7 @@ describe("ORK manual lead", { concurrency: false }, () => {
     process.env.ORK_ENABLED = "true";
     process.env.ORK_AGENT_API_KEY = AGENT_KEY;
     process.env.AGENT_WEBHOOK_URL = "http://127.0.0.1:9/hook";
-    process.env.AGENT_WEBHOOK_TOKEN = "token";
+    process.env.AGENT_WEBHOOK_TOKEN = "test-webhook-token-01";
     await prepareDatabase(url);
     await resetPoolForTests();
     db = new Pool({ connectionString: url, max: 3 });
@@ -142,6 +148,10 @@ describe("ORK manual lead", { concurrency: false }, () => {
     });
     assert.equal(created.status, 200, JSON.stringify(created.body));
     assert.ok(created.body.claim_id);
+    const createdOutbox = await db.query<{ id: string }>(
+      `SELECT id::text FROM ork_agent_webhook_outbox WHERE event_type='claim.created' ORDER BY id DESC LIMIT 1`,
+    );
+    await flushAgentWebhook(Number(createdOutbox.rows[0]?.id));
     const row = await db.query<{ lk_source: string; manual_by: string | null; b24_task_id: string }>(
       `SELECT lk_source, manual_by::text, b24_task_id::text FROM ork_claims WHERE id=$1::uuid`,
       [created.body.claim_id],
@@ -189,6 +199,7 @@ describe("ORK manual lead", { concurrency: false }, () => {
     hookBodies.length = 0;
     const take = await lk("post", `/claims/${claimId}/take-manual`, "ork").send({});
     assert.equal(take.status, 200, JSON.stringify(take.body));
+    await flushAgentWebhook(take.body.outbox_id as number);
     assert.ok(hookBodies.some((b) => b.event === "claim.taken"));
     const blocked = await agent("put", `/claims/1099111`).send({
       b24_task_id: 1099111,
@@ -205,6 +216,7 @@ describe("ORK manual lead", { concurrency: false }, () => {
     hookBodies.length = 0;
     const release = await lk("post", `/claims/${claimId}/release-manual`, "ork").send({});
     assert.equal(release.status, 200);
+    await flushAgentWebhook(release.body.outbox_id as number);
     assert.ok(hookBodies.some((b) => b.event === "claim.released"));
   });
 
@@ -224,6 +236,7 @@ describe("ORK manual lead", { concurrency: false }, () => {
     hookBodies.length = 0;
     const cmp = await lk("post", `/claims/${claimId}/compensation`, "ork").send({ amount: 15000, comment: "по акту" });
     assert.equal(cmp.status, 200, JSON.stringify(cmp.body));
+    await flushAgentWebhook(cmp.body.outbox_id as number);
     const stage = await db.query<{ stage: string }>(`SELECT stage FROM ork_claims WHERE id=$1::uuid`, [claimId]);
     assert.equal(stage.rows[0]!.stage, "F5");
     const ev = hookBodies.find((b) => b.event === "claim.stage_changed");
