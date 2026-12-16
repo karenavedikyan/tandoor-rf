@@ -140,3 +140,9 @@ export function hasOrkClaimTeamView(actor: OrkActor): boolean {
 export function canEditOrkClaimSettings(actor: OrkActor): boolean {
   return actor.scope === "all" || actor.canConfigure;
 }
+
+/** Дашборд рекламаций: руководитель ОРК и администратор (ЛК или раздела). */
+export function canSeeOrkDashboard(actor: OrkActor): boolean {
+  if (actor.lkRole === "admin") return true;
+  return actor.orkRoles.includes("ork_head") || actor.orkRoles.includes("ork_admin");
+}

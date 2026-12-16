@@ -404,7 +404,7 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
     sendHtmlPage(res, publicDir, "tan-tracker.html");
   });
 
-  app.get(["/ork", "/ork/approvals", "/ork/claims", "/ork/agents", "/ork/settings"], (_req: Request, res: Response) => {
+  app.get(["/ork", "/ork/approvals", "/ork/claims", "/ork/dash", "/ork/agents", "/ork/settings"], (_req: Request, res: Response) => {
     sendHtmlPage(res, publicDir, "ork.html");
   });
 

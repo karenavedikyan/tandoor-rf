@@ -222,6 +222,7 @@
     var p = window.location.pathname;
     if (/\/ork\/claims\/[^/]+/.test(p)) return "claim";
     if (p.indexOf("/ork/claims") === 0) return "claims";
+    if (p.indexOf("/ork/dash") === 0) return "dash";
     if (p.indexOf("/ork/agents") === 0) return "agents";
     if (p.indexOf("/ork/settings") === 0) return "settings";
     return "approvals";
@@ -231,7 +232,13 @@
     document.querySelectorAll("[data-ork-panel]").forEach(function (el) {
       el.classList.toggle("clients-hidden", el.getAttribute("data-ork-panel") !== name);
     });
-    var titles = { approvals: "Согласования", claims: "Рекламации", agents: "Агенты", settings: "Настройка согласований" };
+    var titles = {
+      approvals: "Согласования",
+      claims: "Рекламации",
+      dash: "Дашборд рекламаций",
+      agents: "Агенты",
+      settings: "Настройка согласований",
+    };
     var subs = {
       agents: "Зона ответственности и рекламации каждого агента",
       settings: "Когда агент спрашивает человека. Настраивают администратор и директор.",
@@ -397,6 +404,11 @@
   function cellStack(primary, meta) {
     return '<div class="ork-cell-stack"><div class="ork-cell-stack__line">' + primary + "</div>" +
       (meta ? '<div class="ork-cell-stack__meta">' + meta + "</div>" : "") + "</div>";
+  }
+
+  function loadDash() {
+    if (!window.OrkDash) return Promise.resolve();
+    return window.OrkDash.load({ request: request });
   }
 
   function loadClaims() {
@@ -948,6 +960,12 @@
       stateEl.classList.add("clients-hidden");
       appEl.classList.remove("clients-hidden");
       if (currentSection === "claims") return loadClaims();
+      if (currentSection === "dash") {
+        if (!me.menu || !me.menu.dashboard) {
+          return showState("Нет доступа", "Дашборд доступен руководителю ОРК и администратору.");
+        }
+        return loadDash();
+      }
       if (currentSection === "agents") return request("/api/ork/agents").then(renderAgents);
       if (currentSection === "settings") {
         if (!me.menu.settings) {

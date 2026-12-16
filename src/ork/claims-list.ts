@@ -289,6 +289,9 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
     const agentTitle = agentFault
       ? (stageAgentTitle ?? String(row.current_agent_code))
       : null;
+    const agentListValue = closed
+      ? agentTitle
+      : (stageAgentTitle ?? agentTitle);
 
     const item: OrkClaimListItem = {
       id,
@@ -300,7 +303,7 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
       stage_name: row.stage ? ORK_STAGES[row.stage as string] ?? row.stage : "",
       stage_group: stageGroup(row.stage as string | null),
       status,
-      agent: agentTitle,
+      agent: agentListValue,
       resp: hideContacts ? null : (row.responsible_full_name as string | null),
       cause: meta.cause ? CLAIM_CAUSE_LABELS[meta.cause] : null,
       fault: meta.fault ? CLAIM_FAULT_LABELS[meta.fault] : null,
@@ -340,6 +343,8 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
       second: apr?.awaiting_second ? 1 : 0,
       channel: channelMap.get(id) ?? null,
       updated_at: row.updated_at,
+      current_agent_code: row.current_agent_code,
+      agent_status: row.agent_status,
       category,
       waiting_me: waitingMe,
       client_is_top: row.client_is_top,

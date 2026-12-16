@@ -177,6 +177,7 @@
   function orkSidebarActiveKey() {
     var p = window.location.pathname;
     if (p.indexOf("/ork/claims") === 0) return "ork-claims";
+    if (p.indexOf("/ork/dash") === 0) return "ork-dash";
     if (p.indexOf("/ork/agents") === 0) return "ork-agents";
     if (p.indexOf("/ork/settings") === 0) return "ork-settings";
     if (p.indexOf("/ork") === 0) return "ork-approvals";
@@ -829,6 +830,7 @@
         }));
       }
       if (menu.claims) links.push(navLink("/ork/claims", "Рекламации", "orkClaims", active, "ork-claims"));
+      if (menu.dashboard) links.push(navLink("/ork/dash", "Дашборд", "orkDash", active, "ork-dash"));
       if (menu.agents) links.push(navLink("/ork/agents", "Агенты", "orkAgents", active, "ork-agents"));
       if (menu.settings) links.push(navLink("/ork/settings", "Настройка", "orkSettings", active, "ork-settings"));
       if (menu.profile !== false) links.push(navLink("/profile", "Мой профиль", "profile", active, "profile"));

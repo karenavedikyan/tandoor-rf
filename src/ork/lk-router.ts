@@ -7,7 +7,8 @@ import { requireAuth } from "../middleware/auth";
 import { csrfProtection } from "../middleware/csrf";
 import { requireDatabaseReady } from "../middleware/database";
 import { apiError } from "../shared/errors";
-import { canEditOrkClaimSettings, canSeeClientContacts, hasOrkClaimTeamView, loadOrkActor, type OrkActor } from "./access";
+import { canEditOrkClaimSettings, canSeeClientContacts, canSeeOrkDashboard, hasOrkClaimTeamView, loadOrkActor, type OrkActor } from "./access";
+import { loadOrkDashboard } from "./dashboard";
 import { loadBitrix24Config } from "../bitrix24/config";
 import { findActiveSummaryPublicationMeta } from "../bitrix24/tasks/work-repository";
 import { buildClaimVisibilitySql, canViewClaim } from "./claim-access";
@@ -214,6 +215,7 @@ export function createOrkLkRouter(): express.Router {
           || actor.scope === "expert"
           || actor.scope === "combined"
           || ["manager", "regional_manager", "rop"].includes(actor.lkRole),
+        dashboard: canSeeOrkDashboard(actor),
         agents: actor.scope === "all" || actor.canConfigure,
         settings: actor.canEditApprovalSettings,
         profiles: actor.canManageExpertProfiles,
@@ -362,6 +364,13 @@ export function createOrkLkRouter(): express.Router {
       throw new OrkError(403, "FORBIDDEN", "Список рекламаций недоступен для вашей роли.");
     }
     return loadOrkClaimsList(pool, actor);
+  }));
+
+  router.get("/dashboard", handle(async ({ pool, actor }) => {
+    if (!canSeeOrkDashboard(actor)) {
+      throw new OrkError(403, "FORBIDDEN", "Дашборд рекламаций вам недоступен.");
+    }
+    return loadOrkDashboard(pool, actor);
   }));
 
   router.get("/claims/:id", handle(async ({ pool, actor, req }) => {
