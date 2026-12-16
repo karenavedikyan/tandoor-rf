@@ -1,7 +1,8 @@
 import type { Pool, PoolClient } from "pg";
 import type { OrkActor } from "./access";
 import { canViewClaim } from "./claim-access";
-import { ORK_STAGES } from "./format";
+import { formatOrkStageAgentLine } from "./stage-catalog";
+import { loadOrkAgentTitleCatalog } from "./agents-catalog";
 
 type Db = Pool | PoolClient;
 
@@ -24,6 +25,7 @@ export async function loadSimilarClaimCases(
     limit?: number;
   },
 ): Promise<SimilarClaimCase[]> {
+  const catalog = await loadOrkAgentTitleCatalog(db);
   const limit = Math.min(Math.max(input.limit ?? 8, 1), 20);
   const candidates: Array<{ id: string; relation: SimilarClaimCase["relation"] }> = [];
   const seen = new Set<string>([input.claimId]);
@@ -82,7 +84,9 @@ export async function loadSimilarClaimCases(
       id: claim.id,
       claim_no: claim.claim_no,
       client_name: claim.client_name,
-      stage_name: claim.stage ? ORK_STAGES[claim.stage] ?? claim.stage : null,
+      stage_name: claim.stage
+        ? formatOrkStageAgentLine({ stage: claim.stage, category: claim.category, catalog }).stage_name
+        : null,
       amount_estimate: amt !== null && Number.isFinite(amt) && amt > 0 ? amt : null,
       relation: c.relation,
     });

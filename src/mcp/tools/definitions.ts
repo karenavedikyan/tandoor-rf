@@ -197,6 +197,10 @@ export const MCP_ORK_EXECUTOR_TOOL_DEFINITIONS: McpOrkExecutorToolDefinition[] =
         ...MCP_IDEMPOTENCY_KEY_PROPERTY,
         b24_task_id: { type: "integer", description: "ID задачи Битрикс24." },
         text: { type: "string", description: "Текст записи, до 20000 символов." },
+        agent_code: {
+          type: "string",
+          description: "Необязательный код агента (один из 8 кодов ОРК).",
+        },
       },
     },
   },

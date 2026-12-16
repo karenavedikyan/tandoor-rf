@@ -1,22 +1,9 @@
-export const ORK_STAGES: Readonly<Record<string, string>> = {
-  P1: "Приём",
-  P2: "Классификация",
-  P3: "Проверка",
-  M1: "Механика: где повредили",
-  M2: "Запрос складу / логистике / ОТК",
-  M3: "Чья вина",
-  M4: "Списание за счёт компании",
-  M5: "Оценка клиента",
-  F1: "Запрос на фабрику",
-  F2: "Ответ фабрики",
-  F3: "Поставка от фабрики",
-  F4: "Рекламация фабрике",
-  F5: "Возмещение получено",
-  P4: "Решение",
-  P5: "Исполнение",
-  P6: "Контроль сроков",
-  P7: "Закрытие",
-};
+export { ORK_STAGES } from "./stage-catalog";
+import {
+  formatOrkStageAgentLine,
+  resolveOrkAgentTitle,
+  type AgentTitleRow,
+} from "./stage-catalog";
 
 export const ORK_CATEGORIES: Readonly<Record<string, string>> = {
   VH: "ВХ",
@@ -144,37 +131,22 @@ export function toMskClock(date: Date): string {
   return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 }
 
-type StageAgentCatalogRow = { code: string; title: string; responsibility: string };
+type StageAgentCatalogRow = AgentTitleRow & { responsibility?: string };
 
-/** Fallback agent title for list UI when current_agent_code is not set on the claim. */
+/** Agent title for list/card when current_agent_code is not set on the claim. */
 export function stageAgentTitleFromCatalog(
   stage: string | null | undefined,
+  category: string | null | undefined,
   agents: readonly StageAgentCatalogRow[],
 ): string | null {
-  if (!stage || !agents.length) return null;
-  const stageName = ORK_STAGES[stage]?.trim();
-  if (stageName) {
-    const needle = stageName.toLowerCase();
-    for (const ag of agents) {
-      const title = ag.title?.trim();
-      if (!title) continue;
-      if (ag.responsibility.toLowerCase().includes(needle)) return title;
-    }
-  }
-  const codeHint =
-    stage === "P3"
-      ? "expert"
-      : stage === "P6"
-        ? "deadline_control"
-        : stage.startsWith("F")
-          ? "factory_agent"
-          : stage.startsWith("M")
-            ? "mechanics_agent"
-            : stage.startsWith("P5")
-              ? "services"
-              : "coordinator";
-  const byCode = agents.find((a) => a.code === codeHint);
-  return byCode?.title?.trim() || null;
+  const { agent_title } = formatOrkStageAgentLine({ stage, category, catalog: agents });
+  if (agent_title) return agent_title;
+  return null;
+}
+
+/** Display name for an agent card (DB title or fallback, never raw code). */
+export function orkAgentDisplayTitle(code: string, dbTitle: string | null | undefined, catalog: readonly AgentTitleRow[]): string {
+  return resolveOrkAgentTitle(code, [{ code, title: dbTitle ?? "" }, ...catalog]) ?? code;
 }
 
 export function formatRub(amount: number | null): string {

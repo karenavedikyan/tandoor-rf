@@ -13,7 +13,7 @@ import { aggregateDualDecision, mapStageToActionCode, resolveApprovers } from ".
 import { enqueueApprovalMessengerDeliveries } from "./messenger/delivery";
 import { editApprovalMessengerDeliveries } from "./messenger/edit-deliveries";
 import { attachClaimClientGuid } from "./claim-client";
-import { ensureAgentKnown } from "./agents-catalog";
+import { ensureAgentKnown, loadOrkAgentTitleCatalog } from "./agents-catalog";
 import { OrkError } from "./errors";
 import { EFFECTIVE_USER_B24_SQL } from "../shared/b24-user-id";
 import { maybeNotifyProjectExperts } from "./expert-inform";
@@ -22,6 +22,7 @@ import { syncDraftDecisionsAfterAgentDrafts } from "./claim-draft-state";
 import { patchClaimStageByHuman, addClaimCommentWithCategory, type ClaimHumanField } from "./claim-human-actions";
 import { loadOrkExecutorMeta, type OrkExecutorKind } from "./executor";
 import { applyAgentMetaToFields } from "./claim-agent-fields";
+import { formatOrkStageAgentLine, orkStageTitle } from "./stage-catalog";
 import { OrkValidationError, type ApprovalInput, type ClaimInput } from "./validate";
 export { OrkError } from "./errors";
 
@@ -225,12 +226,21 @@ async function findClaimByTask(db: Db, b24TaskId: number, lock = false): Promise
   return r.rows[0] ?? null;
 }
 
-export async function addClaimLog(pool: Pool, b24TaskId: number, text: string): Promise<{ eventId: number }> {
+export { loadOrkAgentTitleCatalog } from "./agents-catalog";
+
+export async function addClaimLog(
+  pool: Pool,
+  b24TaskId: number,
+  text: string,
+  agentCode: string | null = null,
+): Promise<{ eventId: number }> {
   const claim = await findClaimByTask(pool, b24TaskId);
   if (!claim) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+  const payload = agentCode ? { agent_code: agentCode } : {};
   const r = await pool.query<{ id: string }>(
-    `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label) VALUES ($1::uuid, 'agent_log', $2, 'ИИ-агент ОРК') RETURNING id::text`,
-    [claim.id, text],
+    `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, payload, agent_code)
+     VALUES ($1::uuid, 'agent_log', $2, 'ИИ-агент ОРК', $3::jsonb, $4) RETURNING id::text`,
+    [claim.id, text, JSON.stringify(payload), agentCode],
   );
   await maybeNotifyProjectExperts(pool, {
     claimId: claim.id,
@@ -312,10 +322,10 @@ export async function createApproval(pool: Pool, input: ApprovalInput): Promise<
     const approvalId = newApprovalId();
     const testMode = claim.test_mode || settings.globalTestMode;
     await db.query(
-      `INSERT INTO ork_approvals (id, claim_id, stage, question, options, amount, draft_kind, draft_text, due_at, priority,
+      `INSERT INTO ork_approvals (id, claim_id, stage, agent_code, question, options, amount, draft_kind, draft_text, due_at, priority,
           requested_roles, rules_applied, test_mode, section, object_type, action_code, awaiting_second)
-       VALUES ($1,$2::uuid,$3,$4,$5::text[],$6,$7,$8,$9,$10,$11::text[],$12::text[],$13,$14,$15,$16,FALSE)`,
-      [approvalId, claim.id, input.stage, input.question, input.options, amount, input.draftKind, input.draftText,
+       VALUES ($1,$2::uuid,$3,$4,$5,$6::text[],$7,$8,$9,$10,$11,$12::text[],$13::text[],$14,$15,$16,$17,FALSE)`,
+      [approvalId, claim.id, input.stage, input.agentCode, input.question, input.options, amount, input.draftKind, input.draftText,
         input.dueAt, input.priority, requiredRoles, rules, testMode, input.section, input.objectType, actionCode],
     );
     for (const c of resolved) {
@@ -347,7 +357,7 @@ export async function createApproval(pool: Pool, input: ApprovalInput): Promise<
     approvalId: result.approvalId,
     claimId: result.claimId,
     testMode: result.testMode,
-    text: `Новое согласование · этап ${result.stage} · №${result.claimNo}\n${result.question}`,
+      text: `Новое согласование · ${orkStageTitle(result.stage)} · №${result.claimNo}\n${result.question}`,
   });
   const claimRow = await findClaimByTask(pool, input.claimB24TaskId);
   if (claimRow) {
@@ -508,6 +518,7 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
       claim_b24_task_id: Number(claim.rows[0]!.b24_task_id),
       claim_no: claim.rows[0]!.claim_no,
       stage: approval.stage,
+      stage_title: orkStageTitle(approval.stage),
       decision: finalDecision,
       comment: input.comment,
       edited_draft_text: lastEdited,
@@ -556,7 +567,7 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
     const m = meta.rows[0];
     if (m) {
       const decisionText =
-        `Решение по согласованию · этап ${m.stage} · №${m.claim_no} · ${result.decision}: ${shortPersonName(result.decidedByName ?? "")}${input.comment ? ` — ${input.comment}` : ""}`;
+        `Решение по согласованию · ${orkStageTitle(m.stage)} · №${m.claim_no} · ${result.decision}: ${shortPersonName(result.decidedByName ?? "")}${input.comment ? ` — ${input.comment}` : ""}`;
       await maybeSendAdminCopy(pool, {
         kind: "approval_decision",
         approvalId: input.approvalId,
@@ -669,12 +680,14 @@ export async function listApprovalsForAgent(
   status: "pending" | "decided" | "cancelled" | null,
   since: string | null,
 ): Promise<unknown[]> {
+  const catalog = await loadOrkAgentTitleCatalog(pool);
   const r = await pool.query<{
-    id: string; status: string; decision: string | null; stage: string; b24_task_id: string; claim_no: string;
+    id: string; status: string; decision: string | null; stage: string; agent_code: string | null;
+    category: string | null; b24_task_id: string; claim_no: string;
     decided_at: Date | null; created_at: Date; updated_at: Date; requested_roles: string[]; rules_applied: string[];
     approvers: unknown;
   }>(
-    `SELECT a.id, a.status, a.decision, a.stage, c.b24_task_id::text, c.claim_no, a.decided_at, a.created_at, a.updated_at,
+    `SELECT a.id, a.status, a.decision, a.stage, a.agent_code, c.category, c.b24_task_id::text, c.claim_no, a.decided_at, a.created_at, a.updated_at,
             a.requested_roles, a.rules_applied,
             COALESCE((SELECT json_agg(json_build_object(
                        'name', u.full_name,
@@ -694,20 +707,52 @@ export async function listApprovalsForAgent(
       ORDER BY a.updated_at DESC LIMIT 500`,
     [status, since],
   );
-  return r.rows.map((row) => ({
-    approval_id: row.id,
-    status: row.status,
-    decision: row.decision,
+  return r.rows.map((row) => {
+    const labels = formatOrkStageAgentLine({
+      stage: row.stage,
+      category: row.category,
+      agent_code: row.agent_code,
+      catalog,
+    });
+    return {
+      approval_id: row.id,
+      status: row.status,
+      decision: row.decision,
+      stage: row.stage,
+      stage_title: labels.stage_title,
+      agent_title: labels.agent_title,
+      claim_b24_task_id: Number(row.b24_task_id),
+      claim_no: row.claim_no,
+      decided_at: row.decided_at ? toMskIso(row.decided_at) : null,
+      created_at: toMskIso(row.created_at),
+      updated_at: toMskIso(row.updated_at),
+      required_roles: row.requested_roles ?? [],
+      reason_second: row.rules_applied?.[0] ?? null,
+      approvers: row.approvers,
+    };
+  });
+}
+
+export async function loadClaimSummaryForAgent(pool: Pool, b24TaskId: number): Promise<{
+  stage: string | null;
+  category: string | null;
+  stage_title: string;
+  agent_title: string | null;
+} | null> {
+  const r = await pool.query<{ stage: string | null; category: string | null; current_agent_code: string | null }>(
+    `SELECT stage, category, current_agent_code FROM ork_claims WHERE b24_task_id = $1`,
+    [b24TaskId],
+  );
+  const row = r.rows[0];
+  if (!row) return null;
+  const catalog = await loadOrkAgentTitleCatalog(pool);
+  const labels = formatOrkStageAgentLine({
     stage: row.stage,
-    claim_b24_task_id: Number(row.b24_task_id),
-    claim_no: row.claim_no,
-    decided_at: row.decided_at ? toMskIso(row.decided_at) : null,
-    created_at: toMskIso(row.created_at),
-    updated_at: toMskIso(row.updated_at),
-    required_roles: row.requested_roles ?? [],
-    reason_second: row.rules_applied?.[0] ?? null,
-    approvers: row.approvers,
-  }));
+    category: row.category,
+    agent_code: row.current_agent_code,
+    catalog,
+  });
+  return { stage: row.stage, category: row.category, stage_title: labels.stage_title, agent_title: labels.agent_title };
 }
 
 export async function notifyUser(pool: Pool, b24UserId: number, text: string, claimB24TaskId: number | null): Promise<{ status: string }> {

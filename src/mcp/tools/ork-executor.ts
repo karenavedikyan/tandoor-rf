@@ -11,7 +11,7 @@ import {
   upsertClaim,
 } from "../../ork/service";
 import { OrkError } from "../../ork/errors";
-import { OrkValidationError, parseApprovalInput, parseB24Id, parseClaimInput, parseText } from "../../ork/validate";
+import { OrkValidationError, parseApprovalInput, parseB24Id, parseClaimInput, parseClaimLogInput } from "../../ork/validate";
 import type { McpSession } from "../session";
 
 function parseLimit(raw: unknown, max: number, fallback: number): number {
@@ -140,8 +140,8 @@ export async function mcpOrkClaimLog(pool: Pool, args: Record<string, unknown>):
   try {
     const taskId = parseB24Id(args.b24_task_id ?? args.task_id, "b24_task_id");
     if (!taskId) return { error: { code: "VALIDATION_ERROR", message: "Поле b24_task_id обязательно." } };
-    const text = parseText(args.text, "text", 20000);
-    const { eventId } = await addClaimLog(pool, taskId, text);
+    const logInput = parseClaimLogInput(args);
+    const { eventId } = await addClaimLog(pool, taskId, logInput.text, logInput.agentCode);
     return { event_id: eventId };
   } catch (error) {
     if (error instanceof OrkValidationError) {

@@ -2,11 +2,12 @@ import type { MaxInlineButton } from "../../tanbot-max/delivery-transport";
 import {
   clip,
   ORK_CATEGORIES,
-  ORK_STAGES,
   ORK_TYPES,
   redactPersonalData,
   toMskShort,
 } from "../format";
+import { formatOrkStageAgentLine } from "../stage-catalog";
+import type { AgentTitleRow } from "../stage-catalog";
 import type { OrkApprovalView } from "./approval-view";
 
 const RULE_LABELS: Record<string, string> = {
@@ -21,11 +22,21 @@ const REMINDER_PREFIX: Record<string, string> = {
   overdue: "⚠ Просрочено. Нужен ответ.",
 };
 
-export function buildApprovalMessengerText(a: OrkApprovalView, reminderType?: string | null): string {
+export function buildApprovalMessengerText(
+  a: OrkApprovalView,
+  reminderType?: string | null,
+  catalog: readonly AgentTitleRow[] = [],
+): string {
   const tags = [a.category ? ORK_CATEGORIES[a.category] ?? a.category : null, a.claim_type ? ORK_TYPES[a.claim_type] ?? a.claim_type : null]
     .filter(Boolean)
     .join(", ");
-  const stageLine = `${ORK_STAGES[a.stage] ?? a.stage}${tags ? ` · ${tags}` : ""}`;
+  const stageTitle = formatOrkStageAgentLine({
+    stage: a.stage,
+    category: a.category,
+    agent_code: a.agent_code,
+    catalog,
+  }).stage_title;
+  const stageLine = `${stageTitle}${tags ? ` · ${tags}` : ""}`;
   const head = [`№${a.claim_no}`, a.client_name ? clip(a.client_name, 60) : null].filter(Boolean).join(" · ");
   const lines = [
     a.test_mode ? "[ТЕСТ]" : null,

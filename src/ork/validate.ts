@@ -4,7 +4,8 @@ import {
   parseClaimAgentMetaPatch,
   parseClaimClientExtPatch,
 } from "./claim-agent-fields";
-import { ORK_EXPERT_CATEGORY_CODES, ORK_ROLES, ORK_STAGES, type OrkRole } from "./format";
+import { ORK_EXPERT_CATEGORY_CODES, ORK_ROLES, type OrkRole } from "./format";
+import { isKnownOrkAgentCode, isKnownOrkClaimStage } from "./stage-catalog";
 
 export class OrkValidationError extends Error {
   constructor(message: string) {
@@ -75,10 +76,19 @@ function dateTime(v: unknown, field: string): string | null {
 }
 
 function stage(v: unknown, field: string, required: boolean): string | null {
-  const s = str(v, field, 4, { required });
+  const s = str(v, field, 12, { required });
   if (!s) return null;
-  if (!ORK_STAGES[s]) throw new OrkValidationError(`Неизвестный этап ${field}: ${s}.`);
+  if (!isKnownOrkClaimStage(s)) throw new OrkValidationError(`Неизвестный этап ${field}: ${s}.`);
   return s;
+}
+
+function parseOptionalAgentCode(v: unknown, field: string): string | null {
+  const code = optStr(v, field, 32);
+  if (!code) return null;
+  if (!isKnownOrkAgentCode(code)) {
+    throw new OrkValidationError(`${field}: неизвестный код агента (один из 8 кодов ОРК).`);
+  }
+  return code;
 }
 
 function safeUrl(v: unknown, field: string): string | null {
@@ -303,6 +313,7 @@ export function parseOrkRoles(body: Record<string, unknown>, primaryRole: OrkRol
 export type ApprovalInput = {
   claimB24TaskId: number;
   stage: string;
+  agentCode: string | null;
   section: string;
   objectType: string;
   approverRoles: string[];
@@ -352,6 +363,7 @@ export function parseApprovalInput(body: unknown): ApprovalInput {
   return {
     claimB24TaskId,
     stage: stage(body.stage, "stage", true)!,
+    agentCode: parseOptionalAgentCode(body.agent_code, "agent_code"),
     section,
     objectType,
     approverRoles: [...new Set(approverRoles)],
@@ -368,6 +380,16 @@ export function parseApprovalInput(body: unknown): ApprovalInput {
 
 export function parseText(v: unknown, field: string, max: number, required = true): string {
   return str(v, field, max, { required });
+}
+
+export type ClaimLogInput = { text: string; agentCode: string | null };
+
+export function parseClaimLogInput(body: unknown): ClaimLogInput {
+  if (!isObj(body)) throw new OrkValidationError("Ожидается JSON-объект.");
+  return {
+    text: str(body.text, "text", 20000, { required: true }),
+    agentCode: parseOptionalAgentCode(body.agent_code, "agent_code"),
+  };
 }
 
 function profileHasExpertRole(roles: readonly OrkRole[]): boolean {

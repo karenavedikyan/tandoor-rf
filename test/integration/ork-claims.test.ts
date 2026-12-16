@@ -247,7 +247,7 @@ describe("ORK claims MVP", () => {
     assert.ok(Date.now() - t0 < 10_000);
     const msg = sent[0]!;
     assert.match(msg.text, /\[ТЕСТ\].*№6231 · ИП Бабич/s);
-    assert.match(msg.text, /Этап: Решение/);
+    assert.match(msg.text, /Этап:.*④ Решение по претензии/);
     assert.ok(!msg.text.includes("918"), "no phone in MAX");
     assert.ok(!msg.text.includes("231234567890"), "no INN in MAX");
     const payloads = JSON.stringify(msg.buttons);
@@ -930,6 +930,37 @@ describe("ORK claims MVP", () => {
       assert.equal(row.phone, null);
       assert.equal(row.resp, null);
     }
+  });
+
+  it("approvals: agent_code, stage_title on GET, webhook approval.decided", async () => {
+    await agent("put", "/claims/1056290").send(claimBody(1056290, { stage: "F1", category: "VH" }));
+    const bad = await agent("post", "/approvals").send(approvalBody(1056290, { agent_code: "not_an_agent" }));
+    assert.equal(bad.status, 422);
+    assert.equal(bad.body.error.code, "VALIDATION_ERROR");
+    const created = await agent("post", "/approvals").send(
+      approvalBody(1056290, { stage: "F1", agent_code: "expert_vh", question: "Согласуете запрос на фабрику?" }),
+    );
+    assert.equal(created.status, 201);
+    const aprId = created.body.approval_id as string;
+    const list = await agent("get", "/approvals?status=pending");
+    const item = list.body.items.find((i: { approval_id: string }) => i.approval_id === aprId);
+    assert.ok(item);
+    assert.match(item.stage_title, /Ф1 · Запрос на фабрику/);
+    assert.equal(item.agent_title, "Эксперт по входным дверям");
+    maxCalls.length = 0;
+    await flushOrkMaxOutbox();
+    const sent = maxCalls.find((c) => c.kind === "send" && c.text.includes("Согласуете запрос"));
+    assert.ok(sent);
+    assert.match(sent.text, /Этап:.*Ф1 · Запрос на фабрику/);
+    const claimGet = await agent("get", "/claims/1056290");
+    assert.match(claimGet.body.stage_title, /Ф1/);
+    hookCalls.length = 0;
+    const cbOk = await callback(7001, `ork:${aprId}:ok`, `cb-stage-${aprId}`);
+    assert.equal(cbOk.status, 200);
+    await waitFor(async () => hookCalls.some((h) => h.body.event === "approval.decided"), 8000);
+    const decided = hookCalls.find((h) => h.body.event === "approval.decided" && h.body.approval_id === aprId);
+    assert.ok(decided);
+    assert.match(String(decided.body.stage_title), /Ф1/);
   });
 
   it("audit log stores calls without secrets", async () => {

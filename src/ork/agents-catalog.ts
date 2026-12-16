@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import { ORK_EXPERT_CATEGORY_CODES } from "./format";
+import type { AgentTitleRow } from "./stage-catalog";
 import { OrkError } from "./errors";
 import { OrkValidationError } from "./validate";
 
@@ -100,6 +101,13 @@ export function agentTitleAfterUpsert(incomingTitle: string, agentCode: string, 
   const t = incomingTitle.trim();
   if (t && t !== agentCode) return t;
   return existingTitle.trim() || t || agentCode;
+}
+
+export async function loadOrkAgentTitleCatalog(db: Db): Promise<AgentTitleRow[]> {
+  const r = await db.query<{ code: string; title: string }>(
+    `SELECT code, title FROM ork_agents WHERE section = 'ork' AND active ORDER BY sort_order, code`,
+  );
+  return r.rows;
 }
 
 export async function ensureAgentKnown(db: Db, code: string, title?: string): Promise<void> {

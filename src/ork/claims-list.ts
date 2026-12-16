@@ -14,9 +14,10 @@ import { emptyClientEnrichment, loadClaimClientEnrichmentByGuids, mergeClientEnr
 import {
   ORK_CATEGORIES,
   ORK_EXPERT_CATEGORY_LABELS,
-  ORK_STAGES,
   ORK_TYPES,
 } from "./format";
+import { formatOrkStageAgentLine, resolveOrkAgentTitle } from "./stage-catalog";
+import { loadOrkAgentTitleCatalog } from "./agents-catalog";
 import { actorIsProjectExpert } from "./profile-roles";
 import { loadOrkSettings } from "./service";
 import { fallbackP4ReachedAt, firstP4ReachedAtFromEvents, type ClaimEventRow } from "./claim-stage-scale";
@@ -103,6 +104,7 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
   const scope = await buildClaimVisibilitySql(pool, actor, 1);
   const params = [...scope.params];
   const limitParam = params.length + 1;
+  const agentCatalog = await loadOrkAgentTitleCatalog(pool);
   const slaSettings = await loadOrkSettings(pool);
   const slaNorms = slaNormsFromSettings(slaSettings);
   const isExpert = actorIsProjectExpert(actor.orkRoles);
@@ -280,14 +282,24 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
     const catLabel = category ? ORK_CATEGORIES[category] ?? category : "";
     const typeCode = row.claim_type as string | null;
     const agentStatusCode = String(row.agent_status ?? "").trim();
-    const stageAgentTitle = closed ? null : (row.stage_agent_title as string | null);
+    const stageLabels = formatOrkStageAgentLine({
+      stage: row.stage as string | null,
+      category,
+      agent_code: row.current_agent_code as string | null,
+      catalog: agentCatalog,
+    });
+    const currentAgentTitle = resolveOrkAgentTitle(
+      row.current_agent_code as string | null,
+      [{ code: String(row.current_agent_code ?? ""), title: String(row.stage_agent_title ?? "") }, ...agentCatalog],
+    );
+    const stageAgentTitle = closed ? null : (currentAgentTitle ?? stageLabels.agent_title);
     const agentFault = !closed && Boolean(row.current_agent_code) && (
       agentStatusCode === "error"
       || agentStatusCode === "stuck"
       || (!stageAgentTitle && agentStatusCode !== "" && agentStatusCode !== "ok")
     );
     const agentTitle = agentFault
-      ? (stageAgentTitle ?? String(row.current_agent_code))
+      ? (stageAgentTitle ?? resolveOrkAgentTitle(row.current_agent_code as string | null, agentCatalog) ?? String(row.current_agent_code))
       : null;
     const agentListValue = closed
       ? agentTitle
@@ -300,7 +312,8 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
       type: typeCode,
       type_label: typeCode ? ORK_TYPES[typeCode] ?? typeCode : "",
       stage: row.stage,
-      stage_name: row.stage ? ORK_STAGES[row.stage as string] ?? row.stage : "",
+      stage_title: stageLabels.stage_title,
+      stage_name: stageLabels.stage_name,
       stage_group: stageGroup(row.stage as string | null),
       status,
       agent: agentListValue,
