@@ -630,9 +630,21 @@
     updatePreview();
     var groupSel = form.querySelector('[name="group"]');
     var hintEl = form.querySelector(".ork-stages-code-hint");
+    function refreshAfterStageOptions() {
+      var afterSel = form.querySelector('[name="after_code"]');
+      if (!afterSel || !groupSel) return;
+      var group = groupSel.value || "P";
+      var prior = afterSel.value;
+      afterSel.innerHTML = (pack.items || []).filter(function (s) { return s.group === group; }).map(function (s) {
+        return '<option value="' + esc(s.code) + '">' + esc(s.title) + "</option>";
+      }).join("");
+      if (prior && afterSel.querySelector('option[value="' + esc(prior) + '"]')) afterSel.value = prior;
+      else if (afterSel.options.length) afterSel.selectedIndex = afterSel.options.length - 1;
+    }
     if (groupSel && hintEl && pack.next_code_hints) {
       groupSel.addEventListener("change", function () {
         hintEl.textContent = "Код присвоится сам: " + (pack.next_code_hints[groupSel.value] || "");
+        refreshAfterStageOptions();
       });
     }
     var cancel = form.querySelector("[data-stage-cancel]");

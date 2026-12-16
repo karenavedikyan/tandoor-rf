@@ -4,6 +4,7 @@ import request from "supertest";
 import { Pool } from "pg";
 import type express from "express";
 import { resetPoolForTests } from "../../src/db/pool";
+import { setOrkWebhookFetchForTests } from "../../src/ork/agent-webhook";
 import { createTestUser, getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
 
 const ORIGIN = "http://127.0.0.1:3000";
@@ -39,10 +40,15 @@ async function login(email: string, key: string) {
 describe("ORK stage settings", { concurrency: false }, () => {
   before(async () => {
     const databaseUrl = getIntegrationDatabaseUrl();
-    setIntegrationEnv({ ORK_ENABLED: "true", ORK_AGENT_API_KEY: AGENT_KEY });
+    setIntegrationEnv(databaseUrl, ORIGIN);
+    process.env.ORK_ENABLED = "true";
+    process.env.ORK_AGENT_API_KEY = AGENT_KEY;
+    process.env.ORK_MESSENGER_DELIVERY_ENABLED = "false";
     await prepareDatabase(databaseUrl);
     db = new Pool({ connectionString: databaseUrl, max: 4 });
-    resetPoolForTests();
+    await db.query(`UPDATE ork_settings SET executor='agents' WHERE id=1`);
+    await resetPoolForTests();
+    setOrkWebhookFetchForTests(async () => new Response("{}", { status: 200 }));
     const { createApp } = await import("../../src/server");
     app = createApp();
     const admin = await createTestUser({
@@ -87,8 +93,9 @@ describe("ORK stage settings", { concurrency: false }, () => {
   });
 
   after(async () => {
+    setOrkWebhookFetchForTests(undefined);
     await db.end();
-    resetPoolForTests();
+    await resetPoolForTests();
   });
 
   it("rename reflected in claim card and approval stage_title", async () => {
