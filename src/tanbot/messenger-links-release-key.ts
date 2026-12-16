@@ -4,17 +4,31 @@ import type { MessengerChannel } from "./messenger-accounts";
 const ALGO = "aes-256-gcm";
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
+const MIN_SECRET_LENGTH = 16;
+
+function nonProductionFallbackSecret(): string {
+  if (process.env.NODE_ENV === "test") {
+    return "test-handoff-pepper-fixed";
+  }
+  return "local-dev-handoff-pepper-not-for-prod";
+}
+
+function resolveReleaseSecretRaw(): string | null {
+  const dedicated = process.env.MESSENGER_LINKS_RELEASE_SECRET?.trim();
+  if (dedicated) return dedicated;
+  const pepper = process.env.TT_OTP_PEPPER?.trim();
+  if (pepper) return pepper;
+  if (process.env.NODE_ENV === "production") return null;
+  return nonProductionFallbackSecret();
+}
 
 function releaseKeyMaterial(): Buffer | null {
-  const dedicated = process.env.MESSENGER_LINKS_RELEASE_SECRET?.trim();
-  if (dedicated) {
-    return createHash("sha256").update(`messenger-links-release:v1:${dedicated}`, "utf8").digest();
-  }
-  if (process.env.NODE_ENV === "production") {
+  const secret = resolveReleaseSecretRaw();
+  if (!secret) return null;
+  if (process.env.NODE_ENV === "production" && secret.length < MIN_SECRET_LENGTH) {
     return null;
   }
-  const testPepper = process.env.TT_OTP_PEPPER?.trim() || "dev-messenger-links-release-pepper";
-  return createHash("sha256").update(`messenger-links-release:v1:${testPepper}`, "utf8").digest();
+  return createHash("sha256").update(`messenger-links-release:v1:${secret}`, "utf8").digest();
 }
 
 export function messengerLinksReleaseKeysAvailable(): boolean {
