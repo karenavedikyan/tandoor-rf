@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E" />
+    <script src="/brand/theme-init.js"></script>
+    <title>Привязки мессенджеров | Тандор</title>
+    <link rel="stylesheet" href="/fonts/exo-2/fonts.css" />
+    <link rel="stylesheet" href="/brand/legacy-shell.css" />
+    <link rel="stylesheet" href="/clients.css" />
+    <link rel="stylesheet" href="/brand/cabinet.css" />
+    <link rel="stylesheet" href="/ork.css" />
+  </head>
+  <body class="legacy-body work-page client-card-page ork-page messenger-links-page">
+    <div class="legacy-app">
+      <div id="workspace-sidebar"></div>
+      <button type="button" class="legacy-backdrop" id="legacy-backdrop" hidden aria-label="Закрыть меню"></button>
+      <div class="legacy-frame">
+        <div id="workspace-topbar"></div>
+        <main class="legacy-content">
+          <header class="clients-page-header work-page-header">
+            <h1 class="clients-page-title">Привязки мессенджеров</h1>
+            <p class="ork-page-subtitle">
+              Кто привязал аккаунт MAX и Telegram. Администратор может освободить его.
+            </p>
+          </header>
+          <div id="ml-flash" class="ml-flash clients-hidden" role="status" hidden></div>
+          <div id="ml-access" class="clients-hidden" role="alert"></div>
+          <div id="ml-app" class="clients-hidden">
+            <section class="ml-card">
+              <form id="ml-search-form" class="ml-search">
+                <label class="ml-search__field">
+                  <span class="ml-sr-only">Номер сотрудника, @имя или ID аккаунта</span>
+                  <span class="ml-search__input-wrap">
+                    <span class="ml-icon ml-icon--search" aria-hidden="true"></span>
+                    <input
+                      id="ml-search-input"
+                      class="ml-search__input"
+                      type="search"
+                      inputmode="tel"
+                      autocomplete="off"
+                      aria-label="Номер сотрудника, @имя или ID аккаунта"
+                      placeholder="Номер сотрудника, @имя или ID аккаунта"
+                    />
+                  </span>
+                </label>
+                <button type="submit" class="workspace-button workspace-button--primary ml-search__submit">Найти</button>
+              </form>
+            </section>
+            <div id="ml-result" class="ml-result" aria-live="polite"></div>
+            <section id="ml-journal" class="ml-card ml-journal clients-hidden" hidden>
+              <h2 class="ork-h2"><span class="ml-icon ml-icon--scroll" aria-hidden="true"></span>Журнал</h2>
+              <ul id="ml-journal-list" class="ml-journal__list"></ul>
+            </section>
+          </div>
+        </main>
+      </div>
+    </div>
+    <script src="/common.js" defer></script>
+    <script src="/brand/shell-icons.js" defer></script>
+    <script src="/clients-shell.js" defer></script>
+    <script src="/messenger-links.js" defer></script>
+  </body>
+</html>

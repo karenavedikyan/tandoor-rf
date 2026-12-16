@@ -32,6 +32,7 @@ import { createWorkRouter } from "./work/router";
 import { createLkAnalystChatRouter } from "./lk-analyst-chat/router";
 import { createTanTrackerRouter } from "./tan-tracker/router";
 import { createTanbotTelegramAdminRouter } from "./tanbot-telegram/admin-router";
+import { createMessengerLinksAdminRouter } from "./tanbot/messenger-links-admin-router";
 import { createTanbotTelegramProfileRouter } from "./tanbot-telegram/profile-router";
 import { createTanbotTelegramWebhookRouter } from "./tanbot-telegram/webhook-router";
 import { isTanbotMaxEnabled } from "./tanbot-max/config";
@@ -336,6 +337,7 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
   app.use("/api/admin/clients", createAdminClientsRouter());
   app.use("/api/admin/tanbot-telegram", createTanbotTelegramAdminRouter());
   app.use("/api/admin/tanbot-max", createTanbotMaxAdminRouter());
+  app.use("/api/admin/messenger-links", createMessengerLinksAdminRouter());
   app.use("/api/access", createAccessRouter());
   app.use("/api/work", createWorkRouter());
   app.use("/api/lk-analyst-chat", createLkAnalystChatRouter());
@@ -406,6 +408,10 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
 
   app.get(["/ork", "/ork/approvals", "/ork/claims", "/ork/dash", "/ork/agents", "/ork/settings"], (_req: Request, res: Response) => {
     sendHtmlPage(res, publicDir, "ork.html");
+  });
+
+  app.get("/messenger-links", (_req: Request, res: Response) => {
+    sendHtmlPage(res, publicDir, "messenger-links.html");
   });
 
   app.get("/ork/claims/:id", (_req: Request, res: Response) => {
