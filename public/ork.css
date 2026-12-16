@@ -1142,8 +1142,8 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
   display: grid; align-items: center; gap: 12px; padding: 6px 4px; border-radius: 8px; color: inherit; font: inherit;
   font-size: 13px;
 }
-.ork-dash-slice-row { grid-template-columns: minmax(0, 1fr) minmax(48px, 2fr) max-content; }
-.ork-dash-slice-row__label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ork-dash-slice-row { grid-template-columns: minmax(120px, max-content) minmax(48px, 1fr) max-content; }
+.ork-dash-slice-row__label { white-space: normal; overflow: visible; min-width: 120px; }
 .ork-dash-slice-row__tail {
   display: flex; flex-wrap: nowrap; align-items: baseline; justify-content: flex-end; gap: 6px;
   white-space: nowrap; max-width: max-content;
@@ -1154,8 +1154,8 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
 .ork-dash-stage-row { grid-template-columns: 140px 200px 28px minmax(0, 1fr); }
 .ork-dash-stage-row__label { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ork-dash-stage-row__n { font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
-.ork-dash-stage-row__tags { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
-.ork-dash-stage-row__tags .ork-dash-danger { margin-left: 0; }
+.ork-dash-stage-row__meta { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.ork-dash-stage-row__meta .ork-dash-danger { margin-left: 0; }
 .ork-dash-agent-row {
   grid-template-columns: minmax(170px, 1fr) 30px auto;
   grid-template-rows: auto auto;
@@ -1223,8 +1223,19 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
 @media (max-width: 760px) {
   .ork-dash-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ork-dash-slice-row { grid-template-columns: minmax(0, 1fr) minmax(32px, 1fr) max-content; }
-  .ork-dash-stage-row { grid-template-columns: 100px 120px 24px minmax(0, 1fr); }
-  .ork-dash-stage-row .ork-dash-bar-slot { width: 120px; max-width: 120px; }
+  .ork-dash-stage-row {
+    grid-template-columns: minmax(0, 1fr) minmax(40px, 1fr) auto;
+    grid-template-rows: auto auto; row-gap: 2px;
+  }
+  .ork-dash-stage-row__label {
+    grid-column: 1; grid-row: 1 / span 2; align-self: center;
+    white-space: normal; overflow: visible; text-overflow: unset;
+  }
+  .ork-dash-stage-row .ork-dash-bar-slot {
+    grid-column: 2; grid-row: 1; width: auto; max-width: none; min-width: 40px;
+  }
+  .ork-dash-stage-row__n { grid-column: 3; grid-row: 1; justify-self: end; }
+  .ork-dash-stage-row__meta { grid-column: 3; grid-row: 2; justify-self: end; }
   .ork-dash-agent-row { grid-template-columns: minmax(0, 1fr) 30px auto; }
   .ork-dash-agent-row__title { overflow: hidden; text-overflow: ellipsis; }
 }

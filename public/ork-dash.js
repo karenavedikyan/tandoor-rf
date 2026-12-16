@@ -320,9 +320,8 @@
         '<span class="ork-dash-stage-row__label"><strong>' + esc(st.code) + "</strong> " + esc(st.title) + "</span>" +
         '<span class="ork-dash-bar-slot">' + renderShareBar(st.count, stageMax) + "</span>" +
         '<span class="ork-dash-stage-row__n">' + st.count + "</span>" +
-        '<span class="ork-dash-stage-row__tags">' +
-        (st.overdue ? '<span class="ork-dash-danger">' + st.overdue + " просрочено</span>" : "") +
-        "</span></button>";
+        (st.overdue ? '<span class="ork-dash-stage-row__meta"><span class="ork-dash-danger">' + st.overdue + " просрочено</span></span>" : "") +
+        "</button>";
     }).join("");
 
     var agentMax = 0;
