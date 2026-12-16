@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import { ORK_EXPERT_CATEGORY_CODES } from "./format";
-import type { AgentTitleRow } from "./stage-catalog";
+import { orkAgentTitleLooksLikeStage, type AgentTitleRow } from "./stage-catalog";
 import { OrkError } from "./errors";
 import { OrkValidationError } from "./validate";
 
@@ -57,6 +57,9 @@ export async function syncAgentCatalog(db: Db, items: AgentCatalogItem[]): Promi
   const codes = items.map((i) => i.code);
   let created = 0;
   for (const item of items) {
+    if (orkAgentTitleLooksLikeStage(item.title)) {
+      console.warn(`[ork] agents.sync: agent title looks like a stage name (code=${item.code})`);
+    }
     const stages = item.stages ?? [];
     const categories = item.categories ?? [];
     const r = await db.query(

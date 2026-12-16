@@ -164,6 +164,47 @@ describe("ORK claim card (browser)", { concurrency: false }, () => {
     await page.waitForSelector(".ork-claim-head", { timeout: 15_000 });
     await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
     await page.waitForTimeout(400);
+    const actionButtons = await page.evaluate(() => {
+      function luminance(r: number, g: number, b: number) {
+        const lin = [r, g, b].map((c) => {
+          const v = c / 255;
+          return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * lin[0]! + 0.7152 * lin[1]! + 0.0722 * lin[2]!;
+      }
+      function parseRgb(color: string) {
+        const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+        if (!m) return null;
+        return [Number(m[1]), Number(m[2]), Number(m[3])] as const;
+      }
+      function contrastRatio(fg: string, bg: string) {
+        const f = parseRgb(fg);
+        const b = parseRgb(bg);
+        if (!f || !b) return 0;
+        const l1 = luminance(f[0], f[1], f[2]);
+        const l2 = luminance(b[0], b[1], b[2]);
+        const lighter = Math.max(l1, l2);
+        const darker = Math.min(l1, l2);
+        return (lighter + 0.05) / (darker + 0.05);
+      }
+      return Array.from(document.querySelectorAll(".ork-claim-actions .workspace-button")).map((el) => {
+        const cls = el.className;
+        const style = getComputedStyle(el);
+        return {
+          text: (el.textContent || "").trim(),
+          hasPrimary: cls.includes("workspace-button--primary"),
+          hasSecondary: cls.includes("workspace-button--secondary"),
+          contrast: contrastRatio(style.color, style.backgroundColor),
+        };
+      });
+    });
+    for (const btn of actionButtons) {
+      assert.ok(!(btn.hasPrimary && btn.hasSecondary), `dual button variants: ${btn.text} (${theme} ${width})`);
+      assert.ok(btn.hasPrimary || btn.hasSecondary, `missing button variant: ${btn.text}`);
+      assert.ok(btn.contrast >= 4.5, `low contrast ${btn.contrast.toFixed(2)} on «${btn.text}» (${theme} ${width})`);
+    }
+    const stageBtn = actionButtons.find((b) => b.text === "Сменить этап");
+    assert.ok(stageBtn?.hasSecondary && !stageBtn.hasPrimary, "stage button should be secondary when need-you action is open");
     const text = await page.locator("#ork-claim").innerText();
     assert.match(text, /Что нужно от вас сейчас/);
     assert.match(text, /Ход работы/);
@@ -196,12 +237,12 @@ describe("ORK claim card (browser)", { concurrency: false }, () => {
     await page.close();
   }
 
-  it("desktop 1160 light", async () => {
-    await visit("light", 1160, 900, "/opt/cursor/artifacts/ork-claim-card-1160-light.png");
+  it("desktop 1280 light", async () => {
+    await visit("light", 1280, 900, "/opt/cursor/artifacts/ork-claim-card-1280-light.png");
   });
 
-  it("desktop 1160 dark", async () => {
-    await visit("dark", 1160, 900, "/opt/cursor/artifacts/ork-claim-card-1160-dark.png");
+  it("desktop 1280 dark", async () => {
+    await visit("dark", 1280, 900, "/opt/cursor/artifacts/ork-claim-card-1280-dark.png");
   });
 
   it("phone 375 light and dark", async () => {
