@@ -65,8 +65,10 @@ describe("ork claims list panels", () => {
     assert.match(cols, /Колонки/);
     assert.match(cols, /Выбрать все/);
     assert.match(cols, /data-overlay="cols"/);
-    assert.match(cols, /ork-cp-drag/);
-    assert.match(cols, /ork-cp-lock/);
+    assert.match(cols, /ork-cp-hint/);
+    assert.match(cols, /Рекламация · закреплена/);
+    assert.match(cols, /data-cp-ok/);
+    assert.doesNotMatch(cols, /data-cp-close/);
     assert.match(cols, /ork-cp-check/);
     if (me.user.orkRoles && me.user.orkRoles[0] === "project_expert") {
       assert.doesNotMatch(cols, /ИНН/);

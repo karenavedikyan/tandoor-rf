@@ -189,6 +189,26 @@
     return v;
   }
 
+  function fieldDisplayVal(row, f) {
+    if (!f) return "—";
+    if (f.type === "bool") return row[f.id] ? "Да" : "Нет";
+    if (f.key) {
+      var kv = row[f.key];
+      if (kv === null || kv === undefined || kv === "") return "—";
+      return String(kv);
+    }
+    if (f.id === "waits" && Array.isArray(row.waits)) {
+      return row.waits.length ? row.waits.join(", ") : "—";
+    }
+    var v = row[f.id];
+    if (f.id === "sla" && f.slaLabels) {
+      var sla = f.slaLabels[v] || f.slaLabels[""];
+      return sla ? String(sla) : "—";
+    }
+    if (v === null || v === undefined || v === "") return "—";
+    return String(v);
+  }
+
   function matchCond(row, id, expr, fields) {
     if (!expr) return true;
     var f = fields[id];
@@ -623,7 +643,7 @@
           if (id === "stage") return "<td>" + window.OrkClaimsList.stageCell(esc, row) + "</td>";
           if (id === "due") return "<td class=\"ork-td-nowrap\">" + window.OrkClaimsList.slaHtml(row, fmtRub) + "</td>";
           if (id === "status") return "<td class=\"ork-td-nowrap\">" + window.OrkClaimsList.statusCell(esc, row) + "</td>";
-          var val = fieldVal(row, fields[id] || { id: id });
+          var val = fieldDisplayVal(row, fields[id] || { id: id });
           return "<td>" + esc(val) + "</td>";
         }).join("");
         return '<tr class="ork-claim-row" tabindex="0" data-href="' + esc(href) + '">' + cells + "</tr>";
@@ -697,7 +717,7 @@
       var extraHtml = extra.map(function (id) {
         var f = fields[id];
         if (!f) return "";
-        return '<div class="ork-mcard__row"><span class="ork-muted">' + esc(f.label) + '</span><span class="ork-mcard__val">' + esc(fieldVal(row, f)) + "</span></div>";
+        return '<div class="ork-mcard__row"><span class="ork-muted">' + esc(f.label) + '</span><span class="ork-mcard__val">' + esc(fieldDisplayVal(row, f)) + "</span></div>";
       }).join("");
       var foot = "";
       if (showStage || showStatus) {
@@ -935,21 +955,23 @@
     colsPanelHtml: function (ctx, state, fields) {
       var esc = ctx.esc;
       var draft = ui.colsDraft || state.cols.slice();
+      var lastIx = draft.length - 1;
       var inTable = draft.map(function (id, i) {
         var f = fields[id];
         var label = esc(f ? f.label : id);
         if (id === "claim") {
           return '<li class="ork-cp-item ork-cp-item--lock" data-cp-idx="' + i + '" data-cp-id="claim">' +
-            '<span class="ork-cp-lock" aria-hidden="true" title="Закреплено"></span>' +
-            '<span class="ork-cp-item__label">' + label + "</span></li>";
+            '<label class="ork-cp-rowcheck"><input type="checkbox" checked disabled></label>' +
+            '<span class="ork-cp-item__label">Рекламация · закреплена</span></li>';
         }
+        var upOff = i <= 1;
+        var downOff = i >= lastIx;
         return '<li class="ork-cp-item" draggable="true" data-cp-idx="' + i + '" data-cp-id="' + esc(id) + '">' +
-          '<span class="ork-cp-drag" aria-hidden="true" title="Перетащить"></span>' +
-          '<span class="ork-cp-item__label">' + label + '</span>' +
+          '<label class="ork-cp-rowcheck"><input type="checkbox" class="ork-cp-chk-on" data-cp-in="' + esc(id) + '" checked></label>' +
+          '<span class="ork-cp-item__label">' + label + "</span>" +
           '<span class="ork-cp-item__actions">' +
-          '<button type="button" class="ork-cp-arrow" data-cp-up="' + i + '" aria-label="Выше">↑</button>' +
-          '<button type="button" class="ork-cp-arrow" data-cp-down="' + i + '" aria-label="Ниже">↓</button>' +
-          '<button type="button" class="ork-cp-rm" data-cp-rm="' + esc(id) + '" aria-label="Убрать">×</button>' +
+          '<button type="button" class="ork-cp-arrow' + (upOff ? " ork-cp-arrow--off" : "") + '" data-cp-up="' + i + '" aria-label="Выше"' + (upOff ? " disabled" : "") + ">↑</button>" +
+          '<button type="button" class="ork-cp-arrow' + (downOff ? " ork-cp-arrow--off" : "") + '" data-cp-down="' + i + '" aria-label="Ниже"' + (downOff ? " disabled" : "") + ">↓</button>" +
           "</span></li>";
       }).join("");
       var avail = fieldKeys(fields, {}).filter(function (k) { return draft.indexOf(k) < 0; });
@@ -961,15 +983,17 @@
         }).join("") + "</div>";
       }).join("");
       return '<div class="ork-overlay" data-overlay="cols"><div class="ork-cp" role="dialog" aria-labelledby="ork-cp-title">' +
-        '<div class="ork-cp__head"><h2 id="ork-cp-title">Колонки</h2><button type="button" class="ork-cp__close" data-cp-close aria-label="Закрыть">×</button></div>' +
-        '<div class="ork-cp__scroll"><div class="ork-cp-cols">' +
-        '<div class="ork-cp-half"><h3 class="ork-cp-half__title">В таблице</h3><ul class="ork-cp-list">' + inTable + "</ul></div>" +
-        '<div class="ork-cp-half"><h3 class="ork-cp-half__title">Добавить</h3><div class="ork-cp-add">' + byGroup + "</div></div>" +
-        "</div></div>" +
-        '<div class="ork-cp__foot"><div class="ork-cp__foot-left">' +
-        '<button type="button" class="workspace-button workspace-button--ghost" data-cp-all>Выбрать все</button>' +
-        '<button type="button" class="workspace-button workspace-button--ghost" data-cp-def>По умолчанию</button>' +
-        '</div><button type="button" class="workspace-button workspace-button--primary" data-cp-ok>Готово</button></div></div></div>';
+        '<div class="ork-cp__head"><h2 id="ork-cp-title">Колонки</h2>' +
+        '<button type="button" class="workspace-button workspace-button--primary" data-cp-ok>Готово</button></div>' +
+        '<div class="ork-cp__top">' +
+        '<p class="ork-cp-hint">Перетаскивайте выбранные строки или используйте стрелки: порядок сразу меняется в таблице. Номер рекламации закреплён первым.</p>' +
+        '<div class="ork-cp-toolbar">' +
+        '<button type="button" class="workspace-button workspace-button--secondary" data-cp-all>Выбрать все</button>' +
+        '<button type="button" class="workspace-button workspace-button--secondary" data-cp-def>По умолчанию</button>' +
+        "</div><div class=\"ork-cp-divider\" role=\"presentation\"></div></div>" +
+        '<div class="ork-cp__scroll">' +
+        '<h3 class="ork-cp-section">В таблице</h3><ul class="ork-cp-list">' + inTable + "</ul>" +
+        '<h3 class="ork-cp-section">Добавить</h3><div class="ork-cp-add">' + byGroup + "</div></div></div></div>";
     },
 
     bind: function (ctx, root, state, fields, fieldsCtx, store, rerender, all) {
@@ -1202,9 +1226,6 @@
           rerender();
         });
       });
-      root.querySelectorAll("[data-cp-close]").forEach(function (btn) {
-        btn.addEventListener("click", function () { ui.panel = null; ui.colsDraft = null; rerender(); });
-      });
       function cpDraftMutate(mut) {
         var draft = (ui.colsDraft || state.cols).slice();
         var before = draft.join("\0");
@@ -1234,6 +1255,10 @@
       var dragFrom = null;
       root.querySelectorAll(".ork-cp-item[draggable]").forEach(function (li) {
         li.addEventListener("dragstart", function (e) {
+          if (e.target && e.target.closest && e.target.closest("button, input, label")) {
+            e.preventDefault();
+            return;
+          }
           dragFrom = Number(li.getAttribute("data-cp-idx"));
           if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
         });
@@ -1250,9 +1275,10 @@
           dragFrom = null;
         });
       });
-      root.querySelectorAll("[data-cp-rm]").forEach(function (btn) {
-        btn.addEventListener("click", function () {
-          var id = btn.getAttribute("data-cp-rm");
+      root.querySelectorAll("input[data-cp-in]").forEach(function (inp) {
+        inp.addEventListener("change", function () {
+          if (inp.checked) return;
+          var id = inp.getAttribute("data-cp-in");
           if (!id || id === "claim") return;
           cpDraftMutate(function (draft) {
             var ix = draft.indexOf(id);
