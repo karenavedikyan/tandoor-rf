@@ -1362,7 +1362,7 @@
       '<p class="ork-muted ork-row__meta">' + esc(draftNeedYouMeta(c, d)) + "</p>" +
       body +
       "</div>" +
-      '<div class="ork-need-you__decision-aside">' +
+      '<div class="ork-need-you__decision-aside ork-need-you__decision-aside--draft">' +
       '<div class="ork-actions ork-actions--decision">' +
       btns +
       "</div></div></div>"

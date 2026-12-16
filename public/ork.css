@@ -106,6 +106,9 @@
 .ork-need-you__decision { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
 .ork-need-you__decision-main { flex: 1 1 220px; min-width: 0; }
 .ork-need-you__decision-aside { flex: 0 1 280px; min-width: 200px; }
+.ork-need-you__decision-aside--draft { flex: 0 0 auto; min-width: 0; max-width: 100%; align-self: flex-start; }
+.ork-need-you__decision-aside--draft .ork-actions--decision { flex-wrap: nowrap; justify-content: flex-end; margin-top: 0; }
+.ork-need-you__decision-aside--draft .ork-actions--decision .workspace-button { white-space: nowrap; }
 .ork-claim-segment {
   display: inline-flex; flex-wrap: wrap; gap: 0; padding: 3px; border: 1px solid var(--rf-border);
   border-radius: 10px; background: var(--rf-surface);
@@ -286,6 +289,7 @@
   .ork-claim-cols, .ork-agent-grid { grid-template-columns: 1fr; }
   .ork-action-form label { flex: 1 1 100%; }
   .ork-need-you__decision-aside { flex: 1 1 100%; min-width: 0; }
+  .ork-need-you__decision-aside--draft .ork-actions--decision { flex-wrap: wrap; justify-content: flex-start; }
   .ork-stage-scale { min-width: max(100%, 520px); }
   .ork-stage-scale__step { flex: 0 0 64px; min-width: 64px; }
   .ork-approval-person { grid-template-columns: 1fr; }
