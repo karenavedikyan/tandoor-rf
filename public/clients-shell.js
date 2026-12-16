@@ -174,6 +174,15 @@
     );
   }
 
+  function kbSidebarActiveKey() {
+    var p = window.location.pathname;
+    if (p.indexOf("/kb/mine") === 0) return "kb-mine";
+    if (p.indexOf("/kb/review") === 0) return "kb-review";
+    if (p.indexOf("/kb/") === 0 && p.length > 4) return "kb";
+    if (p === "/kb" || p.indexOf("/kb") === 0) return "kb";
+    return "";
+  }
+
   function orkSidebarActiveKey() {
     var p = window.location.pathname;
     if (p.indexOf("/ork/claims") === 0) return "ork-claims";
@@ -216,6 +225,9 @@
       showTanTracker && (!launch || launch.navigation.tanTracker !== false)
         ? navLink("/tan-tracker", "Тан-трекер", "tanTracker", active, "tan-tracker")
         : "";
+    var kbMineLink = navLink("/kb/mine", "Мои знания", "kbMine", active, "kb-mine");
+    var kbLink = navLink("/kb", "База знаний", "kb", active, "kb");
+    var kbReviewSlot = '<span id="kb-review-nav-slot" hidden></span>';
     // Rendered only after /api/ork/me confirms access (server remains authoritative).
     var orkLink = '<span id="ork-nav-slot" data-active="' + (active === "ork" ? "1" : "") + '" hidden></span>';
     var workspaceLink = showAccessWorkspace && (!launch || launch.navigation.substitution)
@@ -237,6 +249,9 @@
       salesLink +
       internalCatalogLink +
       workLink +
+      kbMineLink +
+      kbLink +
+      kbReviewSlot +
       tanTrackerLink +
       orkLink +
       workspaceLink +
@@ -814,6 +829,23 @@
     });
   }
 
+  function syncKbNav() {
+    var slot = document.getElementById("kb-review-nav-slot");
+    if (!slot || !api) return;
+    api.apiRequest("/api/kb/me").then(function (r) {
+      if (!r.response.ok || !r.data || !slot.parentNode) return;
+      if (!r.data.isAdmin) return;
+      var n = Number(r.data.openQuestions || 0);
+      var active = kbSidebarActiveKey();
+      var el = document.createElement("div");
+      el.innerHTML = navLink("/kb/review", "На согласование", "kbReview", active, "kb-review", {
+        badgeHtml: n > 0 ? '<span class="ork-nav-count">' + n + "</span>" : "",
+        badgeCount: n > 0 ? n : 0,
+      });
+      slot.parentNode.replaceChild(el.firstChild, slot);
+    }).catch(function () {});
+  }
+
   function syncOrkNav() {
     var slot = document.getElementById("ork-nav-slot");
     if (!slot || !api || typeof fetch !== "function") return;
@@ -868,6 +900,7 @@
     bindViewportSync();
     syncSidebarLayout();
     syncPreviewBanner();
+    syncKbNav();
     syncOrkNav();
     function mountHeaderNotifications() {
       if (window.mountAssignmentNotifications) window.mountAssignmentNotifications(getEffectiveUser(actorUser));
@@ -1166,6 +1199,7 @@
     isDesktopViewport: isDesktopViewport,
     readSidebarCollapsed: readSidebarCollapsed,
     writeSidebarCollapsed: writeSidebarCollapsed,
+    syncKbNav: syncKbNav,
   };
 
   if (typeof window !== "undefined") {
