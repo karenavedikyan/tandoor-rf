@@ -2,7 +2,8 @@ import type { Pool } from "pg";
 import { loadOrkConfig } from "../../ork/config";
 import { loadOrkActor } from "../../ork/access";
 import { buildClaimVisibilitySql } from "../../ork/client-zone";
-import { ORK_STAGES } from "../../ork/format";
+import { formatOrkStageAgentLine } from "../../ork/stage-catalog";
+import { loadOrkAgentTitleCatalog } from "../../ork/agents-catalog";
 import { loadOrkSettings } from "../../ork/service";
 import { computeClaimSla, slaNormsFromSettings } from "../../ork/sla";
 import type { McpSession } from "../session";
@@ -58,6 +59,7 @@ export async function mcpOrkClaims(pool: Pool, session: McpSession, args: Record
       END < NOW()
     )`);
   }
+  const catalog = await loadOrkAgentTitleCatalog(pool);
   const slaSettings = await loadOrkSettings(pool);
   const slaNorms = slaNormsFromSettings(slaSettings);
   const r = await pool.query(
@@ -76,13 +78,20 @@ export async function mcpOrkClaims(pool: Pool, session: McpSession, args: Record
       closedAt: row.closed_at as Date | null,
       norms: slaNorms,
     });
+    const labels = formatOrkStageAgentLine({
+      stage: row.stage as string | null,
+      category: row.category as string | null,
+      catalog,
+    });
     return {
       id: row.id,
       claim_no: row.claim_no,
       client_name: row.client_name,
       manager_name: row.manager_name,
       stage: row.stage,
-      stage_name: row.stage ? ORK_STAGES[row.stage as string] ?? row.stage : "",
+      stage_title: labels.stage_title,
+      agent_title: labels.agent_title,
+      stage_name: labels.stage_name,
       category: row.category,
       overdue: Boolean(slaComputed.sla === "overdue" && !row.closed_at),
       created_at: row.created_at,
@@ -97,9 +106,10 @@ export async function mcpOrkApprovals(pool: Pool, session: McpSession, args: Rec
   if ("error" in gate) return gate;
   const { actor } = gate;
   const limit = parseLimit(args.limit, 50, 25);
+  const catalog = await loadOrkAgentTitleCatalog(pool);
   const r = await pool.query(
-    `SELECT a.id, a.stage, a.question, a.amount::float8 AS amount, a.due_at, a.created_at,
-            c.id::text AS claim_id, c.claim_no, c.client_name
+    `SELECT a.id, a.stage, a.agent_code, a.question, a.amount::float8 AS amount, a.due_at, a.created_at,
+            c.id::text AS claim_id, c.claim_no, c.client_name, c.category
        FROM ork_approval_approvers aa
        JOIN ork_approvals a ON a.id = aa.approval_id
        JOIN ork_claims c ON c.id = a.claim_id
@@ -112,9 +122,19 @@ export async function mcpOrkApprovals(pool: Pool, session: McpSession, args: Rec
       LIMIT $2`,
     [actor.userId, limit],
   );
-  const items = r.rows.map((row) => ({
-    ...row,
-    stage_name: ORK_STAGES[row.stage as string] ?? row.stage,
-  }));
+  const items = r.rows.map((row) => {
+    const labels = formatOrkStageAgentLine({
+      stage: row.stage as string,
+      category: row.category as string | null,
+      agent_code: row.agent_code as string | null,
+      catalog,
+    });
+    return {
+      ...row,
+      stage_title: labels.stage_title,
+      agent_title: labels.agent_title,
+      stage_name: labels.stage_name,
+    };
+  });
   return truncateForMcp({ items });
 }

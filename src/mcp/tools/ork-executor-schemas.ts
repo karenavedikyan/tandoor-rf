@@ -142,6 +142,10 @@ export const MCP_ORK_APPROVAL_REQUEST_SCHEMA: Record<string, unknown> = {
     },
     claim_b24_task_id: { type: "integer", description: "ID задачи рекламации в Битрикс24, обязателен." },
     stage: { type: "string", description: "Этап ОРК (код из справочника стадий), обязателен." },
+    agent_code: {
+      type: "string",
+      description: "Необязательный код агента (coordinator, expert_mk, expert_vh, expert_hw, expert_floor, mechanics, client_analyst, deadline_control).",
+    },
     approver_roles: {
       type: "array",
       maxItems: 5,

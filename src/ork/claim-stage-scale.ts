@@ -1,4 +1,4 @@
-import { ORK_STAGES } from "./format";
+import { formatOrkStageAgentLine, orkStageScaleShortTitle, resolveOrkAgentTitle, resolveStageAgentCode } from "./stage-catalog";
 
 export type ClaimStageHistoryEntry = {
   stage: string;
@@ -20,6 +20,8 @@ export type ClaimStageScaleStep = {
   dot: "filled" | "outline" | "empty";
   reached_at: string | null;
   agent_title: string | null;
+  /** Полное название этапа с агентом (подсказка на шкале). */
+  tooltip: string | null;
   kind: "main" | "branch";
   branch?: ClaimStageScaleBranch;
 };
@@ -74,19 +76,13 @@ const M_CODES = ["M1", "M2", "M3", "M4", "M5"] as const;
 const F_CODES = ["F1", "F2", "F3", "F4", "F5"] as const;
 const MAIN_ORDER = ["P1", "P2", "P3", "BRANCH", "P4", "P5", "P6", "P7"] as const;
 
-/** Shorter labels on the card stage scale (branch sub-stages). */
-const STAGE_SCALE_SHORT: Readonly<Record<string, string>> = {
-  M2: "Склад / логистика",
-  M3: "Чья вина",
-  M4: "Списание",
-  F2: "Ответ фабрики",
-  F3: "Поставка",
-  F4: "Рекламация фабрике",
-};
-
 function stageTitle(code: string): string {
   if (code === "BRANCH") return "";
-  return STAGE_SCALE_SHORT[code] ?? ORK_STAGES[code] ?? code;
+  return orkStageScaleShortTitle(code);
+}
+
+function stageTooltip(code: string, category: string | null, agentCode: string | null, catalog: readonly AgentCatalogRow[]): string {
+  return formatOrkStageAgentLine({ stage: code, category, agent_code: agentCode, catalog }).stage_name;
 }
 
 function detectBranchVariant(input: {
@@ -103,9 +99,14 @@ function detectBranchVariant(input: {
   return "none";
 }
 
-function agentTitleForCode(code: string | null, catalog: readonly AgentCatalogRow[]): string | null {
-  if (!code) return null;
-  return catalog.find((a) => a.code === code)?.title?.trim() || null;
+function agentTitleForStage(
+  stage: string,
+  eventAgentCode: string | null,
+  category: string | null,
+  catalog: readonly AgentCatalogRow[],
+): string | null {
+  const code = resolveStageAgentCode({ stage, category, agent_code: eventAgentCode });
+  return code ? resolveOrkAgentTitle(code, catalog) : null;
 }
 
 function linearIndex(stage: string | null): number {
@@ -131,6 +132,7 @@ function latestBranchHistory(
 export function buildClaimStageHistory(
   events: readonly ClaimEventRow[],
   catalog: readonly AgentCatalogRow[],
+  category: string | null = null,
 ): ClaimStageHistoryEntry[] {
   const upserts = events
     .filter((e) => e.kind === "claim_upsert")
@@ -150,7 +152,7 @@ export function buildClaimStageHistory(
       stage,
       reached_at: ev.created_at.toISOString(),
       agent_code: code,
-      agent_title: agentTitleForCode(code, catalog),
+      agent_title: agentTitleForStage(stage, code, category, catalog),
     });
   }
   return out;
@@ -159,8 +161,12 @@ export function buildClaimStageHistory(
 export function buildClaimStageScale(input: {
   currentStage: string | null;
   claimType: string | null;
+  category?: string | null;
   history: readonly ClaimStageHistoryEntry[];
+  catalog?: readonly AgentCatalogRow[];
 }): ClaimStageScaleStep[] {
+  const category = input.category ?? null;
+  const catalog = input.catalog ?? [];
   const historyStages = input.history.map((h) => h.stage);
   const branchVariant = detectBranchVariant({
     claimType: input.claimType,
@@ -218,6 +224,9 @@ export function buildClaimStageScale(input: {
         dot = branchVariant === "none" ? "empty" : "outline";
       }
 
+      const branchStageForTip = input.currentStage?.startsWith("M") || input.currentStage?.startsWith("F")
+        ? input.currentStage
+        : branchHist?.stage ?? null;
       steps.push({
         code: displayCode,
         title: displayTitle,
@@ -227,6 +236,9 @@ export function buildClaimStageScale(input: {
         branch,
         reached_at: branchHist?.reached_at ?? null,
         agent_title: branchHist?.agent_title ?? null,
+        tooltip: branchStageForTip
+          ? stageTooltip(branchStageForTip, category, branchHist?.agent_code ?? null, catalog)
+          : null,
       });
       continue;
     }
@@ -254,6 +266,7 @@ export function buildClaimStageScale(input: {
       kind: "main",
       reached_at: hist?.reached_at ?? null,
       agent_title: hist?.agent_title ?? null,
+      tooltip: stageTooltip(code, category, hist?.agent_code ?? null, catalog),
     });
   }
 

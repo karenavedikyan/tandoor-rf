@@ -17,12 +17,13 @@ import {
   claimLkUrl,
   createApproval,
   listApprovalsForAgent,
+  loadClaimSummaryForAgent,
   notifyUser,
   OrkError,
   loadClaimAgentSnapshot,
   upsertClaim,
 } from "./service";
-import { OrkValidationError, parseApprovalInput, parseB24Id, parseClaimInput, parseText } from "./validate";
+import { OrkValidationError, parseApprovalInput, parseB24Id, parseClaimInput, parseClaimLogInput, parseText } from "./validate";
 import type { Pool } from "pg";
 import { loadOrkExecutor } from "./executor";
 import {
@@ -148,9 +149,17 @@ export function createOrkAgentApiRouter(): express.Router {
     const row = await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
     if (!row.rows[0]) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
     const snapshot = await loadClaimAgentSnapshot(pool, row.rows[0].id);
+    const summary = await loadClaimSummaryForAgent(pool, taskId!);
     return {
       status: 200,
-      body: { claim_id: row.rows[0].id, lk_url: claimLkUrl(row.rows[0].id), ...snapshot },
+      body: {
+        claim_id: row.rows[0].id,
+        lk_url: claimLkUrl(row.rows[0].id),
+        stage: summary?.stage ?? null,
+        stage_title: summary?.stage_title ?? "",
+        agent_title: summary?.agent_title ?? null,
+        ...snapshot,
+      },
     };
   }));
 
@@ -166,8 +175,8 @@ export function createOrkAgentApiRouter(): express.Router {
 
   router.post("/claims/:taskId/log", run("claims.log", async (pool, req) => {
     const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    const { eventId } = await addClaimLog(pool, taskId!, parseText(body.text, "text", 20000));
+    const logInput = parseClaimLogInput(req.body);
+    const { eventId } = await addClaimLog(pool, taskId!, logInput.text, logInput.agentCode);
     return { status: 201, body: { event_id: eventId } };
   }));
 

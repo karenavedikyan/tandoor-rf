@@ -1,7 +1,9 @@
 import type { Pool } from "pg";
 import { formatAgentLinkLine, loadAgentLinkStatus, type AgentLinkStatus } from "./agent-link-status";
 import { countOpenOrkClaims } from "./executor";
-import { ORK_AGENT_STATE_LABELS, ORK_CATEGORIES } from "./format";
+import { ORK_AGENT_STATE_LABELS, ORK_CATEGORIES, orkAgentDisplayTitle } from "./format";
+import { formatOrkStageAgentLine, orkStageScaleShortTitle } from "./stage-catalog";
+import { loadOrkAgentTitleCatalog } from "./agents-catalog";
 import { loadOrkSettings } from "./service";
 import { computeClaimSla, slaNormsFromSettings } from "./sla";
 
@@ -9,6 +11,7 @@ export type OrkAgentClaimRef = {
   claim_id: string;
   claim_no: string;
   stage: string | null;
+  stage_label: string | null;
 };
 
 export type OrkAgentCardState = "works" | "idle" | "waiting_you" | "waiting_reply" | "failure";
@@ -20,6 +23,7 @@ export type OrkAgentListItem = {
   active: boolean;
   sort_order: number;
   stages: string[];
+  stage_labels: string[];
   categories: string[];
   claims: OrkAgentClaimRef[];
   claims_count: number;
@@ -47,19 +51,29 @@ export async function loadOrkAgentsList(pool: Pool, actorUserId: string): Promis
   const openClaimsCount = await countOpenOrkClaims(pool);
   const link = await loadAgentLinkStatus(pool);
   if (settings.executor === "cowork") {
-    const openClaims = await pool.query<OrkAgentClaimRef>(
-      `SELECT id::text AS claim_id, claim_no, stage
+    const openClaims = await pool.query<{ claim_id: string; claim_no: string; stage: string | null; category: string | null }>(
+      `SELECT id::text AS claim_id, claim_no, stage, category
          FROM ork_claims WHERE closed_at IS NULL ORDER BY updated_at DESC`,
     );
+    const coworkCatalog = await loadOrkAgentTitleCatalog(pool);
+  const coworkClaims: OrkAgentClaimRef[] = openClaims.rows.map((c) => ({
+      claim_id: c.claim_id,
+      claim_no: c.claim_no,
+      stage: c.stage,
+      stage_label: c.stage
+        ? formatOrkStageAgentLine({ stage: c.stage, category: c.category, catalog: coworkCatalog }).stage_title
+        : null,
+    }));
     return {
       executor: settings.executor,
       openClaimsCount,
       items: [],
       link,
-      cowork_claims: openClaims.rows,
+      cowork_claims: coworkClaims,
     };
   }
 
+  const agentCatalog = await loadOrkAgentTitleCatalog(pool);
   const r = await pool.query(
     `SELECT code, title, responsibility, active, sort_order, last_seen_at, stages, categories
        FROM ork_agents WHERE section = 'ork' ORDER BY sort_order, code`,
@@ -69,11 +83,12 @@ export async function loadOrkAgentsList(pool: Pool, actorUserId: string): Promis
     claim_id: string;
     claim_no: string;
     stage: string | null;
+    category: string | null;
     agent_status_label: string;
     closed_at: Date | null;
     sla: unknown;
   }>(
-    `SELECT current_agent_code AS code, id::text AS claim_id, claim_no, stage,
+    `SELECT current_agent_code AS code, id::text AS claim_id, claim_no, stage, category,
             agent_status_label, closed_at, sla
        FROM ork_claims WHERE closed_at IS NULL AND current_agent_code IS NOT NULL`,
   );
@@ -140,11 +155,22 @@ export async function loadOrkAgentsList(pool: Pool, actorUserId: string): Promis
 
   const items: OrkAgentListItem[] = r.rows.map((agent) => {
     const agentClaims = byAgent.get(agent.code) ?? [];
-    const claimsOut: OrkAgentClaimRef[] = agentClaims.map((c) => ({
-      claim_id: c.claim_id,
-      claim_no: c.claim_no,
-      stage: c.stage,
-    }));
+    const claimsOut: OrkAgentClaimRef[] = agentClaims.map((c) => {
+      const row = claims.rows.find((x) => x.claim_id === c.claim_id);
+      const stage_label = row?.stage
+        ? formatOrkStageAgentLine({
+          stage: row.stage,
+          category: row.category,
+          catalog: agentCatalog,
+        }).stage_title
+        : null;
+      return {
+        claim_id: c.claim_id,
+        claim_no: c.claim_no,
+        stage: c.stage,
+        stage_label,
+      };
+    });
     const overdueCount = agentClaims.filter((c) => c.overdue).length;
     let state: OrkAgentCardState;
     if (!agentClaims.length) state = "idle";
@@ -155,7 +181,8 @@ export async function loadOrkAgentsList(pool: Pool, actorUserId: string): Promis
 
     return {
       code: agent.code,
-      title: agent.title,
+      title: orkAgentDisplayTitle(agent.code, agent.title, agentCatalog),
+      stage_labels: ((agent.stages as string[]) ?? []).map((code) => orkStageScaleShortTitle(code)),
       responsibility: agent.responsibility,
       active: agent.active,
       sort_order: agent.sort_order,

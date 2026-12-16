@@ -5,7 +5,8 @@ import { enqueueApprovalMessengerDeliveries } from "./messenger/delivery";
 import { maybeSendAdminCopy } from "./admin-copy";
 import { maybeNotifyProjectExperts, listActiveProjectExperts, expertWantsClaim } from "./expert-inform";
 import { mapStageToActionCode, pickHumanApprovalInserts, resolveApprovers, uniqueApproversForPicker } from "./approval-resolve";
-import { ORK_STAGES, toMskIso } from "./format";
+import { toMskIso } from "./format";
+import { orkStageTitle } from "./stage-catalog";
 import { OrkError } from "./errors";
 import { OrkValidationError } from "./validate";
 import { withTx, loadOrkSettings, secondApproverReasons } from "./service";
@@ -203,7 +204,7 @@ export async function patchClaimStageByHuman(
       await db.query(`UPDATE ork_claims SET ${setParts.join(", ")}, updated_at=NOW() WHERE id=$1::uuid`, values);
     }
     if (changes.some((c) => c.field === "stage") && stage !== null) {
-      const stageName = ORK_STAGES[stage] ?? stage;
+      const stageName = orkStageTitle(stage);
       const text = workComment?.trim()
         ? `Этап: ${stage} · ${stageName}. ${workComment.trim()}`
         : `Этап: ${stage} · ${stageName}`;
@@ -331,7 +332,7 @@ export async function buildHumanApprovalForm(
   const stagesWithApprovers = stageCodes.filter((c) => (approvers_by_stage[c]?.length ?? 0) > 0);
   const stages = stagesWithApprovers.map((code) => ({
     code,
-    name: `${code} · ${ORK_STAGES[code] ?? code}`,
+    name: orkStageTitle(code),
   }));
   let defaultStage = row.stage && stagesWithApprovers.includes(row.stage) ? row.stage : null;
   if (!defaultStage && stagesWithApprovers.includes("P4")) defaultStage = "P4";
@@ -411,7 +412,7 @@ export async function requestApprovalByHuman(
     const testMode = row.test_mode || settings.globalTestMode;
     const question =
       input.question.trim() ||
-      `${ORK_STAGES[input.stage] ?? input.stage}: нужно ваше подтверждение`;
+      `${orkStageTitle(input.stage)}: нужно ваше подтверждение`;
     const slotRoles = new Map<number, string>();
     for (const c of approvers) {
       if (!slotRoles.has(c.slot)) slotRoles.set(c.slot, c.lkRole);
@@ -581,8 +582,8 @@ export async function addClaimCommentWithCategory(
   options: { expertReply?: boolean },
 ): Promise<{ eventId: number; expertClosed: boolean; outboxId: number | null; claimNo: string }> {
   const r = await withTx(pool, async (db) => {
-    const claim = await db.query<{ b24_task_id: string; claim_no: string; test_mode: boolean; category: string | null }>(
-      `SELECT b24_task_id::text, claim_no, test_mode, category FROM ork_claims WHERE id=$1::uuid`,
+    const claim = await db.query<{ b24_task_id: string; claim_no: string; test_mode: boolean; category: string | null; stage: string | null }>(
+      `SELECT b24_task_id::text, claim_no, test_mode, category, stage FROM ork_claims WHERE id=$1::uuid`,
       [claimId],
     );
     if (!claim.rows[0]) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
@@ -625,10 +626,13 @@ export async function addClaimCommentWithCategory(
       );
     }
     const eventType = expertClosed ? "claim.expert_answered" : "claim.comment";
+    const claimStage = claim.rows[0].stage as string | null;
     const outboxPayload: Record<string, unknown> = {
       event: eventType,
       claim_b24_task_id: Number(claim.rows[0].b24_task_id),
       claim_no: claim.rows[0].claim_no,
+      stage: claimStage,
+      stage_title: claimStage ? orkStageTitle(claimStage) : null,
       test_mode: claim.rows[0].test_mode,
       text,
       category: expertClosed ? null : effectiveCat,

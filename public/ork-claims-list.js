@@ -929,8 +929,8 @@
     },
     stageCell: function (esc, row) {
       var code = row.stage || "";
-      var name = row.stage_name || "";
-      var html = code ? "<strong>" + esc(code) + "</strong> " + esc(name) : esc(name);
+      var line = row.stage_name || row.stage_title || code;
+      var html = line ? '<span title="' + esc(code) + '">' + esc(line) + "</span>" : "—";
       if (row.agent) html += '<div class="ork-cl-meta">' + esc(row.agent) + "</div>";
       return html;
     },

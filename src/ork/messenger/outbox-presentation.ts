@@ -1,6 +1,7 @@
 import type { MaxInlineButton } from "../../tanbot-max/delivery-transport";
 import { buildApprovalMessengerButtons, buildApprovalMessengerText, buildApprovalTelegramKeyboard } from "./presentation";
 import { loadOrkApprovalView } from "./approval-view";
+import { loadOrkAgentTitleCatalog } from "../agents-catalog";
 import type { PoolClient } from "pg";
 
 export const ORK_APPROVAL_OUTBOX_EVENT = "ork.approval.request";
@@ -33,8 +34,9 @@ export async function buildOrkApprovalMaxOutboxDelivery(
   const view = await loadOrkApprovalView(client, approvalId);
   if (!view) return { text: "Запрос на согласование недоступен." };
   const reminderType = typeof payload.reminderType === "string" ? payload.reminderType : null;
+  const catalog = await loadOrkAgentTitleCatalog(client);
   return {
-    text: buildApprovalMessengerText(view, reminderType),
+    text: buildApprovalMessengerText(view, reminderType, catalog),
     inlineButtons: buildApprovalMessengerButtons(view, appOrigin),
   };
 }
@@ -48,8 +50,9 @@ export async function buildOrkApprovalTelegramOutboxSendBody(
   const view = await loadOrkApprovalView(client, approvalId);
   if (!view) return { text: "Запрос на согласование недоступен.", disable_web_page_preview: true };
   const reminderType = typeof payload.reminderType === "string" ? payload.reminderType : null;
+  const catalog = await loadOrkAgentTitleCatalog(client);
   return {
-    text: buildApprovalMessengerText(view, reminderType),
+    text: buildApprovalMessengerText(view, reminderType, catalog),
     disable_web_page_preview: true,
     reply_markup: buildApprovalTelegramKeyboard(view, appOrigin),
   };

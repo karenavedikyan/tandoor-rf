@@ -2,7 +2,8 @@ import { Pool, type PoolClient } from "pg";
 import { listMessengerAccounts } from "../tanbot/messenger-accounts";
 import { enqueueNotificationOutbox } from "../tanbot-telegram/outbox";
 import { loadOrkConfig } from "./config";
-import { ORK_CATEGORIES, ORK_STAGES, redactPersonalData } from "./format";
+import { ORK_CATEGORIES, redactPersonalData } from "./format";
+import { orkStageTitle } from "./stage-catalog";
 import { claimCategoryVisibleToExpert } from "./expert-scope";
 import { ORK_EXPERT_INFORM_OUTBOX_EVENT } from "./messenger/outbox-presentation";
 
@@ -106,7 +107,7 @@ export async function maybeNotifyProjectExperts(
   if (!recipients.length) return;
 
   const catLabel = input.category ? ORK_CATEGORIES[input.category] ?? input.category : "";
-  const stageLabel = input.stage ? ORK_STAGES[input.stage] ?? input.stage : "";
+  const stageLabel = input.stage ? orkStageTitle(input.stage) : "";
   const prefix = input.testMode ? "[ТЕСТ] " : "";
   const url = `${loadOrkConfig().publicOrigin}/ork/claims/${input.claimId}`;
   const body = redactPersonalData(

@@ -75,7 +75,8 @@
   /* ---------------------------------------------------------- decision UI */
 
   function metaLine(a) {
-    var stage = esc(a.stage_name || a.stage || "—");
+    var stageText = a.stage_name || a.stage_title || a.stage || "—";
+    var stage = '<span title="' + esc(a.stage || "") + '">' + esc(stageText) + "</span>";
     var cat = esc(CATEGORY_LABELS[a.category] || a.category || "");
     var typ = esc(TYPE_LABELS[a.claim_type] || a.claim_type || "");
     var tags = [cat, typ].filter(Boolean).join(", ");
@@ -445,9 +446,12 @@
     return codes.map(function (c) { return map[c] || c; }).join(", ");
   }
 
-  function agentStagePills(stages) {
-    if (!stages || !stages.length) return '<span class="ork-muted">—</span>';
-    return stages.map(function (s) {
+  function agentStagePills(agentRow) {
+    var labels = (agentRow && agentRow.stage_labels && agentRow.stage_labels.length)
+      ? agentRow.stage_labels
+      : (agentRow && agentRow.stages) || [];
+    if (!labels.length) return '<span class="ork-muted">—</span>';
+    return labels.map(function (s) {
       return '<span class="ork-agent-stage-pill">' + esc(s) + "</span>";
     }).join("");
   }
@@ -460,7 +464,10 @@
   function agentClaimPills(claims) {
     if (!claims || !claims.length) return '<p class="ork-muted ork-agent-card__no-claims">Сейчас нет рекламаций</p>';
     return '<div class="ork-agent-card__claims">' + claims.map(function (c) {
-      var stage = c.stage ? '<span class="ork-agent-claim-pill__stage">' + esc(c.stage) + "</span>" : "";
+      var stageLabel = c.stage_label || c.stage_name || "";
+      var stage = stageLabel
+        ? '<span class="ork-agent-claim-pill__stage" title="' + esc(c.stage || "") + '">' + esc(stageLabel) + "</span>"
+        : "";
       return '<a class="ork-agent-claim-pill" href="/ork/claims/' + esc(c.claim_id) + '">' +
         "<strong>№" + esc(c.claim_no) + "</strong>" + stage + "</a>";
     }).join("") + "</div>";
@@ -496,7 +503,7 @@
       '<span class="ork-status-dot ' + agentStateDot(state) + '" aria-hidden="true"></span>' +
       "<span>" + esc(stateLabel) + "</span></div></div>" +
       '<div class="ork-agent-card__meta">' +
-      agentMetaRow("Этапы", agentStagePills(stages)) +
+      agentMetaRow("Этапы", agentStagePills(a)) +
       agentMetaRow("Категории", esc(agentCategoriesLabel(categories))) +
       agentMetaRow("Ведёт сейчас", agentLeadsNowRow(count, overdue)) +
       "</div>" +
@@ -1244,7 +1251,8 @@
           return '<span class="ork-stage-scale__sub' + on + '">' + esc(code) + "</span>";
         }).join("") + "</div>";
       }
-      return '<li class="ork-stage-scale__step' + cls + '"><span class="' + dotCls + '" aria-hidden="true"></span>' +
+      var tip = s.tooltip || (s.title && s.agent_title ? s.title + " — " + s.agent_title : s.title || "");
+      return '<li class="ork-stage-scale__step' + cls + '" title="' + esc(tip) + '"><span class="' + dotCls + '" aria-hidden="true"></span>' +
         '<span class="ork-stage-scale__code">' + esc(s.code) + "</span>" +
         (s.title ? '<span class="ork-stage-scale__title">' + esc(s.title) + "</span>" : "") +
         meta + subs + "</li>";
@@ -1530,8 +1538,9 @@
           (ch ? '<span class="ork-approval-channel">' + esc(ch) + "</span>" : "") +
           '<span class="ork-approval-when">' + esc(when) + "</span></div></div>";
       }).join("");
-      return '<div class="ork-approval-block"><p class="ork-approval-block__q"><span class="ork-approval-block__q-code">' +
-        esc(stageCode) + "</span>" + esc(a.question) + "</p>" + people + "</div>";
+      var stageHead = a.stage_name || a.stage_title || stageCode;
+      return '<div class="ork-approval-block"><p class="ork-approval-block__q"><span class="ork-approval-block__q-code" title="' +
+        esc(stageCode) + '">' + esc(stageHead) + "</span>" + esc(a.question) + "</p>" + people + "</div>";
     }).join("");
   }
 
