@@ -361,7 +361,7 @@
           var n = tabs[id] || 0;
           var act = state.tab === id ? " ork-cl-seg__btn--active" : "";
           return '<button type="button" class="ork-cl-seg__btn' + act + '" data-cl-tab="' + id + '">' + esc(labels[id]) +
-            '<span class="ork-cl-seg__count">' + n + "</span></button>";
+            '<span class="ork-cl-seg__badge">' + n + "</span></button>";
         }).join("");
 
         var quickHtml = QUICK.map(function (q) {
@@ -465,14 +465,20 @@
         return '<th class="' + cls + '" data-sort="' + esc(id) + '"><span class="ork-th__label">' + esc(f ? f.label : id) + arrow + "</span>" + filt + "</th>";
       }).join("");
 
+      var stdLayout = cols.length === 5 && cols[0] === "claim" && cols[1] === "client" && cols[2] === "stage" && cols[3] === "due" && cols[4] === "status";
+      var colgroup = stdLayout
+        ? '<colgroup><col class="ork-cl-w-claim"><col class="ork-cl-w-client"><col class="ork-cl-w-stage"><col class="ork-cl-w-due"><col class="ork-cl-w-status"></colgroup>'
+        : "";
+      var tableCls = "ork-table ork-cl-table" + (stdLayout ? " ork-cl-table--std" : "");
+
       var trs = rows.map(function (row) {
         var href = "/ork/claims/" + encodeURIComponent(row.id) + q;
         var cells = cols.map(function (id, idx) {
           if (id === "claim") return "<td class=\"ork-td-pin\">" + window.OrkClaimsList.claimCell(esc, fmtRub, row) + "</td>";
           if (id === "client") return "<td>" + window.OrkClaimsList.clientCell(esc, row) + "</td>";
           if (id === "stage") return "<td>" + window.OrkClaimsList.stageCell(esc, row) + "</td>";
-          if (id === "due") return "<td>" + window.OrkClaimsList.slaHtml(row, fmtRub) + "</td>";
-          if (id === "status") return "<td>" + window.OrkClaimsList.statusCell(esc, row) + "</td>";
+          if (id === "due") return "<td class=\"ork-td-nowrap\">" + window.OrkClaimsList.slaHtml(row, fmtRub) + "</td>";
+          if (id === "status") return "<td class=\"ork-td-nowrap\">" + window.OrkClaimsList.statusCell(esc, row) + "</td>";
           var val = fieldVal(row, fields[id] || { id: id });
           return "<td>" + esc(val) + "</td>";
         }).join("");
@@ -483,23 +489,26 @@
         return window.OrkClaimsList.mobileCard(esc, fmtRub, row, cols, fields, q);
       }).join("");
 
-      return '<div class="ork-cl-card ork-cl-desktop"><div class="ork-cl-table-wrap"><table class="ork-table ork-cl-table"><thead><tr>' +
+      return '<div class="ork-cl-card ork-cl-desktop"><div class="ork-cl-table-wrap"><table class="' + tableCls + '">' + colgroup + "<thead><tr>" +
         head + "</tr></thead><tbody>" + trs + "</tbody></table></div></div>" +
         '<div class="ork-cl-mobile">' + mobile + "</div>";
     },
 
     claimCell: function (esc, fmtRub, row) {
-      var meta = [row.cat, row.type_label, row.amount > 0 ? fmtRub(row.amount) : ""].filter(Boolean).join(" · ");
-      return '<div class="ork-cl-num">№' + esc(row.num) + "</div>" + (meta ? '<div class="ork-cl-meta">' + esc(meta) + "</div>" : "");
+      var amt = row.amount > 0 ? fmtRub(row.amount).replace(/\s/g, "\u00a0") : "";
+      var meta = [row.cat, row.type_label, amt].filter(Boolean).join("\u00a0·\u00a0");
+      return '<div class="ork-cl-num">№' + esc(row.num) + "</div>" + (meta ? '<div class="ork-cl-meta ork-cl-meta--tight">' + esc(meta) + "</div>" : "");
     },
     clientCell: function (esc, row) {
-      var tags = "";
-      if (row.client_is_top) tags += ' <span class="ork-cl-lbl">ТОП</span>';
-      if (row.client_is_key) tags += ' <span class="ork-cl-lbl">КЛЮЧЕВОЙ</span>';
-      if (row.repeat) tags += ' <span class="ork-cl-lbl ork-cl-lbl--repeat">ПОВТОР</span>';
-      if (row.expert === "Да") tags += ' <span class="ork-cl-lbl">ЭКСПЕРТ</span>';
+      var tagParts = [];
+      if (row.client_is_top) tagParts.push('<span class="ork-cl-lbl">ТОП</span>');
+      if (row.client_is_key) tagParts.push('<span class="ork-cl-lbl">КЛЮЧЕВОЙ</span>');
+      if (row.repeat) tagParts.push('<span class="ork-cl-lbl ork-cl-lbl--repeat">ПОВТОР</span>');
+      if (row.expert === "Да") tagParts.push('<span class="ork-cl-lbl">ЭКСПЕРТ</span>');
+      var tags = tagParts.join("");
       var sub = [row.mgr, row.regional || row.terr].filter(Boolean).join(" · ");
-      return '<div class="ork-cl-client"><strong>' + esc(row.client) + "</strong>" + tags + "</div>" +
+      return '<div class="ork-cl-client"><span class="ork-cl-client__line"><strong class="ork-cl-client__name">' + esc(row.client) + "</strong>" +
+        (tags ? '<span class="ork-cl-tags">' + tags + "</span>" : "") + "</span></div>" +
         (sub ? '<div class="ork-cl-meta">' + esc(sub) + "</div>" : "");
     },
     stageCell: function (esc, row) {
@@ -543,10 +552,11 @@
         if (!f) return "";
         return '<div class="ork-mcard__row"><span class="ork-muted">' + esc(f.label) + "</span><span>" + esc(fieldVal(row, f)) + "</span></div>";
       }).join("");
-      var meta = [row.cat, row.type_label, row.amount > 0 ? fmtRub(row.amount) : ""].filter(Boolean).join(" · ");
+      var amtM = row.amount > 0 ? fmtRub(row.amount).replace(/\s/g, "\u00a0") : "";
+      var meta = [row.cat, row.type_label, amtM].filter(Boolean).join("\u00a0·\u00a0");
       return '<article class="ork-mcard" data-href="' + esc(href) + '">' +
         '<div class="ork-mcard__top"><span class="ork-cl-num">№' + esc(row.num) + "</span>" + window.OrkClaimsList.slaHtml(row) + "</div>" +
-        (meta ? '<div class="ork-cl-meta">' + esc(meta) + "</div>" : "") +
+        (meta ? '<div class="ork-cl-meta ork-cl-meta--tight">' + esc(meta) + "</div>" : "") +
         '<div class="ork-mcard__client">' + window.OrkClaimsList.clientCell(esc, row) + "</div>" +
         '<div class="ork-mcard__foot"><span>' + window.OrkClaimsList.stageCell(esc, row) + "</span><span>" +
         window.OrkClaimsList.statusCell(esc, row) + "</span></div>" + extraHtml + "</article>";
