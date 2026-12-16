@@ -107,6 +107,29 @@ export function orkStageScaleShortTitle(stageCode: string): string {
 
 export type AgentTitleRow = { code: string; title: string };
 
+function normalizeOrkTitleKey(title: string): string {
+  return title.replace(/\s+/g, "").toLowerCase();
+}
+
+const ORK_STAGE_CATALOG_TITLE_KEYS = (() => {
+  const keys = new Set<string>();
+  for (const row of Object.values(ORK_STAGE_CATALOG)) {
+    keys.add(normalizeOrkTitleKey(row.title));
+    if (row.scaleShort) keys.add(normalizeOrkTitleKey(row.scaleShort));
+  }
+  return keys;
+})();
+
+/** Название агента совпало с подписью этапа (ошибочная запись в ork_agents.title). */
+export function orkAgentTitleLooksLikeStage(title: string | null | undefined): boolean {
+  const t = (title ?? "").trim();
+  if (!t) return false;
+  if (/^[①②③④⑤⑥⑦]/.test(t)) return true;
+  if (/^[МФ][1-5]/.test(t)) return true;
+  if (/^P[1-7]/i.test(t)) return true;
+  return ORK_STAGE_CATALOG_TITLE_KEYS.has(normalizeOrkTitleKey(t));
+}
+
 export function resolveOrkAgentTitle(
   agentCode: string | null | undefined,
   catalog: readonly AgentTitleRow[] = [],
@@ -114,9 +137,9 @@ export function resolveOrkAgentTitle(
   const code = (agentCode ?? "").trim();
   if (!code) return null;
   const fromDb = catalog.find((a) => a.code === code)?.title?.trim() ?? "";
-  if (fromDb && fromDb !== code) return fromDb;
+  if (fromDb && fromDb !== code && !orkAgentTitleLooksLikeStage(fromDb)) return fromDb;
   if (isKnownOrkAgentCode(code)) return ORK_AGENT_FALLBACK_TITLES[code];
-  return fromDb || null;
+  return fromDb && !orkAgentTitleLooksLikeStage(fromDb) ? fromDb : null;
 }
 
 export function defaultAgentCodeForStage(

@@ -9,6 +9,7 @@ import {
   isKnownOrkAgentCode,
   orkStageScaleShortTitle,
   orkStageTitle,
+  orkAgentTitleLooksLikeStage,
   resolveOrkAgentTitle,
   resolveStageAgentCode,
 } from "../../src/ork/stage-catalog";
@@ -41,6 +42,24 @@ describe("ork stage catalog", () => {
     assert.equal(resolveOrkAgentTitle("expert_vh", [{ code: "expert_vh", title: "expert_vh" }]), ORK_AGENT_FALLBACK_TITLES.expert_vh);
     assert.equal(resolveOrkAgentTitle("expert_vh", [{ code: "expert_vh", title: "Коваленко И." }]), "Коваленко И.");
     assert.ok(isKnownOrkAgentCode("mechanics"));
+  });
+
+  it("uses role fallback when DB title looks like a stage label", () => {
+    assert.ok(orkAgentTitleLooksLikeStage("① Приём"));
+    assert.ok(orkAgentTitleLooksLikeStage("③ Проверка"));
+    assert.ok(orkAgentTitleLooksLikeStage("проверка"));
+    assert.equal(
+      resolveOrkAgentTitle("coordinator", [{ code: "coordinator", title: "① Приём" }]),
+      ORK_AGENT_FALLBACK_TITLES.coordinator,
+    );
+    assert.equal(
+      resolveOrkAgentTitle("expert_vh", [{ code: "expert_vh", title: "③ Проверка" }]),
+      ORK_AGENT_FALLBACK_TITLES.expert_vh,
+    );
+    assert.equal(
+      resolveOrkAgentTitle("custom_bot", [{ code: "custom_bot", title: "① Приём" }]),
+      null,
+    );
   });
 
   it("uses prototype scaleShort labels on card stage scale", () => {
