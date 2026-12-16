@@ -136,6 +136,54 @@
         .join(" ") +
       "</p></aside></div>";
 
+    if (p.canEdit) {
+      var view = document.getElementById("kb-body-view");
+      if (view) {
+        view.innerHTML =
+          '<label class="ork-muted">Текст<textarea id="kb-edit-text" rows="8" style="width:100%">' +
+          esc(e.text) +
+          '</textarea></label><label class="ork-muted">Теги (через запятую)<input id="kb-edit-tags" type="text" style="width:100%" value="' +
+          esc((e.tags || []).join(", ")) +
+          '" /></label><label class="ork-muted">Отделы (коды через запятую)<input id="kb-edit-depts" type="text" style="width:100%" value="' +
+          esc((e.departments || []).join(", ")) +
+          '" /></label><label class="ork-muted">Поля (JSON)<textarea id="kb-edit-fields" rows="4" style="width:100%">' +
+          esc(JSON.stringify(e.fields || {}, null, 2)) +
+          '</textarea></label><button type="button" class="workspace-button workspace-button--secondary" id="kb-save-edit">Сохранить правку</button>';
+        document.getElementById("kb-save-edit").onclick = function () {
+          var fields = {};
+          try {
+            fields = JSON.parse(document.getElementById("kb-edit-fields").value || "{}");
+          } catch (_e) {
+            window.alert("Некорректный JSON в полях.");
+            return;
+          }
+          var tags = document
+            .getElementById("kb-edit-tags")
+            .value.split(",")
+            .map(function (t) {
+              return t.trim();
+            })
+            .filter(Boolean);
+          var departments = document
+            .getElementById("kb-edit-depts")
+            .value.split(",")
+            .map(function (t) {
+              return t.trim();
+            })
+            .filter(Boolean);
+          request("/api/kb/entries/" + e.id, {
+            method: "PATCH",
+            body: {
+              text: document.getElementById("kb-edit-text").value,
+              tags: tags,
+              departments: departments,
+            },
+          }).then(function () {
+            load();
+          });
+        };
+      }
+    }
     if (document.getElementById("kb-approve")) {
       document.getElementById("kb-approve").onclick = function () {
         request("/api/kb/entries/" + e.id + "/approve", { method: "POST", body: {} }).then(function () {
