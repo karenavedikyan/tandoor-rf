@@ -1,6 +1,6 @@
 (function () {
   "use strict";
-  var api = window.TandoorApi;
+  var api = window.TandoorRf;
   var shell = window.ClientsShell;
   if (!api || !shell) return;
 
