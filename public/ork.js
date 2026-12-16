@@ -1397,7 +1397,10 @@
       var draftBlockEarly = renderDraftDecisionBlock(data, c);
       if (draftBlockEarly) {
         return (
-          '<section class="ork-claim-card ork-need-you ork-need-you--decision">' + needYouTitle() + draftBlockEarly + "</section>"
+          '<section class="ork-claim-card ork-claim-card--accent ork-need-you ork-need-you--decision">' +
+          needYouTitle() +
+          draftBlockEarly +
+          "</section>"
         );
       }
     }
