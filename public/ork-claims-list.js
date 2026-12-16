@@ -740,7 +740,7 @@
             }).join("") +
             "</select>" +
             (selView !== "" && selName
-              ? '<button type="button" class="ork-cl-views-del" data-cl-viewdel aria-label="Удалить вид «' + esc(selName) + '»" title="Удалить"><span class="ork-cl-views-del__ico" aria-hidden="true">🗑</span></button>'
+              ? '<button type="button" class="ork-cl-views-del" data-cl-viewdel aria-label="Удалить вид «' + esc(selName) + '»" title="Удалить"><span class="ork-ico-trash ork-cl-views-del__ico" aria-hidden="true"></span></button>'
               : "") +
             "</div>";
         }
@@ -883,7 +883,7 @@
         return '<th class="' + cls + '" data-sort="' + esc(id) + '"><span class="ork-th__label">' + esc(f ? f.label : id) + arrow + "</span>" + filt + "</th>";
       }).join("");
 
-      var stdLayout = cols.length === 5 && cols[0] === "claim" && cols[1] === "client" && cols[2] === "stage" && cols[3] === "due" && cols[4] === "status";
+      var stdLayout = !state.fs && cols.length === 5 && cols[0] === "claim" && cols[1] === "client" && cols[2] === "stage" && cols[3] === "due" && cols[4] === "status";
       var colgroup = stdLayout
         ? '<colgroup><col class="ork-cl-w-claim"><col class="ork-cl-w-client"><col class="ork-cl-w-stage"><col class="ork-cl-w-due"><col class="ork-cl-w-status"></colgroup>'
         : "";
