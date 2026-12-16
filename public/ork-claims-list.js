@@ -261,6 +261,19 @@
     });
   }
 
+  function claimMetaLineHtml(esc, fmtRub, row) {
+    var parts = [row.cat, row.type_label].filter(Boolean);
+    var prefix = parts.map(function (p) { return esc(p); }).join(" · ");
+    var amt = row.amount > 0 ? fmtRub(row.amount).replace(/\s/g, "\u00a0") : "";
+    if (!prefix && !amt) return "";
+    if (prefix && amt) {
+      return '<div class="ork-cl-meta ork-cl-meta--claim"><span class="ork-cl-meta__prefix">' + prefix +
+        '</span><span class="ork-cl-meta__tail"><span class="ork-cl-meta__sep">\u00a0·\u00a0</span><span class="ork-cl-meta__amt">' + esc(amt) + "</span></span></div>";
+    }
+    if (prefix) return '<div class="ork-cl-meta ork-cl-meta--claim"><span class="ork-cl-meta__prefix">' + prefix + "</span></div>";
+    return '<div class="ork-cl-meta ork-cl-meta--claim"><span class="ork-cl-meta__tail"><span class="ork-cl-meta__amt">' + esc(amt) + "</span></span></div>";
+  }
+
   function fmtDuration(ms) {
     if (!(ms > 0)) return "0 мин";
     var m = Math.floor(ms / 60000);
@@ -404,7 +417,7 @@
         }
 
         var colsBtn = state.view === "list"
-          ? '<button type="button" class="ork-cl-iconbtn" data-cl-cols><span class="ork-cl-iconbtn__ico ork-ico-cols" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">Колонки</span></button>'
+          ? '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn" data-cl-cols><span class="ork-cl-iconbtn__ico ork-ico-cols" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">Колонки</span></button>'
           : "";
 
         var toolbar =
@@ -421,7 +434,7 @@
           '<div class="ork-cl-bar3__left">' + (state.view === "summary" ? summaryCtrls : "") +
           '<span class="ork-muted ork-cl-stats">Показано ' + rows.length + " из " + allRowsCache.length + " · на сумму " + fmtRub(sum) + expertNote + "</span></div>" +
           '<div class="ork-cl-bar3__right">' + colsBtn +
-          '<button type="button" class="ork-cl-iconbtn" data-cl-fs><span class="ork-cl-iconbtn__ico ork-ico-fs" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">На весь экран</span></button>' +
+          '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn ork-cl-toolbtn--sq" data-cl-fs title="На весь экран" aria-label="На весь экран"><span class="ork-cl-iconbtn__ico ork-ico-fs" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">На весь экран</span></button>' +
           '<div class="ork-cl-toggle"><button type="button" data-cl-view="list"' + (state.view === "list" ? ' class="ork-cl-toggle__on"' : "") +
           '>Список</button><button type="button" data-cl-view="summary"' + (state.view === "summary" ? ' class="ork-cl-toggle__on"' : "") + ">Сводка</button></div>" +
           (state.fs ? '<button type="button" class="ork-cl-exit" data-cl-fs-exit>Выйти <span class="ork-cl-exit__esc">Esc</span></button>' : "") +
@@ -495,9 +508,7 @@
     },
 
     claimCell: function (esc, fmtRub, row) {
-      var amt = row.amount > 0 ? fmtRub(row.amount).replace(/\s/g, "\u00a0") : "";
-      var meta = [row.cat, row.type_label, amt].filter(Boolean).join("\u00a0·\u00a0");
-      return '<div class="ork-cl-num">№' + esc(row.num) + "</div>" + (meta ? '<div class="ork-cl-meta ork-cl-meta--tight">' + esc(meta) + "</div>" : "");
+      return '<div class="ork-cl-num">№' + esc(row.num) + "</div>" + claimMetaLineHtml(esc, fmtRub, row);
     },
     clientCell: function (esc, row) {
       var tagParts = [];
@@ -552,11 +563,9 @@
         if (!f) return "";
         return '<div class="ork-mcard__row"><span class="ork-muted">' + esc(f.label) + "</span><span>" + esc(fieldVal(row, f)) + "</span></div>";
       }).join("");
-      var amtM = row.amount > 0 ? fmtRub(row.amount).replace(/\s/g, "\u00a0") : "";
-      var meta = [row.cat, row.type_label, amtM].filter(Boolean).join("\u00a0·\u00a0");
       return '<article class="ork-mcard" data-href="' + esc(href) + '">' +
         '<div class="ork-mcard__top"><span class="ork-cl-num">№' + esc(row.num) + "</span>" + window.OrkClaimsList.slaHtml(row) + "</div>" +
-        (meta ? '<div class="ork-cl-meta ork-cl-meta--tight">' + esc(meta) + "</div>" : "") +
+        claimMetaLineHtml(esc, fmtRub, row) +
         '<div class="ork-mcard__client">' + window.OrkClaimsList.clientCell(esc, row) + "</div>" +
         '<div class="ork-mcard__foot"><span>' + window.OrkClaimsList.stageCell(esc, row) + "</span><span>" +
         window.OrkClaimsList.statusCell(esc, row) + "</span></div>" + extraHtml + "</article>";
