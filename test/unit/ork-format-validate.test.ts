@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { formatRub, redactPersonalData, shortPersonName, toMskIso, toMskShort } from "../../src/ork/format";
+import { parseClaimAgentMetaPatch } from "../../src/ork/claim-agent-fields";
 import { OrkValidationError, parseApprovalInput, parseClaimInput } from "../../src/ork/validate";
 import { parseOrkMaxUpdate } from "../../src/ork/messenger/update-parse";
 
@@ -23,6 +24,11 @@ describe("ork format", () => {
 });
 
 describe("ork validate", () => {
+  it("parses agent meta enums and rejects unknown", () => {
+    assert.deepEqual(parseClaimAgentMetaPatch({ cause: "factory", business_line: "retail" }), { cause: "factory", business_line: "retail" });
+    assert.throws(() => parseClaimAgentMetaPatch({ fault: "aliens" }));
+  });
+
   it("requires path/body task id match and known stage", () => {
     assert.throws(() => parseClaimInput("1", { b24_task_id: 2 }), OrkValidationError);
     assert.throws(() => parseApprovalInput({ claim_b24_task_id: 1, stage: "ZZ", question: "?" }), OrkValidationError);

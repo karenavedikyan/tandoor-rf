@@ -1,3 +1,9 @@
+import {
+  type ClaimAgentMetaPatch,
+  type ClaimClientExtPatch,
+  parseClaimAgentMetaPatch,
+  parseClaimClientExtPatch,
+} from "./claim-agent-fields";
 import { ORK_EXPERT_CATEGORY_CODES, ORK_ROLES, ORK_STAGES, type OrkRole } from "./format";
 
 export class OrkValidationError extends Error {
@@ -125,6 +131,10 @@ export type ClaimInput = {
     contractorResponsibility: "yes" | "no" | "investigating";
     recommendation: "" | "revisit_contractor" | "withhold_payment" | "close_without_withhold";
   } | null;
+  agentMetaPatch: ClaimAgentMetaPatch;
+  clientExtPatch: ClaimClientExtPatch;
+  /** Keys present in body.fields (partial merge on update). */
+  fieldsTouched: Set<string>;
 };
 
 const AGENT_KEYS = /^[a-z_]{2,32}$/;
@@ -140,6 +150,15 @@ export function parseClaimInput(pathTaskId: string, body: unknown): ClaimInput {
   const client = isObj(body.client) ? body.client : {};
   const manager = isObj(body.manager) ? body.manager : {};
   const fields = isObj(body.fields) ? body.fields : {};
+  const fieldsTouched = new Set(Object.keys(fields));
+  let agentMetaPatch: ClaimAgentMetaPatch = {};
+  let clientExtPatch: ClaimClientExtPatch = {};
+  try {
+    agentMetaPatch = parseClaimAgentMetaPatch(body);
+    clientExtPatch = parseClaimClientExtPatch(client);
+  } catch (e) {
+    throw new OrkValidationError(e instanceof Error ? e.message : "Некорректные поля рекламации.");
+  }
   const mediaRaw = fields.media === undefined ? [] : fields.media;
   if (!Array.isArray(mediaRaw) || mediaRaw.length > 50) throw new OrkValidationError("fields.media: до 50 ссылок.");
   const media = mediaRaw.map((m, i) => {
@@ -259,6 +278,9 @@ export function parseClaimInput(pathTaskId: string, body: unknown): ClaimInput {
     agentStatus: optStr(body.agent_status, "agent_status", 64),
     agentStatusLabel: optStr(body.agent_status_label, "agent_status_label", 120),
     srv,
+    agentMetaPatch,
+    clientExtPatch,
+    fieldsTouched,
   };
 }
 

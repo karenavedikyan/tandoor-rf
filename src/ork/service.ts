@@ -21,6 +21,7 @@ import { srvPaymentHint } from "./srv";
 import { syncDraftDecisionsAfterAgentDrafts } from "./claim-draft-state";
 import { patchClaimStageByHuman, addClaimCommentWithCategory, type ClaimHumanField } from "./claim-human-actions";
 import { loadOrkExecutorMeta, type OrkExecutorKind } from "./executor";
+import { applyAgentMetaToFields } from "./claim-agent-fields";
 import { OrkValidationError, type ApprovalInput, type ClaimInput } from "./validate";
 export { OrkError } from "./errors";
 
@@ -108,10 +109,21 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
       const fromBlock = input.agentBlocks.find((b) => b.agent === agentCode)?.title;
       await ensureAgentKnown(db, agentCode, fromBlock ?? undefined);
     }
-    const existing = await db.query<{ drafts: Array<{ kind: string; text: string }>; draft_decisions: Record<string, unknown> }>(
-      `SELECT drafts, draft_decisions FROM ork_claims WHERE b24_task_id = $1`,
+    const existing = await db.query<{
+      drafts: Array<{ kind: string; text: string }>;
+      draft_decisions: Record<string, unknown>;
+      fields: Record<string, unknown>;
+    }>(
+      `SELECT drafts, draft_decisions, fields FROM ork_claims WHERE b24_task_id = $1`,
       [input.b24TaskId],
     );
+    const priorFields = (existing.rows[0]?.fields ?? {}) as Record<string, unknown>;
+    const mergedInputFields: Record<string, unknown> = { ...priorFields };
+    const incoming = input.fields as Record<string, unknown>;
+    for (const key of input.fieldsTouched) {
+      mergedInputFields[key] = incoming[key] ?? null;
+    }
+    const fieldsJson = applyAgentMetaToFields(mergedInputFields, input.agentMetaPatch, input.clientExtPatch);
     const priorDrafts = existing.rows[0]?.drafts ?? [];
     const nextDraftDecisions = syncDraftDecisionsAfterAgentDrafts(
       priorDrafts,
@@ -141,7 +153,7 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
       [
         input.b24TaskId, input.claimNo, input.b24Url, input.appealCreatedAt, input.client.name, input.client.inn,
         input.client.phone, input.client.isTop, input.client.isKey, input.manager.name, input.manager.b24Id,
-        JSON.stringify(input.fields), input.category, input.type, input.stage, JSON.stringify(input.sla),
+        JSON.stringify(fieldsJson), input.category, input.type, input.stage, JSON.stringify(input.sla),
         input.amountEstimate, input.repeatOf, JSON.stringify(input.agentBlocks), JSON.stringify(input.drafts), testMode,
         agentCode, agentStatus, agentStatusLabel,
       ],

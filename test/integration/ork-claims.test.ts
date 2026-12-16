@@ -748,6 +748,59 @@ describe("ORK claims MVP", () => {
     assert.equal(withApprover.body.claim_badges.expert, true);
   });
 
+  it("GET /claims list: fields, tabs, expert hides contacts", async () => {
+    const taskMeta = 10_562_90;
+    await agent("put", `/claims/${taskMeta}`).send(claimBody(taskMeta, {
+      cause: "factory",
+      fault: "warehouse",
+      decision: "satisfy",
+      factory: "Linea",
+      defect: "Скол эмали",
+      business_line: "opt",
+      fields: { product: "Дверь X" },
+    }));
+    const list = await lk("get", "/claims", "ork");
+    assert.equal(list.status, 200);
+    assert.ok(Array.isArray(list.body.items));
+    assert.ok(list.body.tabs && typeof list.body.tabs.open === "number");
+    const row = list.body.items.find((i: { num: string }) => String(i.num) === String(taskMeta).slice(-4)) as Record<string, unknown> | undefined;
+    assert.ok(row, "claim in list");
+    assert.equal(row.cause, "Фабрика");
+    assert.equal(row.fault, "Склад");
+    assert.equal(row.decision, "Удовлетворить");
+    assert.equal(row.factory, "Linea");
+    assert.ok(row.inn);
+
+    const partial = await agent("put", `/claims/${taskMeta}`).send({ claim_no: String(taskMeta).slice(-4), fields: { product: "Дверь X2" } });
+    assert.equal(partial.status, 200);
+    const list2 = await lk("get", "/claims", "ork");
+    const row2 = list2.body.items.find((i: { num: string }) => String(i.num) === String(taskMeta).slice(-4)) as Record<string, unknown>;
+    assert.equal(row2.cause, "Фабрика");
+    assert.equal(row2.product, "Дверь X2");
+
+    const bad = await agent("put", `/claims/${taskMeta}`).send({ claim_no: String(taskMeta).slice(-4), cause: "unknown" });
+    assert.equal(bad.status, 422);
+
+    assert.equal((await lk("get", "/claims", "mgrA")).status, 403);
+  });
+
+  it("GET /claims expert list hides inn, phone and resp", async () => {
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, active, expert_categories)
+       VALUES ($1::uuid, 'project_expert', TRUE, ARRAY['VH']::text[])
+       ON CONFLICT (user_id) DO UPDATE SET ork_role='project_expert', expert_categories=ARRAY['VH']::text[]`,
+      [users.outsider!.id],
+    );
+    const list = await lk("get", "/claims", "outsider");
+    assert.equal(list.status, 200);
+    const row = list.body.items.find((i: { category: string }) => i.category === "VH") as Record<string, unknown> | undefined;
+    if (row) {
+      assert.equal(row.inn, null);
+      assert.equal(row.phone, null);
+      assert.equal(row.resp, null);
+    }
+  });
+
   it("audit log stores calls without secrets", async () => {
     const r = await db.query<{ details: unknown; target: string | null }>("SELECT details, target FROM ork_audit_log");
     assert.ok(r.rowCount! > 10);
