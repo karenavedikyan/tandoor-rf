@@ -40,6 +40,13 @@ import { formatAgentLinkLine, loadAgentLinkStatus } from "./agent-link-status";
 import { countOpenOrkClaims } from "./executor";
 import { enqueueAgentEvent, buildDeliveryId } from "./agent-webhook";
 import { addClaimComment, loadOrkSettings, OrkError, patchClaimByHuman, recordDecision } from "./service";
+import { loadSimilarClaimCases } from "./claim-similar";
+import { isClaimProjectExpertEngaged } from "./claim-expert-engaged";
+import {
+  buildClaimStageHistory,
+  buildClaimStageScale,
+  buildClaimWaitingOn,
+} from "./claim-stage-scale";
 import { srvPaymentHint } from "./srv";
 import { computeClaimSla, slaNormsFromSettings } from "./sla";
 import { OrkValidationError, parseB24Id, parseExpertCategories, parseFactoryCoordinatorFlag, parseOrkRoles, parseText } from "./validate";
@@ -532,10 +539,17 @@ export function createOrkLkRouter(): express.Router {
       `SELECT code, title, responsibility FROM ork_agents WHERE section = 'ork' AND active ORDER BY sort_order, code`,
     );
     let agentTitle: string | null = null;
-    if (claim.current_agent_code) {
+    const agentCode = String(claim.current_agent_code ?? "").trim() || null;
+    if (agentCode) {
+      const dbTitle =
+        (await pool.query<{ title: string }>("SELECT title FROM ork_agents WHERE code=$1", [agentCode])).rows[0]?.title ?? null;
+      const catalogTitle = catalogRes.rows.find((r) => r.code === agentCode)?.title ?? null;
       agentTitle =
-        (await pool.query<{ title: string }>("SELECT title FROM ork_agents WHERE code=$1", [claim.current_agent_code])).rows[0]
-          ?.title ?? null;
+        dbTitle && dbTitle.trim() && dbTitle.trim() !== agentCode
+          ? dbTitle.trim()
+          : catalogTitle && catalogTitle.trim() !== agentCode
+            ? catalogTitle.trim()
+            : dbTitle?.trim() || catalogTitle?.trim() || null;
     }
     if (!agentTitle) {
       agentTitle = stageAgentTitleFromCatalog(claim.stage as string | null, catalogRes.rows);
@@ -594,6 +608,47 @@ export function createOrkLkRouter(): express.Router {
       srv_act_status: String(claim.srv_act_status ?? "not_received"),
       srv_contractor_responsibility: String(claim.srv_contractor_responsibility ?? "investigating"),
     });
+    const stageHistory = buildClaimStageHistory(
+      events.rows as Array<{ kind: string; payload: unknown; agent_code: string | null; created_at: Date }>,
+      catalogRes.rows,
+    );
+    const stageScale = buildClaimStageScale({
+      currentStage: claim.stage as string | null,
+      claimType: claim.claim_type as string | null,
+      history: stageHistory,
+    });
+    const repeatOf = Array.isArray(claim.repeat_of) ? (claim.repeat_of as string[]) : [];
+    const mediaCount = Array.isArray((claim.fields as { media?: unknown })?.media)
+      ? ((claim.fields as { media: unknown[] }).media.length)
+      : 0;
+    const enrichTeam = cardMode === "full";
+    const expertEngaged = enrichTeam ? await isClaimProjectExpertEngaged(pool, id) : false;
+    const claimBadges = enrichTeam
+      ? {
+          top: Boolean(claim.client_is_top),
+          key: Boolean(claim.client_is_key),
+          repeat: repeatOf.length > 0,
+          expert: expertEngaged,
+        }
+      : null;
+    const similarCases = enrichTeam
+      ? await loadSimilarClaimCases(pool, actor, {
+          claimId: id,
+          lkClientGuid: claim.lk_client_guid as string | null,
+          repeatOf,
+        })
+      : [];
+    const waitingOn = buildClaimWaitingOn({
+      closedAt: claim.closed_at as Date | null,
+      agentTitle: agentTitle,
+      slaDueAt: claimSla.sla_due_at,
+      approvals: approvalRows.map((a) => ({
+        status: String(a.status),
+        due_at: a.due_at as Date | null,
+        approvers: (a.approvers as Array<{ name: string; decision: string | null }>) ?? [],
+      })),
+    });
+    const norms = slaNormsFromSettings(settings);
     return {
       card_mode: cardMode,
       payment_hint: paymentHint,
@@ -603,12 +658,19 @@ export function createOrkLkRouter(): express.Router {
         sla_targets: claim.sla,
         sla: claimSla.sla,
         sla_due_at: claimSla.sla_due_at,
+        sla_kind: claimSla.sla_kind,
         stage_name: claim.stage ? ORK_STAGES[claim.stage as string] ?? claim.stage : null,
         effective_test_mode: claim.test_mode || settings.globalTestMode,
         stage_index: stageIdx,
         agent_title: agentTitle ?? null,
+        responsible_name: agentTitle ? shortPersonName(agentTitle) : null,
         category_label: claim.category ? ORK_CATEGORIES[claim.category as string] ?? claim.category : null,
         type_label: claim.claim_type ? ORK_TYPES[claim.claim_type as string] ?? claim.claim_type : null,
+        decision_amount:
+          typeof (claim.fields as { decision_amount?: unknown })?.decision_amount === "number"
+            ? (claim.fields as { decision_amount: number }).decision_amount
+            : null,
+        media_count: mediaCount,
         srv: claim.category === "SRV" ? {
           contractor_id: claim.srv_contractor_id,
           contractor_name: claim.srv_contractor_name,
@@ -618,6 +680,13 @@ export function createOrkLkRouter(): express.Router {
           recommendation: claim.srv_recommendation || null,
         } : null,
       },
+      claim_badges: claimBadges,
+      stage_history: enrichTeam ? stageHistory : [],
+      stage_scale: enrichTeam ? stageScale : [],
+      waiting_on: waitingOn,
+      similar_cases: similarCases,
+      sla_norms: enrichTeam ? norms : null,
+      agents_catalog: enrichTeam ? catalogRes.rows.map((r) => ({ code: r.code, title: r.title })) : [],
       canEditSrv: canEditOrkClaimSettings(actor),
       stages: uiStages,
       manager_view: managerView,

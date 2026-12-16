@@ -41,14 +41,25 @@ export async function syncAgentCatalog(db: Db, items: AgentCatalogItem[]): Promi
   return { created, deactivated: off.rowCount ?? 0 };
 }
 
+/** Title kept on UPSERT when incoming name is empty or equals the agent code. */
+export function agentTitleAfterUpsert(incomingTitle: string, agentCode: string, existingTitle: string): string {
+  const t = incomingTitle.trim();
+  if (t && t !== agentCode) return t;
+  return existingTitle.trim() || t || agentCode;
+}
+
 export async function ensureAgentKnown(db: Db, code: string, title?: string): Promise<void> {
+  const incoming = title?.trim() || code;
   await db.query(
     `INSERT INTO ork_agents (code, section, title, responsibility, sort_order, active, last_seen_at)
      VALUES ($1, 'ork', $2, '', 999, TRUE, NOW())
      ON CONFLICT (code) DO UPDATE SET
-       title = CASE WHEN EXCLUDED.title <> '' THEN EXCLUDED.title ELSE ork_agents.title END,
+       title = CASE
+         WHEN EXCLUDED.title <> '' AND EXCLUDED.title IS DISTINCT FROM ork_agents.code THEN EXCLUDED.title
+         ELSE ork_agents.title
+       END,
        last_seen_at = NOW(),
        updated_at = NOW()`,
-    [code, title?.trim() || code],
+    [code, incoming],
   );
 }

@@ -1006,12 +1006,35 @@
     return m;
   }
 
+  function agentTitleMap(data, c) {
+    var m = blockTitleMap(c.agent_blocks || []);
+    (data.agents_catalog || []).forEach(function (a) {
+      if (a && a.code && a.title) m[a.code] = a.title;
+    });
+    if (c.current_agent_code && c.agent_title) m[c.current_agent_code] = c.agent_title;
+    return m;
+  }
+
+  function looksLikeAgentCode(s) {
+    return /^[a-z][a-z0-9_]*$/.test(String(s || "").trim());
+  }
+
+  function resolveAgentDisplayName(raw, titles) {
+    var label = String(raw || "").trim();
+    if (!label) return "";
+    if (titles[label] && titles[label] !== label) return titles[label];
+    if (!looksLikeAgentCode(label)) return label;
+    return titles[label] || label;
+  }
+
   function eventHeadline(e, titles, fallbackAgentTitle) {
     if (e.kind === "approval_created") return "Запрошено ваше решение";
     var label = (e.actor_label || "").trim();
-    if (label && label !== "ИИ-агент ОРК") return label;
+    if (label && label !== "ИИ-агент ОРК" && !looksLikeAgentCode(label)) return label;
     if (e.agent_code && titles[e.agent_code]) return titles[e.agent_code];
-    if (fallbackAgentTitle) return fallbackAgentTitle;
+    if (label && titles[label]) return titles[label];
+    if (fallbackAgentTitle && !looksLikeAgentCode(fallbackAgentTitle)) return fallbackAgentTitle;
+    if (e.agent_code && titles[e.agent_code]) return titles[e.agent_code];
     return "Координатор";
   }
 
@@ -1072,6 +1095,7 @@
         at: b.updated_at || b.created_at,
         title: (b.title || "").trim() || (b.agent && titles[b.agent]) || fallbackAgentTitle || "Координатор",
         text: String(b.text || "").trim(),
+        eventKind: "agent_log",
       });
     });
     items.sort(function (a, b) {
@@ -1083,6 +1107,520 @@
         '</span><div class="ork-event-body"><strong class="ork-event-title">' + esc(it.title) +
         '</strong><span class="ork-event-text">' + esc(it.text) + "</span></div></li>";
     }).join("");
+  }
+
+  var CHANNEL_LABELS = { lk: "ЛК", max: "MAX", telegram: "Telegram", messenger: "Мессенджер" };
+  var SRV_ACT_LABELS = { not_received: "Не получен", received: "Получен", paid: "Оплачен" };
+  var SRV_RESP_LABELS = { investigating: "Выясняется", yes: "Да", no: "Нет" };
+  var claimTimelineMode = "work";
+  var claimTimelineExpanded = false;
+
+  function claimPaneFromUrl() {
+    var p = new URLSearchParams(window.location.search).get("pane");
+    return p === "analysis" || p === "docs" ? p : "work";
+  }
+
+  function claimDueHeadHtml(due, slaState) {
+    if (!due) return '<span class="ork-due-badge ork-due-badge--neutral"><span>Срок не задан</span></span>';
+    var d = new Date(due);
+    if (isNaN(d.getTime())) return '<span class="ork-due-badge ork-due-badge--neutral">' + esc(String(due)) + "</span>";
+    var over = slaState === "overdue" || d.getTime() < Date.now();
+    var warn = slaState === "warn";
+    var hm = d.toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+    if (over) return '<span class="ork-due-badge ork-due-badge--overdue"><span>Просрочено</span></span>';
+    if (warn || slaState === "ok") {
+      var left = d.getTime() - Date.now();
+      if (left > 0 && left < 48 * 3600000) {
+        var hrs = Math.max(1, Math.ceil(left / 3600000));
+        var leftLabel = hrs < 24 ? "Осталось " + hrs + " ч" : "Осталось " + Math.ceil(hrs / 24) + " дн";
+        return '<span class="ork-due-badge ork-due-badge--warn"><span>' + esc(leftLabel) + "</span></span>";
+      }
+    }
+    return '<span class="ork-due-badge ork-due-badge--ok"><span>' + esc(hm) + "</span></span>";
+  }
+
+  function renderClaimFlags(badges) {
+    if (!badges) return "";
+    var parts = [];
+    if (badges.top) parts.push('<span class="ork-claim-flag">ТОП</span>');
+    if (badges.key) parts.push('<span class="ork-claim-flag">КЛЮЧЕВОЙ</span>');
+    if (badges.repeat) parts.push('<span class="ork-claim-flag">ПОВТОР</span>');
+    if (badges.expert) parts.push('<span class="ork-claim-flag">ЭКСПЕРТ</span>');
+    return '<span class="ork-claim-flags">' + parts.join("") + "</span>";
+  }
+
+  function scaleProgressPct(scale) {
+    var cur = -1;
+    for (var i = 0; i < scale.length; i++) {
+      if (scale[i].state === "current") { cur = i; break; }
+    }
+    if (cur < 0) {
+      for (var j = scale.length - 1; j >= 0; j--) {
+        if (scale[j].state === "done") { cur = j; break; }
+      }
+    }
+    if (cur < 0) return 0;
+    if (scale.length <= 1) return 0;
+    return (cur / (scale.length - 1)) * 100;
+  }
+
+  function scrollStageScaleToCurrent(root) {
+    var wrap = root.querySelector(".ork-stage-scale-wrap");
+    var cur = wrap && wrap.querySelector(".ork-stage-scale__step--current");
+    if (!wrap || !cur) return;
+    requestAnimationFrame(function () {
+      var target = cur.offsetLeft + cur.offsetWidth / 2 - wrap.clientWidth / 2;
+      wrap.scrollLeft = Math.max(0, Math.min(target, wrap.scrollWidth - wrap.clientWidth));
+    });
+  }
+
+  function renderStageScale(scale) {
+    if (!scale || !scale.length) return "";
+    var pct = scaleProgressPct(scale);
+    var steps = scale.map(function (s) {
+      var cls = " ork-stage-scale__step--" + (s.state || "pending");
+      var dotCls = "ork-stage-scale__dot ork-stage-scale__dot--" + (s.dot || "empty");
+      var meta = "";
+      if (s.reached_at && (s.state === "done" || s.state === "current")) {
+        meta = '<div class="ork-stage-scale__meta">' + esc(fmtTimeShort(s.reached_at)) +
+          (s.agent_title ? "<br>" + esc(s.agent_title) : "") + "</div>";
+      }
+      var subs = "";
+      if (s.branch && s.branch.sub_codes && s.branch.sub_codes.length) {
+        subs = '<div class="ork-stage-scale__subs">' + s.branch.sub_codes.map(function (code) {
+          var on = code === s.branch.current_sub ? " ork-stage-scale__sub--on" : "";
+          return '<span class="ork-stage-scale__sub' + on + '">' + esc(code) + "</span>";
+        }).join("") + "</div>";
+      }
+      return '<li class="ork-stage-scale__step' + cls + '"><span class="' + dotCls + '" aria-hidden="true"></span>' +
+        '<span class="ork-stage-scale__code">' + esc(s.code) + "</span>" +
+        (s.title ? '<span class="ork-stage-scale__title">' + esc(s.title) + "</span>" : "") +
+        meta + subs + "</li>";
+    }).join("");
+    return '<div class="ork-stage-scale-wrap" style="--ork-scale-progress:' + pct + "%;--ork-scale-steps:" + scale.length +
+      '"><div class="ork-stage-scale__track" aria-hidden="true"><div class="ork-stage-scale__track-fill"></div></div>' +
+      '<ol class="ork-stage-scale" aria-label="Этапы рекламации">' + steps + "</ol></div>";
+  }
+
+  function claimSubtitleLine(c) {
+    var parts = [c.category_label, c.type_label].filter(Boolean);
+    if (c.amount_estimate > 0) parts.push(fmtRub(c.amount_estimate));
+    return parts.join(" · ");
+  }
+
+  function needYouTitle() {
+    return '<h2 class="ork-need-you__title">Что нужно от вас сейчас</h2>';
+  }
+
+  function normSrvHintPhrase(s) {
+    return String(s || "").replace(/\.\s*$/, "").trim().toLowerCase();
+  }
+
+  function renderSrvPaymentBanner(show, hintText) {
+    if (!show) return "";
+    var lead = "Не оплачивать подрядчику до решения по претензии.";
+    var tail = "";
+    if (hintText && normSrvHintPhrase(hintText) !== normSrvHintPhrase(lead)) {
+      tail = hintText.indexOf(lead.replace(/\.$/, "")) === 0 ? hintText.slice(lead.length).trim() : hintText;
+    }
+    return '<p class="ork-srv-hint" role="note"><span class="ork-srv-hint__icon" aria-hidden="true"></span>' +
+      "<span><span class=\"ork-srv-hint__lead\">" + esc(lead) + "</span>" +
+      (tail ? " " + esc(tail) : "") + "</span></p>";
+  }
+
+  function approvalMetaLine(a) {
+    var req = a.created_at ? fmtTimeShort(a.created_at) : "—";
+    var due = a.due_at ? fmtDayShort(a.due_at) + " " + new Date(a.due_at).toLocaleString("ru-RU", { timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit" }) : "—";
+    return "Запрошено " + req + ", срок " + due;
+  }
+
+  function renderNeedYouBlock(data, c, mine) {
+    if (mine.length) {
+      return mine.map(function (a) {
+        var drafts = c.drafts || [];
+        var mgr = drafts.find(function (d) { return d.kind === "manager_task"; });
+        var clientDraft = a.draft_text || (drafts.find(function (d) { return d.kind === "client_reply"; }) || {}).text;
+        var controls = decisionControls(Object.assign({}, a, { draft_text: clientDraft, draft_kind: "client_reply" }), true);
+        return '<section class="ork-claim-card ork-claim-card--accent ork-need-you ork-need-you--decision">' + needYouTitle() +
+          '<div class="ork-need-you__decision"><div class="ork-need-you__decision-main">' +
+          '<p class="ork-row__q">' + esc(a.question) + "</p>" +
+          '<p class="ork-muted ork-row__meta">' + esc(approvalMetaLine(a)) + "</p>" +
+          (mgr ? '<div class="ork-draft-readonly"><div class="ork-draft-readonly__kind">Задача менеджеру</div><div class="ork-pre">' + esc(mgr.text) + "</div></div>" : "") +
+          '</div><div class="ork-need-you__decision-aside">' + controls + "</div></div></section>";
+      }).join("");
+    }
+    var wait = data.waiting_on || {};
+    var titles = agentTitleMap(data, c);
+    var who = resolveAgentDisplayName(wait.label, titles);
+    var dueRaw = wait.due_at || c.sla_due_at;
+    var hasDue = dueRaw && !isNaN(new Date(dueRaw).getTime());
+    var waitLine = who
+      ? '<p class="ork-need-you__wait">Ждём: ' + esc(who) + (hasDue ? " · срок " + claimDueHtml(dueRaw, c.sla) : "") + "</p>"
+      : "";
+    return '<section class="ork-claim-card ork-need-you">' + needYouTitle() +
+      '<p class="ork-need-you__body--idle">От вас ничего не требуется</p>' + waitLine + "</section>";
+  }
+
+  function renderAgentBlocks(blocks) {
+    var list = (blocks || []).slice().sort(function (a, b) {
+      return new Date(b.updated_at || b.created_at || 0).getTime() - new Date(a.updated_at || a.created_at || 0).getTime();
+    });
+    if (!list.length) return '<p class="ork-muted">Пока нет записей агентов.</p>';
+    return '<div class="ork-agent-grid">' + list.map(function (b) {
+      return '<article class="ork-agent-tile"><div class="ork-agent-tile__head"><div class="ork-agent-tile__title">' +
+        '<span class="ork-agent-tile__icon" aria-hidden="true"></span>' + esc((b.title || b.agent || "Агент").trim()) +
+        '</div><span class="ork-agent-tile__time">' + esc(fmtTimeShort(b.updated_at || b.created_at) || "") +
+        '</span></div><div class="ork-pre">' + esc(String(b.text || "").trim()) + "</div></article>";
+    }).join("") + "</div>";
+  }
+
+  function renderDraftsReadonly(drafts) {
+    var list = drafts || [];
+    if (!list.length) return '<p class="ork-muted">Черновиков нет.</p>';
+    return list.map(function (d) {
+      return '<div class="ork-draft-readonly"><div class="ork-draft-readonly__kind">' +
+        esc(DRAFT_LABELS[d.kind] || d.kind || "Черновик") + '</div><div class="ork-pre">' +
+        esc(d.text || "") + "</div></div>";
+    }).join("");
+  }
+
+  function approvalStatusClass(decision, pending) {
+    if (pending) return "ork-approval-status--wait";
+    if (decision === "ok") return "ork-approval-status--ok";
+    if (decision === "edit") return "ork-approval-status--edit";
+    if (decision === "no") return "ork-approval-status--no";
+    return "ork-approval-status--wait";
+  }
+
+  function approvalStatusText(a, appr) {
+    if (!appr.decision && a.status === "pending") return "Ждёт ответа";
+    return DECISION_LABELS[appr.decision] || appr.decision || "Ждёт ответа";
+  }
+
+  function channelLabel(ch) {
+    if (!ch) return "";
+    if (ch === "lk") return "запрос в ЛК";
+    if (ch === "max") return "MAX";
+    return CHANNEL_LABELS[ch] || ch;
+  }
+
+  function renderApprovalsList(approvals) {
+    if (!approvals || !approvals.length) return '<p class="ork-muted">Согласований нет.</p>';
+    return approvals.map(function (a) {
+      var stageCode = a.stage || "";
+      var people = (a.approvers || []).map(function (ap) {
+        var pending = !ap.decision && a.status === "pending";
+        var when = ap.decidedAt
+          ? "ответ " + fmtDate(ap.decidedAt)
+          : a.due_at ? "срок " + fmtDate(a.due_at) : "";
+        var ch = channelLabel(ap.channel || (a.status === "pending" ? "lk" : ""));
+        return '<div class="ork-approval-person"><div class="ork-approval-person__who"><div class="ork-approval-person__name">' + esc(ap.name || "—") +
+          '</div><div class="ork-approval-person__role">' + esc(ROLE_LABELS[ap.role] || ap.role || "") + "</div></div>" +
+          '<div class="ork-approval-person__meta">' +
+          '<span class="ork-approval-status ' + approvalStatusClass(ap.decision, pending) + '">' +
+          esc(approvalStatusText(a, ap)) + "</span>" +
+          (ch ? '<span class="ork-approval-channel">' + esc(ch) + "</span>" : "") +
+          '<span class="ork-approval-when">' + esc(when) + "</span></div></div>";
+      }).join("");
+      return '<div class="ork-approval-block"><p class="ork-approval-block__q"><span class="ork-approval-block__q-code">' +
+        esc(stageCode) + "</span>" + esc(a.question) + "</p>" + people + "</div>";
+    }).join("");
+  }
+
+  var ORK_STAGE_SHORT = { P1: "Приём", P2: "Классификация", P3: "Проверка", P4: "Решение", P5: "Исполнение", P6: "Контроль", P7: "Закрытие" };
+
+  function countClaimComments(events) {
+    return (events || []).filter(function (e) { return e.kind === "comment" && eventBody(e); }).length;
+  }
+
+  function buildTimelineItems(events, agentBlocks, fallbackAgentTitle, commentsOnly, catalogTitles) {
+    var titles = catalogTitles || blockTitleMap(agentBlocks);
+    var items = [];
+    var kinds = commentsOnly ? { comment: true } : { agent_log: true, comment: true, approval_decision: true, approval_created: true };
+    (events || []).forEach(function (e) {
+      if (!kinds[e.kind]) return;
+      var body = eventBody(e);
+      if (!commentsOnly) {
+        if (e.kind === "approval_decision" && !body) return;
+        if (e.kind !== "approval_created" && !body) return;
+      } else if (!body) return;
+      items.push({
+        at: e.created_at,
+        title: eventHeadline(e, titles, fallbackAgentTitle),
+        text: body,
+        eventKind: e.kind,
+      });
+    });
+    if (!commentsOnly) {
+      (agentBlocks || []).forEach(function (b) {
+        if (!b || !b.text) return;
+        var blockTitle = (b.title || "").trim();
+        if (looksLikeAgentCode(blockTitle)) blockTitle = "";
+        items.push({
+          at: b.updated_at || b.created_at,
+          title: blockTitle || (b.agent && titles[b.agent]) || resolveAgentDisplayName(fallbackAgentTitle, titles) || "Координатор",
+          text: String(b.text || "").trim(),
+        });
+      });
+    }
+    items.sort(function (a, b) { return new Date(b.at || 0).getTime() - new Date(a.at || 0).getTime(); });
+    return items;
+  }
+
+  function renderTimelineSection(data, c) {
+    var commentN = countClaimComments(data.events);
+    var catalogTitles = agentTitleMap(data, c);
+    var items = buildTimelineItems(data.events, c.agent_blocks, c.agent_title, claimTimelineMode === "comments", catalogTitles);
+    var total = items.length;
+    var visible = claimTimelineExpanded ? items : items.slice(0, 7);
+    var list = !visible.length
+      ? '<li class="ork-muted">Пока записей нет.</li>'
+      : visible.map(function (it) {
+          var dotCls = it.eventKind === "approval_created" ? " ork-timeline-item__dot--approval" : "";
+          return '<li class="ork-timeline-item"><span class="ork-timeline-item__time">' + esc(fmtTimeShort(it.at) || "—") +
+            '</span><span class="ork-timeline-item__rail"><span class="ork-timeline-item__dot' + dotCls + '"></span></span>' +
+            '<div><strong class="ork-event-title">' + esc(it.title) + '</strong><div class="ork-event-text">' + esc(it.text) + "</div></div></li>";
+        }).join("");
+    var more = !claimTimelineExpanded && total > 7
+      ? '<button type="button" class="pc-link ork-link-more" data-claim-timeline-more>Показать все ' + total + "</button>"
+      : "";
+    var toggle = '<div class="ork-claim-segment" role="tablist">' +
+      '<button type="button" class="ork-claim-segment__btn' + (claimTimelineMode === "work" ? " ork-claim-segment__btn--active" : "") +
+      '" data-claim-timeline-mode="work">Ход работы</button>' +
+      '<button type="button" class="ork-claim-segment__btn' + (claimTimelineMode === "comments" ? " ork-claim-segment__btn--active" : "") +
+      '" data-claim-timeline-mode="comments">Комментарии' + (commentN ? ' <span class="ork-claim-tabs__count">' + commentN + "</span>" : "") +
+      "</button></div>";
+    var composer = claimTimelineMode === "comments" && data.canComment !== false
+      ? '<div class="ork-agent-msg"><textarea class="ork-textarea" id="ork-comment-text" rows="2" placeholder="Написать агенту"></textarea>' +
+        '<button type="button" class="workspace-button workspace-button--primary ork-send-btn" id="ork-comment-send" aria-label="Отправить"></button></div>' +
+        '<span class="ork-status" id="ork-comment-status"></span>'
+      : "";
+    return '<section class="ork-claim-card" id="ork-timeline-card"><div class="ork-timeline-card__head"><h2 class="ork-h2">Ход работы</h2>' +
+      toggle + '</div><ul class="ork-timeline-rail">' + list + "</ul>" + more + composer + "</section>";
+  }
+
+  function kvRow(k, v) {
+    return '<div class="ork-kv__row"><span class="ork-kv__k">' + esc(k) + '</span><span class="ork-kv__v">' + v + "</span></div>";
+  }
+
+  function slaBarHtml(label, stageHint, normLabel, normMs, dueRaw) {
+    var now = Date.now();
+    var due = dueRaw ? new Date(dueRaw).getTime() : NaN;
+    if (!normMs || !Number.isFinite(due)) {
+      return '<div class="ork-sla-bar-row"><div class="ork-sla-bar-row__head"><strong>' + esc(label) + "</strong><span>—</span></div></div>";
+    }
+    var start = due - normMs;
+    var elapsed = Math.max(0, now - start);
+    var pct = Math.min(100, Math.round((elapsed / normMs) * 100));
+    var over = now > due;
+    var warn = !over && due - now < normMs * 0.25;
+    var fillCls = over ? " ork-sla-bar__fill--over" : warn ? " ork-sla-bar__fill--warn" : "";
+    var spent = over ? "просрочено на " + formatDurationHuman(now - due) : formatDurationHuman(elapsed) + " из " + normLabel;
+    return '<div class="ork-sla-bar-row"><div class="ork-sla-bar-row__head"><strong>' + esc(label) +
+      '</strong><span>' + esc(spent) + "</span></div>" +
+      '<div class="ork-sla-bar-row__stages">' + esc(stageHint) + "</div>" +
+      '<div class="ork-sla-bar"><div class="ork-sla-bar__fill' + fillCls + '" style="width:' + pct + '%"></div></div></div>';
+  }
+
+  function formatDurationShort(ms) {
+    var h = Math.floor(ms / 3600000);
+    if (h < 48) return h + " ч";
+    return Math.round(h / 24) + " дн";
+  }
+
+  function formatDurationHuman(ms) {
+    var totalH = Math.max(0, Math.floor(ms / 3600000));
+    var d = Math.floor(totalH / 24);
+    var h = totalH % 24;
+    if (d > 0 && h > 0) return d + " дн " + h + " ч";
+    if (d > 0) return d + " дн";
+    return Math.max(1, h) + " ч";
+  }
+
+  function renderAnalysisPane(data, c) {
+    var flags = renderClaimFlags(data.claim_badges);
+    var norms = data.sla_norms || {};
+    var targets = c.sla_targets || {};
+    var client = '<section class="ork-claim-card"><h2 class="ork-h2">Клиент</h2><div class="ork-kv">' +
+      kvRow("Название", esc(c.client_name || "")) +
+      (c.client_inn ? kvRow("ИНН", esc(c.client_inn)) : "") +
+      kvRow("Менеджер", esc(c.manager_name || "—")) +
+      (flags ? kvRow("Метки", flags) : "") + "</div></section>";
+    var decisionAmt = c.decision_amount != null && c.decision_amount > 0 ? c.decision_amount : null;
+    var decisionLabel = typeof (c.fields || {}).decision_label === "string" ? c.fields.decision_label : "";
+    var sums = '<section class="ork-claim-card"><h2 class="ork-h2">Суммы</h2><div class="ork-kv">' +
+      kvRow("Оценка", esc(fmtRub(c.amount_estimate))) +
+      kvRow("Решение", esc(decisionAmt ? fmtRub(decisionAmt) : decisionLabel || "—")) + "</div></section>";
+    var crH = norms.clientReplyHours || 0;
+    var mD = norms.materialsDays || 0;
+    var dD = norms.decisionDays || 0;
+    var fD = norms.factoryDays || 0;
+    var sla = '<section class="ork-claim-card"><h2 class="ork-h2">Сроки против норм</h2>' +
+      slaBarHtml("Ответ клиенту", "P1–P3", crH + " ч", crH * 3600000, targets.client_reply_due) +
+      slaBarHtml("Материалы", "M1–M5", mD + " дн", mD * 86400000, targets.materials_due) +
+      slaBarHtml("Решение", "P4–P7", dD + " дн", dD * 86400000, targets.decision_due) +
+      slaBarHtml("Фабрика", "F1–F5", fD + " дн", fD * 86400000, targets.factory_due) +
+      "</section>";
+    var similar = (data.similar_cases || []).map(function (s) {
+      var rel = s.relation === "repeat" ? "повтор" : "тот же клиент";
+      var amt = s.amount_estimate > 0 ? fmtRub(s.amount_estimate) : "—";
+      return '<div class="ork-similar-item"><a class="ork-similar-chip" href="/ork/claims/' + esc(s.id) + '">№' + esc(s.claim_no) +
+        '</a><div><div>' + esc(rel) + (s.stage_name ? " · " + esc(s.stage_name) : "") +
+        '</div><div class="ork-muted">' + esc(s.client_name || "") + " · " + esc(amt) + "</div></div></div>";
+    }).join("");
+    var similarSec = similar ? '<section class="ork-claim-card"><h2 class="ork-h2">Похожие случаи</h2>' + similar + "</section>" : "";
+    return '<div class="ork-claim-cols"><div class="ork-claim-pane">' + client + sums + '</div><div class="ork-claim-pane">' + sla + similarSec + "</div></div>";
+  }
+
+  function renderAppealKv(c) {
+    var f = c.fields || {};
+    var mediaCount = (f.media || []).length;
+    var desc = [f.defect_reason, f.client_requirement].filter(Boolean).join(". ");
+    var amountText = c.amount_estimate > 0 ? fmtRub(c.amount_estimate) : "";
+    var rows = "";
+    if (f.realization_no || f.realization_date) {
+      rows += kvRow("Реализация", esc((f.realization_no || "") + (f.realization_date ? " от " + fmtDayShort(f.realization_date) : "")));
+    }
+    if (f.product) rows += kvRow("Товар", esc(f.product));
+    if (f.qty) rows += kvRow("Количество", esc(String(f.qty)) + " шт.");
+    if (f.defect_reason) rows += kvRow("Причина", esc(f.defect_reason));
+    if (f.client_requirement) rows += kvRow("Требование", esc(f.client_requirement));
+    if (!f.product && !f.defect_reason) {
+      rows += kvRow("Описание", esc(desc || amountText || "—"));
+    }
+    rows += kvRow("Фото и видео", esc(mediaCount ? mediaCount + " файла" : "В задаче Битрикс24"));
+    rows += kvRow("Принята", esc(c.appeal_created_at ? fmtDayShort(c.appeal_created_at) : "—"));
+    return '<section class="ork-claim-card"><h2 class="ork-h2">Обращение</h2><div class="ork-kv">' + rows + "</div></section>";
+  }
+
+  function renderMediaList(c, showCountInHead) {
+    var media = (c.fields && c.fields.media) || [];
+    var head = '<div class="ork-card-head-split"><h2 class="ork-h2">Вложения</h2>' +
+      (showCountInHead && media.length ? '<span class="ork-muted">' + media.length + "</span>" : "") + "</div>";
+    if (!media.length) return '<section class="ork-claim-card">' + head + '<p class="ork-muted">Вложений в карточке нет.</p></section>';
+    return '<section class="ork-claim-card">' + head +
+      '<ul class="ork-attach-list">' + media.map(function (m) {
+        var name = m.name || m.url || "Файл";
+        var link = m.url
+          ? '<a href="' + esc(m.url) + '" target="_blank" rel="noopener noreferrer">' + esc(name) + "</a>"
+          : esc(name);
+        return '<li class="ork-attach-row"><span class="ork-attach-icon" aria-hidden="true"></span>' + link + "</li>";
+      }).join("") + "</ul></section>";
+  }
+
+  function renderSrvSection(data, c) {
+    if (c.category !== "SRV" && !(c.srv && c.srv.contractor_name)) return "";
+    var s = c.srv || {};
+    if (!data.canEditSrv) {
+      return '<section class="ork-claim-card"><h2 class="ork-h2">Подрядчик и акты</h2><dl class="ork-dl">' +
+        "<div><dt>Подрядчик</dt><dd>" + esc(s.contractor_name || "—") + "</dd></div>" +
+        "<div><dt>Акт</dt><dd>" + esc(s.act_reference || "—") + "</dd></div>" +
+        "<div><dt>Статус акта</dt><dd>" + esc(SRV_ACT_LABELS[s.act_status] || s.act_status || "—") + "</dd></div>" +
+        "<div><dt>Ответственность</dt><dd>" + esc(SRV_RESP_LABELS[s.contractor_responsibility] || s.contractor_responsibility || "—") + "</dd></div>" +
+        (s.recommendation ? "<div><dt>Рекомендация</dt><dd>" + esc(s.recommendation) + "</dd></div>" : "") +
+        "</dl></section>";
+    }
+    return '<section class="ork-claim-card" id="ork-srv-card"><h2 class="ork-h2">Подрядчик и акты</h2>' +
+      '<div class="ork-srv-grid"><label>Наименование подрядчика<input type="text" data-srv-field="contractor_name" value="' +
+      esc(s.contractor_name || "") + '"></label>' +
+      '<label>Ссылка / номер акта<input type="text" data-srv-field="act_reference" value="' + esc(s.act_reference || "") + '"></label>' +
+      '<label>Статус акта<select data-srv-field="act_status">' +
+      Object.keys(SRV_ACT_LABELS).map(function (k) {
+        return '<option value="' + k + '"' + (s.act_status === k ? " selected" : "") + ">" + esc(SRV_ACT_LABELS[k]) + "</option>";
+      }).join("") + "</select></label>" +
+      '<label>Ответственность подрядчика<select data-srv-field="contractor_responsibility">' +
+      Object.keys(SRV_RESP_LABELS).map(function (k) {
+        return '<option value="' + k + '"' + (s.contractor_responsibility === k ? " selected" : "") + ">" + esc(SRV_RESP_LABELS[k]) + "</option>";
+      }).join("") + "</select></label>" +
+      '<label>Рекомендация<input type="text" data-srv-field="recommendation" value="' + esc(s.recommendation || "") + '"></label>' +
+      '</div><div class="ork-srv-actions"><button type="button" class="workspace-button workspace-button--primary" id="ork-srv-save">Сохранить</button>' +
+      '<span class="ork-status" id="ork-srv-status"></span></div></section>';
+  }
+
+  function renderClaimTabs(pane, mediaCount) {
+    var tabs = [
+      { id: "work", label: "Работа" },
+      { id: "analysis", label: "Анализ" },
+      { id: "docs", label: "Документы", count: mediaCount },
+    ];
+    return '<div class="ork-claim-segment ork-claim-tabs" role="tablist">' + tabs.map(function (t) {
+      var cls = t.id === pane ? " ork-claim-segment__btn--active" : "";
+      var cnt = t.count ? '<span class="ork-claim-tabs__count">' + t.count + "</span>" : "";
+      return '<button type="button" class="ork-claim-segment__btn' + cls + '" data-claim-pane="' + t.id + '" role="tab">' +
+        esc(t.label) + cnt + "</button>";
+    }).join("") + "</div>";
+  }
+
+  function bindClaimInteractions(root, data) {
+    var c = data.claim;
+    if (root.querySelector(".ork-decision")) {
+      bindDecisions(root, function () { setTimeout(loadClaim, 800); });
+    }
+    var sendBtn = document.getElementById("ork-comment-send");
+    if (sendBtn) {
+      sendBtn.addEventListener("click", function () {
+        var text = document.getElementById("ork-comment-text").value.trim();
+        if (!text) return;
+        request("/api/ork/claims/" + encodeURIComponent(c.id) + "/comments", { method: "POST", body: { text: text } })
+          .then(loadClaim)
+          .catch(function (err) { document.getElementById("ork-comment-status").textContent = err.message; });
+      });
+    }
+    root.querySelectorAll("[data-claim-pane]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var pane = btn.getAttribute("data-claim-pane");
+        var url = new URL(window.location.href);
+        url.searchParams.set("pane", pane);
+        window.history.replaceState({}, "", url);
+        renderClaim(data);
+      });
+    });
+    root.querySelectorAll("[data-claim-timeline-mode]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        claimTimelineMode = btn.getAttribute("data-claim-timeline-mode") || "work";
+        claimTimelineExpanded = false;
+        renderClaim(data);
+      });
+    });
+    var moreBtn = root.querySelector("[data-claim-timeline-more]");
+    if (moreBtn) {
+      moreBtn.addEventListener("click", function () {
+        claimTimelineExpanded = true;
+        renderClaim(data);
+      });
+    }
+    var srvSave = document.getElementById("ork-srv-save");
+    if (srvSave) {
+      srvSave.addEventListener("click", function () {
+        var card = document.getElementById("ork-srv-card");
+        var body = {};
+        card.querySelectorAll("[data-srv-field]").forEach(function (el) {
+          body["srv_" + el.getAttribute("data-srv-field")] = el.value;
+        });
+        document.getElementById("ork-srv-status").textContent = "Сохраняем…";
+        request("/api/ork/claims/" + encodeURIComponent(c.id) + "/srv", { method: "PATCH", body: body })
+          .then(function () { document.getElementById("ork-srv-status").textContent = "Сохранено."; loadClaim(); })
+          .catch(function (err) { document.getElementById("ork-srv-status").textContent = err.message; });
+      });
+    }
+  }
+
+  function renderClaimHead(data, c, badges) {
+    var contact = [];
+    if (c.client_inn) contact.push("ИНН " + c.client_inn);
+    if (c.client_phone) contact.push(c.client_phone);
+    var titles = agentTitleMap(data, c);
+    var b24Task = c.b24_task_id
+      ? '<a class="ork-claim-link-strong" href="' + esc(c.b24_url || "#") + '" target="_blank" rel="noopener noreferrer">Задача Б24 №' + esc(c.b24_task_id) + " ↗</a>"
+      : (c.b24_url ? '<a class="ork-claim-link-strong" href="' + esc(c.b24_url) + '" target="_blank" rel="noopener noreferrer">Битрикс24 ↗</a>' : "");
+    return '<header class="ork-claim-head">' +
+      '<div class="ork-claim-head__row">' +
+      '<a class="ork-claim-back-link" href="/ork/claims">← Все рекламации</a>' +
+      claimDueHeadHtml(c.sla_due_at, c.sla) + renderClaimFlags(badges) + "</div>" +
+      '<div class="ork-claim-head__row ork-claim-head__row--meta">' +
+      "<span>Менеджер: " + esc(c.manager_name || "—") + "</span>" +
+      "<span>Отв.: " + esc(resolveAgentDisplayName(c.responsible_name || c.agent_title, titles) || "—") + "</span>" +
+      (contact.length ? "<span>" + esc(contact.join(" · ")) + "</span>" : "") + b24Task + "</div></header>";
   }
 
   function renderClaim(data) {
@@ -1100,62 +1638,42 @@
       return;
     }
     var c = data.claim;
-    var f = c.fields || {};
-    var slaTargets = c.sla_targets || {};
-    var idx = typeof c.stage_index === "number" ? c.stage_index : 0;
-    var stagesHtml = (data.stages || []).map(function (s, i) {
-      var cls = s.code === c.stage ? " ork-pipeline__step--current" : i < idx ? " ork-pipeline__step--done" : "";
-      return '<li class="ork-pipeline__step' + cls + '"><span class="ork-pipeline__dot" aria-hidden="true"></span><span>' + esc(s.name) + "</span></li>";
-    }).join("");
     var mine = (data.approvals || []).filter(function (a) { return a.mine; });
     var showFull = data.card_mode !== "approver";
-    var needDecision = mine.map(function (a) {
-      var drafts = c.drafts || [];
-      var mgr = drafts.find(function (d) { return d.kind === "manager_task"; });
-      var clientDraft = a.draft_text || (drafts.find(function (d) { return d.kind === "client_reply"; }) || {}).text;
-      return '<section class="ork-claim-card ork-claim-card--accent"><h2 class="ork-h2">Нужно ваше решение</h2>' +
-        '<p class="ork-muted">Этап: ' + esc(c.stage_name || "") + "</p>" +
-        '<p class="ork-row__q">' + esc(a.question) + "</p>" +
-        (mgr ? '<div class="ork-draft-box"><div class="ork-draft-box__head"><span>Задача менеджеру</span></div><div class="ork-pre">' + esc(mgr.text) + "</div></div>" : "") +
-        decisionControls(Object.assign({}, a, { draft_text: clientDraft, draft_kind: "client_reply" }), true) + "</section>";
-    }).join("");
-    var timeline = buildTimeline(data.events, c.agent_blocks, c.agent_title);
-    var appeal = renderAppealCard(c);
-    var work = showFull
-      ? '<section class="ork-claim-card ork-claim-card--timeline"><h2 class="ork-h2">Ход работы</h2><ul class="ork-events">' + timeline + "</ul>" +
-        (data.canComment !== false
-          ? '<div class="ork-agent-msg"><textarea class="ork-textarea" id="ork-comment-text" rows="2" placeholder="Написать агенту"></textarea>' +
-            '<button type="button" class="workspace-button workspace-button--primary ork-send-btn" id="ork-comment-send" aria-label="Отправить"></button></div>' +
-            '<span class="ork-status" id="ork-comment-status"></span>'
-          : "")
-      + "</section>"
+    var pane = showFull ? claimPaneFromUrl() : "work";
+    var testBanner = c.effective_test_mode
+      ? '<div class="ork-test-banner">ТЕСТ · решения уходят агенту, но он не пишет в Б24, клиентам и фабрике</div>'
       : "";
-    var agentMeta = c.agent_title
-      ? '<span class="ork-agent-title"><span class="ork-agent-title__icon" aria-hidden="true"></span>' + esc(c.agent_title) + "</span>"
-      : "";
-    root.innerHTML =
-      (c.effective_test_mode ? '<div class="ork-test-banner">ТЕСТ · решения уходят агенту, но он не пишет в Б24, клиентам и фабрике</div>' : "") +
-      (data.payment_hint_text ? '<p class="ork-srv-hint" role="note">' + esc(data.payment_hint_text) + "</p>" : "") +
-      '<header class="ork-claim-head"><h1 class="clients-page-title">№' + esc(c.claim_no) + " · " + esc(c.client_name || "") + "</h1>" +
-      '<p class="ork-muted">' + esc([c.category_label, c.type_label].filter(Boolean).join(" · ")) + "</p>" +
-      '<ol class="ork-pipeline" aria-label="Этапы рекламации">' + stagesHtml + "</ol>" +
-      '<div class="ork-claim-meta">' + agentMeta + claimDueHtml(c.sla_due_at, c.sla) +
-      (c.b24_url ? '<a class="pc-link ork-b24-link" href="' + esc(c.b24_url) + '" target="_blank" rel="noopener noreferrer">Битрикс24 ↗</a>' : "") +
-      "</div></header>" +
-      '<div class="ork-claim-layout">' +
-      '<div class="ork-claim-layout__main">' + needDecision + work + "</div>" +
-      '<div class="ork-claim-layout__side">' + (showFull ? appeal : "") + managerViewCard(mv) + "</div></div>";
-    if (needDecision) bindDecisions(root, function () { setTimeout(loadClaim, 800); });
-    var sendBtn = document.getElementById("ork-comment-send");
-    if (sendBtn) {
-      sendBtn.addEventListener("click", function () {
-        var text = document.getElementById("ork-comment-text").value.trim();
-        if (!text) return;
-        request("/api/ork/claims/" + encodeURIComponent(c.id) + "/comments", { method: "POST", body: { text: text } })
-          .then(loadClaim)
-          .catch(function (err) { document.getElementById("ork-comment-status").textContent = err.message; });
-      });
+    var titleBlock = '<h1 class="clients-page-title ork-claim-page-title">№' + esc(c.claim_no) + " · " + esc(c.client_name || "") + "</h1>" +
+      (claimSubtitleLine(c) ? '<p class="ork-claim-page-sub">' + esc(claimSubtitleLine(c)) + "</p>" : "");
+    var shellInner = renderClaimHead(data, c, data.claim_badges) +
+      renderSrvPaymentBanner(data.payment_hint, data.payment_hint_text) +
+      (showFull ? renderStageScale(data.stage_scale) : "");
+    var shell = '<div class="ork-claim-shell-card">' + shellInner + "</div>";
+    var needYou = renderNeedYouBlock(data, c, mine);
+    var body = "";
+    if (showFull) {
+      var paneHtml = "";
+      if (pane === "work") {
+        paneHtml = '<div class="ork-claim-pane">' +
+          '<section class="ork-claim-card"><h2 class="ork-h2">Агенты</h2>' + renderAgentBlocks(c.agent_blocks) + "</section>" +
+          '<section class="ork-claim-card"><h2 class="ork-h2">Черновики агентов</h2>' + renderDraftsReadonly(c.drafts) + "</section>" +
+          '<section class="ork-claim-card"><h2 class="ork-h2">Согласования</h2>' + renderApprovalsList(data.approvals) + "</section>" +
+          renderTimelineSection(data, c) + managerViewCard(mv) + "</div>";
+      } else if (pane === "analysis") {
+        paneHtml = renderAnalysisPane(data, c);
+      } else {
+        var docsRight = renderMediaList(c, true) + renderSrvSection(data, c);
+        paneHtml = '<div class="ork-claim-cols"><div class="ork-claim-pane">' + renderAppealKv(c) +
+          '</div><div class="ork-claim-pane">' + docsRight + "</div></div>";
+      }
+      body = renderClaimTabs(pane, c.media_count || 0) + paneHtml;
+    } else {
+      body = '<div class="ork-claim-layout ork-claim-layout--manager">' + managerViewCard(mv) + "</div>";
     }
+    root.innerHTML = testBanner + titleBlock + shell + needYou + body;
+    bindClaimInteractions(root, data);
+    scrollStageScaleToCurrent(root);
   }
 
   function loadClaim() {
