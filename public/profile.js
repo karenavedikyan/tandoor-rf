@@ -85,7 +85,15 @@
       identity.hidden = false;
       identity.innerHTML = '<span class="profile-identity__avatar" aria-hidden="true">' + initials + "</span>" +
         "<div><strong>" + (user.fullName || "") + "</strong><br><span class=\"profile-muted\">" +
-        (ROLE_LABELS[user.role] || user.role || "") + "</span></div>";
+        (ROLE_LABELS[user.role] || user.role || "") + "</span>" +
+        '<p class="kb-profile-link" id="kb-profile-contrib" hidden></p></div>';
+      api.apiRequest("/api/kb/me").then(function (r) {
+        var el = document.getElementById("kb-profile-contrib");
+        if (!el || !r.response.ok || !r.data) return;
+        var n = (r.data.stats && r.data.stats.entries_with_contribution) || 0;
+        el.hidden = false;
+        el.innerHTML = '<a href="/kb/mine">Мои знания · ' + n + " записей с моим вкладом</a>";
+      }).catch(function () {});
     }
     fullNameInput.value = user.fullName || "";
     emailInput.value = user.email || "";
