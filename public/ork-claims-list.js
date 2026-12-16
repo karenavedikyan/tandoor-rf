@@ -32,9 +32,9 @@
   var ui = { panel: null, colPop: null, colsDraft: null, escBound: false, fpGroupsOpen: false };
   var allRowsCache = [];
 
-  function fieldsForExpert(me) {
+  function buildFieldsContext(me) {
     var isExpert = me && me.user && (me.user.orkRoles || []).indexOf("project_expert") >= 0;
-    var f = {
+    var fields = {
       claim: { id: "claim", label: "Рекламация · сумма", group: "Работа", type: "text", pinned: true },
       num: { id: "num", label: "Номер", group: "Работа", type: "text" },
       type: { id: "type", label: "Вид обращения", group: "Работа", type: "list", key: "type_label" },
@@ -79,9 +79,22 @@
       second: { id: "second", label: "Второй согласующий", group: "Согласования", type: "bool" },
       channel: { id: "channel", label: "Канал решения", group: "Согласования", type: "list", empty: "Решения нет" },
     };
-    f._isExpert = isExpert;
-    f._expertCats = isExpert && me.user.expertCategoryLabels ? me.user.expertCategoryLabels : null;
-    return f;
+    return {
+      fields: fields,
+      isExpert: isExpert,
+      expertCats: isExpert && me && me.user && me.user.expertCategoryLabels ? me.user.expertCategoryLabels : null,
+    };
+  }
+
+  function fieldKeys(fields, opts) {
+    opts = opts || {};
+    return Object.keys(fields).filter(function (k) {
+      var f = fields[k];
+      if (!f || typeof f !== "object" || !f.id) return false;
+      if (f.hidden) return false;
+      if (opts.type && f.type !== opts.type) return false;
+      return true;
+    });
   }
 
   function colsEqual(a, b) {
@@ -109,12 +122,11 @@
   }
 
   function fieldIds() {
-    var f = fieldsForExpert(null);
-    return Object.keys(f).filter(function (k) { return k[0] !== "_" && f[k] && !f[k].hidden; });
+    return fieldKeys(buildFieldsContext(null).fields, {});
   }
 
   function parseQuery(me) {
-    var fields = fieldsForExpert(me);
+    var fields = buildFieldsContext(me).fields;
     var q = new URLSearchParams(window.location.search);
     var out = {
       cond: {}, cols: null, sort: "due", rev: false, view: "list", tab: "open", q: "", fs: false,
@@ -263,7 +275,7 @@
     return parts.join(" ");
   }
 
-  function listValues(rows, fieldId, fields) {
+  function listValues(rows, fieldId, fields, expertCats) {
     var f = fields[fieldId];
     if (!f) return [];
     var set = {};
@@ -273,8 +285,8 @@
     });
     var arr = Object.keys(set).sort(function (a, b) { return a.localeCompare(b, "ru"); });
     if (f.extraList) arr = f.extraList.concat(arr.filter(function (x) { return f.extraList.indexOf(x) < 0; }));
-    if (fieldId === "cat" && fields._expertCats) {
-      arr = arr.filter(function (v) { return fields._expertCats.indexOf(v) >= 0; });
+    if (fieldId === "cat" && expertCats) {
+      arr = arr.filter(function (v) { return expertCats.indexOf(v) >= 0; });
     }
     return arr;
   }
@@ -316,7 +328,8 @@
       var esc = ctx.esc;
       var fmtRub = ctx.fmtRub;
       var me = ctx.meCache;
-      var fields = fieldsForExpert(me);
+      var fieldsCtx = buildFieldsContext(me);
+      var fields = fieldsCtx.fields;
       var state = parseQuery(me);
       var cols = state.cols ? state.cols.filter(function (id) { return fields[id] && !fields[id].hidden; }) : DEFAULT_COLS.slice();
       if (!cols.length) cols = DEFAULT_COLS.slice();
@@ -339,8 +352,8 @@
         sortRows(rows, state.sort, state.rev, fields);
         var sum = rows.reduce(function (acc, r) { return acc + (Number(r.amount) || 0); }, 0);
         var condCount = Object.keys(state.cond).length;
-        var isExpert = fields._isExpert;
-        var expertNote = isExpert && fields._expertCats ? " · только ваши категории" : "";
+        var isExpert = fieldsCtx.isExpert;
+        var expertNote = isExpert && fieldsCtx.expertCats ? " · только ваши категории" : "";
         document.body.classList.toggle("ork-claims-fs", Boolean(state.fs));
 
         var tabSeg = ["open", "waiting_me", "overdue", "closed"].map(function (id) {
@@ -374,7 +387,7 @@
 
         var summaryCtrls = "";
         if (state.view === "summary") {
-          var listF = Object.keys(fields).filter(function (k) { return fields[k].type === "list" && !fields[k].hidden && k[0] !== "_"; });
+          var listF = fieldKeys(fields, { type: "list" });
           var o1 = listF.map(function (k) {
             return '<option value="' + esc(k) + '"' + (state.cut === k ? " selected" : "") + ">" + esc(fields[k].label) + "</option>";
           }).join("");
@@ -425,7 +438,7 @@
           body = window.OrkClaimsList.renderTable(ctx, rows, state, fields, store);
         }
 
-        var overlays = window.OrkClaimsList.renderOverlays(ctx, state, fields, rows, store, rerender);
+        var overlays = window.OrkClaimsList.renderOverlays(ctx, state, fields, fieldsCtx.expertCats, rows, store, rerender);
 
         root.innerHTML = toolbar + body + overlays;
         syncQuery(state, fields);
@@ -596,11 +609,11 @@
         '<p class="ork-cl-footnote">Считается по текущим условиям. Срок решения: от приёма до P4. Повторы: доля повторных обращений.</p></div>';
     },
 
-    colPopoverHtml: function (ctx, state, fields, fieldId, rows) {
+    colPopoverHtml: function (ctx, state, fields, fieldId, rows, expertCats) {
       var esc = ctx.esc;
       var f = fields[fieldId];
       var cur = state.cond[fieldId] || "";
-      var inner = window.OrkClaimsList.condEditorHtml(esc, f, fieldId, cur, listValues(rows, fieldId, fields));
+      var inner = window.OrkClaimsList.condEditorHtml(esc, f, fieldId, cur, listValues(rows, fieldId, fields, expertCats));
       return '<div class="ork-colpop-backdrop" data-colpop-close><div class="ork-colpop" role="dialog" data-colpop-inner>' +
         "<h3>" + esc(f.label) + "</h3>" + inner +
         '<div class="ork-colpop__actions"><button type="button" class="workspace-button workspace-button--ghost" data-colpop-clear>Сбросить</button>' +
@@ -634,8 +647,7 @@
       }).join("") + "</div>";
     },
 
-    renderOverlays: function (ctx, state, fields, rows, store, rerender) {
-      var esc = ctx.esc;
+    renderOverlays: function (ctx, state, fields, expertCats, rows, store, rerender) {
       var html = "";
       if (ui.panel === "filters") {
         html += window.OrkClaimsList.filterPanelHtml(ctx, state, fields, rows, store);
@@ -646,7 +658,7 @@
       if (ui.colPop && fields[ui.colPop]) {
         html += window.OrkClaimsList.colPopoverHtml(ctx, state, fields, ui.colPop, allRowsCache.filter(function (row) {
           return Object.keys(state.cond).every(function (k) { return matchCond(row, k, state.cond[k], fields); });
-        }));
+        }), expertCats);
       }
       return html;
     },
@@ -659,7 +671,7 @@
         return '<div class="ork-fp-cond"><span>' + esc(f.label) + ": " + esc(state.cond[k]) + '</span><button type="button" data-fp-rm="' + esc(k) + '">×</button></div>';
       }).join("");
       var groups = GROUP_ORDER.map(function (g) {
-        var items = Object.keys(fields).filter(function (k) { return fields[k].group === g && !fields[k].hidden && k[0] !== "_"; });
+        var items = fieldKeys(fields, {}).filter(function (k) { return fields[k].group === g; });
         if (!items.length) return "";
         return '<div class="ork-fp-group"><div class="ork-fp-group__title">' + esc(g) + "</div>" + items.map(function (id) {
           return '<button type="button" class="ork-fp-add" data-fp-add="' + esc(id) + '">' + esc(fields[id].label) + "</button>";
@@ -688,9 +700,7 @@
         return '<li class="ork-cp-item' + pin + '" draggable="true" data-cp-idx="' + i + '" data-cp-id="' + esc(id) + '">' +
           '<span>' + esc(f ? f.label : id) + '</span><span class="ork-cp-arrows"><button type="button" data-cp-up="' + i + '">↑</button><button type="button" data-cp-down="' + i + '">↓</button></span></li>';
       }).join("");
-      var avail = Object.keys(fields).filter(function (k) {
-        return !fields[k].hidden && k[0] !== "_" && draft.indexOf(k) < 0;
-      });
+      var avail = fieldKeys(fields, {}).filter(function (k) { return draft.indexOf(k) < 0; });
       var byGroup = GROUP_ORDER.map(function (g) {
         var items = avail.filter(function (id) { return fields[id].group === g; });
         if (!items.length) return "";
@@ -913,7 +923,7 @@
       });
       root.querySelectorAll("[data-cp-all]").forEach(function (btn) {
         btn.addEventListener("click", function () {
-          ui.colsDraft = Object.keys(fields).filter(function (k) { return !fields[k].hidden && k[0] !== "_"; });
+          ui.colsDraft = fieldKeys(fields, {});
           rerender();
         });
       });
@@ -980,6 +990,10 @@
         });
       }
     },
+
+    buildFieldsContext: buildFieldsContext,
+    fieldKeys: fieldKeys,
+    testUi: function (patch) { Object.assign(ui, patch); },
 
     readCondInput: function (root, id, f) {
       if (!f) return "";

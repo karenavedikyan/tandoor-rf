@@ -24,6 +24,7 @@ import { computeClaimSla, slaNormsFromSettings, type SlaState } from "./sla";
 export const CLAIMS_LIST_MAX_ROWS = 3000;
 
 function claimsListFetchLimit(): number {
+  if (process.env.NODE_ENV !== "test") return CLAIMS_LIST_MAX_ROWS;
   const testCap = Number(process.env.ORK_CLAIMS_LIST_MAX_TEST);
   return testCap > 0 ? testCap : CLAIMS_LIST_MAX_ROWS;
 }
