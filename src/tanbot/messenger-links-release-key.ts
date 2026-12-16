@@ -1,46 +1,96 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { MessengerChannel } from "./messenger-accounts";
 
-function releaseKeyPepper(): string {
-  return process.env.TT_OTP_PEPPER?.trim() || "dev-messenger-links-release-pepper";
+const ALGO = "aes-256-gcm";
+const IV_BYTES = 12;
+const TAG_BYTES = 16;
+
+function releaseKeyMaterial(): Buffer | null {
+  const dedicated = process.env.MESSENGER_LINKS_RELEASE_SECRET?.trim();
+  if (dedicated) {
+    return createHash("sha256").update(`messenger-links-release:v1:${dedicated}`, "utf8").digest();
+  }
+  if (process.env.NODE_ENV === "production") {
+    return null;
+  }
+  const testPepper = process.env.TT_OTP_PEPPER?.trim() || "dev-messenger-links-release-pepper";
+  return createHash("sha256").update(`messenger-links-release:v1:${testPepper}`, "utf8").digest();
 }
+
+export function messengerLinksReleaseKeysAvailable(): boolean {
+  return releaseKeyMaterial() !== null;
+}
+
+function requireReleaseKeyMaterial(): Buffer {
+  const key = releaseKeyMaterial();
+  if (!key) {
+    throw Object.assign(new Error("Ключи освобождения не настроены."), { http: 503 });
+  }
+  return key;
+}
+
+const MESSENGER_ID_RE = /^[1-9]\d{0,18}$/;
 
 export function encodeMessengerLinkReleaseKey(input: {
   channel: MessengerChannel;
-  isPrimary: boolean;
   messengerUserId: string;
 }): string {
-  const body = Buffer.from(
-    `${input.channel}:${input.isPrimary ? "p" : "a"}:${input.messengerUserId}`,
-    "utf8",
-  ).toString("base64url");
-  const sig = createHmac("sha256", releaseKeyPepper()).update(`ml:${body}`).digest("base64url");
-  return `${body}.${sig}`;
+  if (!MESSENGER_ID_RE.test(input.messengerUserId)) {
+    throw Object.assign(new Error("Некорректный аккаунт."), { http: 409 });
+  }
+  const key = requireReleaseKeyMaterial();
+  const iv = randomBytes(IV_BYTES);
+  const cipher = createCipheriv(ALGO, key, iv);
+  const plaintext = Buffer.from(`${input.channel}\0${input.messengerUserId}`, "utf8");
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([iv, ciphertext, tag]).toString("base64url");
 }
 
 export function decodeMessengerLinkReleaseKey(
-  key: string,
-): { channel: MessengerChannel; isPrimary: boolean; messengerUserId: string } | null {
-  const trimmed = key.trim();
-  const dot = trimmed.lastIndexOf(".");
-  if (dot <= 0) return null;
-  const body = trimmed.slice(0, dot);
-  const sig = trimmed.slice(dot + 1);
-  const expected = createHmac("sha256", releaseKeyPepper()).update(`ml:${body}`).digest("base64url");
+  token: string,
+): { channel: MessengerChannel; messengerUserId: string } | null {
+  const key = releaseKeyMaterial();
+  if (!key) return null;
+  let raw: Buffer;
   try {
-    const sigBuf = Buffer.from(sig, "utf8");
-    const expBuf = Buffer.from(expected, "utf8");
-    if (sigBuf.length !== expBuf.length || !timingSafeEqual(sigBuf, expBuf)) return null;
+    raw = Buffer.from(token.trim(), "base64url");
   } catch {
     return null;
   }
-  let decoded = "";
+  if (raw.length < IV_BYTES + TAG_BYTES + 1) return null;
+  const iv = raw.subarray(0, IV_BYTES);
+  const tag = raw.subarray(raw.length - TAG_BYTES);
+  const ciphertext = raw.subarray(IV_BYTES, raw.length - TAG_BYTES);
   try {
-    decoded = Buffer.from(body, "base64url").toString("utf8");
+    const decipher = createDecipheriv(ALGO, key, iv);
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+    const sep = plain.indexOf("\0");
+    if (sep <= 0) return null;
+    const channel = plain.slice(0, sep);
+    const messengerUserId = plain.slice(sep + 1);
+    if (channel !== "max" && channel !== "telegram") return null;
+    if (!MESSENGER_ID_RE.test(messengerUserId)) return null;
+    return { channel, messengerUserId };
   } catch {
     return null;
   }
-  const match = /^((?:max)|(?:telegram)):(p|a):([1-9]\d{0,18})$/.exec(decoded);
-  if (!match) return null;
-  return { channel: match[1] as MessengerChannel, isPrimary: match[2] === "p", messengerUserId: match[3]! };
+}
+
+/** Regression guard: release tokens must not contain decimal messenger IDs in plaintext. */
+export function releaseTokenLooksOpaque(token: string): boolean {
+  const trimmed = token.trim();
+  return trimmed.length >= 32 && /^[A-Za-z0-9_-]+$/.test(trimmed) && !trimmed.includes(".");
+}
+
+export function releaseTokensEqual(a: string, b: string): boolean {
+  const ab = Buffer.from(a.trim(), "utf8");
+  const bb = Buffer.from(b.trim(), "utf8");
+  if (ab.length !== bb.length) return false;
+  try {
+    return timingSafeEqual(ab, bb);
+  } catch {
+    return false;
+  }
 }

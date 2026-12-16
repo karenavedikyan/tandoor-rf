@@ -30,6 +30,16 @@ export function createMessengerLinksAdminRouter(): express.Router {
         const result = await searchMessengerLinks(client, q);
         setNoStore(res);
         res.status(200).json(result);
+      } catch (err) {
+        const http = (err as { http?: number }).http ?? 503;
+        setNoStore(res);
+        res.status(http).json(
+          apiError(
+            http >= 500 ? ERROR_CODES.SERVICE_UNAVAILABLE : ERROR_CODES.VALIDATION_ERROR,
+            err instanceof Error ? err.message : "Не удалось выполнить поиск.",
+          ),
+        );
+        return;
       } finally {
         client.release();
       }
@@ -68,7 +78,15 @@ export function createMessengerLinksAdminRouter(): express.Router {
           res.status(200).json(result);
         } catch (err) {
           await client.query("ROLLBACK");
-          throw err;
+          const http = (err as { http?: number }).http ?? 503;
+          setNoStore(res);
+          res.status(http).json(
+            apiError(
+              http >= 500 ? ERROR_CODES.SERVICE_UNAVAILABLE : ERROR_CODES.VALIDATION_ERROR,
+              err instanceof Error ? err.message : "Не удалось освободить привязку.",
+            ),
+          );
+          return;
         } finally {
           client.release();
         }

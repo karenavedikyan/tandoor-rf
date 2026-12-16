@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E" />
     <script src="/brand/theme-init.js"></script>
     <title>Привязки мессенджеров | Тандор</title>
     <link rel="stylesheet" href="/fonts/exo-2/fonts.css" />
@@ -30,7 +31,7 @@
             <section class="ml-card">
               <form id="ml-search-form" class="ml-search">
                 <label class="ml-search__field">
-                  <span class="ml-search__label">Номер сотрудника, @имя или ID аккаунта</span>
+                  <span class="ml-sr-only">Номер сотрудника, @имя или ID аккаунта</span>
                   <span class="ml-search__input-wrap">
                     <span class="ml-icon ml-icon--search" aria-hidden="true"></span>
                     <input
@@ -39,6 +40,7 @@
                       type="search"
                       inputmode="tel"
                       autocomplete="off"
+                      aria-label="Номер сотрудника, @имя или ID аккаунта"
                       placeholder="Номер сотрудника, @имя или ID аккаунта"
                     />
                   </span>

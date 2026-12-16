@@ -1,18 +1,18 @@
 import type { PoolClient } from "pg";
 import { normalizeRuPhoneE164 } from "../tan-tracker/phone-normalize";
 import { findProfilesByPhone } from "../tan-tracker/profile-phone";
-import {
-  accountTables,
-  saveMessengerAccount,
-  type MessengerChannel,
-} from "./messenger-accounts";
+import { accountTables, type MessengerChannel } from "./messenger-accounts";
 import {
   lockTanbotMaxLkUser,
   lockTanbotMaxMessenger,
   lockTanbotTelegramLkUser,
   lockTanbotTelegramMessenger,
 } from "./link-advisory-locks";
-import { decodeMessengerLinkReleaseKey, encodeMessengerLinkReleaseKey } from "./messenger-links-release-key";
+import {
+  decodeMessengerLinkReleaseKey,
+  encodeMessengerLinkReleaseKey,
+  messengerLinksReleaseKeysAvailable,
+} from "./messenger-links-release-key";
 import { insertLinkAudit as insertMaxLinkAudit } from "../tanbot-max/link-repository";
 import { insertLinkAudit as insertTelegramLinkAudit } from "../tanbot-telegram/link-repository";
 
@@ -169,7 +169,6 @@ function toDto(row: AccountRow, profileIds: Set<string>, phoneSearch: boolean): 
     channel: row.channel,
     releaseKey: encodeMessengerLinkReleaseKey({
       channel: row.channel,
-      isPrimary: row.is_primary,
       messengerUserId: row.messenger_user_id,
     }),
     username: row.username,
@@ -189,6 +188,9 @@ function toDto(row: AccountRow, profileIds: Set<string>, phoneSearch: boolean): 
 }
 
 export async function searchMessengerLinks(client: PoolClient, rawQuery: string): Promise<MessengerLinkSearchResult> {
+  if (!messengerLinksReleaseKeysAvailable()) {
+    throw Object.assign(new Error("Ключи освобождения не настроены."), { http: 503 });
+  }
   const parsed = parseSearchQuery(rawQuery);
   if (parsed.searchType === "empty" || parsed.searchType === "none") {
     return { searchType: parsed.searchType, profilePeople: [], links: [] };
@@ -266,7 +268,7 @@ async function cancelPendingDeliveries(
   await client.query(
     `UPDATE tt_automatic_receipt_account_deliveries
      SET status = 'cancelled', last_error_code = 'ADMIN_RELEASE'
-     WHERE channel = $1 AND messenger_user_id = $2 AND status = 'pending'`,
+     WHERE channel = $1 AND messenger_user_id = $2 AND status IN ('pending', 'processing')`,
     [channel, messengerUserId],
   );
 }
@@ -356,6 +358,9 @@ export async function releaseMessengerLink(
   client: PoolClient,
   input: { channel: MessengerChannel; releaseKey: string; actorUserId: string },
 ): Promise<ReleaseMessengerLinkResult> {
+  if (!messengerLinksReleaseKeysAvailable()) {
+    throw Object.assign(new Error("Ключи освобождения не настроены."), { http: 503 });
+  }
   const decoded = decodeMessengerLinkReleaseKey(input.releaseKey);
   if (!decoded || decoded.channel !== input.channel) {
     throw Object.assign(new Error("Привязка не найдена или устарела."), { http: 409 });
@@ -369,8 +374,8 @@ export async function releaseMessengerLink(
   }>(
     `SELECT a.user_id::text, u.full_name, a.is_primary, a.${prefix}_username AS username
      FROM ${all} a JOIN users u ON u.id = a.user_id
-     WHERE a.${prefix}_user_id = $1 AND a.is_primary = $2`,
-    [decoded.messengerUserId, decoded.isPrimary],
+     WHERE a.${prefix}_user_id = $1`,
+    [decoded.messengerUserId],
   )).rows[0];
   if (!row) {
     throw Object.assign(new Error("Привязка уже освобождена."), { http: 409 });
@@ -380,24 +385,25 @@ export async function releaseMessengerLink(
   await lockMessengerPair(client, input.channel, row.user_id, messengerId);
 
   const stillThere = (await client.query(
-    `SELECT 1 FROM ${all} a WHERE a.${prefix}_user_id = $1 AND a.is_primary = $2`,
-    [decoded.messengerUserId, decoded.isPrimary],
+    `SELECT 1 FROM ${all} a WHERE a.${prefix}_user_id = $1`,
+    [decoded.messengerUserId],
   )).rowCount;
   if (!stillThere) {
     throw Object.assign(new Error("Привязка уже освобождена."), { http: 409 });
   }
 
-  const table = decoded.isPrimary ? primary : additional;
-  await cancelPendingDeliveries(client, input.channel, row.user_id, decoded.messengerUserId, decoded.isPrimary);
+  const isPrimary = row.is_primary;
+  const table = isPrimary ? primary : additional;
+  await cancelPendingDeliveries(client, input.channel, row.user_id, decoded.messengerUserId, isPrimary);
   await client.query(`DELETE FROM ${table} WHERE ${prefix}_user_id = $1`, [decoded.messengerUserId]);
-  if (decoded.isPrimary) {
+  if (isPrimary) {
     await promoteAdditionalIfNeeded(client, input.channel, row.user_id);
   }
   await insertAdminReleaseAudit(client, input.channel, {
     holderUserId: row.user_id,
     actorUserId: input.actorUserId,
     messengerUserId: decoded.messengerUserId,
-    isPrimary: decoded.isPrimary,
+    isPrimary,
   });
 
   return {

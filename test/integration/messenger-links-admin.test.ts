@@ -4,10 +4,12 @@ import request from "supertest";
 import { closePool, getPool, resetPoolForTests } from "../../src/db/pool";
 import { createTestUser, getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
 import { saveMessengerAccount } from "../../src/tanbot/messenger-accounts";
-import { encodeMessengerLinkReleaseKey } from "../../src/tanbot/messenger-links-release-key";
+import {
+  encodeMessengerLinkReleaseKey,
+  releaseTokenLooksOpaque,
+} from "../../src/tanbot/messenger-links-release-key";
 import { enqueueNotificationOutbox } from "../../src/tanbot-telegram/outbox";
 import { ensurePartyForUserOnWrite } from "../../src/tan-tracker/repository";
-import { enqueueAutomaticReceiptCode } from "../../src/tan-tracker/automatic-receipt-codes";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const PASSWORD = "StrongPass123!";
@@ -55,12 +57,14 @@ describe("admin messenger links search and release", { concurrency: false }, () 
   let userA = "";
   let userB = "";
   let app: Awaited<ReturnType<typeof loadApp>>;
+  let maxReleaseKey = "";
+  let tgPrimaryReleaseKey = "";
+  let tgExtraReleaseKey = "";
 
   before(async () => {
     const databaseUrl = getIntegrationDatabaseUrl();
     setIntegrationEnv(databaseUrl, ORIGIN);
     await prepareDatabase(databaseUrl);
-    process.env.TT_EXTERNAL_MESSENGER_ENABLED = "true";
     adminId = (
       await createTestUser({
         databaseUrl,
@@ -100,15 +104,12 @@ describe("admin messenger links search and release", { concurrency: false }, () 
     await getPool()!.query("UPDATE users SET additional_phone=$2 WHERE id=$1", [userA, pB]);
 
     await withClient(async (c) => {
-      await saveMessengerAccount(c, {
-        channel: "max",
-        userId: userB,
-        messengerUserId: "88001001",
-        messengerChatId: "88001001",
-        username: "HeldMax",
-        phone: pA,
-        enabled: true,
-      });
+      await c.query(
+        `INSERT INTO tanbot_max_accounts
+          (user_id, max_user_id, max_chat_id, max_username, phone_e164, notifications_enabled)
+         VALUES ($1::uuid, 88001001, 88001001, 'HeldMax', $2, TRUE)`,
+        [userB, pA],
+      );
       await saveMessengerAccount(c, {
         channel: "telegram",
         userId: userA,
@@ -127,9 +128,6 @@ describe("admin messenger links search and release", { concurrency: false }, () 
         phone: pB,
         enabled: false,
       });
-      await c.query(
-        `UPDATE tanbot_telegram_accounts SET stopped_at=NOW() WHERE telegram_user_id='88001004'`,
-      );
       await saveMessengerAccount(c, {
         channel: "telegram",
         userId: userB,
@@ -159,8 +157,27 @@ describe("admin messenger links search and release", { concurrency: false }, () 
          VALUES ('ML-TR-1', 'MLTR1', 'Тест', 'waiting', $1, $1, $2, $2, 1, 1)`,
         [holder.id, recipient.id],
       );
-      await enqueueAutomaticReceiptCode(c, "ML-TR-1");
+      const jobId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO tt_automatic_receipt_codes
+            (id, transfer_id, handoff_version, pending_party_id, channel, messenger_user_id, messenger_chat_id, generation)
+           VALUES (gen_random_uuid(), 'ML-TR-1', 1, $1::uuid, 'max', '88001001', '88001001', 1)
+           RETURNING id::text`,
+          [recipient.id],
+        )
+      ).rows[0]!.id;
+      await c.query(
+        `INSERT INTO tt_automatic_receipt_account_deliveries
+          (job_id, delivery_epoch, generation, channel, messenger_user_id, messenger_chat_id, status)
+         VALUES ($1::uuid, gen_random_uuid(), 1, 'max', '88001001', '88001001', 'pending')`,
+        [jobId],
+      );
     });
+
+    maxReleaseKey = encodeMessengerLinkReleaseKey({ channel: "max", messengerUserId: "88001001" });
+    tgPrimaryReleaseKey = encodeMessengerLinkReleaseKey({ channel: "telegram", messengerUserId: "88001002" });
+    tgExtraReleaseKey = encodeMessengerLinkReleaseKey({ channel: "telegram", messengerUserId: "88001003" });
+    assert.ok(releaseTokenLooksOpaque(maxReleaseKey));
 
     adminCookie = await login("ml-admin@test.local");
     managerCookie = await login("ml-manager@test.local");
@@ -179,13 +196,17 @@ describe("admin messenger links search and release", { concurrency: false }, () 
   });
 
   it("searches by phone, username case, and account id without leaking full ids", async () => {
-    const phone = await request(app).get("/api/admin/messenger-links?q=8900001001").set(headers(adminCookie));
+    const phone = await request(app).get("/api/admin/messenger-links?q=89000001001").set(headers(adminCookie));
     assert.equal(phone.status, 200);
     assert.equal(phone.body.searchType, "phone");
     assert.ok(phone.body.profilePeople.some((p: { id: string }) => p.id === userA));
-    assert.ok(phone.body.links.some((l: { mismatch: boolean }) => l.mismatch));
+    assert.ok(!phone.body.profilePeople.some((p: { id: string }) => p.id === userB));
+    assert.ok(phone.body.links.some((l: { mismatch: boolean; holder: { id: string } }) => l.mismatch && l.holder.id === userB));
     const raw = JSON.stringify(phone.body);
     assert.doesNotMatch(raw, /8800100[1-4]/);
+    for (const link of phone.body.links) {
+      assert.ok(releaseTokenLooksOpaque(link.releaseKey));
+    }
 
     const user = await request(app).get("/api/admin/messenger-links?q=@heldmax").set(headers(adminCookie));
     assert.equal(user.status, 200);
@@ -204,8 +225,8 @@ describe("admin messenger links search and release", { concurrency: false }, () 
     assert.equal(empty.body.searchType, "empty");
   });
 
-  it("releases stopped additional and records audit", async () => {
-    const stoppedKey = encodeMessengerLinkReleaseKey({ channel: "telegram", isPrimary: true, messengerUserId: "88001004" });
+  it("releases stopped primary and records audit", async () => {
+    const stoppedKey = encodeMessengerLinkReleaseKey({ channel: "telegram", messengerUserId: "88001004" });
     assert.equal(
       (await request(app).post("/api/admin/messenger-links/release").set(headers(adminCookie)).send({
         channel: "telegram",
@@ -220,22 +241,6 @@ describe("admin messenger links search and release", { concurrency: false }, () 
   });
 
   it("releases max account, cancels deliveries, allows reconnect for another user", async () => {
-    const maxKey = encodeMessengerLinkReleaseKey({ channel: "max", isPrimary: true, messengerUserId: "88001001" });
-    assert.equal(
-      (await request(app).post("/api/admin/messenger-links/release").set(headers(adminCookie)).send({
-        channel: "max",
-        releaseKey: maxKey,
-      })).status,
-      200,
-    );
-    const outbox = await getPool()!.query("SELECT status FROM tanbot_notification_outbox WHERE idempotency_key='ml-test-outbox-1'");
-    assert.equal(outbox.rows[0]?.status, "cancelled");
-    const delivery = await getPool()!.query(
-      `SELECT status FROM tt_automatic_receipt_account_deliveries
-       WHERE messenger_user_id='88001001' AND status='cancelled'`,
-    );
-    assert.ok(delivery.rowCount && delivery.rowCount > 0);
-
     await withClient(async (c) => {
       await assert.rejects(
         () =>
@@ -252,9 +257,24 @@ describe("admin messenger links search and release", { concurrency: false }, () 
       );
     });
 
+    assert.equal(
+      (await request(app).post("/api/admin/messenger-links/release").set(headers(adminCookie)).send({
+        channel: "max",
+        releaseKey: maxReleaseKey,
+      })).status,
+      200,
+    );
+    const outbox = await getPool()!.query("SELECT status FROM tanbot_notification_outbox WHERE idempotency_key='ml-test-outbox-1'");
+    assert.equal(outbox.rows[0]?.status, "cancelled");
+    const delivery = await getPool()!.query(
+      `SELECT status FROM tt_automatic_receipt_account_deliveries
+       WHERE messenger_user_id='88001001' AND status='cancelled'`,
+    );
+    assert.ok(delivery.rowCount && delivery.rowCount > 0);
+
     const again = await request(app).post("/api/admin/messenger-links/release").set(headers(adminCookie)).send({
       channel: "max",
-      releaseKey: maxKey,
+      releaseKey: maxReleaseKey,
     });
     assert.equal(again.status, 409);
 
@@ -278,30 +298,20 @@ describe("admin messenger links search and release", { concurrency: false }, () 
     assert.equal((await getPool()!.query("SELECT 1 FROM tanbot_telegram_all_accounts WHERE user_id=$1", [userB])).rowCount, 0);
   });
 
-  it("releasing primary telegram promotes additional and releasing additional works", async () => {
-    const primaryKey = encodeMessengerLinkReleaseKey({ channel: "telegram", isPrimary: true, messengerUserId: "88001002" });
+  it("releasing primary promotes additional; same release key works after promotion", async () => {
     assert.equal(
       (await request(app).post("/api/admin/messenger-links/release").set(headers(adminCookie)).send({
         channel: "telegram",
-        releaseKey: primaryKey,
+        releaseKey: tgPrimaryReleaseKey,
       })).status,
       200,
     );
     const primary = await getPool()!.query("SELECT telegram_user_id::text FROM tanbot_telegram_accounts WHERE user_id=$1", [userA]);
     assert.equal(primary.rows[0]?.telegram_user_id, "88001003");
-    const extraKey = encodeMessengerLinkReleaseKey({ channel: "telegram", isPrimary: false, messengerUserId: "88001003" });
     assert.equal(
       (await request(app).post("/api/admin/messenger-links/release").set(headers(adminCookie)).send({
         channel: "telegram",
-        releaseKey: extraKey,
-      })).status,
-      409,
-    );
-    const extraKeyPrimary = encodeMessengerLinkReleaseKey({ channel: "telegram", isPrimary: true, messengerUserId: "88001003" });
-    assert.equal(
-      (await request(app).post("/api/admin/messenger-links/release").set(headers(adminCookie)).send({
-        channel: "telegram",
-        releaseKey: extraKeyPrimary,
+        releaseKey: tgExtraReleaseKey,
       })).status,
       200,
     );

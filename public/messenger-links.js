@@ -24,9 +24,19 @@
   };
 
   function channelIcon(channel) {
-    return channel === "max"
-      ? '<span class="ml-icon ml-icon--max" aria-hidden="true"></span>'
-      : '<span class="ml-icon ml-icon--telegram" aria-hidden="true"></span>';
+    var kind = channel === "max" ? "max" : "telegram";
+    return (
+      '<span class="ml-row__channel ml-row__channel--' +
+      kind +
+      '" aria-hidden="true"><span class="ml-icon ml-icon--' +
+      kind +
+      '"></span></span>'
+    );
+  }
+
+  function accountShortLabel(link) {
+    var name = channelNames[link.channel] || link.channel;
+    return link.username ? name + " @" + link.username : name;
   }
 
   function formatLinkedAt(iso) {
@@ -110,7 +120,7 @@
   }
 
   function renderConfirm(link) {
-    var title = accountTitle(link);
+    var title = accountShortLabel(link);
     var notifyPart = link.notificationsEnabled ? " и перестанет получать у него уведомления" : "";
     return (
       '<div class="ml-confirm" role="alertdialog" aria-labelledby="ml-confirm-title-' +
@@ -157,7 +167,7 @@
         : '<button type="button" class="workspace-button workspace-button--secondary ml-row__release" data-ml="open-release" data-key="' +
           esc(link.releaseKey) +
           '" aria-label="Освободить ' +
-          esc(accountTitle(link)) +
+          esc(accountShortLabel(link)) +
           '">Освободить</button>';
     var confirm =
       state.openConfirmKey === link.releaseKey && !freed ? renderConfirm(link) : "";
