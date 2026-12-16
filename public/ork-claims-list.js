@@ -319,6 +319,125 @@
     return parts.join(" ");
   }
 
+  var SUMMARY_EMPTY_LABEL = "не указано";
+  var STAGE_MAIN_ORDER = ["P1", "P2", "P3", "BRANCH", "P4", "P5", "P6", "P7"];
+
+  function stageSortKey(code) {
+    if (!code) return 99999;
+    var idx = STAGE_MAIN_ORDER.indexOf(code);
+    if (idx >= 0) return idx;
+    if (code.indexOf("M") === 0) return 80 + (parseInt(code.slice(1), 10) || 0);
+    if (code.indexOf("F") === 0) return 120 + (parseInt(code.slice(1), 10) || 0);
+    return 500;
+  }
+
+  function summaryBucket(row, fieldId, fields) {
+    var f = fields[fieldId];
+    if (!f) return { label: SUMMARY_EMPTY_LABEL, filter: "", empty: true, stageKey: 99999 };
+    var raw = f.key ? row[f.key] : row[f.id];
+    if (f.id === "waits" && Array.isArray(row.waits)) raw = row.waits.length ? row.waits.join(", ") : "";
+    if (raw === null || raw === undefined || raw === "") {
+      return {
+        label: SUMMARY_EMPTY_LABEL,
+        filter: LIST_EMPTY_TOKEN,
+        empty: true,
+        stageKey: stageSortKey(row.stage),
+      };
+    }
+    var label = String(raw);
+    return {
+      label: label,
+      filter: label,
+      empty: false,
+      stageKey: fieldId === "stage" ? stageSortKey(row.stage) : 0,
+    };
+  }
+
+  function p4Reached(row) {
+    var st = row.stage || "";
+    if (st === "P4" || st === "P5" || st === "P6" || st === "P7") return true;
+    if (st.indexOf("M") === 0 || st.indexOf("F") === 0) return true;
+    return false;
+  }
+
+  function p4ResolveMs(row) {
+    if (!p4Reached(row) || !row.created) return NaN;
+    var end = row.closed ? new Date(row.closed).getTime() : Date.now();
+    var start = new Date(row.created).getTime();
+    if (!Number.isFinite(end) || !Number.isFinite(start) || end <= start) return NaN;
+    return end - start;
+  }
+
+  function avgP4Duration(rows) {
+    var acc = 0;
+    var n = 0;
+    rows.forEach(function (row) {
+      var ms = p4ResolveMs(row);
+      if (Number.isFinite(ms)) { acc += ms; n += 1; }
+    });
+    return n ? acc / n : NaN;
+  }
+
+  function fmtSummaryNum(n) {
+    return n > 0 ? String(n) : "—";
+  }
+
+  function fmtMoneyShort(n, fmtRub) {
+    if (!(n > 0)) return "—";
+    if (n >= 1000000) return (Math.round(n / 100000) / 10).toString().replace(".", ",") + " млн ₽";
+    if (n >= 1000) return Math.round(n / 1000) + " тыс ₽";
+    return fmtRub(n);
+  }
+
+  function metricRaw(rows, pm) {
+    if (pm === "sum") return rows.reduce(function (a, r) { return a + (Number(r.amount) || 0); }, 0);
+    if (pm === "late") return rows.filter(function (r) { return r.sla === "overdue"; }).length;
+    if (pm === "avg") return avgP4Duration(rows);
+    if (pm === "rep") {
+      if (!rows.length) return 0;
+      return Math.round((rows.filter(function (r) { return r.repeat; }).length / rows.length) * 100);
+    }
+    return rows.length;
+  }
+
+  function metricCellText(val, pm, fmtRub) {
+    if (pm === "sum") return fmtMoneyShort(val, fmtRub);
+    if (pm === "late") return val > 0 ? String(val) : "—";
+    if (pm === "avg") return Number.isFinite(val) ? fmtDuration(val) : "—";
+    if (pm === "rep") return val > 0 ? val + "%" : "—";
+    return val > 0 ? String(val) : "—";
+  }
+
+  function sortSummaryKeys(keys, groups, cut) {
+    var SLA_ORDER = { Просрочено: 0, "На грани": 1, "В норме": 2, Закрыта: 3 };
+    keys.sort(function (a, b) {
+      var ga = groups[a];
+      var gb = groups[b];
+      if (ga.empty !== gb.empty) return ga.empty ? 1 : -1;
+      if (cut === "stage") {
+        var sk = ga.stageKey - gb.stageKey;
+        if (sk) return sk;
+      }
+      if (cut === "sla") {
+        var sa = SLA_ORDER[ga.label] != null ? SLA_ORDER[ga.label] : 50;
+        var sb = SLA_ORDER[gb.label] != null ? SLA_ORDER[gb.label] : 50;
+        if (sa !== sb) return sa - sb;
+      }
+      var ca = ga.rows.length;
+      var cb = gb.rows.length;
+      if (ca !== cb) return cb - ca;
+      return ga.label.localeCompare(gb.label, "ru");
+    });
+  }
+
+  function summaryFootnote(isExpert, twoAxis, pmLabel) {
+    var base = twoAxis
+      ? "Показатель: " + pmLabel + ". Считается по текущим условиям. Красным отмечены ячейки с просрочкой."
+      : "Считается по текущим условиям. Срок решения: от приёма до P4. Повторы: доля повторных обращений.";
+    if (isExpert) base += " Только ваши категории.";
+    return base;
+  }
+
   function listValues(rows, fieldId, fields, expertCats) {
     var f = fields[fieldId];
     if (!f) return [];
@@ -545,27 +664,39 @@
             '<button type="button" class="ork-chip__x" data-cl-rm="' + esc(k) + '" aria-label="Убрать">×</button></span>';
         }).join("");
 
+        if (state.cut2 && state.cut2 === state.cut) state.cut2 = "";
+        if (!state.cut2 && state.pm !== "n") state.pm = "n";
+
         var summaryCtrls = "";
         if (state.view === "summary") {
           var listF = fieldKeys(fields, { type: "list" });
+          if (!state.cut || listF.indexOf(state.cut) < 0) state.cut = listF[0] || "cat";
           var o1 = listF.map(function (k) {
             return '<option value="' + esc(k) + '"' + (state.cut === k ? " selected" : "") + ">" + esc(fields[k].label) + "</option>";
           }).join("");
-          var o2 = '<option value="">—</option>' + listF.map(function (k) {
+          var o2 = '<option value="">не нужно</option>' + listF.filter(function (k) { return k !== state.cut; }).map(function (k) {
             return '<option value="' + esc(k) + '"' + (state.cut2 === k ? " selected" : "") + ">" + esc(fields[k].label) + "</option>";
           }).join("");
-          var oPm = PM_OPTS.map(function (p) {
-            return '<option value="' + p.id + '"' + (state.pm === p.id ? " selected" : "") + ">" + esc(p.label) + "</option>";
-          }).join("");
+          var pmBlock = "";
+          if (state.cut2) {
+            var oPm = PM_OPTS.map(function (p) {
+              return '<option value="' + p.id + '"' + (state.pm === p.id ? " selected" : "") + ">" + esc(p.label) + "</option>";
+            }).join("");
+            pmBlock = '<label class="ork-cl-pick"><span>Показатель</span><select class="field__input ork-cl-pick__sel" data-cl-pm>' + oPm + "</select></label>";
+          }
           summaryCtrls = '<div class="ork-cl-summary-ctrl">' +
-            '<label class="ork-cl-pick"><span>Группировать по</span><select class="field__input" data-cl-cut>' + o1 + "</select></label>" +
-            '<label class="ork-cl-pick"><span>и по</span><select class="field__input" data-cl-cut2>' + o2 + "</select></label>" +
-            '<label class="ork-cl-pick"><span>Показатель</span><select class="field__input" data-cl-pm>' + oPm + "</select></label></div>";
+            '<label class="ork-cl-pick"><span>Группировать по</span><select class="field__input ork-cl-pick__sel" data-cl-cut>' + o1 + "</select></label>" +
+            '<label class="ork-cl-pick"><span>и по</span><select class="field__input ork-cl-pick__sel" data-cl-cut2>' + o2 + "</select></label>" + pmBlock + "</div>";
         }
 
         var colsBtn = state.view === "list"
           ? '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn" data-cl-cols><span class="ork-cl-iconbtn__ico ork-ico-cols" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">Колонки</span></button>'
           : "";
+        var statsHtml = state.view === "list"
+          ? '<span class="ork-muted ork-cl-stats">Показано ' + rows.length + " из " + allRowsCache.length + " · на сумму " + fmtRub(sum) + expertNote + "</span>"
+          : "";
+        var bar3Left = state.view === "summary" ? summaryCtrls : statsHtml;
+        var bar3Cls = "ork-cl-bar3" + (state.view === "summary" ? " ork-cl-bar3--summary" : "");
 
         var toolbar =
           '<div class="ork-cl-shell' + (state.fs ? " ork-cl-shell--fs" : "") + '">' +
@@ -577,9 +708,8 @@
           '<button type="button" class="ork-cl-filtbtn" data-cl-filters><span class="ork-cl-filtbtn__ico" aria-hidden="true"></span>Фильтры' +
           (condCount ? '<span class="ork-cl-filtbtn__n">' + condCount + "</span>" : "") + "</button></div></div>" +
           '<div class="ork-cl-bar2">' + quickHtml + viewsBlock + "</div>" +
-          '<div class="ork-cl-bar3">' +
-          '<div class="ork-cl-bar3__left">' + (state.view === "summary" ? summaryCtrls : "") +
-          '<span class="ork-muted ork-cl-stats">Показано ' + rows.length + " из " + allRowsCache.length + " · на сумму " + fmtRub(sum) + expertNote + "</span></div>" +
+          '<div class="' + bar3Cls + '">' +
+          '<div class="ork-cl-bar3__left">' + bar3Left + "</div>" +
           '<div class="ork-cl-bar3__right">' + colsBtn +
           '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn ork-cl-toolbtn--sq" data-cl-fs title="На весь экран" aria-label="На весь экран"><span class="ork-cl-iconbtn__ico ork-ico-fs" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">На весь экран</span></button>' +
           '<div class="ork-cl-toggle"><button type="button" data-cl-view="list"' + (state.view === "list" ? ' class="ork-cl-toggle__on"' : "") +
@@ -591,9 +721,14 @@
 
         var body = "";
         if (!rows.length) {
-          body = '<div class="ork-cl-card ork-empty-block"><p>Нет совпадений</p><button type="button" class="workspace-button workspace-button--secondary" data-cl-reset>Сбросить поиск и условия</button></div>';
+          if (state.view === "summary") {
+            body = '<div class="ork-cl-card ork-empty-block"><p>Нет рекламаций для свода. Измените условия или нажмите «Сбросить».</p>' +
+              '<button type="button" class="workspace-button workspace-button--secondary" data-cl-reset>Сбросить</button></div>';
+          } else {
+            body = '<div class="ork-cl-card ork-empty-block"><p>Нет совпадений</p><button type="button" class="workspace-button workspace-button--secondary" data-cl-reset>Сбросить поиск и условия</button></div>';
+          }
         } else if (state.view === "summary") {
-          body = window.OrkClaimsList.renderSummary(ctx, rows, state, fields, allRowsCache);
+          body = window.OrkClaimsList.renderSummary(ctx, rows, state, fields, fieldsCtx);
         } else {
           body = window.OrkClaimsList.renderTable(ctx, rows, state, fields, fieldsCtx, store);
         }
@@ -734,61 +869,132 @@
         foot + extraHtml + "</article>";
     },
 
-    renderSummary: function (ctx, rows, state, fields) {
+    renderSummary: function (ctx, rows, state, fields, fieldsCtx) {
       var esc = ctx.esc;
       var fmtRub = ctx.fmtRub;
       var cut = state.cut || "cat";
       var cut2 = state.cut2 || "";
+      var isExpert = fieldsCtx && fieldsCtx.isExpert;
+      var f1 = fields[cut];
+      var f2 = cut2 ? fields[cut2] : null;
+      var pm = state.pm || "n";
+      var pmLabel = (PM_OPTS.filter(function (p) { return p.id === pm; })[0] || PM_OPTS[0]).label.toLowerCase();
+
+      if (cut2) {
+        var rowMap = {};
+        var colMap = {};
+        var matrix = {};
+        rows.forEach(function (row) {
+          var b1 = summaryBucket(row, cut, fields);
+          var b2 = summaryBucket(row, cut2, fields);
+          var rk = b1.label;
+          var ck = b2.label;
+          if (!rowMap[rk]) rowMap[rk] = { label: b1.label, filter: b1.filter, empty: b1.empty, stageKey: b1.stageKey, rows: [] };
+          if (!colMap[ck]) colMap[ck] = { label: b2.label, filter: b2.filter, empty: b2.empty, stageKey: b2.stageKey };
+          else colMap[ck].stageKey = Math.min(colMap[ck].stageKey, b2.stageKey);
+          rowMap[rk].rows.push(row);
+          rowMap[rk].stageKey = Math.min(rowMap[rk].stageKey, b1.stageKey);
+          var mkey = rk + "§" + ck;
+          if (!matrix[mkey]) matrix[mkey] = [];
+          matrix[mkey].push(row);
+        });
+        var rowKeys = Object.keys(rowMap);
+        var colKeys = Object.keys(colMap);
+        sortSummaryKeys(rowKeys, rowMap, cut);
+        colKeys.sort(function (a, b) {
+          var ga = colMap[a];
+          var gb = colMap[b];
+          if (ga.empty !== gb.empty) return ga.empty ? 1 : -1;
+          if (cut2 === "stage") {
+            var sk = ga.stageKey - gb.stageKey;
+            if (sk) return sk;
+          }
+          return ga.label.localeCompare(gb.label, "ru");
+        });
+        var colTitle = (f1 ? f1.label : cut) + " / " + (f2 ? f2.label : cut2);
+        var head = colKeys.map(function (ck) {
+          var c = colMap[ck];
+          return '<th class="ork-num"><button type="button" class="ork-sum-link" data-sum-drill data-sum-cut="' + esc(cut2) + '" data-sum-val="' + esc(c.filter) + '">' + esc(c.label) + "</button></th>";
+        }).join("") + '<th class="ork-num">Всего</th>';
+        var body = rowKeys.map(function (rk) {
+          var rg = rowMap[rk];
+          var cells = colKeys.map(function (ck) {
+            var cellRows = matrix[rk + "§" + ck] || [];
+            var late = cellRows.some(function (r) { return r.sla === "overdue"; });
+            var val = metricRaw(cellRows, pm);
+            var txt = cellRows.length ? metricCellText(val, pm, fmtRub) : '<span class="ork-sum-dot">·</span>';
+            return '<td class="ork-num ork-sum-pivot-cell' + (late ? " ork-sum-pivot-cell--late" : "") + (cellRows.length ? "" : " ork-sum-pivot-cell--empty") + '">' +
+              (cellRows.length
+                ? '<button type="button" class="ork-sum-pivot-btn" data-sum-drill data-sum-cut="' + esc(cut) + '" data-sum-val="' + esc(rg.filter) + '" data-sum-cut2="' + esc(cut2) + '" data-sum-val2="' + esc(colMap[ck].filter) + '">' + txt + "</button>"
+                : txt) + "</td>";
+          }).join("");
+          var rowTotal = metricRaw(rg.rows, pm);
+          var rowLate = rg.rows.some(function (r) { return r.sla === "overdue"; });
+          return '<tr class="ork-sum-row" data-cut-val="' + esc(rg.filter) + '" data-cut2-val="">' +
+            '<td class="ork-sum-row-hd"><button type="button" class="ork-sum-link" data-sum-drill data-sum-cut="' + esc(cut) + '" data-sum-val="' + esc(rg.filter) + '">' + esc(rg.label) + "</button></td>" +
+            cells +
+            '<td class="ork-num ork-sum-pivot-cell' + (rowLate ? " ork-sum-pivot-cell--late" : "") + '"><button type="button" class="ork-sum-pivot-btn" data-sum-drill data-sum-cut="' + esc(cut) + '" data-sum-val="' + esc(rg.filter) + '">' +
+            metricCellText(rowTotal, pm, fmtRub) + "</button></td></tr>";
+        }).join("");
+        var footCells = colKeys.map(function (ck) {
+          var colRows = [];
+          rows.forEach(function (row) {
+            var b2 = summaryBucket(row, cut2, fields);
+            if (b2.label === ck) colRows.push(row);
+          });
+          var late = colRows.some(function (r) { return r.sla === "overdue"; });
+          return '<td class="ork-num ork-sum-pivot-cell' + (late ? " ork-sum-pivot-cell--late" : "") + '"><button type="button" class="ork-sum-pivot-btn" data-sum-drill data-sum-cut="' + esc(cut2) + '" data-sum-val="' + esc(colMap[ck].filter) + '">' +
+            metricCellText(metricRaw(colRows, pm), pm, fmtRub) + "</button></td>";
+        }).join("");
+        var grandLate = rows.some(function (r) { return r.sla === "overdue"; });
+        return '<div class="ork-cl-card ork-cl-summary-card"><div class="ork-cl-table-wrap ork-sum-wrap"><table class="ork-table ork-sum-table ork-sum-table--pivot"><thead><tr>' +
+          "<th>" + esc(colTitle) + "</th>" + head + "</tr></thead><tbody>" + body +
+          '<tr class="ork-sum-total"><td>Итого</td>' + footCells +
+          '<td class="ork-num ork-sum-pivot-cell' + (grandLate ? " ork-sum-pivot-cell--late" : "") + '">' + metricCellText(metricRaw(rows, pm), pm, fmtRub) + "</td>" +
+          "</tr></tbody></table></div><p class=\"ork-cl-footnote\">" + esc(summaryFootnote(isExpert, true, pmLabel)) + "</p></div>";
+      }
+
       var groups = {};
       rows.forEach(function (row) {
-        var k1 = fieldVal(row, fields[cut] || { id: cut }) || "—";
-        var k2 = cut2 ? (fieldVal(row, fields[cut2] || { id: cut2 }) || "—") : "";
-        var key = String(k1) + "§" + String(k2);
-        if (!groups[key]) groups[key] = { k1: k1, k2: k2, rows: [] };
+        var b = summaryBucket(row, cut, fields);
+        var key = b.label;
+        if (!groups[key]) groups[key] = { label: b.label, filter: b.filter, empty: b.empty, stageKey: b.stageKey, rows: [] };
         groups[key].rows.push(row);
+        if (b.stageKey < groups[key].stageKey) groups[key].stageKey = b.stageKey;
       });
-      var keys = Object.keys(groups).sort(function (a, b) { return a.localeCompare(b, "ru"); });
+      var keys = Object.keys(groups);
+      sortSummaryKeys(keys, groups, cut);
       var maxN = 0;
       keys.forEach(function (k) { maxN = Math.max(maxN, groups[k].rows.length); });
 
-      function avgDays(gs) {
-        var acc = 0;
-        var n = 0;
-        gs.rows.forEach(function (r) {
-          if (!r.closed || !r.created) return;
-          var ms = new Date(r.closed).getTime() - new Date(r.created).getTime();
-          if (ms > 0) { acc += ms; n += 1; }
-        });
-        return n ? Math.round(acc / n / 86400000) + " дн" : "—";
-      }
-
-      function fmtNum(n) { return n > 0 ? String(n) : "—"; }
-      function fmtMoney(n) { return n > 0 ? fmtRub(n) : "—"; }
-
-      var colTitle = (fields[cut] && fields[cut].label) || "Группа";
+      var colTitle = (f1 && f1.label) || "Группа";
       var body = keys.map(function (key) {
         var g = groups[key];
         var lateN = g.rows.filter(function (r) { return r.sla === "overdue"; }).length;
         var sum = g.rows.reduce(function (a, r) { return a + (Number(r.amount) || 0); }, 0);
         var rep = g.rows.length ? Math.round((g.rows.filter(function (r) { return r.repeat; }).length / g.rows.length) * 100) : 0;
         var barW = maxN ? Math.round((g.rows.length / maxN) * 100) : 0;
-        var label = esc(String(g.k1)) + (g.k2 ? " / " + esc(String(g.k2)) : "");
-        return '<tr class="ork-sum-row" data-cut-val="' + esc(String(g.k1)) + '" data-cut2-val="' + esc(String(g.k2)) + '">' +
-          '<td><button type="button" class="ork-sum-link" data-sum-cut="' + esc(cut) + '" data-sum-val="' + esc(String(g.k1)) + '">' + label + "</button></td>" +
-          '<td class="ork-num"><div class="ork-sum-bar-wrap"><div class="ork-sum-bar" style="width:' + barW + '%"></div><span>' + fmtNum(g.rows.length) + "</span></div></td>" +
-          '<td class="ork-num">' + fmtMoney(sum) + "</td>" +
-          '<td class="ork-num' + (lateN ? " ork-overdue" : "") + '">' + fmtNum(lateN) + "</td>" +
-          '<td class="ork-num">' + avgDays(g) + "</td>" +
+        var sub = cut === "mgr" && g.rows[0] && g.rows[0].rop
+          ? '<div class="ork-sum-mgr-sub">РОП ' + esc(g.rows[0].rop) + "</div>" : "";
+        return '<tr class="ork-sum-row ork-sum-row--drill" data-sum-cut="' + esc(cut) + '" data-cut-val="' + esc(g.filter) + '" tabindex="0" role="button">' +
+          '<td class="ork-sum-row-hd"><button type="button" class="ork-sum-link" data-sum-drill data-sum-cut="' + esc(cut) + '" data-sum-val="' + esc(g.filter) + '">' + esc(g.label) + "</button>" + sub + "</td>" +
+          '<td class="ork-num"><div class="ork-sum-bar-wrap"><div class="ork-sum-bar-track"><div class="ork-sum-bar" style="width:' + barW + '%"></div></div><strong class="ork-sum-bar-n">' + fmtSummaryNum(g.rows.length) + "</strong></div></td>" +
+          '<td class="ork-num">' + (sum > 0 ? esc(fmtRub(sum)) : "—") + "</td>" +
+          '<td class="ork-num' + (lateN ? " ork-overdue" : "") + '">' + fmtSummaryNum(lateN) + "</td>" +
+          '<td class="ork-num">' + esc(metricCellText(avgP4Duration(g.rows), "avg", fmtRub)) + "</td>" +
           '<td class="ork-num">' + (rep ? rep + "%" : "—") + "</td></tr>";
       }).join("");
 
       var tLate = rows.filter(function (r) { return r.sla === "overdue"; }).length;
       var tSum = rows.reduce(function (a, r) { return a + (Number(r.amount) || 0); }, 0);
-      return '<div class="ork-cl-card ork-cl-summary-card"><div class="ork-cl-table-wrap"><table class="ork-table ork-sum-table"><thead><tr>' +
-        "<th>" + esc(colTitle) + "</th><th>Рекламаций</th><th>Сумма</th><th>Просрочено</th><th>Срок решения</th><th>Повторы</th></tr></thead><tbody>" +
-        body + '<tr class="ork-sum-total"><td>Итого</td><td class="ork-num">' + fmtNum(rows.length) + '</td><td class="ork-num">' + fmtMoney(tSum) +
-        '</td><td class="ork-num' + (tLate ? " ork-overdue" : "") + '">' + fmtNum(tLate) + '</td><td class="ork-num">—</td><td class="ork-num">—</td></tr></tbody></table></div>' +
-        '<p class="ork-cl-footnote">Считается по текущим условиям. Срок решения: от приёма до P4. Повторы: доля повторных обращений.</p></div>';
+      var tRep = rows.length ? Math.round((rows.filter(function (r) { return r.repeat; }).length / rows.length) * 100) : 0;
+      var tAvg = avgP4Duration(rows);
+      return '<div class="ork-cl-card ork-cl-summary-card"><div class="ork-cl-table-wrap ork-sum-wrap"><table class="ork-table ork-sum-table"><thead><tr>' +
+        "<th>" + esc(colTitle) + '</th><th class="ork-num">Рекламаций</th><th class="ork-num">Сумма</th><th class="ork-num">Просрочено</th><th class="ork-num">Срок решения</th><th class="ork-num">Повторы</th></tr></thead><tbody>' +
+        body + '<tr class="ork-sum-total"><td>Итого</td><td class="ork-num">' + fmtSummaryNum(rows.length) + '</td><td class="ork-num">' + (tSum > 0 ? esc(fmtRub(tSum)) : "—") +
+        '</td><td class="ork-num' + (tLate ? " ork-overdue" : "") + '">' + fmtSummaryNum(tLate) + '</td><td class="ork-num">' + esc(metricCellText(tAvg, "avg", fmtRub)) +
+        '</td><td class="ork-num">' + (tRep ? tRep + "%" : "—") + '</td></tr></tbody></table></div>' +
+        '<p class="ork-cl-footnote">' + esc(summaryFootnote(isExpert, false, pmLabel)) + "</p></div>";
     },
 
     colPopoverAnchoredHtml: function (ctx, state, fields, fieldsCtx, fieldId, tabRows) {
@@ -1320,26 +1526,50 @@
         btn.addEventListener("click", function () { state.fs = btn.hasAttribute("data-cl-fs-exit") ? false : !state.fs; rerender(); });
       });
       root.querySelectorAll("[data-cl-cut]").forEach(function (sel) {
-        sel.addEventListener("change", function () { state.cut = sel.value; rerender(); });
+        sel.addEventListener("change", function () {
+          state.cut = sel.value;
+          if (state.cut2 === state.cut) state.cut2 = "";
+          rerender();
+        });
       });
       root.querySelectorAll("[data-cl-cut2]").forEach(function (sel) {
-        sel.addEventListener("change", function () { state.cut2 = sel.value; rerender(); });
+        sel.addEventListener("change", function () {
+          state.cut2 = sel.value;
+          if (!state.cut2) state.pm = "n";
+          rerender();
+        });
       });
       root.querySelectorAll("[data-cl-pm]").forEach(function (sel) {
         sel.addEventListener("change", function () { state.pm = sel.value; rerender(); });
       });
-      root.querySelectorAll(".ork-sum-link").forEach(function (btn) {
-        btn.addEventListener("click", function () {
-          var fid = btn.getAttribute("data-sum-cut");
-          var val = btn.getAttribute("data-sum-val");
-          state.view = "list";
-          state.cond[fid] = val;
-          if (state.cut2) {
-            var tr = btn.closest(".ork-sum-row");
-            if (tr) state.cond[state.cut2] = tr.getAttribute("data-cut2-val") || "";
-          }
-          rerender();
+      function applySummaryDrill(cutId, val, cut2Id, val2) {
+        state.view = "list";
+        if (cutId) {
+          if (val) state.cond[cutId] = val;
+          else delete state.cond[cutId];
+        }
+        if (cut2Id) {
+          if (val2) state.cond[cut2Id] = val2;
+          else delete state.cond[cut2Id];
+        }
+        rerender();
+      }
+      root.querySelectorAll("[data-sum-drill]").forEach(function (btn) {
+        btn.addEventListener("click", function (e) {
+          e.stopPropagation();
+          applySummaryDrill(
+            btn.getAttribute("data-sum-cut"),
+            btn.getAttribute("data-sum-val"),
+            btn.getAttribute("data-sum-cut2"),
+            btn.getAttribute("data-sum-val2"),
+          );
         });
+      });
+      root.querySelectorAll(".ork-sum-row--drill").forEach(function (tr) {
+        tr.addEventListener("click", function () {
+          applySummaryDrill(tr.getAttribute("data-sum-cut"), tr.getAttribute("data-cut-val"), null, null);
+        });
+        tr.addEventListener("keydown", function (e) { if (e.key === "Enter") tr.click(); });
       });
       var vpick = root.querySelector("[data-cl-viewpick]");
       if (vpick) {
