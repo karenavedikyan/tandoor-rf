@@ -218,6 +218,7 @@ export function createOrkLkRouter(): express.Router {
         dashboard: canSeeOrkDashboard(actor),
         agents: actor.scope === "all" || actor.canConfigure,
         settings: actor.canEditApprovalSettings,
+        messengerLinks: actor.isAdmin,
         profiles: actor.canManageExpertProfiles,
         profile: true,
       },
