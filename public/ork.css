@@ -655,7 +655,7 @@
   height: 38px; box-sizing: border-box; min-height: 38px;
 }
 .ork-cl-filtbtn__ico {
-  width: 14px; height: 14px; background: var(--rf-text-muted);
+  display: inline-block; flex-shrink: 0; width: 14px; height: 14px; background: var(--rf-text-muted);
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='black' d='M3 5h18l-7 8v6l-4-2v-4L3 5z'/%3E%3C/svg%3E") center / contain no-repeat;
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='black' d='M3 5h18l-7 8v6l-4-2v-4L3 5z'/%3E%3C/svg%3E") center / contain no-repeat;
 }
@@ -687,15 +687,20 @@
 .ork-th--sorted .ork-th__label { font-weight: 600; }
 .ork-th-wrap { position: relative; }
 .ork-col-filt {
-  margin-left: 4px; border: 0; background: transparent; cursor: pointer; padding: 2px;
-  vertical-align: middle; line-height: 0;
+  margin-left: 4px; border: 0; background: transparent; cursor: pointer; padding: 4px;
+  vertical-align: middle; line-height: 0; display: inline-flex; align-items: center; justify-content: center;
+  min-width: 22px; min-height: 22px; box-sizing: border-box;
 }
 .ork-col-filt .ork-cl-filtbtn__ico { width: 12px; height: 12px; }
-.ork-colpop--anchored {
-  position: absolute; top: calc(100% + 4px); right: 0; z-index: 30; width: 280px; max-width: min(280px, 90vw);
+#ork-colpop-portal { box-sizing: border-box; }
+#ork-colpop-portal .ork-colpop--portal {
+  width: 100%; max-height: 100%; display: flex; flex-direction: column; overflow: hidden;
   box-shadow: 0 8px 24px color-mix(in srgb, #000 18%, transparent);
 }
-.ork-colpop__title { font-size: 13px; font-weight: 600; margin: 0 0 8px; }
+.ork-colpop__title { font-size: 13px; font-weight: 600; margin: 0 0 8px; flex-shrink: 0; }
+.ork-colpop__body { flex: 1; min-height: 0; overflow: auto; }
+.ork-colpop--portal .ork-colpop__actions { flex-shrink: 0; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--rf-border); }
+.ork-colpop__body .ork-cond-list { max-height: none; overflow: visible; }
 .ork-claim-row { cursor: pointer; }
 .ork-claim-row:hover { background: var(--rf-surface-muted); }
 .ork-cl-table .ork-cl-num { font-weight: 700; color: var(--rf-primary); text-decoration: none; }
@@ -771,7 +776,7 @@ html[data-theme="dark"] .ork-cl-wait-you { color: #f0c060; }
 .ork-cp-list { list-style: none; margin: 0; padding: 0; }
 .ork-cp-item { display: flex; justify-content: space-between; align-items: center; padding: 6px 4px; border-bottom: 1px solid var(--rf-border); font-size: 13px; }
 .ork-cp-pin { font-weight: 600; }
-.ork-colpop { background: var(--rf-surface); border: 1px solid var(--rf-border); border-radius: 12px; padding: 12px; max-height: min(70vh, 420px); overflow: auto; box-sizing: border-box; }
+.ork-colpop { background: var(--rf-surface); border: 1px solid var(--rf-border); border-radius: 12px; padding: 12px; box-sizing: border-box; }
 .ork-colpop__actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .ork-cond-val-search { width: 100%; margin-bottom: 8px; box-sizing: border-box; }
 .ork-cond-list { max-height: 220px; overflow: auto; display: flex; flex-direction: column; gap: 2px; }

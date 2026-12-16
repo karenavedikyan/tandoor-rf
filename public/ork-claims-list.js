@@ -31,7 +31,7 @@
 
   var ui = {
     panel: null, colPop: null, colPopAnchor: null, colsDraft: null, escBound: false,
-    fpGroupsOpen: false, fpFieldPick: null, fpSearch: "", docClickBound: false,
+    fpGroupsOpen: false, fpFieldPick: null, fpSearch: "", docClickBound: false, colPopLayoutBound: false,
   };
   var allRowsCache = [];
   var LIST_EMPTY_TOKEN = "__empty__";
@@ -344,6 +344,11 @@
     });
   }
 
+  function removeColPopoverPortal() {
+    var el = document.getElementById("ork-colpop-portal");
+    if (el) el.remove();
+  }
+
   function bindCondWidgets(root) {
     root.querySelectorAll("[data-cond-bool-set]").forEach(function (btn) {
       btn.addEventListener("click", function () {
@@ -563,6 +568,10 @@
         var overlays = window.OrkClaimsList.renderOverlays(ctx, state, fields, fieldsCtx, rows, store, rerender);
 
         root.innerHTML = toolbar + body + overlays;
+        removeColPopoverPortal();
+        if (ui.colPop && ui.colPopAnchor === "header" && state.view === "list") {
+          window.OrkClaimsList.mountColPopoverPortal(ctx, state, fields, fieldsCtx, root);
+        }
         syncQuery(state, fields);
         bindEsc(state, renderMain);
         window.OrkClaimsList.bind(ctx, root, state, fields, fieldsCtx, store, renderMain, allRowsCache);
@@ -577,7 +586,6 @@
       var fmtRub = ctx.fmtRub;
       var cols = state.cols;
       var q = window.location.search;
-      var tabRows = tabRowsForState(state);
       var head = cols.map(function (id, idx) {
         var f = fields[id];
         var hasCond = Boolean(state.cond[id]);
@@ -585,10 +593,7 @@
         var cls = "ork-th ork-th-wrap" + (idx === 0 ? " ork-th--pin" : "") + (hasCond ? " ork-th--filt" : "") + (sorted ? " ork-th--sorted" : "");
         var arrow = sorted ? (state.rev ? " ↓" : " ↑") : "";
         var filt = '<button type="button" class="ork-col-filt" data-col-filt="' + esc(id) + '" title="Условие" aria-label="Условие"><span class="ork-cl-filtbtn__ico" aria-hidden="true"></span></button>';
-        var pop = (ui.colPop === id && ui.colPopAnchor === "header")
-          ? window.OrkClaimsList.colPopoverAnchoredHtml(ctx, state, fields, fieldsCtx, id, tabRows)
-          : "";
-        return '<th class="' + cls + '" data-sort="' + esc(id) + '"><span class="ork-th__label">' + esc(f ? f.label : id) + arrow + "</span>" + filt + pop + "</th>";
+        return '<th class="' + cls + '" data-sort="' + esc(id) + '"><span class="ork-th__label">' + esc(f ? f.label : id) + arrow + "</span>" + filt + "</th>";
       }).join("");
 
       var stdLayout = cols.length === 5 && cols[0] === "claim" && cols[1] === "client" && cols[2] === "stage" && cols[3] === "due" && cols[4] === "status";
@@ -747,10 +752,38 @@
       if (!f) return "";
       var cur = state.cond[fieldId] || "";
       var inner = window.OrkClaimsList.condEditorHtml(esc, f, fieldId, cur, tabRows, fields, fieldsCtx.expertCats);
-      return '<div class="ork-colpop ork-colpop--anchored" role="dialog" data-colpop-inner data-colpop-for="' + esc(fieldId) + '">' +
-        '<div class="ork-colpop__title">' + esc(f.label) + "</div>" + inner +
+      return '<div class="ork-colpop ork-colpop--portal" role="dialog" data-colpop-inner data-colpop-for="' + esc(fieldId) + '">' +
+        '<div class="ork-colpop__title">' + esc(f.label) + "</div>" +
+        '<div class="ork-colpop__body">' + inner + "</div>" +
         '<div class="ork-colpop__actions"><button type="button" class="workspace-button workspace-button--ghost" data-colpop-clear>Сбросить</button>' +
         '<button type="button" class="workspace-button workspace-button--primary" data-colpop-apply>Применить</button></div></div>';
+    },
+
+    mountColPopoverPortal: function (ctx, state, fields, fieldsCtx, root) {
+      var tabRows = tabRowsForState(state);
+      var portal = document.createElement("div");
+      portal.id = "ork-colpop-portal";
+      portal.innerHTML = window.OrkClaimsList.colPopoverAnchoredHtml(ctx, state, fields, fieldsCtx, ui.colPop, tabRows);
+      document.body.appendChild(portal);
+      window.OrkClaimsList.positionColPopoverPortal(root, ui.colPop);
+    },
+
+    positionColPopoverPortal: function (root, fieldId) {
+      var portal = document.getElementById("ork-colpop-portal");
+      if (!portal || !fieldId) return;
+      var btn = root.querySelector('[data-col-filt="' + fieldId + '"]');
+      if (!btn) return;
+      var rect = btn.getBoundingClientRect();
+      var w = 280;
+      var left = Math.min(Math.max(8, rect.right - w), window.innerWidth - w - 8);
+      var top = rect.bottom + 4;
+      var maxH = Math.max(140, window.innerHeight - top - 8);
+      portal.style.position = "fixed";
+      portal.style.left = left + "px";
+      portal.style.top = top + "px";
+      portal.style.width = w + "px";
+      portal.style.maxHeight = maxH + "px";
+      portal.style.zIndex = "210";
     },
 
     listCondOptionsHtml: function (esc, fieldId, cur, rows, fields, expertCats) {
@@ -905,13 +938,55 @@
         ui.docClickBound = true;
         document.addEventListener("mousedown", function (e) {
           if (!ui.colPop || ui.colPopAnchor !== "header") return;
-          if (e.target.closest(".ork-colpop--anchored") || e.target.closest(".ork-col-filt")) return;
+          if (e.target.closest("#ork-colpop-portal") || e.target.closest(".ork-col-filt")) return;
           ui.colPop = null;
           ui.colPopAnchor = null;
           if (typeof ui._rerender === "function") ui._rerender();
         });
       }
       bindCondWidgets(root);
+      var colPortal = document.getElementById("ork-colpop-portal");
+      if (colPortal) bindCondWidgets(colPortal);
+      if (!ui.colPopLayoutBound) {
+        ui.colPopLayoutBound = true;
+        var relayout = function () {
+          if (!ui.colPop || ui.colPopAnchor !== "header") return;
+          var listRoot = document.getElementById("ork-claims");
+          if (listRoot) window.OrkClaimsList.positionColPopoverPortal(listRoot, ui.colPop);
+        };
+        window.addEventListener("resize", relayout);
+        window.addEventListener("scroll", relayout, true);
+      }
+      function bindColPopHandlers(host) {
+        if (!host) return;
+        host.querySelectorAll("[data-colpop-inner]").forEach(function (el) {
+          el.addEventListener("click", function (e) { e.stopPropagation(); });
+        });
+        host.querySelectorAll("[data-colpop-apply]").forEach(function (btn) {
+          btn.addEventListener("click", function (e) {
+            e.stopPropagation();
+            var id = ui.colPop;
+            if (!id) return;
+            var f = fields[id];
+            var scope = document.querySelector('[data-colpop-for="' + id + '"]');
+            var v = window.OrkClaimsList.readCondInput(root, id, f, scope);
+            if (v) state.cond[id] = v; else delete state.cond[id];
+            ui.colPop = null;
+            ui.colPopAnchor = null;
+            rerender();
+          });
+        });
+        host.querySelectorAll("[data-colpop-clear]").forEach(function (btn) {
+          btn.addEventListener("click", function (e) {
+            e.stopPropagation();
+            if (ui.colPop) delete state.cond[ui.colPop];
+            ui.colPop = null;
+            ui.colPopAnchor = null;
+            rerender();
+          });
+        });
+      }
+      bindColPopHandlers(colPortal);
       root.querySelectorAll("[data-cl-tab]").forEach(function (btn) {
         btn.addEventListener("click", function () { state.tab = btn.getAttribute("data-cl-tab"); rerender(); });
       });
@@ -959,32 +1034,6 @@
             ui.colPop = id;
             ui.colPopAnchor = "header";
           }
-          rerender();
-        });
-      });
-      root.querySelectorAll("[data-colpop-inner]").forEach(function (el) {
-        el.addEventListener("click", function (e) { e.stopPropagation(); });
-      });
-      root.querySelectorAll("[data-colpop-apply]").forEach(function (btn) {
-        btn.addEventListener("click", function (e) {
-          e.stopPropagation();
-          var id = ui.colPop;
-          if (!id) return;
-          var f = fields[id];
-          var scope = root.querySelector('[data-colpop-for="' + id + '"]');
-          var v = window.OrkClaimsList.readCondInput(root, id, f, scope);
-          if (v) state.cond[id] = v; else delete state.cond[id];
-          ui.colPop = null;
-          ui.colPopAnchor = null;
-          rerender();
-        });
-      });
-      root.querySelectorAll("[data-colpop-clear]").forEach(function (btn) {
-        btn.addEventListener("click", function (e) {
-          e.stopPropagation();
-          if (ui.colPop) delete state.cond[ui.colPop];
-          ui.colPop = null;
-          ui.colPopAnchor = null;
           rerender();
         });
       });
