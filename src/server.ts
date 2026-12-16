@@ -209,7 +209,9 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
   );
 
   // ORK agent API parses its own (larger, 256 KB) JSON body after the Bearer check.
-  app.use("/api/ork/v1", createOrkAgentApiRouter());
+  const orkAgentApiRouter = createOrkAgentApiRouter();
+  app.use("/api/ork/v1", orkAgentApiRouter);
+  app.use("/api/ork/agent", orkAgentApiRouter);
   app.use("/api/mcp", createMcpRouter());
 
   app.use(express.json({ limit: JSON_BODY_LIMIT }));

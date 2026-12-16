@@ -2,7 +2,8 @@ import type { Pool } from "pg";
 import type { OrkActor } from "./access";
 import { buildClaimVisibilitySql } from "./client-zone";
 import { loadOrkClaimsList, type OrkClaimListItem } from "./claims-list";
-import { ORK_ROLE_LABELS, ORK_STAGES, type OrkRole } from "./format";
+import { ORK_ROLE_LABELS, type OrkRole } from "./format";
+import { orkStageTitle } from "./stage-catalog";
 import { lkRoleFromOrkProfile } from "./approver-role";
 import { loadOrkSettings } from "./service";
 import {
@@ -378,7 +379,7 @@ export async function loadOrkDashboard(pool: Pool, actor: OrkActor, now = new Da
         count += agg.count;
         overdue += agg.overdue;
       }
-      names.push(ORK_STAGES[code] ?? code);
+      names.push(orkStageTitle(code));
     }
     return {
       code: group.code,
@@ -390,7 +391,7 @@ export async function loadOrkDashboard(pool: Pool, actor: OrkActor, now = new Da
   });
 
   const stageNamesForKind = (kind: ClaimSlaKind) =>
-    NORM_STAGE_CODES[kind].map((c) => ORK_STAGES[c] ?? c).join("|");
+    NORM_STAGE_CODES[kind].map((c) => orkStageTitle(c)).join("|");
 
   const sla_norms = (Object.keys(NORM_LABELS) as ClaimSlaKind[]).map((kind) => {
     const stats = normStats[kind];

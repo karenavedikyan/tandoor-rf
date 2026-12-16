@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from "pg";
 import { ORK_EXPERT_CATEGORY_CODES } from "./format";
 import { orkAgentTitleLooksLikeStage, type AgentTitleRow } from "./stage-catalog";
 import { OrkError } from "./errors";
+import { isKnownOrkAgentZoneStageCode, isOrkStageCacheLoaded } from "./stage-registry";
 import { OrkValidationError } from "./validate";
 
 type Db = Pool | PoolClient;
@@ -13,6 +14,11 @@ export const ORK_AGENT_ZONE_STAGE_CODES = [
 ] as const;
 
 const ZONE_STAGE_SET = new Set<string>(ORK_AGENT_ZONE_STAGE_CODES);
+
+function isAgentZoneStageCode(code: string): boolean {
+  if (isOrkStageCacheLoaded()) return isKnownOrkAgentZoneStageCode(code);
+  return ZONE_STAGE_SET.has(code);
+}
 const ZONE_CATEGORY_SET = new Set<string>(ORK_EXPERT_CATEGORY_CODES);
 
 export type AgentCatalogItem = {
@@ -33,7 +39,7 @@ export function parseAgentZoneStages(raw: unknown, fieldPath: string): string[] 
   for (let i = 0; i < raw.length; i += 1) {
     const code = String(raw[i] ?? "").trim();
     if (!code) continue;
-    if (!ZONE_STAGE_SET.has(code)) throw new OrkValidationError(`${fieldPath}[${i}]: неизвестный этап ${code}.`);
+    if (!isAgentZoneStageCode(code)) throw new OrkValidationError(`${fieldPath}[${i}]: неизвестный этап ${code}.`);
     if (!out.includes(code)) out.push(code);
   }
   return out;
