@@ -210,6 +210,27 @@
     return String(v);
   }
 
+  function condFieldLabel(f) {
+    if (!f) return "";
+    if (f.id === "sla") return "Срок";
+    return f.label;
+  }
+
+  function condExprDisplay(f, expr) {
+    if (!f || !expr) return expr || "";
+    if (expr === LIST_EMPTY_TOKEN) return f.empty || "—";
+    if (f.type === "bool") return expr === "1" ? "Да" : "Нет";
+    if (f.id === "sla" && f.slaLabels) {
+      return expr.split("|").map(function (part) {
+        return f.slaLabels[part] || part;
+      }).join(", ");
+    }
+    return expr.split("|").map(function (part) {
+      if (part === LIST_EMPTY_TOKEN) return f.empty || "—";
+      return part;
+    }).join(", ");
+  }
+
   function matchCond(row, id, expr, fields) {
     if (!expr) return true;
     var f = fields[id];
@@ -642,6 +663,7 @@
     ui.escBound = true;
     document.addEventListener("keydown", function (e) {
       if (e.key !== "Escape") return;
+      e.preventDefault();
       if (ui.colPop) { ui.colPop = null; ui.colPopAnchor = null; rerender(); return; }
       if (ui.panel === "cols") { ui.panel = null; ui.colsDraft = null; rerender(); return; }
       if (ui.panel === "filters") { ui.panel = null; ui.fpFieldPick = null; rerender(); return; }
@@ -656,9 +678,6 @@
       root.innerHTML = '<p class="ork-muted">Загрузка списка…</p>';
       return ctx.request("/api/ork/claims").then(function (data) {
         var store = readStore();
-        if (store.scrollY && store.listQuery === window.location.search) {
-          setTimeout(function () { setListScrollTop(store.scrollY); }, 0);
-        }
         window.OrkClaimsList.render(ctx, data);
       });
     },
@@ -721,7 +740,7 @@
             }).join("") +
             "</select>" +
             (selView !== "" && selName
-              ? '<button type="button" class="ork-cl-views-del" data-cl-viewdel>Удалить вид «' + esc(selName) + "»</button>"
+              ? '<button type="button" class="ork-cl-views-del" data-cl-viewdel aria-label="Удалить вид «' + esc(selName) + '»" title="Удалить"><span class="ork-cl-views-del__ico" aria-hidden="true">🗑</span></button>'
               : "") +
             "</div>";
         }
@@ -729,7 +748,7 @@
         var condChips = Object.keys(state.cond).map(function (k) {
           var f = fields[k];
           if (!f) return "";
-          return '<span class="ork-chip ork-chip--cond">' + esc(f.label) + ": " + esc(state.cond[k]) +
+          return '<span class="ork-chip ork-chip--cond">' + esc(condFieldLabel(f)) + ": " + esc(condExprDisplay(f, state.cond[k])) +
             '<button type="button" class="ork-chip__x" data-cl-rm="' + esc(k) + '" aria-label="Убрать">×</button></span>';
         }).join("");
 
@@ -761,6 +780,9 @@
         var colsBtn = state.view === "list"
           ? '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn" data-cl-cols><span class="ork-cl-iconbtn__ico ork-ico-cols" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">Колонки</span></button>'
           : "";
+        var colsBtnFs = state.view === "list"
+          ? '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn ork-cl-toolbtn--sq" data-cl-cols title="Колонки" aria-label="Колонки"><span class="ork-cl-iconbtn__ico ork-ico-cols" aria-hidden="true"></span></button>'
+          : "";
         var statsLine = '<span class="ork-muted ork-cl-stats">Показано ' + rows.length + " из " + allRowsCache.length + " · на сумму " + fmtRub(sum) + expertNote + "</span>";
         var searchBlock = '<label class="ork-cl-search"><span class="ork-cl-search__ico" aria-hidden="true"></span>' +
           '<input type="search" class="field__input" placeholder="Номер, клиент" value="' + esc(state.q) + '" data-cl-search autocomplete="off"></label>';
@@ -785,8 +807,13 @@
           toolbar =
             '<div class="ork-cl-shell ork-cl-shell--fs">' +
             '<div class="ork-cl-fs-chrome">' +
-            '<div class="ork-cl-fs-row1">' + searchBlock + statsLine + resetDotBtn + filtBtn + colsBtn + viewToggle + fsExitBtn + "</div>" +
-            '<div class="ork-cl-fs-row2"><div class="ork-cl-seg ork-cl-seg--tabs">' + tabSeg + "</div>" + quickHtml + viewsBlock + "</div>" +
+            '<div class="ork-cl-fs-row1">' +
+            '<div class="ork-cl-fs-row1__search">' + searchBlock + "</div>" +
+            '<div class="ork-cl-fs-row1__stats">' + statsLine + resetDotBtn + "</div>" +
+            '<div class="ork-cl-fs-row1__tools">' + filtBtn + colsBtnFs + viewToggle + fsExitBtn + "</div></div>" +
+            '<div class="ork-cl-fs-row2">' +
+            '<div class="ork-cl-fs-row2__tabs"><div class="ork-cl-seg ork-cl-seg--tabs">' + tabSeg + "</div></div>" +
+            '<div class="ork-cl-fs-row2__chips">' + quickHtml + viewsBlock + "</div></div>" +
             (state.view === "summary" && summaryCtrls ? '<div class="ork-cl-fs-row3">' + summaryCtrls + "</div>" : "") +
             "</div>" +
             (data.truncated ? '<p class="ork-muted ork-cl-trunc">Показаны первые 3000</p>' : "") + "</div>";
@@ -832,6 +859,9 @@
         syncQuery(state, fields);
         bindEsc(state, renderMain);
         window.OrkClaimsList.bind(ctx, root, state, fields, fieldsCtx, store, renderMain, allRowsCache);
+        if (store.scrollY && store.listQuery === window.location.search) {
+          setTimeout(function () { setListScrollTop(store.scrollY); }, 0);
+        }
       }
 
       function rerender() { renderMain(); }
