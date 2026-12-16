@@ -40,19 +40,68 @@ export function syncDraftDecisionsAfterAgentDrafts(
   return out;
 }
 
+export type ClaimDraftApprovalLink = {
+  id: string;
+  draft_kind: string | null;
+  status: string;
+  draft_text: string | null;
+  decision?: string | null;
+  approvers: Array<{ decision: string | null; edited_draft_text?: string | null }>;
+};
+
+function draftTextMatchesApproval(approvalDraftText: string | null, draftText: string): boolean {
+  return (approvalDraftText ?? draftText) === draftText;
+}
+
+function findLinkedApproval(
+  approvals: ClaimDraftApprovalLink[],
+  kind: string,
+  draftText: string,
+  status: "pending" | "decided",
+): ClaimDraftApprovalLink | null {
+  for (const a of approvals) {
+    if (a.draft_kind !== kind || a.status !== status) continue;
+    if (!draftTextMatchesApproval(a.draft_text, draftText)) continue;
+    return a;
+  }
+  return null;
+}
+
+function finalEditedTextFromApprovers(approvers: ClaimDraftApprovalLink["approvers"]): string | null {
+  for (let i = approvers.length - 1; i >= 0; i -= 1) {
+    const t = approvers[i]?.edited_draft_text;
+    if (t !== null && t !== undefined && t !== "") return t;
+  }
+  return null;
+}
+
+export function enrichedStatusFromDecidedApproval(
+  approval: ClaimDraftApprovalLink,
+  draftText: string,
+): Pick<EnrichedDraft, "status" | "final_text"> {
+  const baseline = approval.draft_text ?? draftText;
+  const edited = finalEditedTextFromApprovers(approval.approvers);
+  const hasEditedBody = edited !== null && edited !== baseline;
+  const decision = approval.decision;
+  if (decision === "no") {
+    return { status: "rejected", final_text: null };
+  }
+  if (decision === "edit" || hasEditedBody) {
+    return { status: "edited", final_text: edited ?? baseline };
+  }
+  if (decision === "ok") {
+    return { status: "agreed", final_text: edited ?? draftText };
+  }
+  return { status: "draft", final_text: null };
+}
+
 export function enrichClaimDrafts(
   drafts: Array<{ kind: string; text: string }>,
   draftDecisions: Record<string, { status: string; final_text?: string }>,
-  approvals: Array<{
-    id: string;
-    draft_kind: string | null;
-    status: string;
-    draft_text: string | null;
-    approvers: Array<{ decision: string | null }>;
-  }>,
+  approvals: ClaimDraftApprovalLink[],
 ): EnrichedDraft[] {
   return (drafts || []).map((d) => {
-    const linked = approvals.find((a) => a.draft_kind === d.kind && a.status === "pending") ?? null;
+    const linked = findLinkedApproval(approvals, d.kind, d.text, "pending");
     if (linked) {
       const decided = linked.approvers.filter((a) => a.decision).length;
       const all = linked.approvers.length;
@@ -75,6 +124,13 @@ export function enrichClaimDrafts(
     }
     if (dec?.status === "rejected") {
       return { kind: d.kind, text: d.text, status: "rejected", linked_approval_id: null, final_text: null };
+    }
+    const resolved = findLinkedApproval(approvals, d.kind, d.text, "decided");
+    if (resolved) {
+      const fromApproval = enrichedStatusFromDecidedApproval(resolved, d.text);
+      if (fromApproval.status !== "draft") {
+        return { kind: d.kind, text: d.text, linked_approval_id: null, ...fromApproval };
+      }
     }
     return { kind: d.kind, text: d.text, status: "draft", linked_approval_id: null, final_text: null };
   });
