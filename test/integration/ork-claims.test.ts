@@ -159,7 +159,6 @@ describe("ORK claims MVP", () => {
     db = new Pool({ connectionString: url, max: 2 });
     const people: Array<[string, string, string]> = [
       ["ork", "Облучкова Ксения Михайловна", "manager"], ["rop", "Гончаренко Дмитрий", "rop"],
-      ["executor", "Исполнитель ОРК Тест", "manager"],
       ["mgrA", "Скляров Иван", "manager"], ["mgrB", "Петров Пётр", "manager"], ["admin", "Админ Тандор", "admin"],
       ["outsider", "Посторонний Сотрудник", "manager"],
     ];
@@ -177,7 +176,7 @@ describe("ORK claims MVP", () => {
       cookies[key] = res.headers["set-cookie"]![0]!.split(";")[0]!;
     }
     // Profiles through the admin API (roles + B24 ids).
-    for (const [key, role, b24] of [["ork", "ork_head", 111318], ["rop", "sales_head", 12], ["executor", "ork_executor", 111319], ["mgrA", "client_manager", 501], ["mgrB", "client_manager", 502], ["admin", "ork_admin", 2]] as const) {
+    for (const [key, role, b24] of [["ork", "ork_head", 111318], ["rop", "sales_head", 12], ["mgrA", "client_manager", 501], ["mgrB", "client_manager", 502], ["admin", "ork_admin", 2]] as const) {
       const r = await lk("put", `/admin/profiles/${users[key]!.id}`, "admin").send({ ork_role: role, b24_user_id: b24 });
       assert.equal(r.status, 200, `profile ${key}: ${JSON.stringify(r.body)}`);
     }
@@ -808,7 +807,7 @@ describe("ORK claims MVP", () => {
     assert.equal(headList.status, 200);
     const headIds = (headList.body.items as { id: string }[]).map((i) => i.id).sort();
 
-    for (const who of ["ork", "admin", "rop", "executor"] as const) {
+    for (const who of ["ork", "admin", "rop"] as const) {
       assert.equal((await lk("get", "/claims", who)).status, 200, who);
     }
     assert.equal((await lk("get", "/claims", "mgrA")).status, 403);
@@ -816,9 +815,31 @@ describe("ORK claims MVP", () => {
     const ropList = await lk("get", "/claims", "rop");
     assert.equal(ropList.status, 200);
     const ropIds = (ropList.body.items as { id: string }[]).map((i) => i.id).sort();
-    assert.deepEqual(ropIds, headIds, "sales_head list matches ork_head (full view)");
+    assert.deepEqual(ropIds, headIds, "sales_head (director) list matches ork_head (full view)");
 
-    const execList = await lk("get", "/claims", "executor");
+    const listVisExecutorB24 = 993_319;
+    const execUser = await createTestUser({
+      databaseUrl: getIntegrationDatabaseUrl(),
+      email: "claims-list-executor@ork.test",
+      password: PASSWORD,
+      fullName: "Список Видимость Исполнитель",
+      role: "manager",
+    });
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active)
+       VALUES ($1::uuid, 'ork_executor', $2, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET ork_role='ork_executor', b24_user_id=$2, active=TRUE`,
+      [execUser.id, listVisExecutorB24],
+    );
+    const execLogin = await request(app)
+      .post("/api/auth/login")
+      .set({ Origin: ORIGIN, "Content-Type": "application/json" })
+      .send({ email: "claims-list-executor@ork.test", password: PASSWORD });
+    assert.equal(execLogin.status, 200);
+    const execCookie = execLogin.headers["set-cookie"]![0]!.split(";")[0]!;
+    const execList = await request(app)
+      .get("/api/ork/claims")
+      .set({ Origin: ORIGIN, Cookie: execCookie });
     assert.equal(execList.status, 200);
     const execIds = (execList.body.items as { id: string }[]).map((i) => i.id).sort();
     assert.deepEqual(execIds, headIds, "ork_executor list matches ork_head (full view)");
