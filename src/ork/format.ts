@@ -17,6 +17,7 @@ export const ORK_TYPES: Readonly<Record<string, string>> = {
   defect: "брак",
   mechanical: "механика",
   unclear: "неясно",
+  shortage: "недопоставка",
 };
 
 export const ORK_EXPERT_CATEGORY_CODES = ["VH", "MK", "HW", "NP", "SRV"] as const;

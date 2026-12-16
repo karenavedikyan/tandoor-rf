@@ -20,6 +20,8 @@ import { formatOrkStageAgentLine, resolveOrkAgentTitle } from "./stage-catalog";
 import { loadOrkAgentTitleCatalog } from "./agents-catalog";
 import { actorIsProjectExpert } from "./profile-roles";
 import { loadOrkSettings } from "./service";
+import { loadAgentLinkStatus } from "./agent-link-status";
+import { manualLeadExecutorLabel } from "./claim-manual-lead";
 import { fallbackP4ReachedAt, firstP4ReachedAtFromEvents, type ClaimEventRow } from "./claim-stage-scale";
 import { computeClaimSla, slaNormsFromSettings, type SlaState } from "./sla";
 
@@ -98,6 +100,7 @@ export type OrkClaimsListResponse = {
   items: OrkClaimListItem[];
   truncated: boolean;
   tabs: { open: number; waiting_me: number; overdue: number; closed: number };
+  agent_link: Awaited<ReturnType<typeof loadAgentLinkStatus>>;
 };
 
 export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<OrkClaimsListResponse> {
@@ -105,6 +108,7 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
   const params = [...scope.params];
   const limitParam = params.length + 1;
   const agentCatalog = await loadOrkAgentTitleCatalog(pool);
+  const agentLink = await loadAgentLinkStatus(pool);
   const slaSettings = await loadOrkSettings(pool);
   const slaNorms = slaNormsFromSettings(slaSettings);
   const isExpert = actorIsProjectExpert(actor.orkRoles);
@@ -117,10 +121,12 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
             c.current_agent_code, c.agent_status, c.agent_status_label, c.appeal_created_at, c.created_at, c.updated_at,
             c.closed_at, c.sla, c.lk_client_guid::text,
             c.srv_contractor_name, c.responsible_user_id::text, ru.full_name AS responsible_full_name,
+            c.manual_by::text, mu.full_name AS manual_by_name, c.lk_source,
             NULLIF(TRIM(ag.title), '') AS stage_agent_title
        FROM ork_claims c
        LEFT JOIN ork_agents ag ON ag.code = c.current_agent_code AND ag.section = 'ork'
        LEFT JOIN users ru ON ru.id = c.responsible_user_id
+       LEFT JOIN users mu ON mu.id = c.manual_by
       WHERE (${scope.sql})
       ORDER BY c.updated_at DESC
       LIMIT $${limitParam}`,
@@ -301,9 +307,14 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
     const agentTitle = agentFault
       ? (stageAgentTitle ?? resolveOrkAgentTitle(row.current_agent_code as string | null, agentCatalog) ?? String(row.current_agent_code))
       : null;
+    const manualBy = row.manual_by as string | null;
+    const manualExecutor = manualBy
+      ? manualLeadExecutorLabel(manualBy, row.manual_by_name as string | null, actor.userId)
+      : null;
+    const agentLinkDown = !closed && !manualBy && !agentLink.healthy && agentLink.executor === "agents";
     const agentListValue = closed
-      ? agentTitle
-      : (stageAgentTitle ?? agentTitle);
+      ? (manualExecutor ?? agentTitle)
+      : manualExecutor ?? (stageAgentTitle ?? agentTitle);
 
     const item: OrkClaimListItem = {
       id,
@@ -317,6 +328,10 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
       stage_group: stageGroup(row.stage as string | null),
       status,
       agent: agentListValue,
+      manual_lead: manualBy ? 1 : 0,
+      manual_executor: manualExecutor,
+      source: row.lk_source === "lk" ? "ЛК" : "Б24",
+      agent_link_down: agentLinkDown ? 1 : 0,
       resp: hideContacts ? null : (row.responsible_full_name as string | null),
       cause: meta.cause ? CLAIM_CAUSE_LABELS[meta.cause] : null,
       fault: meta.fault ? CLAIM_FAULT_LABELS[meta.fault] : null,
@@ -369,5 +384,5 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
     return item;
   });
 
-  return { items, truncated, tabs };
+  return { items, truncated, tabs, agent_link: agentLink };
 }

@@ -108,13 +108,17 @@ export async function assignClaimResponsible(
       claim_no: string;
       test_mode: boolean;
       responsible_user_id: string | null;
+      manual_by: string | null;
     }>(
-      `SELECT b24_task_id::text, claim_no, test_mode, responsible_user_id::text
+      `SELECT b24_task_id::text, claim_no, test_mode, responsible_user_id::text, manual_by::text
          FROM ork_claims WHERE id = $1::uuid FOR UPDATE`,
       [claimId],
     );
     const row = claim.rows[0];
     if (!row) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    if (row.manual_by && row.manual_by !== actorUserId) {
+      throw new OrkError(403, "FORBIDDEN", "Рекламация ведётся вручную другим сотрудником.");
+    }
     const prevId = row.responsible_user_id;
     if (prevId === assigneeUserId) {
       throw new OrkValidationError("Ответственный не изменился.");
@@ -165,12 +169,15 @@ export async function patchClaimStageByHuman(
   otherChanges: Array<{ field: ClaimHumanField; before: unknown; after: unknown }>,
 ): Promise<{ message: string | null; outboxId: number | null; unchangedStage: boolean }> {
   const result = await withTx(pool, async (db) => {
-    const claim = await db.query<{ b24_task_id: string; claim_no: string; test_mode: boolean; stage: string | null }>(
-      `SELECT b24_task_id::text, claim_no, test_mode, stage FROM ork_claims WHERE id = $1::uuid FOR UPDATE`,
+    const claim = await db.query<{ b24_task_id: string; claim_no: string; test_mode: boolean; stage: string | null; manual_by: string | null }>(
+      `SELECT b24_task_id::text, claim_no, test_mode, stage, manual_by::text FROM ork_claims WHERE id = $1::uuid FOR UPDATE`,
       [claimId],
     );
     const row = claim.rows[0];
     if (!row) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    if (row.manual_by && row.manual_by !== actorUserId) {
+      throw new OrkError(403, "FORBIDDEN", "Рекламация ведётся вручную другим сотрудником.");
+    }
     if (stage !== null && row.stage === stage && !otherChanges.length) {
       return { message: "Этап не изменился", outboxId: null, unchangedStage: true };
     }
@@ -582,8 +589,8 @@ export async function addClaimCommentWithCategory(
   options: { expertReply?: boolean },
 ): Promise<{ eventId: number; expertClosed: boolean; outboxId: number | null; claimNo: string }> {
   const r = await withTx(pool, async (db) => {
-    const claim = await db.query<{ b24_task_id: string; claim_no: string; test_mode: boolean; category: string | null; stage: string | null }>(
-      `SELECT b24_task_id::text, claim_no, test_mode, category, stage FROM ork_claims WHERE id=$1::uuid`,
+    const claim = await db.query<{ b24_task_id: string; claim_no: string; test_mode: boolean; category: string | null; stage: string | null; manual_by: string | null }>(
+      `SELECT b24_task_id::text, claim_no, test_mode, category, stage, manual_by::text FROM ork_claims WHERE id=$1::uuid`,
       [claimId],
     );
     if (!claim.rows[0]) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
@@ -627,6 +634,7 @@ export async function addClaimCommentWithCategory(
     }
     const eventType = expertClosed ? "claim.expert_answered" : "claim.comment";
     const claimStage = claim.rows[0].stage as string | null;
+    const manualLead = Boolean(claim.rows[0].manual_by) && !expertClosed;
     const outboxPayload: Record<string, unknown> = {
       event: eventType,
       claim_b24_task_id: Number(claim.rows[0].b24_task_id),
@@ -644,7 +652,9 @@ export async function addClaimCommentWithCategory(
       created_at: toMskIso(ev.rows[0]!.created_at),
     };
     if (expertClosed && openReq) outboxPayload.request_id = openReq.id;
-    const outboxId = await enqueueAgentEvent(db, buildDeliveryId("claim", "comment", eventId), eventType, outboxPayload);
+    const outboxId = manualLead
+      ? null
+      : await enqueueAgentEvent(db, buildDeliveryId("claim", "comment", eventId), eventType, outboxPayload);
     return { eventId, expertClosed, outboxId, claimNo: claim.rows[0].claim_no };
   });
   deliverSoon(pool, r.outboxId);
