@@ -1032,7 +1032,7 @@
         var hasCat = APPROVAL_CATEGORY_CODES.some(function (c) { return catMap[c]; });
         var open = settingsCategoryOpen[a.code] !== undefined ? settingsCategoryOpen[a.code] : hasCat;
         var catInner = open && !String(a.code).startsWith("SRV_")
-          ? APPROVAL_CATEGORY_CODES.map(function (cat) {
+          ? APPROVAL_CATEGORY_CODES.filter(function (cat) { return !(cat === "SRV" && String(a.code).startsWith("SRV_")); }).map(function (cat) {
               var rule = catMap[cat];
               var label = rule
                 ? approverDisplay({ approver_kind: rule.approver_kind, approver_role: rule.approver_role, approver_user_id: rule.approver_user_id, requires_approval: true }, opts)
@@ -1214,10 +1214,15 @@
         var pos = (opts.positions || []).filter(function (p) {
           return !needle || p.label.toLowerCase().indexOf(needle) >= 0 || (p.hint && String(p.hint).toLowerCase().indexOf(needle) >= 0);
         });
+        var actForInherit = isCategory
+          ? (settingsBundle.data.actions || []).find(function (x) { return x.code === currentAction; })
+          : null;
+        var generalInherit = actForInherit ? approverDisplay(actForInherit, opts) : "—";
         var inheritBlock = isCategory
-          ? '<button type="button" class="ork-picker-item" data-kind="inherit"><span class="ork-picker-item__main"><strong>Как общий</strong></span></button>'
+          ? '<button type="button" class="ork-picker-item" data-kind="inherit"><span class="ork-picker-item__main"><strong>Как общий: ' +
+            esc(generalInherit) + "</strong></span></button>"
           : "";
-        var noneBlock = isSecond || isCategory ? "" :
+        var noneBlock = isSecond ? "" :
           '<button type="button" class="ork-picker-item ork-picker-item--none" data-kind="none">' +
           '<span class="ork-picker-item__main"><strong>Без подтверждения</strong>' +
           '<span class="ork-muted">Агент не спрашивает</span></span></button>';
@@ -1261,8 +1266,20 @@
                   } else if (kind === "none") {
                     whoLabel = "без подтверждения";
                   }
-                  settingsShowSuccess("«" + (act ? act.title : currentAction) + "», " + (CATEGORY_LABELS[currentCategoryCode] || currentCategoryCode) +
-                    ": подтверждает " + whoLabel + ". Действует со следующего запроса.");
+                  var rowToast = document.querySelector(
+                    '[data-category-action="' + currentAction + '"][data-category="' + currentCategoryCode + '"]',
+                  );
+                  var msg = "«" + (act ? act.title : currentAction) + "», " + (CATEGORY_LABELS[currentCategoryCode] || currentCategoryCode) +
+                    ": подтверждает " + whoLabel + ". Действует со следующего запроса.";
+                  if (rowToast && rowToast.parentElement) {
+                    var hint = rowToast.parentElement.querySelector(".ork-settings-category-row__hint");
+                    if (!hint) {
+                      hint = document.createElement("span");
+                      hint.className = "ork-muted ork-settings-category-row__hint";
+                      rowToast.parentElement.appendChild(hint);
+                    }
+                    hint.textContent = msg;
+                  } else settingsShowSuccess(msg);
                 }
                 dlg.close();
               })
@@ -2074,6 +2091,7 @@
   }
 
   function approvalStatusText(a, appr) {
+    if (appr.closed_without_decision) return "снят";
     if (!appr.decision && a.status === "pending") return "Ждёт ответа";
     return DECISION_LABELS[appr.decision] || appr.decision || "Ждёт ответа";
   }
@@ -2095,51 +2113,66 @@
     var hint = canEdit
       ? "Кто подтверждает действия агента по этой рекламации. Поменяйте сотрудника в любом шаге: изменение действует только здесь."
       : "Кто подтверждает действия агента по этой рекламации. Меняют администратор, директор и руководитель ОРК.";
-    var steps = (route.steps || []).map(function (st) {
+    function renderRouteStepRow(st) {
       var dotCls = st.state === "done" ? " ork-route-dot--done" : st.state === "current" ? " ork-route-dot--current" : "";
-      var branch = st.branch_hint === "mechanical" ? ' <span class="ork-muted">· если механика</span>'
-        : st.branch_hint === "factory" ? ' <span class="ork-muted">· если фабрика</span>' : "";
+      var branch = st.branch_hint === "mechanical" ? ' <span class="ork-muted">· механика</span>'
+        : st.branch_hint === "factory" ? ' <span class="ork-muted">· фабрика</span>' : "";
       var activePick =
         claimRoutePicker && claimRoutePicker.action === st.action_code ? claimRoutePicker.slot : null;
+      var stepOverride = (st.slots || []).some(function (sl) { return sl.claim_override; });
+      var mark = stepOverride ? ' <span class="ork-chip ork-chip--only-here">Только здесь</span>' : "";
+      var stateMark = st.state_label ? ' <span class="ork-muted ork-route-step__state">' + esc(st.state_label) + "</span>" : "";
       var slotsHtml = "";
       if (st.state === "done" && st.decided_summary) {
-        slotsHtml = '<span class="ork-muted">' + esc(st.decided_summary) + "</span>";
+        slotsHtml = '<span class="ork-route-done-text">' + esc(st.decided_summary) + "</span>";
       } else if (!canEdit) {
         var roNames = (st.slots || []).map(function (sl) { return sl.display_name; }).filter(Boolean);
         slotsHtml = '<span class="ork-muted">' + esc(roNames.join(" и ")) + "</span>";
       } else {
         slotsHtml = (st.slots || []).map(function (sl) {
           var brokenCls = sl.broken ? " ork-route-slot--broken" : "";
-          var chip = sl.claim_override ? ' <span class="ork-chip ork-chip--only-here">Только здесь</span>' : "";
-          var btn =
-            '<button type="button" class="ork-picker ork-route-slot' + brokenCls + '" data-route-action="' + esc(st.action_code) +
-            '" data-route-slot="' + sl.slot + '"><span class="ork-picker__label">' + esc(sl.display_name) + "</span></button>" +
-            (st.can_edit
-              ? '<button type="button" class="ork-route-reset-step" data-route-reset-step="' + esc(st.action_code) +
-                '" title="Вернуть по правилам" aria-label="Сбросить шаг"></button>'
-              : "");
-          return '<div class="ork-route-slot-wrap">' + btn + chip + "</div>";
+          var reset = st.can_edit && sl.claim_override
+            ? '<button type="button" class="ork-route-reset-step" data-route-reset-step="' + esc(st.action_code) +
+              '" title="Вернуть по правилам" aria-label="Сбросить шаг"></button>'
+            : "";
+          return '<button type="button" class="ork-picker ork-route-slot' + brokenCls + '" data-route-action="' + esc(st.action_code) +
+            '" data-route-slot="' + sl.slot + '"><span class="ork-picker__label">' + esc(sl.display_name) + "</span></button>" + reset;
         }).join("");
         if (st.can_edit && !(st.slots || []).some(function (sl) { return sl.slot === 2; })) {
-          slotsHtml +=
-            '<button type="button" class="workspace-button workspace-button--secondary workspace-button--small ork-route-add-second" data-route-add-second="' +
+          slotsHtml += '<button type="button" class="ork-route-add-second" data-route-add-second="' +
             esc(st.action_code) + '">+ Второй</button>';
         }
         if (activePick) {
           slotsHtml += '<div class="ork-route-inline-picker" data-route-picker-for="' + esc(st.action_code) + '"></div>';
         }
       }
-      var sources = (st.slots || []).map(function (sl) {
-        return '<span class="ork-route-source">' + esc(sl.source_label || "") + "</span>";
-      }).join(" ");
-      return '<div class="ork-route-step" data-route-step="' + esc(st.action_code) + '"><span class="ork-route-dot' + dotCls + '" aria-hidden="true"></span><div class="ork-route-step__main">' +
-        '<div class="ork-route-step__title"><strong>' + esc(st.stage_code) + "</strong> " + esc(st.stage_short) + branch +
-        '<div class="ork-muted">' + esc(st.state_label) + "</div></div>" +
-        '<div class="ork-route-step__slots">' + slotsHtml + "</div>" +
-        '<div class="ork-route-step__sources">' + sources + "</div></div></div>";
-    }).join("");
+      var srcParts = (st.slots || []).map(function (sl) { return sl.source_label || ""; }).filter(Boolean);
+      var sources = srcParts.length ? '<span class="ork-route-source">' + esc(srcParts.join(" · ")) + "</span>" : "";
+      return '<div class="ork-route-step" data-route-step="' + esc(st.action_code) + '"><span class="ork-route-dot' + dotCls + '" aria-hidden="true"></span>' +
+        '<span class="ork-route-step__code"><strong>' + esc(st.stage_code) + "</strong> " + esc(st.stage_short) + branch + stateMark + mark + "</span>" +
+        '<span class="ork-route-step__slots">' + slotsHtml + "</span>" + sources + "</div>";
+    }
+    var steps = (route.steps || []).map(renderRouteStepRow).join("");
+    if (canEdit && claimRoutePicker) {
+      var pickerOnPath = (route.steps || []).some(function (st) { return st.action_code === claimRoutePicker.action; });
+      if (!pickerOnPath) {
+        var addMeta = (route.addable_actions || []).find(function (a) { return a.code === claimRoutePicker.action; });
+        steps += renderRouteStepRow({
+          action_code: claimRoutePicker.action,
+          stage_code: addMeta && addMeta.stage_code ? addMeta.stage_code : "",
+          stage_short: addMeta ? addMeta.title : claimRoutePicker.action,
+          branch_hint: null,
+          state: "ahead",
+          state_label: "",
+          slots: [],
+          decided_summary: null,
+          can_edit: true,
+          has_slot2: false,
+        });
+      }
+    }
     var addable = canEdit && (route.addable_actions || []).length
-      ? '<div class="ork-route-add"><label class="ork-muted">Добавить шаг<select class="field__input" id="ork-route-addable">' +
+      ? '<div class="ork-route-add"><label class="ork-muted">+ Согласование на другом этапе<select class="field__input" id="ork-route-addable">' +
         '<option value="">—</option>' +
         (route.addable_actions || []).map(function (a) {
           return '<option value="' + esc(a.code) + '">' + esc((a.stage_code ? a.stage_code + " · " : "") + a.title) + "</option>";
@@ -2475,7 +2508,7 @@
         });
         var noneBtn = slot === 1
           ? '<button type="button" class="ork-picker-item ork-picker-item--none" data-route-pick="none"><span class="ork-picker-item__main"><strong>Без подтверждения</strong></span></button>'
-          : "";
+          : '<button type="button" class="ork-picker-item ork-picker-item--none" data-route-pick="none"><span class="ork-picker-item__main"><strong>Без второго</strong></span></button>';
         host.innerHTML =
           '<input type="search" class="field__input ork-route-picker-search" placeholder="Сотрудник или должность">' +
           noneBtn +
