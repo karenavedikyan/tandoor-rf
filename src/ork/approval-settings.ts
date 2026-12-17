@@ -139,6 +139,10 @@ export async function updateApprovalRule(
 ) {
   assertApprovalApproverBody(body);
   await withTx(pool, async (db) => {
+    if (body.approverKind === "user" && body.approverUserId) {
+      const u = await db.query(`SELECT 1 FROM users WHERE id=$1::uuid AND status='active'`, [body.approverUserId]);
+      if (!u.rowCount) throw new OrkValidationError("Сотрудник не найден или неактивен.");
+    }
     const prior = await db.query(`SELECT * FROM ork_approval_rules WHERE action_code = $1`, [actionCode]);
     if (!prior.rowCount) throw new OrkError(404, "NOT_FOUND", "Действие не найдено.");
     const requiresApproval = body.approverKind !== "none";
