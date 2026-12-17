@@ -607,4 +607,100 @@ describe("ORK approval route (browser)", { concurrency: false }, () => {
     assert.ok(await p4.locator("[data-route-reset-step]").count() >= 1);
     await page.close();
   });
+
+  it("picker prototype: first rows, hints, source labels, narrow layout", async () => {
+    const headRow = await pool.query<{ id: string }>(
+      "SELECT id::text FROM users WHERE email=$1",
+      ["ork-route-head@test.local"],
+    );
+    const headUserId = headRow.rows[0]!.id;
+    await pool.query(`DELETE FROM ork_approval_category_rules WHERE action_code='P4'`);
+    await fetch(`${fx.baseUrl}/api/ork/settings/approvals/P4`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Cookie: adminCookie, Origin: fx.baseUrl },
+      body: JSON.stringify({ approver_kind: "user", approver_user_id: headUserId }),
+    });
+
+    async function pickerOverflowOk(page: Awaited<ReturnType<typeof openSettings>>) {
+      return page.evaluate(() => {
+        const dlg = document.querySelector("#ork-settings-pick");
+        const list = document.querySelector("#ork-settings-pick .ork-picker-list");
+        const vw = document.documentElement.clientWidth;
+        return {
+          doc: document.documentElement.scrollWidth <= vw + 1,
+          dlg: !dlg || (dlg as HTMLElement).scrollWidth <= (dlg as HTMLElement).clientWidth + 1,
+          list: !list || (list as HTMLElement).scrollWidth <= (list as HTMLElement).clientWidth + 1,
+        };
+      });
+    }
+
+    let page = await openSettings(adminCookie, "light", 390);
+    await page.locator('[data-toggle-categories="P4"]').click();
+    await page.waitForSelector('[data-category-action="P4"][data-category="VH"]', { timeout: 10_000 });
+    await page.locator('[data-category-action="P4"][data-category="VH"]').click();
+    await page.waitForSelector("#ork-settings-pick[open]", { timeout: 5000 });
+    const catItems = page.locator("#ork-settings-pick .ork-picker-item");
+    assert.match(await catItems.nth(0).locator("strong").innerText(), /Как общий/);
+    assert.match(await catItems.nth(0).locator(".ork-picker-item__hint").innerText(), /Облучкова/);
+    assert.match(await catItems.nth(1).locator("strong").innerText(), /Без подтверждения/);
+    assert.equal(await catItems.nth(1).locator(".ork-picker-item__hint").count(), 0);
+    const ropCat = page.locator('#ork-settings-pick .ork-picker-item[data-kind="role"][data-role="rop"] .ork-picker-item__hint');
+    assert.match(await ropCat.innerText(), /своя команда/);
+    const specCat = page.locator('#ork-settings-pick .ork-picker-item[data-kind="role"][data-role="ork_specialist"] .ork-picker-item__hint');
+    assert.match(await specCat.innerText(), /любой из \d+/);
+    await page.locator("#ork-settings-pick [data-picker-search]").fill("обл");
+    await page.waitForFunction(() => {
+      const none = document.querySelector('#ork-settings-pick .ork-picker-item[data-kind="none"]');
+      const inherit = document.querySelector('#ork-settings-pick .ork-picker-item[data-kind="inherit"]');
+      return !none && !inherit;
+    }, { timeout: 5000 });
+    let fit = await pickerOverflowOk(page);
+    assert.ok(fit.doc && fit.dlg && fit.list);
+    await page.screenshot({ path: "/opt/cursor/artifacts/ork-picker-category-390-light.png", fullPage: true });
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await page.screenshot({ path: "/opt/cursor/artifacts/ork-picker-category-390-dark.png", fullPage: true });
+    await page.keyboard.press("Escape");
+    await page.close();
+
+    page = await openSettings(adminCookie, "light", 1280);
+    await page.locator('[data-action="P4"]').click();
+    await page.waitForSelector("#ork-settings-pick[open]", { timeout: 5000 });
+    const generalNone = page.locator('#ork-settings-pick .ork-picker-item[data-kind="none"]');
+    assert.match(await generalNone.locator("strong").innerText(), /Без подтверждения/);
+    assert.match(await generalNone.locator(".ork-picker-item__hint").innerText(), /Агент не спрашивает/);
+    await page.close();
+
+    await pool.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [claimId]);
+    await pool.query(
+      `DELETE FROM ork_approval_approvers WHERE approval_id IN (SELECT id FROM ork_approvals WHERE claim_id=$1::uuid)`,
+      [claimId],
+    );
+    await pool.query(`DELETE FROM ork_approvals WHERE claim_id=$1::uuid`, [claimId]);
+    await pool.query(`UPDATE ork_claims SET stage='P4' WHERE id=$1::uuid`, [claimId]);
+    page = await openClaimPath(headCookie, "light", 390);
+    await page.waitForSelector('.ork-route-step[data-route-step="P4"] .ork-route-slot-source', { timeout: 10_000 });
+    assert.ok((await page.locator('.ork-route-step[data-route-step="P4"] .ork-route-slot-source').first().innerText()).length > 0);
+    await page.locator('.ork-route-step[data-route-step="P4"] .ork-route-slot[data-route-slot="1"]').click();
+    await page.waitForSelector('.ork-route-inline-picker[data-route-picker-for="P4"]', { timeout: 5000 });
+    const routeNone = page.locator('.ork-route-inline-picker[data-route-picker-for="P4"] .ork-picker-item[data-route-pick="none"]');
+    assert.match(await routeNone.locator("strong").innerText(), /Без подтверждения/);
+    assert.match(await routeNone.locator(".ork-picker-item__hint").innerText(), /Агент не спрашивает/);
+    const routeRop = page.locator('.ork-route-inline-picker[data-route-picker-for="P4"] .ork-picker-item[data-route-pick="role"][data-role="rop"] .ork-picker-item__hint');
+    assert.match(await routeRop.innerText(), /своя команда/);
+    const routeSearch = page.locator('.ork-route-inline-picker[data-route-picker-for="P4"] .ork-route-picker-search');
+    await routeSearch.fill("ди");
+    await page.waitForFunction(() => !document.querySelector('.ork-route-inline-picker[data-route-picker-for="P4"] .ork-picker-item[data-route-pick="none"]'), {
+      timeout: 5000,
+    });
+    const routeFit = await page.evaluate(() => {
+      const host = document.querySelector('.ork-route-inline-picker[data-route-picker-for="P4"]');
+      const vw = document.documentElement.clientWidth;
+      return !host || ((host as HTMLElement).scrollWidth <= vw + 1 && document.documentElement.scrollWidth <= vw + 1);
+    });
+    assert.ok(routeFit);
+    await page.screenshot({ path: "/opt/cursor/artifacts/ork-picker-route-390-light.png", fullPage: true });
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await page.screenshot({ path: "/opt/cursor/artifacts/ork-picker-route-390-dark.png", fullPage: true });
+    await page.close();
+  });
 });

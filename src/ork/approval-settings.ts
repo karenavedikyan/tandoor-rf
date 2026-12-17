@@ -233,17 +233,36 @@ export const LK_POSITION_OPTIONS = [
   { code: "logistic", label: "Логист", hint: null, teamTag: null, clientsTag: null },
 ] as const;
 
+const USER_ROLE_LABELS: Record<string, string> = {
+  admin: "Админ",
+  director: "Директор",
+  manager: "Менеджер",
+  logistic: "Логист",
+  rop: "РОП",
+  regional_manager: "Региональный менеджер",
+};
+
+async function activeUsersForRole(pool: Pool, role: string): Promise<string[]> {
+  const r = await pool.query<{ full_name: string }>(
+    `SELECT full_name FROM users WHERE status = 'active' AND role = $1 ORDER BY full_name`,
+    [role],
+  );
+  return r.rows.map((row) => row.full_name);
+}
+
+function hintForRoleHeadcount(names: string[]): string | null {
+  if (!names.length) return "не назначен";
+  if (names.length === 1) return names[0]!;
+  return `любой из ${names.length}`;
+}
+
 export async function listApproverOptions(pool: Pool) {
   const specialists = await pool.query<{ n: string }>(
     `SELECT COUNT(*)::text AS n FROM ork_profiles p JOIN users u ON u.id = p.user_id
       WHERE p.active AND u.status = 'active' AND p.ork_role IN ('ork_head', 'ork_executor')`,
   );
-  const directors = await pool.query<{ id: string; full_name: string }>(
-    `SELECT u.id::text, u.full_name FROM users u WHERE u.status = 'active' AND u.role = 'director' ORDER BY u.full_name LIMIT 1`,
-  );
-  const logistics = await pool.query<{ full_name: string }>(
-    `SELECT u.full_name FROM users u WHERE u.status = 'active' AND u.role = 'logistic' ORDER BY u.full_name LIMIT 1`,
-  );
+  const directors = await activeUsersForRole(pool, "director");
+  const logistics = await activeUsersForRole(pool, "logistic");
   const users = await pool.query<{ id: string; full_name: string; role: string }>(
     `SELECT u.id::text, u.full_name, u.role FROM users u WHERE u.status = 'active'
       ORDER BY u.full_name LIMIT 500`,
@@ -253,16 +272,22 @@ export async function listApproverOptions(pool: Pool) {
       const count = Number(specialists.rows[0]?.n ?? 0);
       return { ...p, hint: count ? `любой из ${count}` : "не назначен" };
     }
-    if (p.code === "director" && directors.rows[0]) {
-      return { ...p, hint: directors.rows[0]!.full_name };
+    if (p.code === "director") {
+      return { ...p, hint: hintForRoleHeadcount(directors) };
     }
-    if (p.code === "logistic" && logistics.rows[0]) {
-      return { ...p, hint: logistics.rows[0]!.full_name };
+    if (p.code === "logistic") {
+      return { ...p, hint: hintForRoleHeadcount(logistics) };
     }
     const tagHint = p.teamTag ?? p.clientsTag;
-    return { ...p, hint: (p.hint ?? tagHint) as string | null };
+    return { ...p, hint: (tagHint ?? p.hint) as string | null };
   });
-  return { positions, users: users.rows };
+  return {
+    positions,
+    users: users.rows.map((u) => ({
+      ...u,
+      role_label: USER_ROLE_LABELS[u.role] ?? u.role,
+    })),
+  };
 }
 
 export async function listApprovalRulesForAgent(pool: Pool) {
