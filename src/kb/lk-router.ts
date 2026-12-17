@@ -112,7 +112,7 @@ export function createKbLkRouter(): express.Router {
       const url = String(req.body?.url ?? "");
       const name = String(req.body?.name ?? "");
       const id = await createLinkUpload(pool, req.authUser!.id, url, name);
-      notifyKbAgent("kb.upload.queued", { upload_id: id });
+      notifyKbAgent("upload_created", { upload_id: id });
       return { status: 201, body: { id, message: "Добавлено в очередь Библиотекаря." } };
     }),
   );
@@ -123,7 +123,7 @@ export function createKbLkRouter(): express.Router {
     run(async (pool, req) => {
       const text = String(req.body?.text ?? "");
       const id = await createNoteUpload(pool, req.authUser!.id, text);
-      notifyKbAgent("kb.upload.queued", { upload_id: id });
+      notifyKbAgent("upload_created", { upload_id: id });
       return { status: 201, body: { id, message: "Добавлено в очередь Библиотекаря." } };
     }),
   );
@@ -259,11 +259,12 @@ export function createKbLkRouter(): express.Router {
       }
       const comment = typeof req.body?.comment === "string" ? req.body.comment : null;
       const row = await decideQuestion(pool, req.params.id!, req.authUser!.id, decision, comment);
-      notifyKbAgent("kb.question.decided", {
+      notifyKbAgent("question_decided", {
         question_id: req.params.id,
         state: row.state,
         result: row.result,
         comment: row.comment_text,
+        decided_at: row.decided_at,
       });
       return { status: 200, body: { question: row } };
     }),
@@ -288,7 +289,7 @@ export async function kbFileUploadHandler(req: Request, res: Response): Promise<
     const filename = decodeURIComponent(String(req.header("x-filename") ?? "file"));
     const mime = req.header("content-type") ?? null;
     const id = await createFileUpload(pool, userId, filename, mime, buf);
-    notifyKbAgent("kb.upload.queued", { upload_id: id });
+    notifyKbAgent("upload_created", { upload_id: id });
     setNoStore(res);
     res.status(201).json({ id, message: "Добавлено в очередь Библиотекаря." });
   } catch (error) {
