@@ -310,6 +310,11 @@ export async function createApproval(pool: Pool, input: ApprovalInput): Promise<
       actionCode,
       stage: input.stage,
       clientGuid: claim.lk_client_guid,
+      amount,
+      thresholdRub: settings.thresholdRub,
+      clientIsTop: claim.client_is_top,
+      clientIsKey: claim.client_is_key,
+      repeatReasons: repeatHints,
     });
   const resolved = autoNone
     ? []
@@ -425,7 +430,8 @@ export type DecisionResult =
   | { kind: "already_decided" }
   | { kind: "closed"; status: string }
   | { kind: "not_approver" }
-  | { kind: "not_found" };
+  | { kind: "not_found" }
+  | { kind: "reassigned" };
 
 export async function recordDecision(pool: Pool, input: DecisionInput): Promise<DecisionResult> {
   const result = await withTx<DecisionResult>(pool, async (db) => {
@@ -436,8 +442,8 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
     const approval = ar.rows[0];
     if (!approval) return { kind: "not_found" };
     if (approval.status !== "pending") return { kind: "closed", status: approval.status };
-    const me = await db.query<{ user_id: string; decision: string | null; ork_role: string }>(
-      `SELECT aa.user_id::text AS user_id, aa.decision, aa.ork_role FROM ork_approval_approvers aa
+    const me = await db.query<{ user_id: string; decision: string | null; ork_role: string; closed_without_decision: boolean }>(
+      `SELECT aa.user_id::text AS user_id, aa.decision, aa.ork_role, aa.closed_without_decision FROM ork_approval_approvers aa
         WHERE aa.approval_id=$1 AND (
           aa.user_id=$2::uuid OR EXISTS (
             SELECT 1 FROM user_work_settings ws
@@ -450,6 +456,7 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
     const mine = me.rows[0];
     if (!mine) return { kind: "not_approver" };
     const approverUserId = mine.user_id;
+    if (mine.closed_without_decision) return { kind: "reassigned" };
     if (mine.decision) return { kind: "already_decided" };
     if (!approval.options.includes(input.decision)) throw new OrkError(422, "OPTION_NOT_ALLOWED", "Этот вариант решения недоступен.");
     const edited = input.editedDraftText !== null && input.editedDraftText !== (approval.draft_text ?? "") ? input.editedDraftText : null;
@@ -461,7 +468,8 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
       [input.approvalId, approverUserId, input.decision, input.comment || null, edited, input.channel, decidedAt],
     );
     const pending = await db.query<{ n: string }>(
-      `SELECT COUNT(*)::text AS n FROM ork_approval_approvers WHERE approval_id=$1 AND decision IS NULL`,
+      `SELECT COUNT(*)::text AS n FROM ork_approval_approvers
+        WHERE approval_id=$1 AND decision IS NULL AND NOT closed_without_decision`,
       [input.approvalId],
     );
     const eventActorId = input.actingUserId ?? approverUserId;

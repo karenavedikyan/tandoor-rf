@@ -355,13 +355,32 @@ export async function resolveApprovers(db: Db, input: ResolveInput): Promise<Res
     clientGuid: input.clientGuid,
   });
   if (!primaryRule) throw new OrkError(503, "RULES_MISSING", "Правила согласования не настроены.");
-  if (primaryRule.spec.approver_kind === "none" && primaryRule.layer !== "general") {
-    return [];
-  }
 
-  let primaryIds = await userIdsFromSpec(db, primaryRule.spec, input.clientGuid);
-  if (!primaryIds.length) primaryIds = await activeDirectors(db);
-  const primaryReason = approverReasonForDb(primaryRule.layer === "general" ? "rule" : primaryRule.layer);
+  const out: ResolvedApprover[] = [];
+  const primarySet = new Set<string>();
+  const skipPrimary =
+    primaryRule.spec.approver_kind === "none"
+    || (await evaluateStoredRuleBroken(db, primaryRule.spec, input.clientGuid));
+
+  if (!skipPrimary) {
+    let primaryIds = await userIdsFromSpec(db, primaryRule.spec, input.clientGuid);
+    if (!primaryIds.length) primaryIds = await activeDirectors(db);
+    const primaryReason = approverReasonForDb(primaryRule.layer === "general" ? "rule" : primaryRule.layer);
+    for (const userId of primaryIds) {
+      const p = await db.query<{ ork_role: string | null; role: string }>(
+        `SELECT p.ork_role, u.role FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id WHERE u.id = $1::uuid`,
+        [userId],
+      );
+      out.push({
+        userId,
+        lkRole: p.rows[0]?.role ?? "manager",
+        orkRole: p.rows[0]?.ork_role ?? null,
+        slot: 1,
+        reason: primaryReason,
+      });
+      primarySet.add(userId);
+    }
+  }
 
   const claimSecond = claimId ? await loadClaimRouteSlot(db, claimId, input.actionCode, 2) : null;
   let useDefaultSecond = true;
@@ -372,22 +391,6 @@ export async function resolveApprovers(db: Db, input: ResolveInput): Promise<Res
       if (!broken) useDefaultSecond = false;
     }
   }
-  const out: ResolvedApprover[] = [];
-  const primarySet = new Set(primaryIds);
-  for (const userId of primaryIds) {
-    const p = await db.query<{ ork_role: string | null; role: string }>(
-      `SELECT p.ork_role, u.role FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id WHERE u.id = $1::uuid`,
-      [userId],
-    );
-    out.push({
-      userId,
-      lkRole: p.rows[0]?.role ?? "manager",
-      orkRole: p.rows[0]?.ork_role ?? null,
-      slot: 1,
-      reason: primaryReason,
-    });
-  }
-
   let secondIds: string[] = [];
   let secondReason = "";
   if (claimSecond && !useDefaultSecond) {

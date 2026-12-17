@@ -419,12 +419,20 @@ export async function requestApprovalByHuman(
     };
     const repeatHints = await secondApproverReasons(db, claimRow, input.stage, amount, settings);
     const actionCode = humanApprovalActionCode(row, input.stage);
+    const question =
+      input.question.trim() ||
+      `${orkStageTitle(input.stage)}: нужно ваше подтверждение`;
     const autoNone = await detectAutoApprovalNone(db, {
       claimId: row.id,
       category: row.category,
       actionCode,
       stage: input.stage,
       clientGuid: row.lk_client_guid,
+      amount,
+      thresholdRub: settings.thresholdRub,
+      clientIsTop: row.client_is_top,
+      clientIsKey: row.client_is_key,
+      repeatReasons: repeatHints,
     });
     if (autoNone) {
       const { approvalId } = await insertAutoDecidedApproval(
@@ -437,9 +445,7 @@ export async function requestApprovalByHuman(
           agentCode: null,
           approverRoles: [],
           approverB24Ids: [],
-          question:
-            input.question.trim() ||
-            `${orkStageTitle(input.stage)}: нужно ваше подтверждение`,
+          question,
           options: ["ok", "no", "edit"],
           dueAt: new Date(Date.now() + 86400000).toISOString(),
           priority: "normal",
@@ -452,6 +458,7 @@ export async function requestApprovalByHuman(
           amount,
         },
         autoNone,
+        { actorUserId, actorName, question },
       );
       return {
         approvalId,
@@ -472,9 +479,6 @@ export async function requestApprovalByHuman(
     if (!approvers.length) throw new OrkError(422, "APPROVER_NOT_FOUND", "Не найден согласующий по правилам.");
     const approvalId = newApprovalId();
     const testMode = row.test_mode || settings.globalTestMode;
-    const question =
-      input.question.trim() ||
-      `${orkStageTitle(input.stage)}: нужно ваше подтверждение`;
     const slotRoles = new Map<number, string>();
     for (const c of approvers) {
       if (!slotRoles.has(c.slot)) slotRoles.set(c.slot, c.lkRole);
