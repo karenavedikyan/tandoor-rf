@@ -890,8 +890,8 @@
             : ' <button type="button" class="pc-link" data-cl-arch-del>Только удалённые: ' + deletedInArch + "</button>";
         }
         var visibleM = resetN > 0 ? rows.length : poolN;
-        var iconArch = '<span class="ork-btn-icon" aria-hidden="true">📦</span>';
-        var iconDel = '<span class="ork-btn-icon" aria-hidden="true">🗑</span>';
+        var iconArch = '<span class="ork-cl-iconbtn__ico ork-ico-archive" aria-hidden="true"></span>';
+        var iconDel = '<span class="ork-cl-iconbtn__ico ork-ico-trash" aria-hidden="true"></span>';
         var statsContent = "";
         if (selN > 0 && listCapabilities.archive_actions && state.view === "list" && !isExpert) {
           var bulkRestore = state.tab === "arch";
@@ -907,7 +907,7 @@
             : "";
           var selLabel = "";
           if (selN === 1 && selRows.length === 1) {
-            selLabel = "Выбрана рекламация №" + String(selRows[0].claim_no || "");
+            selLabel = "Выбрана рекламация №" + String(selRows[0].num || selRows[0].claim_no || "");
           } else if (window.OrkClaimLifecycleUi && window.OrkClaimLifecycleUi.pluralClaimsRu) {
             selLabel = "Выбрано " + window.OrkClaimLifecycleUi.pluralClaimsRu(selN);
           } else {
@@ -916,16 +916,16 @@
           statsContent =
             '<span class="ork-cl-bulk-bar">' +
             '<span class="ork-cl-bulk-bar__label">' + esc(selLabel) + "</span>" +
-            '<button type="button" class="workspace-button workspace-button--outline ork-cl-bulk-bar__btn" data-cl-bulk-archive">' +
-            (bulkRestore ? iconArch + "Вернуть" : iconArch + "В архив") + '</button>' +
-            '<button type="button" class="workspace-button workspace-button--danger-outline ork-cl-bulk-bar__btn" data-cl-bulk-delete">' +
-            iconDel + esc(delBtnLabel) + "</button>" +
+            '<button type="button" class="ork-cl-iconbtn ork-cl-bulk-bar__btn" data-cl-bulk-archive>' +
+            iconArch + '<span class="ork-cl-iconbtn__txt">' + (bulkRestore ? "Вернуть" : "В архив") + "</span></button>" +
+            '<button type="button" class="ork-cl-iconbtn ork-cl-bulk-bar__btn ork-cl-bulk-bar__btn--danger" data-cl-bulk-delete>' +
+            iconDel + '<span class="ork-cl-iconbtn__txt">' + esc(delBtnLabel) + "</span></button>" +
             selAllLink +
-            ' <button type="button" class="pc-link" data-cl-sel-none>Снять выбор</button></span>';
+            ' <button type="button" class="pc-link ork-cl-bulk-bar__link" data-cl-sel-none>Снять выбор</button></span>';
         } else {
           var sumPart = " · на сумму " + fmtRub(sum);
           var shownOf = resetN > 0 ? rows.length + " из " + rows.length : rows.length + " из " + poolN;
-          statsContent = "Показано " + shownOf + sumPart + expertNote + archFilterLink;
+          statsContent = '<span class="ork-cl-stats-arch-line">Показано ' + shownOf + sumPart + expertNote + archFilterLink + "</span>";
         }
         var statsLine = '<span class="ork-muted ork-cl-stats">' + statsContent + "</span>";
         var newBtn = canCreate
@@ -1084,7 +1084,8 @@
             var chk = showChecks
               ? '<label class="ork-cl-rowchk"><input type="checkbox" data-cl-row-id="' + esc(row.id) + '"' + (sel ? " checked" : "") + "></label>"
               : "";
-            return "<td class=\"ork-td-pin\">" + chk + window.OrkClaimsList.claimCell(esc, fmtRub, row) + "</td>";
+            return "<td class=\"ork-td-pin\"><div class=\"ork-cl-claim-pin\">" + chk +
+              '<div class="ork-cl-claim-pin__main">' + window.OrkClaimsList.claimCell(esc, fmtRub, row) + "</div></div></td>";
           }
           if (id === "client") return "<td>" + window.OrkClaimsList.clientCell(esc, row) + "</td>";
           if (id === "stage") return "<td>" + window.OrkClaimsList.stageCell(esc, row) + "</td>";
@@ -1142,7 +1143,7 @@
           var who = shortPersonList(row.deleted_by_name || "");
           var hint = row.delete_reason ? ' title="' + esc(row.delete_reason) + '"' : "";
           var sub = who + (dleft != null ? " · ещё " + dleft + " дн" : "");
-          return '<span class="ork-chip ork-chip--danger-filled"' + hint + '><span class="ork-chip-ico ork-chip-ico--del" aria-hidden="true"></span>Удалена</span><div class="ork-cl-meta">' + esc(sub) + "</div>";
+          return '<span class="ork-chip ork-chip--danger"' + hint + '><span class="ork-chip-ico ork-chip-ico--del" aria-hidden="true"></span>Удалена</span><div class="ork-cl-meta">' + esc(sub) + "</div>";
         }
         var archSub = "с " + formatMskDateShort(row.archived_at);
         return '<span class="ork-chip ork-chip--muted">Архив</span><div class="ork-cl-meta">' + esc(archSub) + "</div>";
@@ -1704,7 +1705,10 @@
         btn.addEventListener("click", function () { lifecycleModal = null; rerender(); });
       });
       var lcReason = root.querySelector("[data-lc-reason]");
-      if (lcReason) lcReason.addEventListener("input", function () { lifecycleModal.reason = lcReason.value; });
+      if (lcReason) {
+        lcReason.addEventListener("input", function () { lifecycleModal.reason = lcReason.value; });
+        lcReason.focus();
+      }
       var lcConfirm = root.querySelector("[data-lc-confirm]");
       if (lcConfirm) {
         lcConfirm.addEventListener("input", function () {
