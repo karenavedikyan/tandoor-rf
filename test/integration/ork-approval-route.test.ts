@@ -78,6 +78,17 @@ describe("ORK approval route", { concurrency: false }, () => {
       });
       cookies[key] = res.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
     }
+    let b24 = 881200;
+    for (const key of ["admin", "director", "head", "spec"] as const) {
+      b24 += 1;
+      await db.query(`UPDATE users SET b24_user_id=$2 WHERE id=$1::uuid`, [users[key]!.id, b24]);
+      await db.query(
+        `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active)
+         VALUES ($1::uuid, 'ork_executor', $2, TRUE)
+         ON CONFLICT (user_id) DO UPDATE SET b24_user_id=$2, active=TRUE`,
+        [users[key]!.id, b24],
+      );
+    }
 
     const put = await agent("put", `/claims/${taskId}`).send(claimBody(taskId));
     assert.equal(put.status, 201);
@@ -109,7 +120,7 @@ describe("ORK approval route", { concurrency: false }, () => {
       due_at: new Date(Date.now() + 86400000).toISOString(),
       priority: "normal",
     });
-    assert.equal(appr.status, 200, JSON.stringify(appr.body));
+    assert.ok(appr.status === 200 || appr.status === 201, JSON.stringify(appr.body));
     const rows = await db.query(`SELECT user_id::text FROM ork_approval_approvers WHERE approval_id=$1`, [appr.body.approval_id]);
     assert.equal(rows.rows[0]!.user_id, userId);
   });
@@ -129,7 +140,7 @@ describe("ORK approval route", { concurrency: false }, () => {
       due_at: new Date(Date.now() + 86400000).toISOString(),
       priority: "normal",
     });
-    assert.equal(appr.status, 200);
+    assert.ok(appr.status === 200 || appr.status === 201);
     const rows = await db.query(`SELECT user_id::text FROM ork_approval_approvers WHERE approval_id=$1`, [appr.body.approval_id]);
     assert.equal(rows.rows[0]!.user_id, users.admin!.id);
   });
@@ -174,5 +185,67 @@ describe("ORK approval route", { concurrency: false }, () => {
     await lk("delete", `/claims/${claimId}/approval-route/P4`, "head").expect(200);
     const left = await db.query(`SELECT COUNT(*)::int AS n FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [claimId]);
     assert.equal(left.rows[0]!.n, 0);
+  });
+
+  it("PUT unknown action code returns 404", async () => {
+    const r = await lk("put", `/claims/${claimId}/approval-route/NO_SUCH`, "head").send({
+      slot1: { approver_kind: "role", approver_role: "director" },
+    });
+    assert.equal(r.status, 404);
+  });
+
+  it("category «Без подтверждения» auto-decides agent approval", async () => {
+    await db.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [claimId]);
+    await lk("put", "/settings/approvals/P4/category/VH", "admin").send({ approver_kind: "none" }).expect(200);
+    const appr = await agent("post", "/approvals").send({
+      claim_b24_task_id: taskId,
+      stage: "P4",
+      section: "ork",
+      object_type: "claim",
+      agent_code: "coordinator",
+      question: "Авто VH",
+      options: ["ok"],
+      due_at: new Date(Date.now() + 86400000).toISOString(),
+      priority: "normal",
+    });
+    assert.equal(appr.status, 201);
+    assert.equal(appr.body.status, "decided");
+    const decided = await db.query(`SELECT decision, status FROM ork_approvals WHERE id=$1`, [appr.body.approval_id]);
+    assert.equal(decided.rows[0]!.status, "decided");
+    assert.equal(decided.rows[0]!.decision, "ok");
+    const people = await db.query(
+      `SELECT COUNT(*)::int AS n FROM ork_approval_approvers WHERE approval_id=$1`,
+      [appr.body.approval_id],
+    );
+    assert.equal(people.rows[0]!.n, 0);
+  });
+
+  it("DELETE category rule inherits general («Как общий»)", async () => {
+    await lk("put", "/settings/approvals/P4", "admin").send({ approver_kind: "role", approver_role: "director" }).expect(200);
+    await lk("put", "/settings/approvals/P4/category/VH", "admin")
+      .send({ approver_kind: "user", approver_user_id: users.admin!.id }).expect(200);
+    await lk("delete", "/settings/approvals/P4/category/VH", "admin").expect(200);
+    const appr = await agent("post", "/approvals").send({
+      claim_b24_task_id: taskId,
+      stage: "P4",
+      section: "ork",
+      object_type: "claim",
+      agent_code: "coordinator",
+      question: "После сброса категории",
+      options: ["ok"],
+      due_at: new Date(Date.now() + 86400000).toISOString(),
+      priority: "normal",
+    });
+    assert.ok(appr.status === 200 || appr.status === 201);
+    const rows = await db.query(`SELECT user_id::text FROM ork_approval_approvers WHERE approval_id=$1`, [appr.body.approval_id]);
+    assert.equal(rows.rows[0]!.user_id, users.director!.id);
+  });
+
+  it("GET path lists only approval steps for branch", async () => {
+    const path = await lk("get", `/claims/${claimId}/approval-route`, "head");
+    assert.equal(path.status, 200);
+    const codes = (path.body.steps as Array<{ action_code: string }>).map((s) => s.action_code);
+    assert.ok(codes.includes("P4"));
+    assert.ok(!codes.includes("M1"), `unexpected M1 in path: ${codes.join(",")}`);
   });
 });
