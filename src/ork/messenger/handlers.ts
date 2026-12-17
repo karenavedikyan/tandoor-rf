@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { writeOrkAudit } from "../audit";
 import { shortPersonName } from "../format";
+import { OrkError } from "../errors";
 import { recordDecision, type DecisionResult } from "../service";
 import type { TanbotMaxMessageApi } from "./tanbot-message-api";
 import { ORK_CALLBACK_PAYLOAD } from "./update-parse";
@@ -33,11 +34,6 @@ async function resolveActorForApproval(
   approvalId: string,
   lkUserId: string,
 ): Promise<{ approverUserId: string; actorUserId: string; actorLabel: string } | null> {
-  const removed = await client.query(
-    "SELECT 1 FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid AND closed_without_decision",
-    [approvalId, lkUserId],
-  );
-  if (removed.rowCount) return null;
   const direct = await client.query(
     "SELECT 1 FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid AND NOT closed_without_decision",
     [approvalId, lkUserId],
@@ -57,7 +53,20 @@ async function resolveActorForApproval(
     [approvalId, lkUserId],
   );
   const row = deputy.rows[0];
-  if (!row) return null;
+  if (!row) {
+    const removed = await client.query<{ closed_note: string | null }>(
+      "SELECT closed_note FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid AND closed_without_decision",
+      [approvalId, lkUserId],
+    );
+    if (removed.rowCount) {
+      const note = removed.rows[0]?.closed_note ?? "";
+      if (note.startsWith("Ответил")) {
+        throw new OrkError(409, "ALREADY_DECIDED", "Решение по этому запросу уже принято.");
+      }
+      throw new OrkError(409, "REASSIGNED", "Запрос переназначен другому согласующему.");
+    }
+    return null;
+  }
   return {
     approverUserId: row.approver_id,
     actorUserId: lkUserId,

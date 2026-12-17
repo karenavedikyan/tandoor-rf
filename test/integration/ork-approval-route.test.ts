@@ -312,5 +312,113 @@ describe("ORK approval route", { concurrency: false }, () => {
       slot1: { approver_kind: "role", approver_role: "director" },
     });
     assert.equal(badAction.status, 422);
+    const badDel = await lk("delete", `/claims/${claimId}/approval-route/DECISION`, "head");
+    assert.equal(badDel.status, 422);
+  });
+
+  it("rejects invalid user on general and category approval settings", async () => {
+    const badGen = await lk("put", "/settings/approvals/P4", "admin").send({
+      approver_kind: "user",
+      approver_user_id: "00000000-0000-4000-8000-000000009999",
+    });
+    assert.equal(badGen.status, 422);
+    const badCat = await lk("put", "/settings/approvals/P4/category/VH", "admin").send({
+      approver_kind: "user",
+      approver_user_id: "00000000-0000-4000-8000-000000009999",
+    });
+    assert.equal(badCat.status, 422);
+  });
+
+  it("broken general rule escalates to active director", async () => {
+    await db.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [claimId]);
+    await lk("put", "/settings/approvals/P4", "admin")
+      .send({ approver_kind: "user", approver_user_id: users.admin!.id }).expect(200);
+    await db.query(`UPDATE users SET status='disabled' WHERE id=$1::uuid`, [users.admin!.id]);
+    const appr = await agent("post", "/approvals").send({
+      claim_b24_task_id: taskId,
+      stage: "P4",
+      section: "ork",
+      object_type: "claim",
+      agent_code: "coordinator",
+      question: "Сломанное общее",
+      options: ["ok"],
+      due_at: new Date(Date.now() + 86400000).toISOString(),
+      priority: "normal",
+    });
+    assert.equal(appr.status, 201);
+    assert.equal(appr.body.status, "pending");
+    const rows = await db.query(`SELECT user_id::text FROM ork_approval_approvers WHERE approval_id=$1`, [appr.body.approval_id]);
+    assert.ok(rows.rows.some((r) => r.user_id === users.director!.id));
+    await db.query(`UPDATE users SET status='active' WHERE id=$1::uuid`, [users.admin!.id]);
+    await lk("put", "/settings/approvals/P4", "admin").send({ approver_kind: "role", approver_role: "director" }).expect(200);
+  });
+
+  it("route edit with broken primary does not auto-close pending approval", async () => {
+    await db.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [claimId]);
+    const brokenUser = await createTestUser({
+      databaseUrl: getIntegrationDatabaseUrl(),
+      email: "ork-route-broken@test.local",
+      password: PASSWORD,
+      fullName: "Сломанный согласующий",
+      role: "manager",
+    });
+    await lk("put", "/settings/approvals/P4", "admin").send({ approver_kind: "role", approver_role: "director" }).expect(200);
+    const appr = await agent("post", "/approvals").send({
+      claim_b24_task_id: taskId,
+      stage: "P4",
+      section: "ork",
+      object_type: "claim",
+      agent_code: "coordinator",
+      question: "Ждёт директора",
+      options: ["ok"],
+      due_at: new Date(Date.now() + 86400000).toISOString(),
+      priority: "normal",
+    });
+    assert.equal(appr.status, 201);
+    await lk("put", "/settings/approvals/P4", "admin")
+      .send({ approver_kind: "user", approver_user_id: brokenUser.id }).expect(200);
+    await db.query(`UPDATE users SET status='disabled' WHERE id=$1::uuid`, [brokenUser.id]);
+    await lk("put", `/claims/${claimId}/approval-route/P4`, "head")
+      .send({ slot2: { approver_kind: "user", approver_user_id: users.head!.id } }).expect(200);
+    const st = await db.query(`SELECT status, decision FROM ork_approvals WHERE id=$1`, [appr.body.approval_id]);
+    assert.equal(st.rows[0]!.status, "pending");
+    assert.equal(st.rows[0]!.decision, null);
+    await lk("put", "/settings/approvals/P4", "admin").send({ approver_kind: "role", approver_role: "director" }).expect(200);
+  });
+
+  it("late colleague gets already decided, not reassigned", async () => {
+    await db.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [claimId]);
+    await lk("put", "/settings/approvals/P4", "admin")
+      .send({ approver_kind: "role", approver_role: "director" }).expect(200);
+    const appr = await agent("post", "/approvals").send({
+      claim_b24_task_id: taskId,
+      stage: "P4",
+      section: "ork",
+      object_type: "claim",
+      agent_code: "coordinator",
+      question: "Два директора",
+      options: ["ok"],
+      due_at: new Date(Date.now() + 86400000).toISOString(),
+      priority: "normal",
+    });
+    const aid = appr.body.approval_id as string;
+    await db.query(
+      `INSERT INTO ork_approval_approvers (approval_id, user_id, ork_role, reason, approver_slot)
+       SELECT $1, $2::uuid, 'ork_head', 'rule', 1 WHERE NOT EXISTS (
+         SELECT 1 FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid
+       )`,
+      [aid, users.head!.id],
+    );
+    const first = await request(app)
+      .post(`/api/ork/approvals/${aid}/decision`)
+      .set({ Origin: ORIGIN, "Content-Type": "application/json", Cookie: cookies.director! })
+      .send({ decision: "ok" });
+    assert.equal(first.status, 200);
+    const late = await request(app)
+      .post(`/api/ork/approvals/${aid}/decision`)
+      .set({ Origin: ORIGIN, "Content-Type": "application/json", Cookie: cookies.head! })
+      .send({ decision: "ok" });
+    assert.equal(late.status, 409);
+    assert.match(String(late.body?.error?.message ?? late.body?.message ?? ""), /уже принято/i);
   });
 });

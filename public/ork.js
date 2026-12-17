@@ -1032,16 +1032,24 @@
         var hasCat = APPROVAL_CATEGORY_CODES.some(function (c) { return catMap[c]; });
         var open = settingsCategoryOpen[a.code] !== undefined ? settingsCategoryOpen[a.code] : hasCat;
         var catInner = open && !String(a.code).startsWith("SRV_")
-          ? APPROVAL_CATEGORY_CODES.filter(function (cat) { return !(cat === "SRV" && String(a.code).startsWith("SRV_")); }).map(function (cat) {
+          ? APPROVAL_CATEGORY_CODES.filter(function (cat) {
+              if (cat === "SRV" && !String(a.code).startsWith("SRV")) return false;
+              if (cat !== "SRV" && String(a.code).startsWith("SRV_")) return false;
+              return !(cat === "SRV" && String(a.code).startsWith("SRV_"));
+            }).map(function (cat) {
               var rule = catMap[cat];
               var label = rule
                 ? approverDisplay({ approver_kind: rule.approver_kind, approver_role: rule.approver_role, approver_user_id: rule.approver_user_id, requires_approval: true }, opts)
                 : "Как общий";
-              var cls = rule ? "" : " ork-picker__label--muted";
+              var cls = rule ? (rule.broken ? " ork-picker__label--broken" : "") : " ork-picker__label--muted";
+              var pickCls = rule && rule.broken ? " ork-picker--broken" : "";
+              var errHint = rule && rule.broken
+                ? '<span class="ork-settings-category-row__hint ork-settings-category-row__hint--err">Сотрудник недоступен, действует общее правило</span>'
+                : "";
               return '<div class="ork-settings-category-row"><span class="ork-settings-category-row__name">' + esc(CATEGORY_LABELS[cat] || cat) +
-                '</span><button type="button" class="ork-picker ork-settings-category-row__pick"' +
+                '</span><button type="button" class="ork-picker ork-settings-category-row__pick' + pickCls + '"' +
                 ' data-category-action="' + esc(a.code) + '" data-category="' + cat + '"><span class="ork-picker__label' + cls + '">' +
-                esc(label) + '</span><span class="ork-picker__chev" aria-hidden="true"></span></button></div>';
+                esc(label) + '</span><span class="ork-picker__chev" aria-hidden="true"></span></button>' + errHint + "</div>";
             }).join("")
           : "";
         var catRows = open && catInner
@@ -2091,7 +2099,12 @@
   }
 
   function approvalStatusText(a, appr) {
-    if (appr.closed_without_decision) return "снят";
+    if (appr.closed_without_decision) {
+      var note = appr.closed_note || "";
+      if (note.indexOf("Ответил") === 0) return "не потребовался";
+      if (note === "Переназначено" || note === "Маршрут изменён") return "снят";
+      return "снят";
+    }
     if (!appr.decision && a.status === "pending") return "Ждёт ответа";
     return DECISION_LABELS[appr.decision] || appr.decision || "Ждёт ответа";
   }
@@ -2122,22 +2135,23 @@
       var stepOverride = (st.slots || []).some(function (sl) { return sl.claim_override; });
       var mark = stepOverride ? ' <span class="ork-chip ork-chip--only-here">Только здесь</span>' : "";
       var stateMark = st.state_label ? ' <span class="ork-muted ork-route-step__state">' + esc(st.state_label) + "</span>" : "";
+      var stepReset = st.can_edit && stepOverride
+        ? '<button type="button" class="ork-route-reset-step" data-route-reset-step="' + esc(st.action_code) +
+          '" title="Вернуть по правилам" aria-label="Сбросить шаг"></button>'
+        : "";
       var slotsHtml = "";
-      if (st.state === "done" && st.decided_summary) {
-        slotsHtml = '<span class="ork-route-done-text">' + esc(st.decided_summary) + "</span>";
-      } else if (!canEdit) {
+      if (st.state === "done") {
+        slotsHtml = '<span class="ork-route-done-text">' + esc(st.decided_summary || "—") + "</span>";
+      } else if (!canEdit || !st.can_edit) {
         var roNames = (st.slots || []).map(function (sl) { return sl.display_name; }).filter(Boolean);
-        slotsHtml = '<span class="ork-muted">' + esc(roNames.join(" и ")) + "</span>";
+        slotsHtml = '<span class="ork-muted">' + esc(roNames.join(" · ")) + "</span>";
       } else {
-        slotsHtml = (st.slots || []).map(function (sl) {
+        (st.slots || []).forEach(function (sl) {
           var brokenCls = sl.broken ? " ork-route-slot--broken" : "";
-          var reset = st.can_edit && sl.claim_override
-            ? '<button type="button" class="ork-route-reset-step" data-route-reset-step="' + esc(st.action_code) +
-              '" title="Вернуть по правилам" aria-label="Сбросить шаг"></button>'
-            : "";
-          return '<button type="button" class="ork-picker ork-route-slot' + brokenCls + '" data-route-action="' + esc(st.action_code) +
-            '" data-route-slot="' + sl.slot + '"><span class="ork-picker__label">' + esc(sl.display_name) + "</span></button>" + reset;
-        }).join("");
+          slotsHtml += '<button type="button" class="ork-picker ork-route-slot ork-route-slot--compact' + brokenCls +
+            '" data-route-action="' + esc(st.action_code) + '" data-route-slot="' + sl.slot +
+            '"><span class="ork-picker__label">' + esc(sl.display_name) + '</span><span class="ork-picker__chev" aria-hidden="true"></span></button>';
+        });
         if (st.can_edit && !(st.slots || []).some(function (sl) { return sl.slot === 2; })) {
           slotsHtml += '<button type="button" class="ork-route-add-second" data-route-add-second="' +
             esc(st.action_code) + '">+ Второй</button>';
@@ -2146,11 +2160,12 @@
           slotsHtml += '<div class="ork-route-inline-picker" data-route-picker-for="' + esc(st.action_code) + '"></div>';
         }
       }
-      var srcParts = (st.slots || []).map(function (sl) { return sl.source_label || ""; }).filter(Boolean);
-      var sources = srcParts.length ? '<span class="ork-route-source">' + esc(srcParts.join(" · ")) + "</span>" : "";
-      return '<div class="ork-route-step" data-route-step="' + esc(st.action_code) + '"><span class="ork-route-dot' + dotCls + '" aria-hidden="true"></span>' +
-        '<span class="ork-route-step__code"><strong>' + esc(st.stage_code) + "</strong> " + esc(st.stage_short) + branch + stateMark + mark + "</span>" +
-        '<span class="ork-route-step__slots">' + slotsHtml + "</span>" + sources + "</div>";
+      return '<div class="ork-route-step" data-route-step="' + esc(st.action_code) + '">' +
+        '<span class="ork-route-dot' + dotCls + '" aria-hidden="true"></span>' +
+        '<div class="ork-route-step__head"><span class="ork-route-step__code"><strong>' + esc(st.stage_code) + "</strong> " +
+        esc(st.stage_short) + branch + stateMark + mark + '</span>' + stepReset + "</div>" +
+        '<span class="ork-route-step__slots">' + slotsHtml + "</span>" +
+        '<span class="ork-route-step__error clients-hidden" data-route-error-for="' + esc(st.action_code) + '"></span></div>';
     }
     var steps = (route.steps || []).map(renderRouteStepRow).join("");
     if (canEdit && claimRoutePicker) {
@@ -2545,9 +2560,17 @@
               body: body,
             }).then(function (res) {
               claimRoutePicker = null;
+              var errEl = root.querySelector('[data-route-error-for="' + actionCode + '"]');
+              if (errEl) { errEl.textContent = ""; errEl.classList.add("clients-hidden"); }
               if (res && res.message) showClaimFlash(res.message);
               refreshApprovalRoute(function () { loadClaim(); });
-            }).catch(actionErr);
+            }).catch(function (err) {
+              var errEl = root.querySelector('[data-route-error-for="' + actionCode + '"]');
+              if (errEl) {
+                errEl.textContent = (err && err.message) || "Не удалось сохранить.";
+                errEl.classList.remove("clients-hidden");
+              } else actionErr(err);
+            });
           });
         });
       }

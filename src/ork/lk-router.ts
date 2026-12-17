@@ -108,13 +108,6 @@ async function resolveApprovalActor(
   approvalId: string,
   lkUserId: string,
 ): Promise<{ approverUserId: string; actorUserId: string; actorLabel: string } | null> {
-  const removed = await pool.query(
-    "SELECT 1 FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid AND closed_without_decision",
-    [approvalId, lkUserId],
-  );
-  if (removed.rowCount) {
-    throw new OrkError(409, "REASSIGNED", "Запрос переназначен другому согласующему.");
-  }
   const direct = await pool.query(
     "SELECT 1 FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid AND NOT closed_without_decision",
     [approvalId, lkUserId],
@@ -134,7 +127,20 @@ async function resolveApprovalActor(
     [approvalId, lkUserId],
   );
   const row = deputy.rows[0];
-  if (!row) return null;
+  if (!row) {
+    const removed = await pool.query<{ closed_note: string | null }>(
+      "SELECT closed_note FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid AND closed_without_decision",
+      [approvalId, lkUserId],
+    );
+    if (removed.rowCount) {
+      const note = removed.rows[0]?.closed_note ?? "";
+      if (note.startsWith("Ответил")) {
+        throw new OrkError(409, "ALREADY_DECIDED", "Решение по этому запросу уже принято.");
+      }
+      throw new OrkError(409, "REASSIGNED", "Запрос переназначен другому согласующему.");
+    }
+    return null;
+  }
   return {
     approverUserId: row.approver_id,
     actorUserId: lkUserId,
@@ -705,7 +711,7 @@ export function createOrkLkRouter(): express.Router {
     let approvalRouteOverrideCount = 0;
     if (canViewRoute) {
       const oc = await pool.query<{ n: number }>(
-        `SELECT COUNT(*)::int AS n FROM ork_claim_approval_route WHERE claim_id = $1::uuid`,
+        `SELECT COUNT(DISTINCT action_code)::int AS n FROM ork_claim_approval_route WHERE claim_id = $1::uuid`,
         [id],
       );
       approvalRouteOverrideCount = oc.rows[0]?.n ?? 0;

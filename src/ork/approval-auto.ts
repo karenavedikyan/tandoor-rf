@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import type { PoolClient } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { enqueueAgentEvent, buildDeliveryId } from "./agent-webhook";
 import { toMskIso } from "./format";
 import { orkStageTitle } from "./stage-catalog";
@@ -19,7 +19,7 @@ function newApprovalId(): string {
   return out;
 }
 
-type Db = PoolClient;
+type Db = Pool | PoolClient;
 
 export type AutoApprovalMeta = {
   layer: Exclude<ApproverRuleLayer, "general">;

@@ -15,7 +15,7 @@ export type ResolvedApprover = {
 
 const ZONE_LK_ROLES = new Set(["manager", "regional_manager", "rop"]);
 
-async function activeDirectors(db: Db): Promise<string[]> {
+export async function activeDirectors(db: Db): Promise<string[]> {
   const r = await db.query<{ id: string }>(
     `SELECT u.id::text FROM users u WHERE u.status = 'active' AND u.role = 'director' ORDER BY u.created_at`,
   );
@@ -344,6 +344,33 @@ export type ResolveInput = {
   repeatReasons: string[];
 };
 
+export async function ensureEscalationApprovers(db: Db, approvalId: string, slot: 1 | 2): Promise<string[]> {
+  const directors = await activeDirectors(db);
+  const added: string[] = [];
+  for (const uid of directors) {
+    const open = await db.query(
+      `SELECT 1 FROM ork_approval_approvers
+        WHERE approval_id=$1 AND user_id=$2::uuid AND decision IS NULL AND NOT closed_without_decision`,
+      [approvalId, uid],
+    );
+    if (open.rowCount) continue;
+    const prof = await db.query<{ ork_role: string | null }>(
+      `SELECT p.ork_role FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id AND p.active WHERE u.id=$1::uuid`,
+      [uid],
+    );
+    await db.query(
+      `INSERT INTO ork_approval_approvers (approval_id, user_id, ork_role, reason, approver_slot)
+       VALUES ($1, $2::uuid, $3, 'escalation', $4)
+       ON CONFLICT (approval_id, user_id) DO UPDATE SET
+         approver_slot=EXCLUDED.approver_slot, reason=EXCLUDED.reason,
+         closed_without_decision=FALSE, closed_note=NULL`,
+      [approvalId, uid, prof.rows[0]?.ork_role ?? null, slot],
+    );
+    added.push(uid);
+  }
+  return added;
+}
+
 export async function resolveApprovers(db: Db, input: ResolveInput): Promise<ResolvedApprover[]> {
   const claimId = input.claimId ?? null;
   const category = input.category ?? null;
@@ -358,27 +385,31 @@ export async function resolveApprovers(db: Db, input: ResolveInput): Promise<Res
 
   const out: ResolvedApprover[] = [];
   const primarySet = new Set<string>();
-  const skipPrimary =
+  const primaryIsExplicitNone =
     primaryRule.spec.approver_kind === "none"
-    || (await evaluateStoredRuleBroken(db, primaryRule.spec, input.clientGuid));
+    && (primaryRule.layer === "claim" || primaryRule.layer === "category");
 
-  if (!skipPrimary) {
-    let primaryIds = await userIdsFromSpec(db, primaryRule.spec, input.clientGuid);
-    if (!primaryIds.length) primaryIds = await activeDirectors(db);
-    const primaryReason = approverReasonForDb(primaryRule.layer === "general" ? "rule" : primaryRule.layer);
-    for (const userId of primaryIds) {
-      const p = await db.query<{ ork_role: string | null; role: string }>(
-        `SELECT p.ork_role, u.role FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id WHERE u.id = $1::uuid`,
-        [userId],
-      );
-      out.push({
-        userId,
-        lkRole: p.rows[0]?.role ?? "manager",
-        orkRole: p.rows[0]?.ork_role ?? null,
-        slot: 1,
-        reason: primaryReason,
-      });
-      primarySet.add(userId);
+  if (!primaryIsExplicitNone && primaryRule.spec.approver_kind !== "none") {
+    const broken = await evaluateStoredRuleBroken(db, primaryRule.spec, input.clientGuid);
+    const allowGeneralEscalation = primaryRule.layer === "general";
+    if (!broken || allowGeneralEscalation) {
+      let primaryIds = await userIdsFromSpec(db, primaryRule.spec, input.clientGuid);
+      if (!primaryIds.length) primaryIds = await activeDirectors(db);
+      const primaryReason = approverReasonForDb(primaryRule.layer === "general" ? "rule" : primaryRule.layer);
+      for (const userId of primaryIds) {
+        const p = await db.query<{ ork_role: string | null; role: string }>(
+          `SELECT p.ork_role, u.role FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id WHERE u.id = $1::uuid`,
+          [userId],
+        );
+        out.push({
+          userId,
+          lkRole: p.rows[0]?.role ?? "manager",
+          orkRole: p.rows[0]?.ork_role ?? null,
+          slot: 1,
+          reason: primaryReason,
+        });
+        primarySet.add(userId);
+      }
     }
   }
 

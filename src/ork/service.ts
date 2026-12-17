@@ -442,21 +442,33 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
     const approval = ar.rows[0];
     if (!approval) return { kind: "not_found" };
     if (approval.status !== "pending") return { kind: "closed", status: approval.status };
-    const me = await db.query<{ user_id: string; decision: string | null; ork_role: string; closed_without_decision: boolean }>(
-      `SELECT aa.user_id::text AS user_id, aa.decision, aa.ork_role, aa.closed_without_decision FROM ork_approval_approvers aa
-        WHERE aa.approval_id=$1 AND (
+    const actorId = input.actingUserId ?? input.userId;
+    const me = await db.query<{ user_id: string; decision: string | null; ork_role: string }>(
+      `SELECT aa.user_id::text AS user_id, aa.decision, aa.ork_role FROM ork_approval_approvers aa
+        WHERE aa.approval_id=$1 AND NOT aa.closed_without_decision AND (
           aa.user_id=$2::uuid OR EXISTS (
             SELECT 1 FROM user_work_settings ws
             WHERE ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $2::uuid
           )
         )
+        ORDER BY CASE WHEN aa.user_id=$2::uuid THEN 0 ELSE 1 END, aa.approver_slot
         LIMIT 1`,
-      [input.approvalId, input.actingUserId ?? input.userId],
+      [input.approvalId, actorId],
     );
     const mine = me.rows[0];
-    if (!mine) return { kind: "not_approver" };
+    if (!mine) {
+      const removed = await db.query<{ closed_note: string | null }>(
+        `SELECT closed_note FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid AND closed_without_decision`,
+        [input.approvalId, actorId],
+      );
+      if (removed.rowCount) {
+        const note = removed.rows[0]?.closed_note ?? "";
+        if (note.startsWith("Ответил")) return { kind: "already_decided" };
+        return { kind: "reassigned" };
+      }
+      return { kind: "not_approver" };
+    }
     const approverUserId = mine.user_id;
-    if (mine.closed_without_decision) return { kind: "reassigned" };
     if (mine.decision) return { kind: "already_decided" };
     if (!approval.options.includes(input.decision)) throw new OrkError(422, "OPTION_NOT_ALLOWED", "Этот вариант решения недоступен.");
     const edited = input.editedDraftText !== null && input.editedDraftText !== (approval.draft_text ?? "") ? input.editedDraftText : null;
@@ -483,7 +495,7 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
     const closedPeers = await db.query<{ user_id: string }>(
       `UPDATE ork_approval_approvers SET closed_without_decision = TRUE, closed_note = $3
         WHERE approval_id = $1 AND approver_slot = (SELECT approver_slot FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid)
-          AND user_id <> $2::uuid AND decision IS NULL
+          AND user_id <> $2::uuid AND decision IS NULL AND NOT closed_without_decision
         RETURNING user_id::text`,
       [input.approvalId, approverUserId, `Ответил ${shortPersonName(actorName)}`],
     );
