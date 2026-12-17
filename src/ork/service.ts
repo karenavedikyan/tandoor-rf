@@ -20,6 +20,8 @@ import { maybeNotifyProjectExperts } from "./expert-inform";
 import { srvPaymentHint } from "./srv";
 import { syncDraftDecisionsAfterAgentDrafts } from "./claim-draft-state";
 import { patchClaimStageByHuman, addClaimCommentWithCategory, type ClaimHumanField } from "./claim-human-actions";
+import { assertClaimAllowsApprovalMutation } from "./claim-lifecycle";
+import type { OrkActor } from "./access";
 import { assertAgentMayWriteByTaskId, assertAgentMayWriteClaim } from "./claim-manual-lead";
 import { loadOrkExecutorMeta, type OrkExecutorKind } from "./executor";
 import { applyAgentMetaToFields } from "./claim-agent-fields";
@@ -408,6 +410,7 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
     );
     const approval = ar.rows[0];
     if (!approval) return { kind: "not_found" };
+    await assertClaimAllowsApprovalMutation(db, approval.claim_id);
     if (approval.status !== "pending") return { kind: "closed", status: approval.status };
     const me = await db.query<{ user_id: string; decision: string | null; ork_role: string }>(
       `SELECT aa.user_id::text AS user_id, aa.decision, aa.ork_role FROM ork_approval_approvers aa
@@ -629,6 +632,7 @@ export async function cancelApproval(pool: Pool, approvalId: string): Promise<{ 
     );
     const row = ar.rows[0];
     if (!row) throw new OrkError(404, "NOT_FOUND", "Запрос не найден.");
+    await assertClaimAllowsApprovalMutation(db, row.claim_id);
     if (row.status === "cancelled") return { status: "cancelled", changed: false, outboxId: null };
     if (row.status !== "pending") throw new OrkError(409, "ALREADY_DECIDED", "Решение уже принято, отмена невозможна.");
     await db.query("UPDATE ork_approvals SET status='cancelled', cancelled_at=NOW(), updated_at=NOW() WHERE id=$1", [approvalId]);
@@ -777,8 +781,17 @@ export async function notifyUser(pool: Pool, b24UserId: number, text: string, cl
   }
   let testMode = false;
   if (claimB24TaskId) {
-    const claim = await pool.query<{ test_mode: boolean }>("SELECT test_mode FROM ork_claims WHERE b24_task_id=$1", [claimB24TaskId]);
-    testMode = Boolean(claim.rows[0]?.test_mode);
+    const claim = await pool.query<{ id: string; test_mode: boolean; deleted_at: Date | null; archived_at: Date | null }>(
+      "SELECT id::text, test_mode, deleted_at, archived_at FROM ork_claims WHERE b24_task_id=$1",
+      [claimB24TaskId],
+    );
+    const crow = claim.rows[0];
+    if (crow) {
+      testMode = Boolean(crow.test_mode);
+      if (crow.deleted_at || crow.archived_at) {
+        throw new OrkError(409, crow.deleted_at ? "claim_deleted" : "claim_archived", "Рекламация недоступна.");
+      }
+    }
   }
   const body = `${testMode ? "[ТЕСТ] " : ""}${redactPersonalData(text)}`;
   const client = await pool.connect();
@@ -813,8 +826,7 @@ export type { ClaimHumanField } from "./claim-human-actions";
 export async function patchClaimByHuman(
   pool: Pool,
   claimId: string,
-  actorUserId: string,
-  actorName: string,
+  actor: OrkActor,
   changes: Array<{ field: ClaimHumanField; before: unknown; after: unknown }>,
   workComment?: string | null,
 ): Promise<{ outboxId: number | null; message?: string; unchangedStage?: boolean }> {
@@ -824,8 +836,7 @@ export async function patchClaimByHuman(
   const r = await patchClaimStageByHuman(
     pool,
     claimId,
-    actorUserId,
-    actorName,
+    actor,
     stageChange ? String(stageChange.after) : null,
     workComment ?? null,
     other as Array<{ field: ClaimHumanField; before: unknown; after: unknown }>,
@@ -838,11 +849,11 @@ export async function patchClaimByHuman(
 export async function addClaimComment(
   pool: Pool,
   claimId: string,
-  userId: string,
+  actor: OrkActor,
   text: string,
   category?: string | null,
   expertReply?: boolean,
 ): Promise<{ eventId: number; message: string }> {
-  const r = await addClaimCommentWithCategory(pool, claimId, userId, text, category ?? null, { expertReply: Boolean(expertReply) });
+  const r = await addClaimCommentWithCategory(pool, claimId, actor, text, category ?? null, { expertReply: Boolean(expertReply) });
   return { eventId: r.eventId, message: `№${r.claimNo}: комментарий добавлен.` };
 }

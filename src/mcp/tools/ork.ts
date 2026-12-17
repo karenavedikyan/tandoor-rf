@@ -8,6 +8,7 @@ import { loadOrkSettings } from "../../ork/service";
 import { computeClaimSla, slaNormsFromSettings } from "../../ork/sla";
 import type { McpSession } from "../session";
 import { truncateForMcp } from "../truncate";
+import { CLAIM_STAFF_ACTIVE_SQL } from "../../ork/claim-lifecycle";
 
 function parseLimit(raw: unknown, max: number, fallback: number): number {
   const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
@@ -37,7 +38,7 @@ export async function mcpOrkClaims(pool: Pool, session: McpSession, args: Record
   const status = typeof args.status === "string" ? args.status.trim() : "all";
   const scope = await buildClaimVisibilitySql(pool, actor, 1);
   const params = [...scope.params];
-  const filters = [`(${scope.sql})`];
+  const filters = [`(${scope.sql})`, CLAIM_STAFF_ACTIVE_SQL];
   if (status === "waiting_me") {
     params.push(actor.userId);
     const userP = params.length;
@@ -114,6 +115,7 @@ export async function mcpOrkApprovals(pool: Pool, session: McpSession, args: Rec
        JOIN ork_approvals a ON a.id = aa.approval_id
        JOIN ork_claims c ON c.id = a.claim_id
       WHERE aa.decision IS NULL AND a.status = 'pending'
+        AND c.archived_at IS NULL AND c.deleted_at IS NULL
         AND (aa.user_id = $1::uuid OR EXISTS (
           SELECT 1 FROM user_work_settings ws
           WHERE ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $1::uuid

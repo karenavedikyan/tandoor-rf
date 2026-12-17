@@ -506,6 +506,7 @@ let stopTanbotMaxOutboxWorker: (() => void) | null = null;
 let stopAutomaticReceiptWorker: (() => void) | null = null;
 let stopOrkAgentWebhookWorker: (() => void) | null = null;
 let stopOrkApprovalReminderWorker: (() => void) | null = null;
+let stopOrkClaimPurgeWorker: (() => void) | null = null;
 
 /** 1C / Bitrix background chain (isolated from Tanbot workers). */
 export async function runOneCBackgroundIntegrationStartup(
@@ -575,7 +576,7 @@ export function startServer(): ReturnType<express.Application["listen"]> {
         console.log("ORK approval reminder worker enabled");
       }
       if (ork.enabled) {
-        startOrkClaimPurgeWorker(pool).stop;
+        stopOrkClaimPurgeWorker = startOrkClaimPurgeWorker(pool).stop;
         console.log("ORK claim purge worker enabled");
       }
       void ensureApprovedTechnicalWebhooks(pool).catch(() =>
@@ -591,6 +592,7 @@ export function startServer(): ReturnType<express.Application["listen"]> {
     stopAutomaticReceiptWorker?.();
     stopOrkAgentWebhookWorker?.();
     stopOrkApprovalReminderWorker?.();
+    stopOrkClaimPurgeWorker?.();
     server.close(() => {
       void closePool()
         .catch(() => undefined)

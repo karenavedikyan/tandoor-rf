@@ -86,7 +86,7 @@ describe("ORK claim archive and delete", { concurrency: false }, () => {
     await lk("put", `/admin/profiles/${users.ork!.id}`, "admin").send({ ork_role: "ork_head", b24_user_id: 991110 }).expect(200);
     await lk("put", `/admin/profiles/${users.admin!.id}`, "admin").send({ ork_role: "ork_admin", b24_user_id: 991111 }).expect(200);
     await lk("put", `/admin/profiles/${users.expert!.id}`, "admin").send({
-      ork_roles: ["project_expert"],
+      ork_role: "project_expert",
       expert_categories: ["VH"],
       b24_user_id: 991112,
     }).expect(200);
@@ -145,6 +145,43 @@ describe("ORK claim archive and delete", { concurrency: false }, () => {
   it("expert cannot archive", async () => {
     const arch = await lk("post", "/claims/archive", "expert").send({ ids: [claimA] });
     assert.equal(arch.status, 403);
+  });
+
+  it("blocks human mutations on archived and deleted claims", async () => {
+    await lk("post", "/claims/unarchive", "ork").send({ ids: [claimA] });
+    await lk("post", "/claims/archive", "ork").send({ ids: [claimA], reason: "hold" });
+    const patch = await lk("patch", `/claims/${claimA}`, "ork").send({ stage: "P5" });
+    assert.equal(patch.status, 409);
+    assert.equal(patch.body.error.code, "claim_archived");
+    const assign = await lk("patch", `/claims/${claimA}/assign`, "ork").send({ user_id: users.ork!.id });
+    assert.equal(assign.status, 409);
+    const comment = await lk("post", `/claims/${claimA}/comments`, "ork").send({ text: "x" });
+    assert.equal(comment.status, 409);
+    await lk("post", "/claims/delete", "ork").send({ ids: [claimB], reason: "gone" });
+    const humanPatch = await lk("patch", `/claims/${claimB}`, "ork").send({ stage: "P5" });
+    assert.equal(humanPatch.status, 404);
+    assert.equal(humanPatch.body.error.code, "claim_deleted");
+    await lk("post", "/claims/restore", "admin").send({ ids: [claimB] });
+    await lk("post", "/claims/unarchive", "ork").send({ ids: [claimA] });
+  });
+
+  it("rejects invalid claim uuid in bulk body", async () => {
+    const r = await lk("post", "/claims/archive", "ork").send({
+      ids: ["00000000-0000-0000-0000-000000000000"],
+    });
+    assert.equal(r.status, 422);
+  });
+
+  it("mixed return from arch tab restores archived and deleted", async () => {
+    await lk("post", "/claims/archive", "ork").send({ ids: [claimA] });
+    await lk("post", "/claims/delete", "ork").send({ ids: [claimB] });
+    const back = await lk("post", "/claims/unarchive", "admin").send({ ids: [claimA, claimB] });
+    assert.equal(back.status, 200);
+    assert.match(back.body.message, /возвращен|восстановлен/i);
+    const a = await lk("get", `/claims/${claimA}`, "ork");
+    const b = await lk("get", `/claims/${claimB}`, "ork");
+    assert.equal(a.status, 200);
+    assert.equal(b.status, 200);
   });
 
   it("purge after retention removes claim and writes journal", async () => {

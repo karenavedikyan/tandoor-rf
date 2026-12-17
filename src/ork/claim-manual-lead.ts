@@ -9,7 +9,7 @@ import { orkStageTitle } from "./stage-catalog";
 import { OrkValidationError, parseText } from "./validate";
 import { withTx, loadOrkSettings } from "./service";
 import { patchClaimStageByHuman } from "./claim-human-actions";
-import { assertClaimWritableByAgent } from "./claim-lifecycle";
+import { assertClaimHumanMutationAllowed, assertClaimWritableByAgent } from "./claim-lifecycle";
 import { v3JsonManagerField } from "../clients/v3/json-paths";
 
 type Db = Pool | PoolClient;
@@ -258,10 +258,12 @@ async function loadClaimLeadRow(db: Db, claimId: string, lock = false): Promise<
 export async function takeClaimManualLead(
   pool: Pool,
   claimId: string,
-  actorUserId: string,
-  actorName: string,
+  actor: OrkActor,
 ): Promise<{ message: string; outbox_id: number | null }> {
+  const actorUserId = actor.userId;
+  const actorName = actor.fullName;
   const result = await withTx(pool, async (db) => {
+    await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
     const row = await loadClaimLeadRow(db, claimId, true);
     if (row.closed_at) throw new OrkValidationError("Рекламация закрыта.");
     if (row.manual_by) {
@@ -297,10 +299,12 @@ export async function takeClaimManualLead(
 export async function releaseClaimManualLead(
   pool: Pool,
   claimId: string,
-  actorUserId: string,
-  actorName: string,
+  actor: OrkActor,
 ): Promise<{ message: string; outbox_id: number | null }> {
+  const actorUserId = actor.userId;
+  const actorName = actor.fullName;
   const result = await withTx(pool, async (db) => {
+    await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
     const row = await loadClaimLeadRow(db, claimId, true);
     if (row.closed_at) throw new OrkValidationError("Рекламация закрыта.");
     if (!row.manual_by) throw new OrkValidationError("Рекламация не в ручном ведении.");
@@ -343,10 +347,11 @@ export type ManualFieldPatch = {
 export async function patchClaimManualLeadFields(
   pool: Pool,
   claimId: string,
-  actorUserId: string,
-  actorName: string,
+  actor: OrkActor,
   patch: ManualFieldPatch,
 ): Promise<{ message: string | null; outbox_id: number | null }> {
+  const actorUserId = actor.userId;
+  const actorName = actor.fullName;
   const row = await loadClaimLeadRow(pool, claimId);
   if (!row.manual_by) throw new OrkError(409, "NOT_MANUAL", "Изменения доступны только в ручном ведении.");
   if (row.manual_by !== actorUserId) {
@@ -355,11 +360,12 @@ export async function patchClaimManualLeadFields(
   if (row.closed_at) throw new OrkValidationError("Рекламация закрыта.");
 
   if (patch.stage) {
-    const r = await patchClaimStageByHuman(pool, claimId, actorUserId, actorName, patch.stage, null, []);
+    const r = await patchClaimStageByHuman(pool, claimId, actor, patch.stage, null, []);
     return { message: r.message, outbox_id: r.outboxId };
   }
 
   const result = await withTx(pool, async (db) => {
+    await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
     const claim = await db.query<{ fields: Record<string, unknown>; sla: Record<string, unknown>; claim_no: string; b24_task_id: string; test_mode: boolean }>(
       `SELECT fields, sla, claim_no, b24_task_id::text, test_mode FROM ork_claims WHERE id = $1::uuid FOR UPDATE`,
       [claimId],
@@ -460,12 +466,14 @@ export async function patchClaimManualLeadFields(
 export async function markClaimCompensationReceived(
   pool: Pool,
   claimId: string,
-  actorUserId: string,
-  actorName: string,
+  actor: OrkActor,
   amount: number | null,
   comment: string | null,
 ): Promise<{ message: string; outbox_id: number | null }> {
+  const actorUserId = actor.userId;
+  const actorName = actor.fullName;
   const result = await withTx(pool, async (db) => {
+    await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
     const row = await loadClaimLeadRow(db, claimId, true);
     if (row.closed_at) throw new OrkValidationError("Рекламация закрыта.");
     const stage = row.stage ?? "";
