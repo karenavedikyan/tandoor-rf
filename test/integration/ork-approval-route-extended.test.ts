@@ -260,12 +260,14 @@ describe("ORK approval route (extended)", { concurrency: false }, () => {
     );
     const aid = await createPendingApproval("Только снятый зам");
     await lk("put", `/claims/${claimId}/approval-route/P4`, "head")
+      .send({ slot1: { approver_kind: "user", approver_user_id: users.spec!.id } }).expect(200);
+    await lk("put", `/claims/${claimId}/approval-route/P4`, "head")
       .send({ slot1: { approver_kind: "user", approver_user_id: users.head!.id } }).expect(200);
     const dec = await request(app)
       .post(`/api/ork/approvals/${aid}/decision`)
       .set({ Origin: ORIGIN, "Content-Type": "application/json", Cookie: cookies.admin! })
       .send({ decision: "ok" });
-    assert.ok(dec.status === 409 || dec.status === 404);
+    assert.equal(dec.status, 409);
     await db.query(`UPDATE user_work_settings SET absent=FALSE, deputy_user_id=NULL WHERE user_id=$1::uuid`, [users.spec!.id]);
   });
 
@@ -330,6 +332,6 @@ describe("ORK approval route (extended)", { concurrency: false }, () => {
     assert.ok(p.decided_by);
     assert.equal(p.channel, "lk");
     assert.ok(Array.isArray(p.approvals));
-    assert.ok(p.edited_draft_text);
+    assert.equal(p.edited_draft_text, null);
   });
 });

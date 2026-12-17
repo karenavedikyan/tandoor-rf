@@ -128,6 +128,20 @@ async function resolveApprovalActor(
   );
   const row = deputy.rows[0];
   if (!row) {
+    const deputyOfClosed = await pool.query<{ closed_note: string | null }>(
+      `SELECT aa.closed_note FROM ork_approval_approvers aa
+       JOIN user_work_settings ws ON ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $2::uuid
+       WHERE aa.approval_id = $1 AND aa.closed_without_decision
+       LIMIT 1`,
+      [approvalId, lkUserId],
+    );
+    if (deputyOfClosed.rowCount) {
+      const note = deputyOfClosed.rows[0]?.closed_note ?? "";
+      if (note.startsWith("Ответил")) {
+        throw new OrkError(409, "ALREADY_DECIDED", "Решение по этому запросу уже принято.");
+      }
+      throw new OrkError(409, "REASSIGNED", "Запрос переназначен другому согласующему.");
+    }
     const removed = await pool.query<{ closed_note: string | null }>(
       "SELECT closed_note FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid AND closed_without_decision",
       [approvalId, lkUserId],
