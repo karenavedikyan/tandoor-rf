@@ -17,6 +17,10 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
   let adminCookie: string;
   let specialistCookie: string;
   let ropCookie: string;
+  let adminUserId: string;
+  let specialistUserId: string;
+  let disposableOrkUserId: string;
+  let factoryExpertUserId: string;
 
   before(async () => {
     fx = await startBrowserHttpFixture({
@@ -51,13 +55,46 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
       fullName: "Гончаренко Дмитрий",
       role: "rop",
     });
+    const newcomer = await createTestUser({
+      databaseUrl: fx.databaseUrl,
+      email: "ork-settings-new@test.local",
+      password: fx.password,
+      fullName: "Новый Сотрудник ЛК",
+      role: "manager",
+    });
+    const disposable = await createTestUser({
+      databaseUrl: fx.databaseUrl,
+      email: "ork-settings-drop@test.local",
+      password: fx.password,
+      fullName: "На удаление из ОРК",
+      role: "manager",
+    });
+    const factoryExpert = await createTestUser({
+      databaseUrl: fx.databaseUrl,
+      email: "ork-settings-factory@test.local",
+      password: fx.password,
+      fullName: "Ксения Фабрика",
+      role: "manager",
+    });
+    adminUserId = admin.id;
+    specialistUserId = specialist.id;
+    disposableOrkUserId = disposable.id;
+    factoryExpertUserId = factoryExpert.id;
     await pool.query(
-      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active) VALUES
-        ($1::uuid, 'ork_head', 111318, TRUE),
-        ($2::uuid, 'ork_executor', 111319, TRUE),
-        ($3::uuid, 'sales_head', 12, TRUE)
-       ON CONFLICT (user_id) DO UPDATE SET ork_role = EXCLUDED.ork_role, active = TRUE`,
-      [admin.id, specialist.id, rop.id],
+      `INSERT INTO ork_profiles (user_id, ork_role, ork_roles, b24_user_id, active, factory_coordinator, expert_categories) VALUES
+        ($1::uuid, 'ork_head', ARRAY['ork_head']::text[], 111318, TRUE, FALSE, ARRAY[]::text[]),
+        ($2::uuid, 'ork_executor', ARRAY['ork_executor']::text[], 111319, TRUE, FALSE, ARRAY[]::text[]),
+        ($3::uuid, 'sales_head', ARRAY['sales_head']::text[], 12, TRUE, FALSE, ARRAY[]::text[]),
+        ($4::uuid, 'client_manager', ARRAY['client_manager']::text[], 111320, TRUE, FALSE, ARRAY[]::text[]),
+        ($5::uuid, 'project_expert', ARRAY['project_expert']::text[], 111321, TRUE, TRUE, ARRAY['VH']::text[])
+       ON CONFLICT (user_id) DO UPDATE SET
+         ork_role = EXCLUDED.ork_role,
+         ork_roles = EXCLUDED.ork_roles,
+         b24_user_id = EXCLUDED.b24_user_id,
+         active = EXCLUDED.active,
+         factory_coordinator = EXCLUDED.factory_coordinator,
+         expert_categories = EXCLUDED.expert_categories`,
+      [admin.id, specialist.id, rop.id, disposable.id, factoryExpert.id],
     );
     await pool.end();
 
@@ -121,13 +158,15 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
       assert.match(text, /Приём/);
       assert.match(text, /Специалист ОРК|Ксения|Админ/);
       assert.match(text, /Второй ответ на «Решении»/);
-      assert.match(text, /Журнал изменений/);
       assert.match(text, /Как приходит запрос/);
+      assert.match(text, /Согласования/);
+      assert.match(text, /Сотрудники/);
       assert.match(text, /Без подтверждения/);
       assert.ok(await page.locator(".ork-picker__chev").count() >= 2);
       assert.ok(await page.locator(".ork-settings-none__chev").count() >= 1);
       assert.ok(!text.includes("<span"), `raw HTML: ${text.slice(0, 120)}`);
-      assert.match(await page.locator("#ork-page-subtitle").innerText(), /Когда агент спрашивает человека/);
+      assert.match(await page.locator("#ork-page-title").innerText(), /Настройка рекламаций/);
+      assert.match(await page.locator("#ork-page-subtitle").innerText(), /Кто подтверждает действия агента/);
       const overflow = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }));
       assert.ok(overflow.sw <= overflow.cw + 1);
       assert.equal(errors.length, 0, errors.join("; "));
@@ -145,8 +184,12 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
     });
     await page.goto(`${fx.baseUrl}/ork/settings`, { waitUntil: "networkidle" });
     await page.waitForSelector(".ork-settings-table", { timeout: 15_000 });
-    const beforeJournal = await page.locator("#ork-settings").innerText();
-    assert.match(beforeJournal, /Изменений пока нет|Журнал изменений/);
+    await page.click('button[data-settings-tab="journal"]');
+    await page.waitForSelector(".ork-journal-list", { timeout: 5000 });
+    const beforeJournal = await page.locator(".ork-journal-list").innerText();
+    assert.match(beforeJournal, /Изменений пока нет/);
+    await page.click('button[data-settings-tab="approvals"]');
+    await page.waitForSelector(".ork-settings-table", { timeout: 5000 });
     await page.locator('[data-action="P1"]').click();
     await page.waitForSelector("#ork-settings-pick[open]", { timeout: 5000 });
     await page.locator("#ork-settings-pick .ork-picker-item[data-kind='role'][data-role='rop']").click();
@@ -154,14 +197,15 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
       () => document.querySelector('[data-action="P1"] .ork-picker__label')?.textContent?.includes("РОП"),
       { timeout: 15_000 },
     );
+    await page.click('button[data-settings-tab="journal"]');
     await page.waitForFunction(
       () => {
-        const t = document.querySelector(".ork-audit")?.textContent || "";
+        const t = document.querySelector(".ork-journal-list")?.textContent || "";
         return t.length > 0 && !t.includes("Изменений пока нет");
       },
       { timeout: 15_000 },
     );
-    const after = await page.locator(".ork-audit").innerText();
+    const after = await page.locator(".ork-journal-list").innerText();
     assert.match(after, /Приём|второй ответ/);
     assert.match(after, /Админ/);
     await page.close();
@@ -204,6 +248,129 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
     assert.match(stateText, /Нет доступа/);
     assert.match(stateText, /Настройка согласований/);
     assert.equal(await page.locator(".ork-approval-card").count(), 0);
+    await page.close();
+  });
+
+  it("employees: search focus, draft, factory, expert role, validations, add and remove", async () => {
+    const page = await fx.browser.newPage({
+      viewport: { width: 1160, height: 900 },
+      extraHTTPHeaders: { Cookie: adminCookie },
+    });
+    const errors: string[] = [];
+    const httpFails: string[] = [];
+    const putUrls: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error" && !allowConsoleError(msg.text())) errors.push(msg.text());
+    });
+    page.on("response", (r) => {
+      const u = r.url();
+      if (!u.startsWith(fx.baseUrl) || r.ok()) return;
+      if (allowHttpFail(u.replace(fx.baseUrl, ""), r.status())) return;
+      httpFails.push(`${r.status()} ${u.replace(fx.baseUrl, "")}`);
+    });
+    page.on("request", (req) => {
+      if (req.method() === "PUT" && req.url().includes("/api/ork/admin/profiles/")) putUrls.push(req.url());
+    });
+    await page.goto(`${fx.baseUrl}/ork/settings?tab=employees`, { waitUntil: "networkidle" });
+    await page.waitForSelector("#ork-emp-search", { timeout: 15_000 });
+    const search = page.locator("#ork-emp-search");
+    const rowCount = () => page.locator("#ork-emp-list .ork-emp-row").count();
+    assert.ok((await rowCount()) >= 4, "expected several employees in seed");
+    await search.click();
+    await page.keyboard.type("Ксе");
+    assert.equal(await search.evaluate((el) => document.activeElement === el), true);
+    assert.equal(await rowCount(), 1, "search «Ксе» must leave one row");
+    assert.match(await page.locator("#ork-emp-list").innerText(), /Ксения/);
+    await search.fill("");
+    await page.locator(`[data-emp-edit="${factoryExpertUserId}"]`).click();
+    await page.waitForSelector("[data-emp-factory]", { timeout: 5000 });
+    assert.equal(await page.locator("[data-emp-factory]").isChecked(), true);
+    await page.locator("[data-emp-factory]").click();
+    await page.locator("[data-emp-save]").click();
+    await page.waitForFunction(
+      () => !document.querySelector(".ork-emp-form"),
+      { timeout: 15_000 },
+    );
+    await page.locator(`[data-emp-edit="${factoryExpertUserId}"]`).click();
+    await page.waitForSelector("[data-emp-factory]", { timeout: 5000 });
+    assert.equal(await page.locator("[data-emp-factory]").isChecked(), false);
+    await page.locator("[data-emp-factory]").click();
+    await page.locator("[data-emp-save]").click();
+    await page.waitForFunction(() => !document.querySelector(".ork-emp-form"), { timeout: 15_000 });
+    await page.locator(`[data-emp-edit="${factoryExpertUserId}"]`).click();
+    await page.waitForSelector("[data-emp-factory]", { timeout: 5000 });
+    assert.equal(await page.locator("[data-emp-factory]").isChecked(), true);
+    await page.locator("[data-emp-cancel]").click();
+
+    await page.locator(`[data-emp-edit="${specialistUserId}"]`).click();
+    await page.waitForSelector('[data-emp-role="project_expert"]', { timeout: 5000 });
+    await page.locator('[data-emp-role="project_expert"]').click();
+    await page.waitForSelector('[data-emp-cat="VH"]', { timeout: 5000 });
+    await page.locator('[data-emp-cat="VH"]').click();
+    await page.locator("[data-emp-save]").click();
+    await page.waitForFunction(() => !document.querySelector(".ork-emp-form"), { timeout: 15_000 });
+    assert.match(await page.locator("#ork-emp-list").innerText(), /Эксперт проекта|ВХ/);
+
+    await page.locator(`[data-emp-edit="${specialistUserId}"]`).click();
+    await page.waitForSelector("[data-emp-save]", { timeout: 5000 });
+    for (const roleBtn of await page.locator("[data-emp-role].ork-role-tag--on").all()) {
+      await roleBtn.click();
+    }
+    await page.locator("[data-emp-save]").click();
+    assert.match(await page.locator("[data-emp-form-err]").innerText(), /Выберите хотя бы одну роль/);
+    await page.locator('[data-emp-role="project_expert"]').click();
+    await page.locator("[data-emp-save]").click();
+    assert.match(await page.locator("[data-emp-form-err]").innerText(), /Эксперту нужно хотя бы одно направление/);
+    await page.locator("[data-emp-cancel]").click();
+
+    putUrls.length = 0;
+    await page.locator(`[data-emp-edit="${disposableOrkUserId}"]`).click();
+    await page.waitForSelector("[data-emp-remove]", { timeout: 5000 });
+    page.once("dialog", async (dialog) => {
+      await dialog.accept();
+    });
+    await page.locator("[data-emp-remove]").click();
+    await page.waitForFunction(
+      () => !document.querySelector(`[data-emp-row="${disposableOrkUserId}"]`),
+      { timeout: 15_000 },
+    );
+    assert.equal(putUrls.length, 1, `expected single PUT, got: ${putUrls.join("; ")}`);
+
+    await page.locator("#ork-emp-add-btn").click();
+    await page.waitForSelector(".ork-emp-add", { timeout: 5000 });
+    await page.locator(`[data-emp-pick]`).filter({ hasText: "Новый Сотрудник" }).first().click();
+    await page.locator('[data-emp-role="client_manager"]').click();
+    await page.fill("[data-emp-b24]", "441122");
+    await page.locator("[data-emp-save]").click();
+    await page.waitForFunction(
+      () => /Новый Сотрудник/.test(document.querySelector(".ork-emp-list")?.textContent || ""),
+      { timeout: 15_000 },
+    );
+
+    assert.equal(errors.length, 0, errors.join("; "));
+    assert.equal(httpFails.length, 0, httpFails.join("; "));
+    await page.close();
+  });
+
+  it("connection: executor, webhook test, admin copies", async () => {
+    const page = await fx.browser.newPage({
+      viewport: { width: 1160, height: 900 },
+      extraHTTPHeaders: { Cookie: adminCookie },
+    });
+    const errors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error" && !allowConsoleError(msg.text())) errors.push(msg.text());
+    });
+    await page.goto(`${fx.baseUrl}/ork/settings?tab=connection`, { waitUntil: "networkidle" });
+    await page.waitForSelector("#ork-executor-card", { timeout: 15_000 });
+    const text = await page.locator("#ork-settings").innerText();
+    assert.match(text, /Исполнитель/);
+    assert.match(text, /Проверить связь/);
+    assert.match(text, /Копии администратору/);
+    assert.match(text, /Дублировать все уведомления ОРК/);
+    await page.click("#ork-webhook-test");
+    await page.waitForTimeout(800);
+    assert.equal(errors.length, 0, errors.join("; "));
     await page.close();
   });
 
