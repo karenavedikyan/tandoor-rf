@@ -253,12 +253,17 @@ button svg, [data-theme-toggle] svg { flex: 0 0 auto; width: 20px; height: 20px;
 .pc-label, .pc-source, .pc-unavailable { font-size: max(.75rem, 12px); }
 .legacy-content .x13 a, .pc-card a { text-underline-offset: 3px; }
 .cabinet-skip {
-  position: fixed; top: var(--rf-space-2); left: var(--rf-space-2); z-index: 1000;
-  padding: var(--rf-space-3) var(--rf-space-4); transform: translateY(-200%);
-  background: var(--rf-surface); color: var(--rf-text);
+  position: fixed; top: var(--rf-space-2); left: var(--rf-space-2); z-index: 10000;
+  padding: var(--rf-space-3) var(--rf-space-4);
+  margin: 0; width: 1px; height: 1px; overflow: hidden; white-space: nowrap;
+  clip: rect(0 0 0 0); clip-path: inset(50%);
+  border: 0; background: var(--rf-surface); color: var(--rf-text);
+}
+.cabinet-skip:focus-visible {
+  width: auto; height: auto; overflow: visible; white-space: normal;
+  clip: auto; clip-path: none;
   border: 2px solid var(--rf-primary); border-radius: 6px;
 }
-.cabinet-skip:focus { transform: translateY(0); }
 
 /* Authentication shares the cabinet's font, surfaces and theme. */
 body.auth-body {
