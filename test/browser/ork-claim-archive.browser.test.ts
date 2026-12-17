@@ -142,6 +142,55 @@ describe("ORK claim archive and delete (browser)", { concurrency: false }, () =>
     return page.locator(".ork-cl-table tbody tr, .ork-mcard").filter({ hasText: claimNo }).count();
   }
 
+  async function assertArchStatsInline(page: Awaited<ReturnType<typeof pageWithCookie>>) {
+    const geom = await page.evaluate(() => {
+      const stats = document.querySelector(".ork-cl-stats-arch-line");
+      const link = document.querySelector("[data-cl-arch-del], [data-cl-arch-all]");
+      if (!stats || !link) return { ok: false, err: "missing stats or arch link" };
+      const s = stats.getBoundingClientRect();
+      const l = link.getBoundingClientRect();
+      const style = window.getComputedStyle(link);
+      if (style.display === "block") return { ok: false, err: `link display ${style.display}` };
+      const topDelta = Math.abs(s.top - l.top);
+      if (topDelta > 3) return { ok: false, err: `top delta ${topDelta}`, s, l };
+      if (l.bottom > s.bottom + 4) return { ok: false, err: "link below stats line", s, l };
+      return { ok: true };
+    });
+    assert.equal(geom.ok, true, "arch stats inline: " + (geom as { err?: string }).err);
+  }
+
+  async function assertBar3ControlsVisible(
+    page: Awaited<ReturnType<typeof pageWithCookie>>,
+    selectors: string[],
+  ) {
+    const geom = await page.evaluate((sels) => {
+      const bar = document.querySelector(".ork-cl-bar3");
+      if (!bar) return { ok: false, err: "no .ork-cl-bar3" };
+      const barR = bar.getBoundingClientRect();
+      const rects: Array<{ sel: string; left: number; right: number; top: number; bottom: number }> = [];
+      for (const sel of sels) {
+        const el = bar.querySelector(sel);
+        if (!el) return { ok: false, err: `missing ${sel}` };
+        const r = el.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) return { ok: false, err: `collapsed ${sel}` };
+        if (r.right > barR.right + 1.5) return { ok: false, err: `overflow right ${sel}`, r, barR };
+        if (r.left < barR.left - 1.5) return { ok: false, err: `overflow left ${sel}` };
+        rects.push({ sel, left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+      }
+      for (let i = 0; i < rects.length; i++) {
+        for (let j = i + 1; j < rects.length; j++) {
+          const a = rects[i]!;
+          const b = rects[j]!;
+          const overlap =
+            a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+          if (overlap) return { ok: false, err: `overlap ${a.sel} ${b.sel}`, a, b };
+        }
+      }
+      return { ok: true };
+    }, selectors);
+    assert.equal(geom.ok, true, "bar3 layout: " + (geom as { err?: string }).err);
+  }
+
   it("bulk archive, restore, delete and card modal keys on desktop", async () => {
     const page = await pageWithCookie(adminCookie, "light", 1280, 900);
     await openActiveList(page);
@@ -186,8 +235,28 @@ describe("ORK claim archive and delete (browser)", { concurrency: false }, () =>
 
     await selectClaimRow(page, idB);
     const oneLabel = await page.locator(".ork-cl-bulk-bar__label").textContent();
-    assert.match(oneLabel || "", new RegExp(`Выбрана рекламация №${noB}`));
+    assert.match(oneLabel || "", new RegExp(`Выбрана №${noB}`));
+    await assertBar3ControlsVisible(page, [
+      ".ork-cl-bulk-bar__label",
+      "[data-cl-bulk-archive]",
+      "[data-cl-bulk-delete]",
+      "[data-cl-sel-none]",
+      "[data-cl-cols]",
+      "[data-cl-fs]",
+    ]);
     await page.screenshot({ path: `${ART}/ork-archive-list-one-selected-1280-light.png`, fullPage: true });
+
+    const page1100Open = await pageWithCookie(adminCookie, "light", 1100, 900);
+    await openActiveList(page1100Open);
+    await selectClaimRow(page1100Open, idB);
+    await assertBar3ControlsVisible(page1100Open, [
+      ".ork-cl-bulk-bar__label",
+      "[data-cl-sel-all]",
+      "[data-cl-sel-none]",
+      "[data-cl-cols]",
+      "[data-cl-fs]",
+    ]);
+    await page1100Open.close();
 
     await page.close();
 
@@ -289,7 +358,30 @@ describe("ORK claim archive and delete (browser)", { concurrency: false }, () =>
     await page.locator(".ork-lc-close").click();
 
     await page.goto(`${fx.baseUrl}/ork/claims?tab=arch&view=list`, { waitUntil: "networkidle" });
+    await assertArchStatsInline(page);
     await page.click("[data-cl-arch-del]");
+    await assertArchStatsInline(page);
+    await selectClaimRow(page, idC);
+    await assertBar3ControlsVisible(page, [
+      ".ork-cl-bulk-bar__label",
+      "[data-cl-bulk-archive]",
+      "[data-cl-bulk-delete]",
+      "[data-cl-sel-none]",
+      "[data-cl-cols]",
+      "[data-cl-fs]",
+    ]);
+    const arch1100 = await pageWithCookie(adminCookie, "light", 1100, 900);
+    await arch1100.goto(`${fx.baseUrl}/ork/claims?tab=arch&view=list&archdel=1`, { waitUntil: "networkidle" });
+    await waitListReady(arch1100);
+    await selectClaimRow(arch1100, idC);
+    await assertBar3ControlsVisible(arch1100, [
+      ".ork-cl-bulk-bar__label",
+      "[data-cl-sel-all]",
+      "[data-cl-sel-none]",
+      "[data-cl-cols]",
+      "[data-cl-fs]",
+    ]);
+    await arch1100.close();
     await page.screenshot({ path: `${ART}/ork-archive-tab-deleted-only-1280-light.png`, fullPage: true });
     await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
     await page.screenshot({ path: `${ART}/ork-archive-tab-deleted-only-1280-dark.png`, fullPage: true });
@@ -335,7 +427,7 @@ describe("ORK claim archive and delete (browser)", { concurrency: false }, () =>
 
     await unselectClaimRow(page, idE, true);
     const label375 = await page.locator(".ork-cl-bulk-bar__label").textContent();
-    assert.match(label375 || "", new RegExp(`Выбрана рекламация №${noF}`));
+    assert.match(label375 || "", new RegExp(`Выбрана №${noF}`));
 
     await page.click("[data-cl-bulk-archive]");
     await page.waitForSelector("[data-lc-reason]", { timeout: 8000 });
