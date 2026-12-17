@@ -191,10 +191,80 @@ describe("ORK claim archive and delete (browser)", { concurrency: false }, () =>
     assert.equal(geom.ok, true, "bar3 layout: " + (geom as { err?: string }).err);
   }
 
+  async function assertPanelButtonsTextFits(page: Awaited<ReturnType<typeof pageWithCookie>>, rootSel = ".ork-cl-bar3") {
+    const res = await page.evaluate((rootSelector) => {
+      const root = document.querySelector(rootSelector);
+      if (!root) return { ok: false, err: `no ${rootSelector}` };
+      const buttons = root.querySelectorAll(".ork-cl-toolbtn, .ork-cl-bulk-bar__btn");
+      for (let i = 0; i < buttons.length; i++) {
+        const html = buttons[i];
+        if (!html || html.clientWidth < 2) continue;
+        if (html.scrollWidth > html.clientWidth + 1) {
+          var tag = "btn";
+          if (html.getAttribute("data-cl-cols")) tag = "cols";
+          else if (html.getAttribute("data-cl-fs")) tag = "fs";
+          else if (html.getAttribute("data-cl-bulk-archive")) tag = "archive";
+          else if (html.getAttribute("data-cl-bulk-delete")) tag = "delete";
+          return {
+            ok: false,
+            err: "overflow " + tag + " scroll=" + html.scrollWidth + " client=" + html.clientWidth,
+          };
+        }
+      }
+      return { ok: true };
+    }, rootSel);
+    assert.equal(res.ok, true, "panel button text fit: " + (res as { err?: string }).err);
+  }
+
+  async function assertBar3SingleRow(page: Awaited<ReturnType<typeof pageWithCookie>>) {
+    const res = await page.evaluate(() => {
+      const bar = document.querySelector(".ork-cl-bar3");
+      if (!bar) return { ok: false, err: "no bar3" };
+      const left = bar.querySelector(".ork-cl-bar3__left");
+      const right = bar.querySelector(".ork-cl-bar3__right");
+      const bulk = bar.querySelector(".ork-cl-bulk-bar");
+      if (!left || !right) return { ok: false, err: "missing bar3 columns" };
+      const lt = left.getBoundingClientRect().top;
+      const rt = right.getBoundingClientRect().top;
+      if (Math.abs(lt - rt) > 3) return { ok: false, err: "left/right top delta " + Math.abs(lt - rt) };
+      if (bulk) {
+        const tops: number[] = [];
+        bulk.querySelectorAll(":scope > *").forEach(function (el) {
+          const r = el.getBoundingClientRect();
+          if (r.width > 1 && r.height > 1) tops.push(r.top);
+        });
+        if (tops.length) {
+          const spread = Math.max.apply(null, tops) - Math.min.apply(null, tops);
+          if (spread > 3) return { ok: false, err: "bulk inner spread " + spread + "px" };
+        }
+        if (bulk.getBoundingClientRect().height > 40) return { ok: false, err: "bulk bar wrapped tall" };
+      }
+      if (right.getBoundingClientRect().height > 40) return { ok: false, err: "right tools wrapped tall" };
+      return { ok: true };
+    });
+    assert.equal(res.ok, true, "bar3 single row: " + (res as { err?: string }).err);
+  }
+
+  async function assertFsResetInline(page: Awaited<ReturnType<typeof pageWithCookie>>) {
+    const res = await page.evaluate(() => {
+      const stats = document.querySelector(".ork-cl-fs-row1__stats .ork-cl-stats");
+      const reset = document.querySelector(".ork-cl-fs-row1__stats .ork-cl-reset-n");
+      if (!stats || !reset) return { ok: false, err: "missing fs stats or reset" };
+      const s = stats.getBoundingClientRect();
+      const r = reset.getBoundingClientRect();
+      if (window.getComputedStyle(reset).display === "block") return { ok: false, err: "reset display block" };
+      const topDelta = Math.abs(s.top - r.top);
+      if (topDelta > 3) return { ok: false, err: `top delta ${topDelta}`, s, r };
+      return { ok: true };
+    });
+    assert.equal(res.ok, true, "fs reset inline: " + (res as { err?: string }).err);
+  }
+
   it("bulk archive, restore, delete and card modal keys on desktop", async () => {
     const page = await pageWithCookie(adminCookie, "light", 1280, 900);
     await openActiveList(page);
     await page.waitForResponse((r) => r.url().includes("/api/ork/claims") && r.status() === 200, { timeout: 20_000 }).catch(() => {});
+    await assertPanelButtonsTextFits(page);
     const idA = claimIds[0]!;
     const idB = claimIds[1]!;
     const noA = claimNos[0]!;
@@ -244,6 +314,18 @@ describe("ORK claim archive and delete (browser)", { concurrency: false }, () =>
       "[data-cl-cols]",
       "[data-cl-fs]",
     ]);
+    await assertPanelButtonsTextFits(page);
+    await assertBar3SingleRow(page);
+    await page.locator("[data-cl-search]").fill(noA);
+    await page.waitForTimeout(400);
+    await page.click("[data-cl-fs]");
+    await page.waitForFunction(() => document.body.classList.contains("ork-claims-fs"), undefined, { timeout: 8000 });
+    await assertFsResetInline(page);
+    await assertPanelButtonsTextFits(page, ".ork-cl-fs-row1__tools");
+    await page.click("[data-cl-fs-exit]");
+    await page.waitForFunction(() => !document.body.classList.contains("ork-claims-fs"), undefined, { timeout: 8000 });
+    await page.locator("[data-cl-search]").fill("");
+    await page.waitForTimeout(400);
     await page.screenshot({ path: `${ART}/ork-archive-list-one-selected-1280-light.png`, fullPage: true });
 
     const page1100Open = await pageWithCookie(adminCookie, "light", 1100, 900);
