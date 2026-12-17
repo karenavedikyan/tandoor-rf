@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import { loadOrkConfig } from "../../ork/config";
-import { loadOrkActor } from "../../ork/access";
+import { canListOrkClaims, loadOrkActor } from "../../ork/access";
 import { buildClaimVisibilitySql } from "../../ork/client-zone";
 import { formatOrkStageAgentLine } from "../../ork/stage-catalog";
 import { loadOrkAgentTitleCatalog } from "../../ork/agents-catalog";
@@ -31,7 +31,7 @@ export async function mcpOrkClaims(pool: Pool, session: McpSession, args: Record
   const gate = await requireOrkActor(pool, session);
   if ("error" in gate) return gate;
   const { actor } = gate;
-  if (actor.orkRole === "client_manager" && actor.scope === "none") {
+  if (!canListOrkClaims(actor)) {
     return { error: { code: "FORBIDDEN", message: "Список рекламаций недоступен для вашей роли." } };
   }
   const limit = parseLimit(args.limit, 50, 25);

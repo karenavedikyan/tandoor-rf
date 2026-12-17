@@ -4,6 +4,7 @@ import { v3EntityAssignmentScope } from "../clients/v3/access-scope";
 import type { UserRole } from "../shared/user";
 import type { OrkActor } from "./access";
 import { actorIncludesFactoryClaims, expertClaimVisibilitySql } from "./expert-scope";
+import { userHasOpenApprovalOnClaimSql } from "./pending-approval-sql";
 
 type Db = Pool | PoolClient;
 
@@ -33,11 +34,11 @@ export async function userCanAccessClientGuid(
 }
 
 export async function buildClaimVisibilitySql(
-  db: Db,
+  _db: Db,
   actor: OrkActor,
   startParam: number,
 ): Promise<{ sql: string; params: unknown[] }> {
-  if (actor.scope === "all" || actor.isAdmin) {
+  if (actor.lkRole === "admin" || actor.lkRole === "director" || actor.scope === "all" || actor.isAdmin) {
     return { sql: "TRUE", params: [] };
   }
   if (actor.scope === "factory") {
@@ -52,34 +53,8 @@ export async function buildClaimVisibilitySql(
       params: [actor.expertCategories],
     };
   }
-  const ctx = await loadAccessContext(actor.userId, actor.lkRole as UserRole);
-  if (ctx.fullClientBase) return { sql: "TRUE", params: [] };
-
-  const p = startParam;
-  const parts = [
-    `EXISTS (
-      SELECT 1 FROM ork_approval_approvers aa
-      JOIN ork_approvals a ON a.id = aa.approval_id
-      WHERE a.claim_id = c.id AND (
-        aa.user_id = $${p}::uuid OR EXISTS (
-          SELECT 1 FROM user_work_settings ws
-          WHERE ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $${p}::uuid
-        )
-      )
-    )`,
-  ];
-  const params: unknown[] = [actor.userId];
-
-  if (ctx.hasScopedClientAccess && ctx.employeeId && !ctx.explicitlyDeniedAll) {
-    const scope = v3EntityAssignmentScope(ctx, "le", "legal");
-    const base = params.length;
-    params.push(...scope.params);
-    const scopeClause = offsetSqlParams(scope.clause, base);
-    parts.push(`(c.lk_client_guid IS NOT NULL AND EXISTS (
-      SELECT 1 FROM onec_v3_legal_entities le
-      WHERE le.guid_client = c.lk_client_guid AND (${scopeClause})
-    ))`);
-  }
-
-  return { sql: `(${parts.join(" OR ")})`, params };
+  return {
+    sql: userHasOpenApprovalOnClaimSql("c.id", startParam),
+    params: [actor.userId],
+  };
 }

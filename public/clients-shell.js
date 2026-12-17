@@ -855,23 +855,31 @@
       var wrap = document.createElement("div");
       var active = orkSidebarActiveKey();
       var menu = r.data.menu || {};
-      var links = [];
+      var groupLinks = [];
       if (menu.approvals) {
         var pending = Number(r.data.pendingCount);
-        links.push(navLink("/ork/approvals", "Согласования", "orkApprovals", active, "ork-approvals", {
+        groupLinks.push(navLink("/ork/approvals", "Согласования", "orkApprovals", active, "ork-approvals", {
           badgeHtml: pending > 0 ? '<span class="ork-nav-count">' + pending + "</span>" : "",
           badgeCount: pending > 0 ? pending : 0,
         }));
       }
-      if (menu.claims) links.push(navLink("/ork/claims", "Рекламации", "orkClaims", active, "ork-claims"));
-      if (menu.dashboard) links.push(navLink("/ork/dash", "Дашборд", "orkDash", active, "ork-dash"));
-      if (menu.agents) links.push(navLink("/ork/agents", "Агенты", "orkAgents", active, "ork-agents"));
-      if (menu.settings) links.push(navLink("/ork/settings", "Настройка", "orkSettings", active, "ork-settings"));
+      if (menu.claims) groupLinks.push(navLink("/ork/claims", "Рекламации", "orkClaims", active, "ork-claims"));
+      if (menu.dashboard) groupLinks.push(navLink("/ork/dash", "Дашборд", "orkDash", active, "ork-dash"));
+      if (menu.agents) groupLinks.push(navLink("/ork/agents", "Агенты", "orkAgents", active, "ork-agents"));
+      if (menu.settings) groupLinks.push(navLink("/ork/settings", "Настройка", "orkSettings", active, "ork-settings"));
+      var outsideLinks = [];
       if (menu.messengerLinks) {
-        links.push(navLink("/messenger-links", "Привязки мессенджеров", "orkMessengerLinks", active, "messenger-links"));
+        outsideLinks.push(navLink("/messenger-links", "Привязки мессенджеров", "orkMessengerLinks", active, "messenger-links"));
       }
-      if (menu.profile !== false) links.push(navLink("/profile", "Мой профиль", "profile", active, "profile"));
-      wrap.innerHTML = links.join("");
+      if (menu.profile !== false) outsideLinks.push(navLink("/profile", "Мой профиль", "profile", active, "profile"));
+      var html = "";
+      if (groupLinks.length) {
+        html += '<div class="legacy-sidebar__nav-group-label">ОРК · рекламации</div>';
+        html += groupLinks.join("");
+        html += '<hr class="legacy-sidebar__nav-group-divider" aria-hidden="true" />';
+      }
+      html += outsideLinks.join("");
+      wrap.innerHTML = html;
       slot.parentNode.replaceChild(wrap, slot);
     }).catch(function () { /* section unavailable: keep hidden */ });
   }

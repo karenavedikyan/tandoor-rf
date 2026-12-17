@@ -13,9 +13,11 @@ import {
   canEditOrkClaimSettings,
   canSeeClientContacts,
   canSeeOrkDashboard,
+  canListOrkClaims,
   canViewClaimApprovalRoute,
   hasOrkClaimTeamView,
   loadOrkActor,
+  orkMemberOnlyMessage,
   type OrkActor,
 } from "./access";
 import {
@@ -191,7 +193,15 @@ function fail(res: Response, status: number, code: string, message: string): voi
 
 function handle(
   fn: (ctx: Ctx) => Promise<unknown>,
-  opts: { admin?: boolean; settings?: boolean; approvals?: boolean; profiles?: boolean; stagesAdmin?: boolean } = {},
+  opts: {
+    admin?: boolean;
+    settings?: boolean;
+    approvals?: boolean;
+    profiles?: boolean;
+    stagesAdmin?: boolean;
+    /** When false, согласующий вне ОРК может вызывать (inbox, решения, карточка по canViewClaim). */
+    orkMemberOnly?: boolean;
+  } = {},
 ) {
   return (req: Request, res: Response, next: NextFunction): void => {
     void (async () => {
@@ -201,6 +211,10 @@ function handle(
       if (!pool || !userId) return fail(res, 503, "SERVICE_UNAVAILABLE", "Сервис недоступен.");
       const actor = await loadOrkActor(pool, userId);
       if (!actor || !actor.hasOrkAccess) return fail(res, 403, "FORBIDDEN", "Раздел «Рекламации» вам недоступен.");
+      const memberOnly = opts.orkMemberOnly !== false;
+      if (memberOnly && !actor.isOrkParticipant) {
+        return fail(res, 403, "FORBIDDEN", orkMemberOnlyMessage());
+      }
       if (opts.admin && !actor.isAdmin && !actor.canConfigure) return fail(res, 403, "FORBIDDEN", "Только для администратора раздела.");
       if (opts.profiles && !actor.canManageExpertProfiles) return fail(res, 403, "FORBIDDEN", "Нет прав на справочник экспертов.");
       if (opts.approvals && !actor.canEditApprovalSettings) return fail(res, 403, "FORBIDDEN", "Нет прав на настройку согласований.");
@@ -440,17 +454,12 @@ export function createOrkLkRouter(): express.Router {
       },
       menu: {
         approvals: actor.hasOrkAccess,
-        claims:
-          actor.scope === "all"
-          || actor.scope === "factory"
-          || actor.scope === "expert"
-          || actor.scope === "combined"
-          || ["manager", "regional_manager", "rop"].includes(actor.lkRole),
+        claims: canListOrkClaims(actor),
         dashboard: canSeeOrkDashboard(actor),
-        agents: actor.scope === "all" || actor.canConfigure,
-        settings: actor.canEditApprovalSettings,
+        agents: actor.isOrkParticipant && (actor.scope === "all" || actor.canConfigure),
+        settings: actor.isOrkParticipant && actor.canEditApprovalSettings,
         messengerLinks: actor.lkRole === "admin",
-        profiles: actor.canManageExpertProfiles,
+        profiles: actor.isOrkParticipant && actor.canManageExpertProfiles,
         profile: true,
       },
       messengerDeliveryEnabled: config.messengerDeliveryEnabled,
@@ -458,9 +467,9 @@ export function createOrkLkRouter(): express.Router {
       pendingCount: count.rows[0]?.n ?? 0,
       settings: { globalTestMode: settings.globalTestMode, thresholdRub: settings.thresholdRub },
     };
-  }));
+  }, { orkMemberOnly: false }));
 
-  router.get("/inbox", handle(async ({ pool, actor }) => ({ items: await inboxFor(pool, actor) })));
+  router.get("/inbox", handle(async ({ pool, actor }) => ({ items: await inboxFor(pool, actor) }), { orkMemberOnly: false }));
 
   router.get("/approvals", handle(async ({ pool, actor, req }) => {
     const tab = typeof req.query.tab === "string" ? req.query.tab : "waiting_me";
@@ -516,7 +525,7 @@ export function createOrkLkRouter(): express.Router {
       [actor.userId],
     );
     return { items, reminders: reminders.rows };
-  }));
+  }, { orkMemberOnly: false }));
 
   router.get("/agents", handle(async ({ pool, actor }) => loadOrkAgentsList(pool, actor.userId)));
 
@@ -663,7 +672,7 @@ export function createOrkLkRouter(): express.Router {
   }, { stagesAdmin: true }));
 
   router.get("/claims", handle(async ({ pool, actor }) => {
-    if (actor.orkRole === "client_manager" && actor.scope === "none") {
+    if (!canListOrkClaims(actor)) {
       throw new OrkError(403, "FORBIDDEN", "Список рекламаций недоступен для вашей роли.");
     }
     return loadOrkClaimsList(pool, actor);
@@ -1182,7 +1191,7 @@ export function createOrkLkRouter(): express.Router {
       events: events.rows,
       canComment: teamView || pendingMine || Boolean(openExpertRequest && openExpertRequest.expert_user_id === actor.userId),
     };
-  }));
+  }, { orkMemberOnly: false }));
 
   router.patch("/claims/:id", handle(async ({ pool, actor, req }) => {
     const id = String(req.params.id);
@@ -1392,7 +1401,7 @@ export function createOrkLkRouter(): express.Router {
       return null;
     }
     return { result: result.kind };
-  }));
+  }, { orkMemberOnly: false }));
 
   router.patch("/profile/notifications", handle(async ({ pool, actor, req }) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
