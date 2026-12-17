@@ -175,6 +175,10 @@ describe("ORK claim archive and delete (browser)", { concurrency: false }, () =>
     await selectClaimRow(page, idA);
     await selectClaimRow(page, idB);
     await page.screenshot({ path: `${ART}/ork-archive-list-selected-1280-light.png`, fullPage: true });
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: `${ART}/ork-archive-list-selected-1280-dark.png`, fullPage: true });
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
 
     await page.click("[data-cl-bulk-archive]");
     await page.waitForSelector("[data-lc-overlay]", { timeout: 8000 });
@@ -231,9 +235,6 @@ describe("ORK claim archive and delete (browser)", { concurrency: false }, () =>
     await adminPage.click("[data-lc-ok]");
     await adminPage.waitForSelector("[data-lc-overlay]", { state: "hidden", timeout: 20_000 });
     assert.equal(await countVisibleRows(adminPage, noA), 0);
-    await adminPage.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
-    await adminPage.waitForTimeout(200);
-    await adminPage.screenshot({ path: `${ART}/ork-archive-list-selected-1280-dark.png`, fullPage: true });
     await adminPage.close();
   });
 
