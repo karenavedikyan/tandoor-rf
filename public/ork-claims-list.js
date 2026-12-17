@@ -889,6 +889,9 @@
             ? ' <button type="button" class="pc-link" data-cl-arch-all>Показать весь архив</button>'
             : ' <button type="button" class="pc-link" data-cl-arch-del>Только удалённые: ' + deletedInArch + "</button>";
         }
+        var visibleM = resetN > 0 ? rows.length : poolN;
+        var iconArch = '<span class="ork-btn-icon" aria-hidden="true">📦</span>';
+        var iconDel = '<span class="ork-btn-icon" aria-hidden="true">🗑</span>';
         var statsContent = "";
         if (selN > 0 && listCapabilities.archive_actions && state.view === "list" && !isExpert) {
           var bulkRestore = state.tab === "arch";
@@ -899,16 +902,30 @@
           if (!onlyDeleted && hasArchived && selRows.some(function (r) { return rowIsDeleted(r); })) {
             delBtnLabel = "Удалить";
           }
+          var selAllLink = selN < visibleM
+            ? ' <button type="button" class="pc-link" data-cl-sel-all>Выбрать все ' + visibleM + "</button>"
+            : "";
+          var selLabel = "";
+          if (selN === 1 && selRows.length === 1) {
+            selLabel = "Выбрана рекламация №" + String(selRows[0].claim_no || "");
+          } else if (window.OrkClaimLifecycleUi && window.OrkClaimLifecycleUi.pluralClaimsRu) {
+            selLabel = "Выбрано " + window.OrkClaimLifecycleUi.pluralClaimsRu(selN);
+          } else {
+            selLabel = "Выбрано " + selN;
+          }
           statsContent =
-            '<h2 class="ork-cl-bulk-h">Выбрано ' + selN + '</h2>' +
-            '<div class="ork-cl-bulk"><button type="button" class="workspace-button workspace-button--secondary" data-cl-bulk-archive>' +
-            (bulkRestore ? "Вернуть" : "В архив") + '</button>' +
-            '<button type="button" class="workspace-button workspace-button--danger" data-cl-bulk-delete>' + esc(delBtnLabel) + "</button>" +
-            (selN < poolN ? ' <button type="button" class="pc-link" data-cl-sel-all>Выбрать все ' + poolN + "</button>" : "") +
-            ' <button type="button" class="pc-link" data-cl-sel-none>Снять выбор</button></div>';
+            '<span class="ork-cl-bulk-bar">' +
+            '<span class="ork-cl-bulk-bar__label">' + esc(selLabel) + "</span>" +
+            '<button type="button" class="workspace-button workspace-button--outline ork-cl-bulk-bar__btn" data-cl-bulk-archive">' +
+            (bulkRestore ? iconArch + "Вернуть" : iconArch + "В архив") + '</button>' +
+            '<button type="button" class="workspace-button workspace-button--danger-outline ork-cl-bulk-bar__btn" data-cl-bulk-delete">' +
+            iconDel + esc(delBtnLabel) + "</button>" +
+            selAllLink +
+            ' <button type="button" class="pc-link" data-cl-sel-none>Снять выбор</button></span>';
         } else {
-          var sumPart = state.tab === "arch" ? "" : " · на сумму " + fmtRub(sum);
-          statsContent = "Показано " + rows.length + " из " + poolN + sumPart + expertNote + archFilterLink;
+          var sumPart = " · на сумму " + fmtRub(sum);
+          var shownOf = resetN > 0 ? rows.length + " из " + rows.length : rows.length + " из " + poolN;
+          statsContent = "Показано " + shownOf + sumPart + expertNote + archFilterLink;
         }
         var statsLine = '<span class="ork-muted ork-cl-stats">' + statsContent + "</span>";
         var newBtn = canCreate
@@ -1043,10 +1060,13 @@
         var cls = "ork-th ork-th-wrap" + (idx === 0 ? " ork-th--pin" : "") + (hasCond ? " ork-th--filt" : "") + (sorted ? " ork-th--sorted" : "");
         var arrow = sorted ? (state.rev ? " ↓" : " ↑") : "";
         var filt = '<button type="button" class="ork-col-filt" data-col-filt="' + esc(id) + '" title="Условие" aria-label="Условие"><span class="ork-cl-filtbtn__ico" aria-hidden="true"></span></button>';
+        var labelInner = '<span class="ork-th__label">' + esc(f ? f.label : id) + arrow + "</span>";
         var label = id === "claim" && showChecks
-          ? '<label class="ork-cl-rowchk ork-cl-rowchk--head"><input type="checkbox" data-cl-check-all' + (allShownSelected ? " checked" : "") + '><span class="ork-th__label">' + esc(f ? f.label : id) + arrow + "</span></label>"
-          : '<span class="ork-th__label">' + esc(f ? f.label : id) + arrow + "</span>";
-        return '<th class="' + cls + '" data-sort="' + esc(id) + '">' + label + (id === "claim" && showChecks ? "" : filt) + "</th>";
+          ? '<label class="ork-cl-rowchk ork-cl-rowchk--head"><input type="checkbox" data-cl-check-all' + (allShownSelected ? " checked" : "") + "></label>" +
+            filt + labelInner
+          : labelInner;
+        var filtTail = id === "claim" && showChecks ? "" : filt;
+        return '<th class="' + cls + '" data-sort="' + esc(id) + '">' + label + filtTail + "</th>";
       }).join("");
 
       var stdLayout = !state.fs && cols.length === 5 && cols[0] === "claim" && cols[1] === "client" && cols[2] === "stage" && cols[3] === "due" && cols[4] === "status";
@@ -1122,7 +1142,7 @@
           var who = shortPersonList(row.deleted_by_name || "");
           var hint = row.delete_reason ? ' title="' + esc(row.delete_reason) + '"' : "";
           var sub = who + (dleft != null ? " · ещё " + dleft + " дн" : "");
-          return '<span class="ork-chip ork-chip--danger"' + hint + '>Удалена</span><div class="ork-cl-meta">' + esc(sub) + "</div>";
+          return '<span class="ork-chip ork-chip--danger-filled"' + hint + '><span class="ork-chip-ico ork-chip-ico--del" aria-hidden="true"></span>Удалена</span><div class="ork-cl-meta">' + esc(sub) + "</div>";
         }
         var archSub = "с " + formatMskDateShort(row.archived_at);
         return '<span class="ork-chip ork-chip--muted">Архив</span><div class="ork-cl-meta">' + esc(archSub) + "</div>";
@@ -1647,7 +1667,7 @@
       }
       root.querySelectorAll("[data-cl-sel-all]").forEach(function (btn) {
         btn.addEventListener("click", function () {
-          poolRowsLocal().forEach(function (r) { rowSelection.ids[r.id] = true; });
+          filteredLocal().forEach(function (r) { rowSelection.ids[r.id] = true; });
           rerender();
         });
       });

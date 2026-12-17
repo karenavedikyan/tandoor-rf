@@ -1458,6 +1458,8 @@
   function renderManualLeadSection(data, c) {
     var ml = data.manual_lead;
     if (!ml) return "";
+    var lc = data.lifecycle_mode || "active";
+    var hideDue = lc === "archived" || lc === "deleted";
     var closed = Boolean(c.closed_at);
     var failure = ml.failure_agent_lead
       ? '<div class="ork-manual-failure-banner" role="status"><p class="ork-manual-failure-banner__text">' +
@@ -1507,7 +1509,7 @@
       fieldRow("Исполнитель", executor) +
       fieldRow("Направление", dir) +
       fieldRow("Статус", status) +
-      fieldRow("Срок", due) +
+      (hideDue ? "" : fieldRow("Срок", due)) +
       fieldRow("Ответственный", resp) +
       fieldRow("Менеджер", esc(c.manager_name || "—")) +
       fieldRow("Принята", esc(c.appeal_created_at ? fmtDayShort(c.appeal_created_at) : "—")) +
@@ -1645,7 +1647,9 @@
 
   function claimDueHeadHtml(due, slaState, lifecycleMode) {
     if (lifecycleMode === "archived") return '<span class="ork-chip ork-chip--muted">Архив</span>';
-    if (lifecycleMode === "deleted") return '<span class="ork-chip ork-chip--danger">Удалена</span>';
+    if (lifecycleMode === "deleted") {
+      return '<span class="ork-chip ork-chip--danger-filled"><span class="ork-chip-ico ork-chip-ico--del" aria-hidden="true"></span>Удалена</span>';
+    }
     if (!due) return '<span class="ork-due-badge ork-due-badge--neutral"><span>Срок не задан</span></span>';
     var d = new Date(due);
     if (isNaN(d.getTime())) return '<span class="ork-due-badge ork-due-badge--neutral">' + esc(String(due)) + "</span>";
@@ -1934,7 +1938,9 @@
   function renderDraftsSection(data) {
     var list = data.enriched_drafts || [];
     if (!list.length) return '<p class="ork-muted">Черновиков нет.</p>';
-    var readonlyNote = data.isExpertViewer ? '<p class="ork-muted">только просмотр</p>' : "";
+    var lc = data.lifecycle_mode || "active";
+    var viewOnly = data.isExpertViewer || lc === "archived" || lc === "deleted";
+    var readonlyNote = viewOnly ? '<p class="ork-muted">только просмотр</p>' : "";
     return readonlyNote + list.map(function (d) {
       var chip = DRAFT_STATUS_CHIPS[d.status] || DRAFT_STATUS_CHIPS.draft;
       var text = d.final_text && (d.status === "agreed" || d.status === "edited") ? d.final_text : d.text;
@@ -1943,7 +1949,7 @@
         ? '<textarea class="ork-textarea" id="ork-draft-card-edit-' + esc(d.kind) + '" rows="4">' + esc(d.text || "") + "</textarea>"
         : '<div class="ork-pre">' + esc(text || "") + "</div>";
       var btns = "";
-      if (data.canEditClaimActions && !data.isExpertViewer && d.status === "draft" && !d.linked_approval_id) {
+      if (data.canEditClaimActions && lc === "active" && !data.isExpertViewer && d.status === "draft" && !d.linked_approval_id) {
         if (editing) {
           btns =
             '<div class="ork-action-form__btns"><button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' +
@@ -2158,10 +2164,13 @@
       slaBarHtml("Фабрика", "F1–F5", fD + " дн", fD * 86400000, targets.factory_due) +
       "</section>";
     var similar = (data.similar_cases || []).map(function (s) {
-      var rel = s.relation === "repeat" ? "повтор" : "тот же клиент";
+      var rel = s.relation === "repeat"
+        ? '<a class="pc-link" href="/ork/claims/' + esc(s.id) + '">Повтор</a>'
+        : esc("тот же клиент");
       var amt = s.amount_estimate > 0 ? fmtRub(s.amount_estimate) : "—";
+      var delMark = s.is_deleted ? ' <span class="ork-chip ork-chip--danger-filled ork-chip--xs">Удалена</span>' : "";
       return '<div class="ork-similar-item"><a class="ork-similar-chip" href="/ork/claims/' + esc(s.id) + '">№' + esc(s.claim_no) +
-        '</a><div><div>' + esc(rel) + (s.stage_name ? " · " + esc(s.stage_name) : "") +
+        '</a><div><div>' + rel + delMark + (s.stage_name ? " · " + esc(s.stage_name) : "") +
         '</div><div class="ork-muted">' + esc(s.client_name || "") + " · " + esc(amt) + "</div></div></div>";
     }).join("");
     var similarSec = similar ? '<section class="ork-claim-card"><h2 class="ork-h2">Похожие случаи</h2>' + similar + "</section>" : "";
@@ -2666,24 +2675,31 @@
     return d.toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
   }
 
+  function formatLifecycleDay(iso) {
+    if (!iso) return "";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    return d.toLocaleDateString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit" });
+  }
+
   function lifecycleBannerHtml(data) {
     var mode = data.lifecycle_mode;
     var b = data.lifecycle_banner;
     if (!mode || mode === "active" || !b) return "";
+    var when = formatLifecycleWhen(b.at);
     var who = b.by ? " · " + b.by : "";
     var reason = b.reason ? " · " + b.reason : "";
     if (mode === "archived") {
       return '<section class="ork-claim-card ork-claim-card--accent"><p class="ork-lifecycle-note">' +
-        "Рекламация в архиве: " + esc(formatLifecycleWhen(b.at)) + esc(who) + esc(reason) +
-        ". Не участвует в сроках, дашборде и напоминаниях, агенты по ней не работают. Данные только для просмотра.</p></section>";
+        "<strong>Рекламация в архиве:</strong> с " + esc(when) + esc(who) + esc(reason) +
+        ".<br>Не участвует в сроках, дашборде и напоминаниях, агенты по ней не работают. Данные только для просмотра.</p></section>";
     }
     var purge = b.at ? new Date(b.at).getTime() + 30 * 86400000 : null;
-    var purgeTxt = purge ? new Date(purge).toLocaleDateString("ru-RU") : "";
-    var daysLeft = purge ? Math.max(0, Math.ceil((purge - Date.now()) / 86400000)) : null;
+    var purgeTxt = purge ? formatLifecycleDay(new Date(purge).toISOString()) : "";
     return '<section class="ork-claim-card ork-claim-card--accent ork-claim-card--danger"><p class="ork-lifecycle-note">' +
-      "Рекламация удалена: " + esc(formatLifecycleWhen(b.at)) + esc(who) + esc(reason) +
-      ". Сотрудники её не видят, агенты по ней не работают. Удалится окончательно " + esc(purgeTxt) +
-      (daysLeft != null ? ", через " + daysLeft + " дн" : "") + ". До этого её можно восстановить.</p></section>";
+      "<strong>Рекламация удалена:</strong> с " + esc(when) + esc(who) + esc(reason) +
+      ".<br>Сотрудники её не видят, агенты по ней не работают. Удалится окончательно " + esc(purgeTxt) +
+      ". До этой даты администратор может восстановить её на вкладке «Архив».</p></section>";
   }
 
   function renderClaimActionBar(data, c, mine) {
@@ -2814,6 +2830,9 @@
       ? window.OrkClaimLifecycleUi.renderModalHtml(esc, claimLifecycleModal, meCache)
       : "";
     root.innerHTML = renderClaimFlash() + testBanner + titleBlock + shell + actionCard + needYou + body + lcModal;
+    if (data.lifecycle_mode === "deleted" && typeof console !== "undefined" && console.error) {
+      console.error("[ORK] Карточка удалённой рекламации №" + c.claim_no + " — только просмотр.");
+    }
     bindClaimInteractions(root, data);
     scrollStageScaleToCurrent(root);
   }
