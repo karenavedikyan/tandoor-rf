@@ -1520,8 +1520,9 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
   font-size: 12px; color: var(--rf-text-muted); text-decoration: underline; text-decoration-style: dashed;
 }
 .ork-settings-row--category td { padding-top: 0; border-top: none; }
+.ork-settings-hint--ok { color: var(--rf-primary-hover, #507f22); background: color-mix(in srgb, var(--rf-primary-hover, #507f22) 8%, transparent); }
 .ork-settings-category-row {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 6px 0 6px 12px;
+  display: grid; grid-template-columns: 10rem 1fr; align-items: center; gap: 8px 16px; margin: 6px 0 6px 12px;
 }
 .ork-settings-category-row__name { min-width: 10rem; font-size: 13px; color: var(--rf-text-muted); }
 @media (max-width: 520px) {
@@ -1529,8 +1530,24 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
   .ork-settings-category-row__name { min-width: 0; }
 }
 .ork-picker__label--muted { color: var(--rf-text-muted); }
+.ork-approvals-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.ork-approvals-head .ork-h2 { margin: 0; }
+.ork-approvals-head .ork-approvals-tabs { margin: 0; }
 .ork-route-hint { margin: 0 0 12px; }
 .ork-route-step { display: grid; grid-template-columns: 20px 1fr; gap: 10px; margin-bottom: 14px; }
+.ork-route-slot-wrap { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ork-route-slot--broken .ork-picker__label { color: #e25252; text-decoration: line-through; text-decoration-color: color-mix(in srgb, #e25252 55%, transparent); }
+.ork-chip--only-here { background: color-mix(in srgb, #e8b923 22%, var(--rf-surface)); color: #7a5d00; border: 1px solid color-mix(in srgb, #e8b923 45%, transparent); }
+.ork-route-inline-picker { width: 100%; margin-top: 8px; padding: 10px; border: 1px solid var(--rf-border); border-radius: var(--rf-radius); background: var(--rf-surface); }
+.ork-route-reset-step {
+  width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; cursor: pointer; background: transparent;
+  color: var(--rf-text-muted);
+}
+.ork-route-reset-step:hover { color: var(--rf-primary-hover, #507f22); background: color-mix(in srgb, var(--rf-primary-hover, #507f22) 10%, transparent); }
+.ork-route-reset-step::before { content: "↺"; font-size: 16px; line-height: 1; }
+.ork-route-add { margin-top: 12px; }
+.ork-route-add select { max-width: 20rem; margin-left: 8px; }
+.workspace-button--small { padding: 4px 10px; font-size: 13px; }
 .ork-route-dot {
   width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--rf-border); margin-top: 6px;
 }
