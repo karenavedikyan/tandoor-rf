@@ -1077,7 +1077,7 @@
       }).join("");
 
       var mobile = rows.map(function (row) {
-        return window.OrkClaimsList.mobileCard(esc, fmtRub, row, cols, fields, q);
+        return window.OrkClaimsList.mobileCard(esc, fmtRub, row, cols, fields, q, showChecks, Boolean(rowSelection.ids[row.id]));
       }).join("");
 
       return '<div class="ork-cl-card ork-cl-desktop"><div class="ork-cl-table-wrap"><table class="' + tableCls + '">' + colgroup + "<thead><tr>" +
@@ -1152,8 +1152,11 @@
       }
       return '<span class="ork-muted">—</span>';
     },
-    mobileCard: function (esc, fmtRub, row, cols, fields, q) {
+    mobileCard: function (esc, fmtRub, row, cols, fields, q, showChecks, selected) {
       var href = "/ork/claims/" + encodeURIComponent(row.id) + q;
+      var chk = showChecks
+        ? '<label class="ork-cl-rowchk ork-cl-rowchk--mcard"><input type="checkbox" data-cl-row-id="' + esc(row.id) + '"' + (selected ? " checked" : "") + "></label>"
+        : "";
       var prim = { claim: true, client: true, stage: true, due: true, status: true };
       var showClient = cols.indexOf("client") >= 0;
       var showStage = cols.indexOf("stage") >= 0;
@@ -1173,7 +1176,7 @@
           "</div>";
       }
       return '<article class="ork-mcard" data-href="' + esc(href) + '">' +
-        '<div class="ork-mcard__top"><span class="ork-cl-num">№' + esc(row.num) + "</span>" +
+        '<div class="ork-mcard__top">' + chk + '<span class="ork-cl-num">№' + esc(row.num) + "</span>" +
         (showDue ? window.OrkClaimsList.slaHtml(row, fmtRub) : "") + "</div>" +
         (cols.indexOf("claim") >= 0 ? claimMetaLineHtml(esc, fmtRub, row) : "") +
         (showClient ? '<div class="ork-mcard__client">' + window.OrkClaimsList.clientCell(esc, row) + "</div>" : "") +
