@@ -479,6 +479,21 @@ export async function resolveApprovers(db: Db, input: ResolveInput): Promise<Res
   return out;
 }
 
+/** Все кандидаты каждого слота; на втором — без повтора user_id с первого. */
+export function approversTargetsBySlot(resolved: ResolvedApprover[]): Map<1 | 2, ResolvedApprover[]> {
+  const bySlot = new Map<1 | 2, ResolvedApprover[]>([
+    [1, []],
+    [2, []],
+  ]);
+  for (const r of resolved) {
+    const list = bySlot.get(r.slot)!;
+    if (!list.some((x) => x.userId === r.userId)) list.push(r);
+  }
+  const primaryIds = new Set(bySlot.get(1)!.map((t) => t.userId));
+  bySlot.set(2, bySlot.get(2)!.filter((t) => !primaryIds.has(t.userId)));
+  return bySlot;
+}
+
 /** Уникальные пользователи для списка «Кто согласует» (все кандидаты правила). */
 export function uniqueApproversForPicker(resolved: ResolvedApprover[]): ResolvedApprover[] {
   const seen = new Set<string>();

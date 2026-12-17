@@ -252,15 +252,11 @@ describe("ORK approval route sync M7 (slot moves)", { concurrency: false }, () =
         `SELECT decision, closed_without_decision, approver_slot FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid`,
         [aid, users.rop!.id],
       );
-      assert.ok(st.rows[0]!.status === "decided" || st.rows[0]!.status === "pending");
+      assert.equal(st.rows[0]!.status, "decided");
+      assert.equal(st.rows[0]!.decision, "ok");
       assert.equal(ropRow.rows[0]?.decision, "ok");
       assert.equal(ropRow.rows[0]?.closed_without_decision, false);
-      if (st.rows[0]!.status === "decided") {
-        assert.equal(st.rows[0]!.decision, "ok");
-        assert.ok([1, 2].includes(ropRow.rows[0]!.approver_slot));
-      } else {
-        assert.equal(ropRow.rows[0]!.approver_slot, 1);
-      }
+      assert.ok([1, 2].includes(ropRow.rows[0]!.approver_slot));
     };
     await Promise.all(Array.from({ length: 12 }, () => runOnce()));
   });
