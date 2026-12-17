@@ -164,7 +164,9 @@ describe("ORK claim archive and delete", { concurrency: false }, () => {
     assert.equal(restore.status, 200);
     const back = await lk("get", `/claims/${claimB}`, "ork");
     assert.equal(back.status, 200);
-    assert.equal(back.body.lifecycle_mode, "archived");
+    assert.equal(back.body.lifecycle_mode, "active");
+    const archCol = await db.query<{ archived_at: Date | null }>("SELECT archived_at FROM ork_claims WHERE id=$1::uuid", [claimB]);
+    assert.equal(archCol.rows[0]!.archived_at, null);
   });
 
   it("expert cannot archive", async () => {
@@ -313,10 +315,9 @@ describe("ORK claim archive and delete", { concurrency: false }, () => {
     assert.equal(row?.list_bucket, "archive");
     assert.ok(row?.deleted_at);
     await lk("post", "/claims/restore", "admin").send({ ids: [idG] });
-    const list2 = await lk("get", "/claims", "ork");
-    const archRow = (list2.body.items as Array<{ id: string; list_bucket: string; archived_at?: string }>).find((x) => x.id === idG);
-    assert.equal(archRow?.list_bucket, "archive");
-    assert.ok(archRow?.archived_at);
+    const list2 = await lk("get", "/claims?tab=open", "ork");
+    const openRow = (list2.body.items as Array<{ id: string; list_bucket: string }>).find((x) => x.id === idG);
+    assert.equal(openRow?.list_bucket, "active");
   });
 
   it("rejects more than 200 ids and rolls back partial bulk on bad id", async () => {
@@ -438,24 +439,91 @@ describe("ORK claim archive and delete", { concurrency: false }, () => {
     await lk("post", "/claims/restore", "admin").send({ ids: [idOrig] });
   });
 
-  it("blocks srv, manual, take, compensation and expert on archived and deleted", async () => {
+  it("blocks srv, manual, take, compensation, expert, approval, draft and release on archived and deleted", async () => {
     const taskL = 1101021;
-    const idL = await seedClaim(taskL, { category: "SRV" });
+    const idL = await seedClaim(taskL, { category: "SRV", stage: "F4" });
+    await lk("post", `/claims/${idL}/take-manual`, "ork");
     await lk("post", "/claims/archive", "ork").send({ ids: [idL] });
     const srvArch = await lk("patch", `/claims/${idL}/srv`, "ork").send({ srv_contractor_name: "X" });
     assert.equal(srvArch.status, 409);
+    const expertArch = await lk("post", `/claims/${idL}/expert-requests`, "ork").send({ expert_user_id: users.expert!.id, question: "?" });
+    assert.equal(expertArch.status, 409);
+    const compArch = await lk("post", `/claims/${idL}/compensation`, "ork").send({ amount: 10 });
+    assert.equal(compArch.status, 409);
+    const apprArch = await lk("post", `/claims/${idL}/approval-requests`, "ork").send({ stage: "P4", question: "?" });
+    assert.equal(apprArch.status, 409);
+    const relArch = await lk("post", `/claims/${idL}/release-manual`, "ork");
+    assert.equal(relArch.status, 409);
+    const beforeComp = await db.query<{ stage: string }>("SELECT stage FROM ork_claims WHERE id=$1::uuid", [idL]);
+    const draftArch = await lk("post", `/claims/${idL}/drafts/client_reply/decision`, "ork").send({ decision: "agreed" });
+    assert.ok(draftArch.status === 409 || draftArch.status === 404);
     await lk("post", "/claims/unarchive", "ork").send({ ids: [idL] });
-    await lk("post", `/claims/${idL}/take-manual`, "ork");
     await lk("post", "/claims/delete", "ork").send({ ids: [idL], reason: "t" });
     const srvDel = await lk("patch", `/claims/${idL}/srv`, "ork").send({ srv_contractor_name: "Y" });
     assert.equal(srvDel.status, 404);
+    const expertDel = await lk("post", `/claims/${idL}/expert-requests`, "ork").send({ expert_user_id: users.expert!.id, question: "?" });
+    assert.equal(expertDel.status, 404);
+    assert.notEqual(expertDel.body.error?.code, "NOT_SRV");
+    const compDel = await lk("post", `/claims/${idL}/compensation`, "ork").send({ amount: 10 });
+    assert.equal(compDel.status, 404);
     const manualDel = await lk("patch", `/claims/${idL}/manual`, "ork").send({ status_label: "x" });
     assert.equal(manualDel.status, 404);
     assert.notEqual(manualDel.body.error?.code, "NOT_MANUAL");
     const takeDel = await lk("post", `/claims/${idL}/take-manual`, "ork");
     assert.equal(takeDel.status, 404);
+    const afterComp = await db.query<{ stage: string }>("SELECT stage FROM ork_claims WHERE id=$1::uuid", [idL]);
+    assert.equal(afterComp.rows[0]!.stage, beforeComp.rows[0]!.stage);
     await lk("post", "/claims/restore", "admin").send({ ids: [idL] });
     await lk("post", "/claims/unarchive", "ork").send({ ids: [idL] });
+  });
+
+  it("restore active deleted claim revives open list and pending approval", async () => {
+    const taskP = 1101030;
+    const idP = await seedClaim(taskP);
+    const ap = await agent("post", "/approvals").send(approvalBody(taskP));
+    assert.equal(ap.status, 201);
+    const aprId = ap.body.approval_id as string;
+    const me0 = await lk("get", "/me", "ork");
+    const pending0 = me0.body.pendingCount as number;
+    await lk("post", "/claims/delete", "ork").send({ ids: [idP], reason: "t" });
+    await lk("post", "/claims/restore", "admin").send({ ids: [idP] });
+    const archCol = await db.query<{ archived_at: Date | null }>("SELECT archived_at FROM ork_claims WHERE id=$1::uuid", [idP]);
+    assert.equal(archCol.rows[0]!.archived_at, null);
+    const card = await lk("get", `/claims/${idP}`, "ork");
+    assert.equal(card.body.lifecycle_mode, "active");
+    const list = await lk("get", "/claims?tab=open", "ork");
+    const item = (list.body.items as Array<{ id: string; list_bucket: string }>).find((x) => x.id === idP);
+    assert.equal(item?.list_bucket, "active");
+    const ev = await db.query<{ text: string }>(
+      `SELECT text FROM ork_claim_events WHERE claim_id=$1::uuid AND kind='claim_restored' ORDER BY created_at DESC LIMIT 1`,
+      [idP],
+    );
+    assert.equal(ev.rows[0]!.text, "Восстановлена после удаления");
+    const waiting = await lk("get", "/approvals?tab=waiting_me", "ork");
+    assert.ok((waiting.body.items as Array<{ id: string }>).some((x) => x.id === aprId));
+    const me1 = await lk("get", "/me", "ork");
+    assert.equal(me1.body.pendingCount, pending0);
+  });
+
+  it("restore archived deleted claim stays in archive with inactive approval", async () => {
+    const taskQ = 1101031;
+    const idQ = await seedClaim(taskQ);
+    const ap = await agent("post", "/approvals").send(approvalBody(taskQ));
+    assert.equal(ap.status, 201);
+    const aprId = ap.body.approval_id as string;
+    await lk("post", "/claims/archive", "ork").send({ ids: [idQ] });
+    const archBefore = await db.query<{ archived_at: Date | null }>("SELECT archived_at FROM ork_claims WHERE id=$1::uuid", [idQ]);
+    assert.ok(archBefore.rows[0]!.archived_at);
+    await lk("post", "/claims/delete", "ork").send({ ids: [idQ], reason: "t" });
+    await lk("post", "/claims/restore", "admin").send({ ids: [idQ] });
+    const archAfter = await db.query<{ archived_at: Date | null }>("SELECT archived_at FROM ork_claims WHERE id=$1::uuid", [idQ]);
+    assert.ok(archAfter.rows[0]!.archived_at);
+    const card = await lk("get", `/claims/${idQ}`, "ork");
+    assert.equal(card.body.lifecycle_mode, "archived");
+    const dec = await lk("post", `/approvals/${aprId}/decision`, "ork").send({ decision: "ok" });
+    assert.equal(dec.status, 409);
+    assert.equal(dec.body.error.code, "claim_archived");
+    await lk("post", "/claims/unarchive", "ork").send({ ids: [idQ] });
   });
 
   it("unarchive deleted id as specialist returns 404", async () => {
