@@ -205,8 +205,6 @@
       : "";
     var effectiveUser = getEffectiveUser(actorUser);
     var salesLink = showClients && (!effectiveUser || effectiveUser.role !== "assistant") ? navLink("/sales", "Продажи", "sales", active, "sales") : "";
-    var internalCatalogLink = effectiveUser && effectiveUser.role === "admin" && !previewState.active
-      ? navLink("/internal-catalog", "Каталог продукции", "catalog", active, "internal-catalog") : "";
     var launch = api && api.launch;
     var workLink = showClients && (!launch || launch.navigation.work)
       ? navLink("/work", "Моя работа", "work", active, "work")
@@ -228,6 +226,9 @@
     var kbMineLink = navLink("/kb/mine", "Мои знания", "kbMine", active, "kb-mine");
     var kbLink = navLink("/kb", "База знаний", "kb", active, "kb");
     var kbReviewSlot = '<span id="kb-review-nav-slot" hidden></span>';
+    var internalCatalogLink = effectiveUser && effectiveUser.role === "admin" && !previewState.active
+      ? navLink("/internal-catalog", "Каталог продукции", "catalog", active, "internal-catalog")
+      : "";
     // Rendered only after /api/ork/me confirms access (server remains authoritative).
     var orkLink = '<span id="ork-nav-slot" data-active="' + (active === "ork" ? "1" : "") + '" hidden></span>';
     var workspaceLink = showAccessWorkspace && (!launch || launch.navigation.substitution)
@@ -247,13 +248,13 @@
       "</div>" +
       clientsLink +
       salesLink +
-      internalCatalogLink +
       workLink +
       kbMineLink +
       kbLink +
       kbReviewSlot +
       tanTrackerLink +
       orkLink +
+      internalCatalogLink +
       workspaceLink +
       "</nav>" +
       '<div class="legacy-sidebar__footer">' +

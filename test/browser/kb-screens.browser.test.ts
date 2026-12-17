@@ -64,7 +64,7 @@ describe("KB LK screens (browser)", { concurrency: false }, () => {
       extraHTTPHeaders: { Cookie: adminCookie },
     });
     await page.goto(`${fx.baseUrl}/kb/${entryId}`, { waitUntil: "domcontentloaded" });
-    await page.waitForSelector("#kb-entry-app:not(.clients-hidden) .kb-source", { timeout: 15_000 });
+    await page.waitForSelector("#kb-entry-app:not(.clients-hidden) .kb-sources-block .kb-source", { timeout: 15_000 });
     await page.waitForSelector("#kb-entry-app ol li", { timeout: 10_000 });
     await page.close();
   });
