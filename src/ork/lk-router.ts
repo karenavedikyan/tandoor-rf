@@ -7,7 +7,15 @@ import { requireAuth } from "../middleware/auth";
 import { csrfProtection } from "../middleware/csrf";
 import { requireDatabaseReady } from "../middleware/database";
 import { apiError } from "../shared/errors";
-import { canEditOrkClaimSettings, canSeeClientContacts, canSeeOrkDashboard, hasOrkClaimTeamView, loadOrkActor, type OrkActor } from "./access";
+import {
+  canCreateOrkClaim,
+  canEditOrkClaimSettings,
+  canSeeClientContacts,
+  canSeeOrkDashboard,
+  hasOrkClaimTeamView,
+  loadOrkActor,
+  type OrkActor,
+} from "./access";
 import { loadOrkDashboard } from "./dashboard";
 import { loadBitrix24Config } from "../bitrix24/config";
 import { findActiveSummaryPublicationMeta } from "../bitrix24/tasks/work-repository";
@@ -19,16 +27,25 @@ import { loadOrkConfig } from "./config";
 import { loadOrkAgentsList } from "./agents-screen";
 import {
   ORK_CATEGORIES,
-  ORK_CLAIM_UI_STAGES,
   ORK_EXPERT_CATEGORY_LABELS,
   ORK_ROLES,
   ORK_ROLE_LABELS,
-  ORK_STAGES,
   ORK_TYPES,
   orkAgentDisplayTitle,
   shortPersonName,
 } from "./format";
-import { formatOrkStageAgentLine } from "./stage-catalog";
+import { formatOrkStageAgentLine, isKnownOrkClaimStage } from "./stage-catalog";
+import {
+  createOrkStage,
+  deleteOrkStage,
+  ensureOrkStageCache,
+  listOrkStagesForAdminUi,
+  isOrkStageHidden,
+  listOrkStagesForStageChange,
+  nextCustomStageCode,
+  patchOrkStage,
+  type OrkStageGroup,
+} from "./stage-registry";
 import {
   listApprovalRulesForAgent,
   listApprovalSettings,
@@ -62,6 +79,15 @@ import {
 } from "./claim-stage-scale";
 import { srvPaymentHint } from "./srv";
 import { loadOrkClaimsList } from "./claims-list";
+import {
+  createManualOrkClaim,
+  markClaimCompensationReceived,
+  patchClaimManualLeadFields,
+  releaseClaimManualLead,
+  takeClaimManualLead,
+  manualLeadExecutorLabel,
+} from "./claim-manual-lead";
+import { readClaimAgentMeta, CLAIM_BUSINESS_LINE_LABELS } from "./claim-agent-fields";
 import { computeClaimSla, slaNormsFromSettings } from "./sla";
 import { OrkValidationError, parseB24Id, parseExpertCategories, parseFactoryCoordinatorFlag, parseOrkRoles, parseText } from "./validate";
 
@@ -103,7 +129,7 @@ function fail(res: Response, status: number, code: string, message: string): voi
 
 function handle(
   fn: (ctx: Ctx) => Promise<unknown>,
-  opts: { admin?: boolean; settings?: boolean; approvals?: boolean; profiles?: boolean } = {},
+  opts: { admin?: boolean; settings?: boolean; approvals?: boolean; profiles?: boolean; stagesAdmin?: boolean } = {},
 ) {
   return (req: Request, res: Response, next: NextFunction): void => {
     void (async () => {
@@ -116,6 +142,7 @@ function handle(
       if (opts.admin && !actor.isAdmin && !actor.canConfigure) return fail(res, 403, "FORBIDDEN", "Только для администратора раздела.");
       if (opts.profiles && !actor.canManageExpertProfiles) return fail(res, 403, "FORBIDDEN", "Нет прав на справочник экспертов.");
       if (opts.approvals && !actor.canEditApprovalSettings) return fail(res, 403, "FORBIDDEN", "Нет прав на настройку согласований.");
+      if (opts.stagesAdmin && !actor.canEditStageSettings) return fail(res, 403, "FORBIDDEN", "Только администратор раздела или администратор ЛК.");
       if (opts.settings && !actor.canEditTechnicalSettings) return fail(res, 403, "FORBIDDEN", "Только для администратора или директора.");
       try {
         const body = await fn({ pool, actor, req: ar, res });
@@ -177,6 +204,11 @@ export function createOrkLkRouter(): express.Router {
     next();
   });
   router.use(requireDatabaseReady, requireAuth, attachAccessContext);
+  router.use((_req: Request, _res: Response, next: NextFunction) => {
+    const pool = getPool();
+    if (!pool) return next();
+    void ensureOrkStageCache(pool).then(() => next()).catch(next);
+  });
   router.use((req: Request, res: Response, next: NextFunction) => {
     if (req.method === "GET") return next();
     csrfProtection(req, res, (err?: unknown) => {
@@ -213,7 +245,9 @@ export function createOrkLkRouter(): express.Router {
         isAdmin: actor.isAdmin, canConfigure: actor.canConfigure,
         canManageExpertProfiles: actor.canManageExpertProfiles,
         canEditApprovalSettings: actor.canEditApprovalSettings,
+        canEditStageSettings: actor.canEditStageSettings,
         canEditTechnicalSettings: actor.canEditTechnicalSettings,
+        canCreateClaim: canCreateOrkClaim(actor),
         b24UserId: actor.b24UserId, scope: actor.scope,
         receivesAdminCopies: adminNotify.userId === actor.userId,
       },
@@ -370,11 +404,129 @@ export function createOrkLkRouter(): express.Router {
     return { items: r.rows };
   }, { approvals: true }));
 
+  router.get("/settings/stages", handle(async ({ pool }) => {
+    await ensureOrkStageCache(pool);
+    const agents = await pool.query<{ code: string; title: string }>(
+      `SELECT code, title FROM ork_agents WHERE section = 'ork' AND active ORDER BY sort_order, code`,
+    );
+    const existing = await pool.query<{ code: string; stage_group: string }>(`SELECT code, stage_group FROM ork_stages`);
+    const codeHints: Record<string, string> = {};
+    for (const g of ["P", "M", "F"] as const) {
+      try {
+        codeHints[g] = nextCustomStageCode(g, existing.rows.map((r) => r.code));
+      } catch {
+        codeHints[g] = `${g}8`;
+      }
+    }
+    return {
+      items: listOrkStagesForAdminUi(),
+      agents: agents.rows,
+      next_code_hints: codeHints,
+    };
+  }, { approvals: true }));
+
+  router.patch("/settings/stages/:code", handle(async ({ pool, actor, req }) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    await patchOrkStage(pool, actor.userId, String(req.params.code), {
+      title: typeof body.title === "string" ? body.title : undefined,
+      scale_short: typeof body.scale_short === "string" ? body.scale_short : undefined,
+      default_agent: typeof body.default_agent === "string" ? body.default_agent : undefined,
+      hidden: typeof body.hidden === "boolean" ? body.hidden : undefined,
+    });
+    return { ok: true };
+  }, { stagesAdmin: true }));
+
+  router.post("/settings/stages", handle(async ({ pool, actor, req }) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const group = String(body.group ?? "").trim() as OrkStageGroup;
+    if (!["P", "M", "F"].includes(group)) throw new OrkValidationError("group: P | M | F.");
+    const created = await createOrkStage(pool, actor.userId, {
+      title: String(body.title ?? ""),
+      scale_short: String(body.scale_short ?? ""),
+      group,
+      after_code: body.after_code === null || body.after_code === undefined ? null : String(body.after_code).trim(),
+      default_agent: String(body.default_agent ?? ""),
+    });
+    return { ok: true, code: created.code };
+  }, { stagesAdmin: true }));
+
+  router.delete("/settings/stages/:code", handle(async ({ pool, actor, req }) => {
+    await deleteOrkStage(pool, actor.userId, String(req.params.code));
+    return { ok: true };
+  }, { stagesAdmin: true }));
+
   router.get("/claims", handle(async ({ pool, actor }) => {
     if (actor.orkRole === "client_manager" && actor.scope === "none") {
       throw new OrkError(403, "FORBIDDEN", "Список рекламаций недоступен для вашей роли.");
     }
     return loadOrkClaimsList(pool, actor);
+  }));
+
+  router.post("/claims", handle(async ({ pool, actor, req }) => {
+    if (!canCreateOrkClaim(actor)) {
+      throw new OrkError(403, "FORBIDDEN", "Создавать рекламации могут только координаторы ОРК.");
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const created = await createManualOrkClaim(pool, actor, body);
+    await writeOrkAudit(pool, { channel: "lk", action: "claim.manual_create", actorUserId: actor.userId, target: created.claim_id });
+    return created;
+  }));
+
+  router.post("/claims/:id/take-manual", handle(async ({ pool, actor, req }) => {
+    if (!canEditOrkClaimSettings(actor)) {
+      throw new OrkError(403, "FORBIDDEN", "Нет прав на ведение рекламации.");
+    }
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const r = await takeClaimManualLead(pool, id, actor.userId, actor.fullName);
+    return { ok: true, message: r.message, outbox_id: r.outbox_id };
+  }));
+
+  router.post("/claims/:id/release-manual", handle(async ({ pool, actor, req }) => {
+    if (!canEditOrkClaimSettings(actor)) {
+      throw new OrkError(403, "FORBIDDEN", "Нет прав на ведение рекламации.");
+    }
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const r = await releaseClaimManualLead(pool, id, actor.userId, actor.fullName);
+    return { ok: true, message: r.message, outbox_id: r.outbox_id };
+  }));
+
+  router.patch("/claims/:id/manual", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const patch = {
+      stage: typeof body.stage === "string" ? body.stage.trim() : undefined,
+      business_line: body.business_line === null ? null : typeof body.business_line === "string" ? body.business_line.trim() : undefined,
+      status_label: body.status_label === null ? null : typeof body.status_label === "string" ? body.status_label : undefined,
+      due_at: body.due_at === null ? null : typeof body.due_at === "string" ? body.due_at.trim() : undefined,
+      responsible_user_id:
+        body.responsible_user_id === null ? null : typeof body.responsible_user_id === "string" ? body.responsible_user_id.trim() : undefined,
+      manager_summary: typeof body.manager_summary === "string" ? body.manager_summary : undefined,
+      publish_manager_summary: body.publish_manager_summary === true,
+    };
+    const r = await patchClaimManualLeadFields(pool, id, actor.userId, actor.fullName, patch);
+    return { ok: true, message: r.message, outbox_id: r.outbox_id };
+  }));
+
+  router.post("/claims/:id/compensation", handle(async ({ pool, actor, req }) => {
+    if (!canEditOrkClaimSettings(actor)) {
+      throw new OrkError(403, "FORBIDDEN", "Нет прав на отметку возмещения.");
+    }
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const amountRaw = body.amount;
+    const amount =
+      amountRaw === undefined || amountRaw === null || amountRaw === "" ? null : Number(amountRaw);
+    if (amount !== null && (!Number.isFinite(amount) || amount < 0)) {
+      throw new OrkValidationError("amount: неотрицательное число.");
+    }
+    const comment =
+      body.comment === undefined || body.comment === null ? null : parseText(body.comment, "comment", 2000, false);
+    const r = await markClaimCompensationReceived(pool, id, actor.userId, actor.fullName, amount, comment);
+    return { ok: true, message: r.message, outbox_id: r.outbox_id };
   }));
 
   router.get("/dashboard", handle(async ({ pool, actor }) => {
@@ -395,9 +547,11 @@ export function createOrkLkRouter(): express.Router {
               c.current_agent_code, c.agent_status, c.agent_status_label,
               c.srv_contractor_id::text, c.srv_contractor_name, c.srv_act_reference, c.srv_act_status,
               c.srv_contractor_responsibility, c.srv_recommendation,
-              c.responsible_user_id::text, ru.full_name AS responsible_full_name, c.draft_decisions
+              c.responsible_user_id::text, ru.full_name AS responsible_full_name, c.draft_decisions,
+              c.manual_by::text, c.manual_at, c.lk_source, mu.full_name AS manual_by_name
          FROM ork_claims c
          LEFT JOIN users ru ON ru.id = c.responsible_user_id
+         LEFT JOIN users mu ON mu.id = c.manual_by
         WHERE c.id=$1::uuid`,
       [id],
     );
@@ -432,8 +586,9 @@ export function createOrkLkRouter(): express.Router {
       [id],
     );
     await writeOrkAudit(pool, { channel: "lk", action: "claim.view", actorUserId: actor.userId, target: id });
-    const uiStages = ORK_CLAIM_UI_STAGES.map((code) => ({ code, name: ORK_STAGES[code] ?? code }));
-    const stageIdx = ORK_CLAIM_UI_STAGES.indexOf(claim.stage as typeof ORK_CLAIM_UI_STAGES[number]);
+    await ensureOrkStageCache(pool);
+    const uiStages = listOrkStagesForStageChange({ currentStage: claim.stage as string | null });
+    const stageIdx = uiStages.findIndex((s) => s.code === claim.stage);
     const catalogRes = await pool.query<{ code: string; title: string; responsibility: string }>(
       `SELECT code, title, responsibility FROM ork_agents WHERE section = 'ork' AND active ORDER BY sort_order, code`,
     );
@@ -621,6 +776,20 @@ export function createOrkLkRouter(): express.Router {
     }
     const responsibleUserId = claim.responsible_user_id as string | null;
     const responsibleDisplay = responsibleUserId ? String(claim.responsible_full_name ?? "").trim() || null : null;
+    const manualBy = claim.manual_by as string | null;
+    const agentLink = enrichTeam ? await loadAgentLinkStatus(pool) : null;
+    const agentMeta = readClaimAgentMeta((claim.fields ?? {}) as Record<string, unknown>);
+    const bizLabel = agentMeta.business_line ? CLAIM_BUSINESS_LINE_LABELS[agentMeta.business_line] ?? agentMeta.business_line : null;
+    const fieldsObj = (claim.fields ?? {}) as Record<string, unknown>;
+    const compensationMarked = Boolean(fieldsObj.compensation_marked);
+    const claimStageCode = String(claim.stage ?? "");
+    const manualExecutor =
+      manualBy
+        ? manualLeadExecutorLabel(manualBy, String(claim.manual_by_name ?? ""), actor.userId)
+        : agentTitle;
+    const failureAgentLead = Boolean(
+      agentLink && !agentLink.healthy && agentLink.executor === "agents" && !manualBy && !claim.closed_at,
+    );
     return {
       card_mode: cardMode,
       payment_hint: paymentHint,
@@ -645,6 +814,9 @@ export function createOrkLkRouter(): express.Router {
             ? (claim.fields as { decision_amount: number }).decision_amount
             : null,
         media_count: mediaCount,
+        lk_source: claim.lk_source ?? "b24",
+        manual_by: manualBy,
+        manual_at: claim.manual_at ?? null,
         srv: claim.category === "SRV" ? {
           contractor_id: claim.srv_contractor_id,
           contractor_name: claim.srv_contractor_name,
@@ -666,6 +838,28 @@ export function createOrkLkRouter(): express.Router {
       canEditSrv: canEditOrkClaimSettings(actor),
       canEditClaimActions: canEditActions,
       isExpertViewer,
+      agent_link: agentLink,
+      manual_lead: enrichTeam
+        ? {
+            active: Boolean(manualBy),
+            lk_source: String(claim.lk_source ?? "b24"),
+            executor_label: manualExecutor,
+            manual_user_id: manualBy,
+            manual_user_name: claim.manual_by_name ?? null,
+            can_take: canEditActions && !claim.closed_at && !manualBy,
+            can_release: Boolean(manualBy && manualBy === actor.userId && !claim.closed_at),
+            can_edit_fields: Boolean(manualBy && manualBy === actor.userId && !claim.closed_at),
+            direction_label: bizLabel,
+            status_label: claim.agent_status_label ?? null,
+            failure_agent_lead: failureAgentLead,
+            agent_stopped_stage: failureAgentLead ? claimStageLabels.stage_title : null,
+          }
+        : null,
+      compensation_action: enrichTeam && canEditActions && !compensationMarked && (claimStageCode === "F4" || claimStageCode === "F5")
+        ? { available: true }
+        : { available: false },
+      manager_summary_draft: typeof fieldsObj.manager_summary_draft === "string" ? fieldsObj.manager_summary_draft : "",
+      manager_summary_published: typeof fieldsObj.manager_summary_published === "string" ? fieldsObj.manager_summary_published : "",
       ...(canEditActions
         ? {
             team_assignees: teamAssignees,
@@ -708,8 +902,14 @@ export function createOrkLkRouter(): express.Router {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const changes: Array<{ field: "stage" | "amount_estimate" | "decision_label"; before: unknown; after: unknown }> = [];
     if (body.stage !== undefined) {
-      if (typeof body.stage !== "string" || !body.stage.trim()) throw new OrkValidationError("stage: код этапа.");
-      changes.push({ field: "stage", before: prior.rows[0].stage, after: body.stage.trim() });
+      const nextStage = typeof body.stage === "string" ? body.stage.trim() : "";
+      if (!nextStage) throw new OrkValidationError("stage: код этапа.");
+      await ensureOrkStageCache(pool);
+      if (!isKnownOrkClaimStage(nextStage)) throw new OrkValidationError(`Неизвестный этап stage: ${nextStage}.`);
+      if (isOrkStageHidden(nextStage) && prior.rows[0].stage !== nextStage) {
+        throw new OrkValidationError("Этот этап скрыт и недоступен для смены.");
+      }
+      changes.push({ field: "stage", before: prior.rows[0].stage, after: nextStage });
     }
     if (body.amount_estimate !== undefined) {
       const amt = Number(body.amount_estimate);

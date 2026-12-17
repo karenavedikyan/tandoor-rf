@@ -33,12 +33,18 @@ export type OrkAgentListItem = {
   link_line: string;
 };
 
+export type OrkManualLeadRef = {
+  claim_id: string;
+  claim_no: string;
+};
+
 export type OrkAgentsListResponse = {
   executor: "agents" | "cowork";
   openClaimsCount: number;
   items: OrkAgentListItem[];
   link: AgentLinkStatus;
   cowork_claims?: OrkAgentClaimRef[];
+  manual_lead_self?: OrkManualLeadRef[];
 };
 
 function waitingExternal(label: string | null | undefined): boolean {
@@ -197,7 +203,20 @@ export async function loadOrkAgentsList(pool: Pool, actorUserId: string): Promis
     };
   }).filter((a) => a.active || a.claims.length);
 
-  return { executor: settings.executor, openClaimsCount, items, link };
+  const manualSelf = await pool.query<{ claim_id: string; claim_no: string }>(
+    `SELECT id::text AS claim_id, claim_no FROM ork_claims
+      WHERE manual_by = $1::uuid AND closed_at IS NULL
+      ORDER BY updated_at DESC LIMIT 20`,
+    [actorUserId],
+  );
+
+  return {
+    executor: settings.executor,
+    openClaimsCount,
+    items,
+    link,
+    manual_lead_self: manualSelf.rows,
+  };
 }
 
 export function formatAgentCategories(codes: string[]): string {

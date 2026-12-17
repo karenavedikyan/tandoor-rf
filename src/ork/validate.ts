@@ -241,8 +241,8 @@ export function parseClaimInput(pathTaskId: string, body: unknown): ClaimInput {
     };
   }
   const type = optStr(body.type, "type", 16);
-  if (type && !["defect", "mechanical", "unclear"].includes(type)) {
-    throw new OrkValidationError("type: defect | mechanical | unclear.");
+  if (type && !["defect", "mechanical", "unclear", "shortage"].includes(type)) {
+    throw new OrkValidationError("type: defect | mechanical | unclear | shortage.");
   }
   return {
     b24TaskId,

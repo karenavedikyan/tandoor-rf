@@ -47,6 +47,8 @@ import { createTanbotMaxWebhookRouter } from "./tanbot-max/webhook-router";
 import { createMcpRouter } from "./mcp/router";
 import { createOrkAgentApiRouter } from "./ork/agent-api-router";
 import { createOrkLkRouter } from "./ork/lk-router";
+import { createKbAgentApiRouter } from "./kb/agent-api-router";
+import { createKbLkRouter, kbFileUploadHandler } from "./kb/lk-router";
 import { startOrkAgentWebhookWorker } from "./ork/agent-webhook";
 import { startOrkApprovalReminderWorker } from "./ork/reminder-scheduler";
 import { loadOrkConfig } from "./ork/config";
@@ -114,6 +116,7 @@ function isStructuredApi(req: Request): boolean {
     req.path.startsWith("/api/work") ||
     req.path.startsWith("/api/tan-tracker") ||
     req.path.startsWith("/api/ork") ||
+    req.path.startsWith("/api/kb") ||
     req.path.startsWith("/api/mcp") ||
     req.path.startsWith("/api/lk-analyst-chat") ||
     req.path.startsWith("/api/ready")
@@ -209,7 +212,10 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
   );
 
   // ORK agent API parses its own (larger, 256 KB) JSON body after the Bearer check.
-  app.use("/api/ork/v1", createOrkAgentApiRouter());
+  const orkAgentApiRouter = createOrkAgentApiRouter();
+  app.use("/api/ork/v1", orkAgentApiRouter);
+  app.use("/api/ork/agent", orkAgentApiRouter);
+  app.use("/api/kb/agent", createKbAgentApiRouter());
   app.use("/api/mcp", createMcpRouter());
 
   app.use(express.json({ limit: JSON_BODY_LIMIT }));
@@ -343,6 +349,20 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
   app.use("/api/lk-analyst-chat", createLkAnalystChatRouter());
   app.use("/api/tan-tracker", createTanTrackerRouter());
   app.use("/api/ork", createOrkLkRouter());
+  app.use("/api/kb", createKbLkRouter());
+
+  app.post(
+    "/api/kb/mine/uploads/file",
+    express.raw({ type: "*/*", limit: "21mb" }),
+    requireDatabaseReady,
+    requireAuth,
+    attachAccessContext,
+    blockPreviewWrites,
+    csrfOriginProtection,
+    (req, res, next) => {
+      void kbFileUploadHandler(req, res).catch(next);
+    },
+  );
 
   app.use("/api", (_req: Request, res: Response) => {
     res.status(404).json({ error: "Not found" });
@@ -408,6 +428,18 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
 
   app.get(["/ork", "/ork/approvals", "/ork/claims", "/ork/dash", "/ork/agents", "/ork/settings"], (_req: Request, res: Response) => {
     sendHtmlPage(res, publicDir, "ork.html");
+  });
+
+  app.get(["/kb", "/kb/mine", "/kb/review"], (_req: Request, res: Response) => {
+    sendHtmlPage(res, publicDir, "kb.html");
+  });
+
+  app.get("/kb/:id", (req: Request, res: Response) => {
+    if (!/^[0-9a-f-]{36}$/i.test(req.params.id ?? "")) {
+      res.status(404).type("text/plain").send("Not found");
+      return;
+    }
+    sendHtmlPage(res, publicDir, "kb-entry.html");
   });
 
   app.get("/messenger-links", (_req: Request, res: Response) => {

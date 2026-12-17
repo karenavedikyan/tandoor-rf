@@ -23,6 +23,7 @@ export type OrkActor = {
   canConfigure: boolean;
   canManageExpertProfiles: boolean;
   canEditApprovalSettings: boolean;
+  canEditStageSettings: boolean;
   canEditTechnicalSettings: boolean;
   b24UserId: number | null;
   maxLinked: boolean;
@@ -58,6 +59,7 @@ export async function loadOrkActor(db: Pool | PoolClient, userId: string): Promi
   const canConfigure = row.role === "admin" || row.role === "director" || row.role === "rop";
   const canManageExpertProfiles = row.role === "admin" || isAdmin || orkRoles.includes("ork_head");
   const canEditApprovalSettings = canConfigure || canManageExpertProfiles;
+  const canEditStageSettings = row.role === "admin" || orkRoles.includes("ork_admin");
   const canEditTechnicalSettings = row.role === "admin" || canConfigure;
 
   let scope: OrkScope = "none";
@@ -96,6 +98,7 @@ export async function loadOrkActor(db: Pool | PoolClient, userId: string): Promi
     canConfigure,
     canManageExpertProfiles,
     canEditApprovalSettings,
+    canEditStageSettings,
     canEditTechnicalSettings,
     b24UserId: row.effective_b24_user_id ? Number(row.effective_b24_user_id) : null,
     maxLinked: Boolean(row.max_user_id),
@@ -139,6 +142,12 @@ export function hasOrkClaimTeamView(actor: OrkActor): boolean {
 /** Право менять этап, сумму и настройки согласований (не от категории эксперта). */
 export function canEditOrkClaimSettings(actor: OrkActor): boolean {
   return actor.scope === "all" || actor.canConfigure;
+}
+
+/** Создание рекламации вручную в ЛК. */
+export function canCreateOrkClaim(actor: OrkActor): boolean {
+  if (actor.lkRole === "admin") return true;
+  return actor.orkRoles.some((r) => r === "ork_head" || r === "ork_executor" || r === "ork_admin");
 }
 
 /** Дашборд рекламаций: руководитель ОРК и администратор (ЛК или раздела). */

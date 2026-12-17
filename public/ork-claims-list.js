@@ -33,6 +33,7 @@
     panel: null, colPop: null, colPopAnchor: null, colsDraft: null, escBound: false,
     fpGroupsOpen: false, fpFieldPick: null, fpSearch: "", docClickBound: false, colPopLayoutBound: false,
     saveViewOpen: null, selectedViewIdx: "",
+    newClaimOpen: false, newClaimClientQ: "", newClaimClientPick: null, newClaimStatus: "",
   };
   var allRowsCache = [];
   var LIST_EMPTY_TOKEN = "__empty__";
@@ -695,7 +696,9 @@
       state.cols = cols;
       var store = readStore();
       allRowsCache = data.items || [];
+      if (window.orkRenderManualLeadLinkBanner) window.orkRenderManualLeadLinkBanner(data.agent_link);
       var tabs = data.tabs || { open: 0, waiting_me: 0, overdue: 0, closed: 0 };
+      var canCreate = me && me.user && me.user.canCreateClaim;
 
       function filtered() {
         var needle = (state.q || "").trim().toLowerCase();
@@ -784,8 +787,37 @@
           ? '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn ork-cl-toolbtn--sq" data-cl-cols title="Колонки" aria-label="Колонки"><span class="ork-cl-iconbtn__ico ork-ico-cols" aria-hidden="true"></span></button>'
           : "";
         var statsLine = '<span class="ork-muted ork-cl-stats">Показано ' + rows.length + " из " + allRowsCache.length + " · на сумму " + fmtRub(sum) + expertNote + "</span>";
+        var newBtn = canCreate
+          ? '<button type="button" class="workspace-button workspace-button--primary ork-cl-new" data-cl-new>+ Новая</button>'
+          : "";
         var searchBlock = '<label class="ork-cl-search"><span class="ork-cl-search__ico" aria-hidden="true"></span>' +
           '<input type="search" class="field__input" placeholder="Номер, клиент" value="' + esc(state.q) + '" data-cl-search autocomplete="off"></label>';
+        var newForm = "";
+        if (ui.newClaimOpen && canCreate) {
+          var pick = ui.newClaimClientPick;
+          newForm =
+            '<section class="ork-new-claim-card" id="ork-new-claim-card">' +
+            '<h2 class="ork-h2">Новая рекламация</h2>' +
+            '<div class="ork-new-claim-grid">' +
+            '<label class="ork-new-claim-field">Клиент<input type="search" class="field__input" id="ork-new-client-q" placeholder="Поиск в ЛК" value="' +
+            esc(ui.newClaimClientQ) + '"><span class="ork-new-claim-hint" id="ork-new-client-pick">' +
+            (pick ? esc(pick.label) : "Выберите клиента из подсказок") + "</span></label>" +
+            '<label class="ork-new-claim-field">Менеджер<input class="field__input" readonly value="' + esc(pick && pick.manager ? pick.manager : "") + '"></label>' +
+            '<label class="ork-new-claim-field">Категория<select class="field__input" id="ork-new-cat"><option value="VH">ВХ</option><option value="MK">МК</option><option value="HW">Фурнитура</option><option value="NP">НП</option></select></label>' +
+            '<label class="ork-new-claim-field">Тип<select class="field__input" id="ork-new-type"><option value="defect">брак</option><option value="mechanical">механика</option><option value="shortage">недопоставка</option></select></label>' +
+            '<label class="ork-new-claim-field">Сумма ₽<input type="number" class="field__input" id="ork-new-amount" min="0" step="0.01"></label>' +
+            '<label class="ork-new-claim-field">Срок<input type="date" class="field__input" id="ork-new-due"></label>' +
+            '<fieldset class="ork-new-claim-lead ork-new-claim-field"><legend>Кто ведёт</legend>' +
+            '<label><input type="radio" name="ork-new-lead" value="agents" checked> Агенты</label>' +
+            '<label><input type="radio" name="ork-new-lead" value="manual"> Я, вручную</label></fieldset>' +
+            '<label class="ork-new-claim-desc">Что случилось<textarea class="ork-textarea" id="ork-new-desc" rows="3" placeholder="Коротко: товар, дефект, чего хочет клиент"></textarea></label>' +
+            "</div>" +
+            '<div class="ork-new-claim-actions">' +
+            '<button type="button" class="workspace-button workspace-button--primary" id="ork-new-submit">Создать</button>' +
+            '<button type="button" class="workspace-button workspace-button--secondary" id="ork-new-cancel">Отмена</button>' +
+            '<span class="ork-status" id="ork-new-status">' + esc(ui.newClaimStatus) + "</span></div>" +
+            '<ul class="ork-new-client-suggest" id="ork-new-client-suggest"></ul></section>';
+        }
         var filtBtn = '<button type="button" class="ork-cl-filtbtn" data-cl-filters><span class="ork-cl-filtbtn__ico" aria-hidden="true"></span>Фильтры' +
           (condCount ? '<span class="ork-cl-filtbtn__n">' + condCount + "</span>" : "") + "</button>";
         var viewToggle = '<div class="ork-cl-toggle"><button type="button" data-cl-view="list"' + (state.view === "list" ? ' class="ork-cl-toggle__on"' : "") +
@@ -824,7 +856,7 @@
             '<div class="ork-cl-shell">' +
             '<div class="ork-cl-bar1">' +
             '<div class="ork-cl-seg ork-cl-seg--tabs">' + tabSeg + "</div>" +
-            '<div class="ork-cl-bar1__right">' + searchBlock + filtBtn + "</div></div>" +
+            '<div class="ork-cl-bar1__right">' + newBtn + searchBlock + filtBtn + "</div></div>" +
             '<div class="ork-cl-bar2">' + quickHtml + viewsBlock + "</div>" +
             '<div class="' + bar3Cls + '">' +
             '<div class="ork-cl-bar3__left">' + bar3Left + "</div>" +
@@ -851,7 +883,7 @@
 
         var overlays = window.OrkClaimsList.renderOverlays(ctx, state, fields, fieldsCtx, rows, store, rerender);
 
-        root.innerHTML = toolbar + body + overlays;
+        root.innerHTML = newForm + toolbar + body + overlays;
         removeColPopoverPortal();
         if (ui.colPop && ui.colPopAnchor === "header" && state.view === "list") {
           window.OrkClaimsList.mountColPopoverPortal(ctx, state, fields, fieldsCtx, root);
@@ -931,7 +963,15 @@
       var code = row.stage || "";
       var line = row.stage_name || row.stage_title || code;
       var html = line ? '<span title="' + esc(code) + '">' + esc(line) + "</span>" : "—";
-      if (row.agent) html += '<div class="ork-cl-meta">' + esc(row.agent) + "</div>";
+      if (row.agent) {
+        var agentHtml = row.manual_lead
+          ? '<span class="ork-manual-exec"><span class="ork-manual-exec__icon" aria-hidden="true"></span>' + esc(row.agent) + "</span>"
+          : esc(row.agent);
+        if (row.agent_link_down) {
+          agentHtml += ' <span class="ork-cl-agent-down">не отвечает</span>';
+        }
+        html += '<div class="ork-cl-meta">' + agentHtml + "</div>";
+      }
       return html;
     },
     statusCell: function (esc, row) {
@@ -1387,6 +1427,83 @@
           state.q = search.value;
           clearTimeout(timer);
           timer = setTimeout(rerender, 200);
+        });
+      }
+      root.querySelectorAll("[data-cl-new]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          ui.newClaimOpen = !ui.newClaimOpen;
+          rerender();
+        });
+      });
+      var newCancel = root.querySelector("#ork-new-cancel");
+      if (newCancel) {
+        newCancel.addEventListener("click", function () {
+          ui.newClaimOpen = false;
+          ui.newClaimStatus = "";
+          rerender();
+        });
+      }
+      var clientQ = root.querySelector("#ork-new-client-q");
+      var suggestEl = root.querySelector("#ork-new-client-suggest");
+      if (clientQ && suggestEl) {
+        var cTimer;
+        clientQ.addEventListener("input", function () {
+          ui.newClaimClientQ = clientQ.value;
+          clearTimeout(cTimer);
+          cTimer = setTimeout(function () {
+            var q = clientQ.value.trim();
+            if (q.length < 2) { suggestEl.innerHTML = ""; return; }
+            ctx.request("/api/clients/v3/list?q=" + encodeURIComponent(q) + "&limit=8").then(function (res) {
+              var items = res.items || res.rows || [];
+              suggestEl.innerHTML = items.map(function (it) {
+                var guid = it.guid_client || it.guid || it.id;
+                var label = it.name_client || it.name || it.label || "";
+                var mgr = it.manager_name || "";
+                return '<li><button type="button" class="pc-link" data-new-client-pick="' + esc(guid) + '" data-new-client-label="' +
+                  esc(label) + '" data-new-client-mgr="' + esc(mgr) + '">' + esc(label) + (mgr ? " · " + esc(mgr) : "") + "</button></li>";
+              }).join("");
+              suggestEl.querySelectorAll("[data-new-client-pick]").forEach(function (b) {
+                b.addEventListener("click", function () {
+                  ui.newClaimClientPick = {
+                    guid: b.getAttribute("data-new-client-pick"),
+                    label: b.getAttribute("data-new-client-label"),
+                    manager: b.getAttribute("data-new-client-mgr"),
+                  };
+                  suggestEl.innerHTML = "";
+                  rerender();
+                });
+              });
+            }).catch(function () { suggestEl.innerHTML = ""; });
+          }, 250);
+        });
+      }
+      var newSubmit = root.querySelector("#ork-new-submit");
+      if (newSubmit) {
+        newSubmit.addEventListener("click", function () {
+          var pick = ui.newClaimClientPick;
+          if (!pick || !pick.guid) {
+            ui.newClaimStatus = "Выберите клиента.";
+            rerender();
+            return;
+          }
+          var leadEl = root.querySelector('input[name="ork-new-lead"]:checked');
+          var body = {
+            lk_client_guid: pick.guid,
+            category: (root.querySelector("#ork-new-cat") || {}).value,
+            claim_type: (root.querySelector("#ork-new-type") || {}).value,
+            amount_estimate: (root.querySelector("#ork-new-amount") || {}).value,
+            due_at: (root.querySelector("#ork-new-due") || {}).value,
+            lead_mode: leadEl ? leadEl.value : "agents",
+            description: (root.querySelector("#ork-new-desc") || {}).value,
+          };
+          ui.newClaimStatus = "Создаём…";
+          rerender();
+          ctx.request("/api/ork/claims", { method: "POST", body: body }).then(function (res) {
+            window.location.href = "/ork/claims/" + encodeURIComponent(res.claim_id);
+          }).catch(function (err) {
+            ui.newClaimStatus = (err && err.message) || "Ошибка";
+            rerender();
+          });
         });
       }
       root.querySelectorAll("[data-cl-quick]").forEach(function (btn) {

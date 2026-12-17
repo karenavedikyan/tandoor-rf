@@ -20,6 +20,7 @@ import { maybeNotifyProjectExperts } from "./expert-inform";
 import { srvPaymentHint } from "./srv";
 import { syncDraftDecisionsAfterAgentDrafts } from "./claim-draft-state";
 import { patchClaimStageByHuman, addClaimCommentWithCategory, type ClaimHumanField } from "./claim-human-actions";
+import { assertAgentMayWriteByTaskId, assertAgentMayWriteClaim } from "./claim-manual-lead";
 import { loadOrkExecutorMeta, type OrkExecutorKind } from "./executor";
 import { applyAgentMetaToFields } from "./claim-agent-fields";
 import { formatOrkStageAgentLine, orkStageTitle } from "./stage-catalog";
@@ -100,6 +101,7 @@ function newApprovalId(): string {
 /* ------------------------------------------------------------------ claims */
 
 export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ claimId: string; created: boolean }> {
+  await assertAgentMayWriteByTaskId(pool, input.b24TaskId);
   return withTx(pool, async (db) => {
     const settings = await loadOrkSettings(db);
     const testMode = input.testMode ?? settings.globalTestMode;
@@ -234,6 +236,7 @@ export async function addClaimLog(
   text: string,
   agentCode: string | null = null,
 ): Promise<{ eventId: number }> {
+  await assertAgentMayWriteByTaskId(pool, b24TaskId);
   const claim = await findClaimByTask(pool, b24TaskId);
   if (!claim) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
   const payload = agentCode ? { agent_code: agentCode } : {};
@@ -291,6 +294,7 @@ export async function createApproval(pool: Pool, input: ApprovalInput): Promise<
   const result = await withTx(pool, async (db) => {
     const claim = await findClaimByTask(db, input.claimB24TaskId, true);
     if (!claim) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена. Сначала создайте её через PUT /claims.");
+    await assertAgentMayWriteClaim(db, claim.id);
     if (claim.closed_at) throw new OrkError(409, "CLAIM_CLOSED", "Претензия закрыта.");
     const settings = await loadOrkSettings(db);
     const amount = input.amount ?? (claim.amount_estimate !== null ? Number(claim.amount_estimate) : null);

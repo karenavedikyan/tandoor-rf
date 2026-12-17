@@ -1,3 +1,4 @@
+import { getOrkBranchFCodes, getOrkBranchMCodes, getOrkMainPCodes, isOrkStageHidden } from "./stage-registry";
 import { formatOrkStageAgentLine, orkStageScaleShortTitle, resolveOrkAgentTitle, resolveStageAgentCode } from "./stage-catalog";
 
 export type ClaimStageHistoryEntry = {
@@ -72,9 +73,57 @@ export function fallbackP4ReachedAt(input: {
   return input.closed_at ?? input.updated_at ?? null;
 }
 
-const M_CODES = ["M1", "M2", "M3", "M4", "M5"] as const;
-const F_CODES = ["F1", "F2", "F3", "F4", "F5"] as const;
-const MAIN_ORDER = ["P1", "P2", "P3", "BRANCH", "P4", "P5", "P6", "P7"] as const;
+const FALLBACK_M_CODES = ["M1", "M2", "M3", "M4", "M5"] as const;
+const FALLBACK_F_CODES = ["F1", "F2", "F3", "F4", "F5"] as const;
+const FALLBACK_P_ORDER = ["P1", "P2", "P3", "P4", "P5", "P6", "P7"] as const;
+
+function mCodes(): readonly string[] {
+  try {
+    const c = getOrkBranchMCodes();
+    return c.length ? c : FALLBACK_M_CODES;
+  } catch {
+    return FALLBACK_M_CODES;
+  }
+}
+
+function fCodes(): readonly string[] {
+  try {
+    const c = getOrkBranchFCodes();
+    return c.length ? c : FALLBACK_F_CODES;
+  } catch {
+    return FALLBACK_F_CODES;
+  }
+}
+
+function mainPOrder(): string[] {
+  try {
+    const fromRegistry = getOrkMainPCodes();
+    return fromRegistry.length ? [...fromRegistry] : [...FALLBACK_P_ORDER];
+  } catch {
+    return [...FALLBACK_P_ORDER];
+  }
+}
+
+function buildMainOrder(): string[] {
+  const pList = mainPOrder();
+  const idx = pList.indexOf("P3");
+  const branchAt = idx >= 0 ? idx + 1 : Math.min(3, pList.length);
+  return [...pList.slice(0, branchAt), "BRANCH", ...pList.slice(branchAt)];
+}
+
+function stageVisibleOnScale(code: string, currentStage: string | null, historyStages: string[]): boolean {
+  try {
+    if (!isOrkStageHidden(code)) return true;
+  } catch {
+    return true;
+  }
+  if (currentStage === code) return true;
+  return historyStages.includes(code);
+}
+
+function visibleSubCodes(codes: readonly string[], currentStage: string | null, historyStages: string[]): string[] {
+  return codes.filter((c) => stageVisibleOnScale(c, currentStage, historyStages));
+}
 
 function stageTitle(code: string): string {
   if (code === "BRANCH") return "";
@@ -109,10 +158,10 @@ function agentTitleForStage(
   return code ? resolveOrkAgentTitle(code, catalog) : null;
 }
 
-function linearIndex(stage: string | null): number {
+function linearIndex(stage: string | null, mainOrder: readonly string[]): number {
   if (!stage) return -1;
-  if (stage.startsWith("P")) return MAIN_ORDER.indexOf(stage as (typeof MAIN_ORDER)[number]);
-  if (stage.startsWith("M") || stage.startsWith("F")) return MAIN_ORDER.indexOf("BRANCH");
+  if (stage.startsWith("P")) return mainOrder.indexOf(stage);
+  if (stage.startsWith("M") || stage.startsWith("F")) return mainOrder.indexOf("BRANCH");
   return -1;
 }
 
@@ -120,7 +169,7 @@ function latestBranchHistory(
   history: readonly ClaimStageHistoryEntry[],
   prefix: "M" | "F",
 ): ClaimStageHistoryEntry | null {
-  const codeSet = new Set<string>(prefix === "M" ? M_CODES : F_CODES);
+  const codeSet = new Set<string>(prefix === "M" ? mCodes() : fCodes());
   let picked: ClaimStageHistoryEntry | null = null;
   for (const h of history) {
     if (codeSet.has(h.stage)) picked = h;
@@ -174,14 +223,20 @@ export function buildClaimStageScale(input: {
     historyStages,
   });
   const historyByStage = new Map(input.history.map((h) => [h.stage, h]));
-  const currentIdx = linearIndex(input.currentStage);
-  const branchIdx = MAIN_ORDER.indexOf("BRANCH");
+  const mainOrder = buildMainOrder();
+  const currentIdx = linearIndex(input.currentStage, mainOrder);
+  const branchIdx = mainOrder.indexOf("BRANCH");
   const onBranchStage =
     Boolean(input.currentStage?.startsWith("M")) || Boolean(input.currentStage?.startsWith("F"));
+  const mBranch = visibleSubCodes(mCodes(), input.currentStage, historyStages);
+  const fBranch = visibleSubCodes(fCodes(), input.currentStage, historyStages);
 
   const steps: ClaimStageScaleStep[] = [];
 
-  for (const code of MAIN_ORDER) {
+  for (const code of mainOrder) {
+    if (code !== "BRANCH" && !stageVisibleOnScale(code, input.currentStage, historyStages)) {
+      continue;
+    }
     if (code === "BRANCH") {
       const onBranch = input.currentStage?.startsWith("M") || input.currentStage?.startsWith("F");
       let state: ClaimStageScaleStep["state"] = "pending";
@@ -194,13 +249,17 @@ export function buildClaimStageScale(input: {
 
       const branch: ClaimStageScaleBranch =
         branchVariant === "M"
-          ? { variant: "M", sub_codes: [...M_CODES], current_sub: onBranch && input.currentStage?.startsWith("M") ? input.currentStage : null }
+          ? { variant: "M", sub_codes: mBranch, current_sub: onBranch && input.currentStage?.startsWith("M") ? input.currentStage : null }
           : branchVariant === "F"
-            ? { variant: "F", sub_codes: [...F_CODES], current_sub: onBranch && input.currentStage?.startsWith("F") ? input.currentStage : null }
+            ? { variant: "F", sub_codes: fBranch, current_sub: onBranch && input.currentStage?.startsWith("F") ? input.currentStage : null }
             : { variant: "none", sub_codes: [], current_sub: null };
 
       const displayCode =
-        branchVariant === "M" ? "M1–M5" : branchVariant === "F" ? "F1–F5" : "M / F";
+        branchVariant === "M"
+          ? (mBranch.length ? `${mBranch[0]}–${mBranch[mBranch.length - 1]}` : "M")
+          : branchVariant === "F"
+            ? (fBranch.length ? `${fBranch[0]}–${fBranch[fBranch.length - 1]}` : "F")
+            : "M / F";
       const displayTitle =
         branchVariant === "none"
           ? "Ветка не нужна"
@@ -244,7 +303,7 @@ export function buildClaimStageScale(input: {
     }
 
     let state: ClaimStageScaleStep["state"] = "pending";
-    const stepIdx = MAIN_ORDER.indexOf(code);
+    const stepIdx = mainOrder.indexOf(code);
     if (onBranchStage && code.startsWith("P") && stepIdx > branchIdx) {
       state = "pending";
     } else if (currentIdx >= 0) {

@@ -1,0 +1,61 @@
+# База знаний и API Библиотекаря
+
+Раздел ЛК «База знаний», «Мои знания», «На согласование» и REST API внешнего агента-Библиотекаря. Миграция `102_kb.sql`.
+
+## Компоненты
+
+| Что | Где |
+|---|---|
+| API Библиотекаря `/api/kb/agent/*` (Bearer `KB_AGENT_API_KEY`) | `src/kb/agent-api-router.ts` |
+| Чтение базы агентами ОРК (только GET, Bearer `ORK_AGENT_API_KEY`) | тот же роутер |
+| API ЛК `/api/kb/*` | `src/kb/lk-router.ts` |
+| Данные и правила | `src/kb/service.ts` |
+| Опциональный вебхук `KB_AGENT_WEBHOOK_URL` + `KB_AGENT_WEBHOOK_TOKEN` | `src/kb/webhook.ts` |
+| Экраны `/kb`, `/kb/mine`, `/kb/review`, `/kb/:id` | `public/kb*.{html,js,css}` |
+
+Без переменных агента раздел работает: загрузки остаются в очереди `queue`.
+
+## API Библиотекаря
+
+Базовый путь: `/api/kb/agent`. Заголовок `Authorization: Bearer <KB_AGENT_API_KEY>`.
+
+- `GET /uploads?state=queue` — очередь; для файлов поле `download_url`.
+- `GET /uploads/:id/file` — скачивание файла (тот же Bearer).
+- `POST /uploads/:id/result` — тело `{ "state": "done"|"ask"|"conf"|"queue", "result": "..." }`.
+- `GET /entries` — поиск и фильтры (`q`, `type`, `tag`, `status`, `department`); `draft`/`review` → `unconfirmed: true`.
+- `GET /entries/:id`
+- `POST /entries` — только `draft`; поля `title`, `text`, `type`, `departments[]`, `tags[]`, `upload_id`, опционально `web_source`.
+- `PATCH /entries/:id` — новая версия; нельзя `status: approved|archive`.
+- `POST /entries/:id/merge` — `{ "from_upload" }` или `{ "from_entry" }`.
+- `POST /questions` — `kind`: `conflict|dup|private|web`, `variant_a`, опционально `variant_b`.
+- `GET /questions?state=decided` — решения с `comment`.
+
+События вебхука (если настроен): `kb.upload.queued`, `kb.question.decided`.
+
+## API ЛК (сессия)
+
+- `GET /api/kb/me` — статистика «Мои знания», счётчик вопросов для админа.
+- `GET /api/kb/departments`, `GET /api/kb/entries`, `GET /api/kb/entries/:id`
+- `PATCH /api/kb/entries/:id` — админ
+- `POST .../submit-review`, `.../approve`, `.../archive`
+- `GET /api/kb/mine/uploads`, `POST .../link`, `POST .../note`, `POST .../file` (raw body, заголовок `X-Filename`)
+- `GET /api/kb/review/questions`, `POST .../questions/:id/decide`
+
+## Права
+
+- Читать базу — все сотрудники.
+- Загрузки — автор и админ.
+- Подтверждение, архив, правка, решение вопросов — `admin`.
+- Конфиденциальная загрузка (`questions.kind=private`) не попадает в записи, пока админ не примет вопрос.
+
+## Переменные окружения
+
+| Переменная | Назначение |
+|---|---|
+| `KB_AGENT_API_KEY` | Bearer для Библиотекаря (запись) |
+| `KB_AGENT_WEBHOOK_URL` | HTTPS вебхук (опционально) |
+| `KB_AGENT_WEBHOOK_TOKEN` | Bearer к вебхуку |
+
+## Тесты
+
+`test/integration/kb-library.test.ts`

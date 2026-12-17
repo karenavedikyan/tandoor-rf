@@ -73,8 +73,33 @@ export const ORK_STAGES: Readonly<Record<string, string>> = Object.fromEntries(
   Object.entries(ORK_STAGE_CATALOG).map(([code, row]) => [code, row.title]),
 );
 
+type RuntimeCatalogRow = {
+  title: string;
+  defaultAgent?: string | null;
+  scaleShort?: string;
+  group?: string;
+};
+
+let runtimeCatalog: Readonly<Record<string, RuntimeCatalogRow>> | null = null;
+
+/** Сервер: подставляет актуальный справочник из БД (сброс при изменении настроек). */
+export function setOrkStageRuntimeCatalog(catalog: Readonly<Record<string, RuntimeCatalogRow>> | null): void {
+  runtimeCatalog = catalog;
+}
+
+function catalogRow(code: string): RuntimeCatalogRow | undefined {
+  return runtimeCatalog?.[code] ?? ORK_STAGE_CATALOG[code];
+}
+
 export function isKnownOrkClaimStage(code: string): boolean {
-  return CLAIM_STAGE_SET.has(code);
+  const c = code.trim();
+  if (!c) return false;
+  if (runtimeCatalog) {
+    const row = runtimeCatalog[c];
+    if (row && row.group && row.group !== "action") return true;
+    return false;
+  }
+  return CLAIM_STAGE_SET.has(c);
 }
 
 export function isKnownOrkAgentCode(code: string): code is OrkAgentCode {
@@ -96,11 +121,11 @@ export function expertAgentCodeForCategory(category: string | null | undefined):
 export function orkStageTitle(stageCode: string | null | undefined): string {
   const code = (stageCode ?? "").trim();
   if (!code) return "";
-  return ORK_STAGE_CATALOG[code]?.title ?? ORK_STAGES[code] ?? code;
+  return catalogRow(code)?.title ?? ORK_STAGES[code] ?? code;
 }
 
 export function orkStageScaleShortTitle(stageCode: string): string {
-  const row = ORK_STAGE_CATALOG[stageCode];
+  const row = catalogRow(stageCode);
   if (row?.scaleShort) return row.scaleShort;
   return orkStageTitle(stageCode);
 }
@@ -148,12 +173,14 @@ export function defaultAgentCodeForStage(
 ): OrkAgentCode | null {
   const code = (stage ?? "").trim();
   if (!code) return null;
-  const row = ORK_STAGE_CATALOG[code];
-  if (!row?.defaultAgent) return null;
-  if (row.defaultAgent === "category_expert") {
+  const row = catalogRow(code);
+  const agent = row?.defaultAgent ?? ORK_STAGE_CATALOG[code]?.defaultAgent;
+  if (!agent) return null;
+  if (agent === "category_expert") {
     return expertAgentCodeForCategory(category);
   }
-  return row.defaultAgent;
+  if (isKnownOrkAgentCode(agent)) return agent;
+  return null;
 }
 
 export function resolveStageAgentCode(input: {
