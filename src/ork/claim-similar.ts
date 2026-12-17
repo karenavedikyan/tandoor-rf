@@ -14,6 +14,7 @@ export type SimilarClaimCase = {
   stage_name: string | null;
   amount_estimate: number | null;
   relation: "same_client" | "repeat";
+  is_deleted: boolean;
 };
 
 export async function loadSimilarClaimCases(
@@ -94,6 +95,7 @@ export async function loadSimilarClaimCases(
         : null,
       amount_estimate: amt !== null && Number.isFinite(amt) && amt > 0 ? amt : null,
       relation: c.relation,
+      is_deleted: claim.deleted_at != null,
     });
     if (out.length >= limit) break;
   }

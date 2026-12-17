@@ -8,6 +8,7 @@ import { OrkError } from "./errors";
 import { OrkValidationError, parseText } from "./validate";
 import { withTx } from "./service";
 import { shortPersonName } from "./format";
+import { writeOrkAudit } from "./audit";
 
 type Db = Pool | PoolClient;
 
@@ -244,8 +245,25 @@ async function enqueueLifecycleAgentEvent(
   });
 }
 
-function pluralMessage(one: string, many: string, count: number): string {
-  return count === 1 ? one : many.replace("{n}", String(count));
+async function auditLifecycleBulk(
+  db: Db,
+  actor: OrkActor,
+  action: string,
+  rows: ClaimLifecycleState[],
+  extra: Record<string, unknown> = {},
+): Promise<void> {
+  if (!rows.length) return;
+  await writeOrkAudit(db, {
+    channel: "lk",
+    action,
+    actorUserId: actor.userId,
+    details: {
+      claim_ids: rows.map((r) => r.id),
+      claim_nos: rows.map((r) => r.claim_no),
+      count: rows.length,
+      ...extra,
+    },
+  });
 }
 
 export async function archiveOrkClaims(
@@ -275,6 +293,7 @@ export async function archiveOrkClaims(
       n === 1
         ? `№${rows[0]!.claim_no} в архиве.`
         : `В архиве: ${pluralClaimsRu(n)}.`;
+    await auditLifecycleBulk(db, actor, "claim.archive", rows, { reason });
     return { processed: n, message };
   });
 }
@@ -314,6 +333,7 @@ export async function unarchiveOrkClaims(
       await enqueueLifecycleAgentEvent(db, row, "claim.restored", { userId: actor.userId, name: actor.fullName });
     }
     const n = toUnarchive.length + toRestore.length;
+    await auditLifecycleBulk(db, actor, "claim.unarchive", [...toUnarchive, ...toRestore]);
     if (n === 1) {
       const one = toUnarchive[0] ?? toRestore[0]!;
       const message = toRestore.length
@@ -352,11 +372,12 @@ export async function softDeleteOrkClaims(
     }
     const n = toDelete.length;
     if (!n) throw new OrkValidationError("Нет рекламаций для удаления.");
-    const suffix = actor.isAdmin ? "" : " Администратор может вернуть в течение 30 дней.";
+    const suffix = canManageDeletedClaims(actor) ? "" : " Администратор может вернуть в течение 30 дней.";
     const message =
       n === 1
         ? `№${toDelete[0]!.claim_no} удалена.${suffix}`
         : `Удалено: ${pluralClaimsRu(n)}.${suffix}`;
+    await auditLifecycleBulk(db, actor, "claim.delete", toDelete, { reason });
     return { processed: n, message };
   });
 }
@@ -385,6 +406,7 @@ export async function restoreDeletedOrkClaims(
     }
     const n = toRestore.length;
     const message = n === 1 ? `№${toRestore[0]!.claim_no} восстановлена.` : `Восстановлено: ${pluralClaimsRu(n)}.`;
+    await auditLifecycleBulk(db, actor, "claim.restore", toRestore);
     return { processed: n, message };
   });
 }
@@ -454,8 +476,8 @@ export async function purgeOrkClaimsPermanently(
           meta?.delete_reason ?? null,
         ],
       );
-      await writeOrkAuditPurge(db, actor.userId, fresh.id, fresh.claim_no);
     }
+    await auditLifecycleBulk(db, actor, "claim.purge", targets);
     const n = targets.length;
     const message =
       n === 1
@@ -463,14 +485,6 @@ export async function purgeOrkClaimsPermanently(
         : `Удалено навсегда: ${pluralClaimsRu(n)}. Запись в журнале.`;
     return { processed: n, message };
   });
-}
-
-async function writeOrkAuditPurge(db: Db, actorUserId: string, claimId: string, claimNo: string): Promise<void> {
-  await db.query(
-    `INSERT INTO ork_audit_log (channel, action, actor_user_id, target, details)
-     VALUES ('lk', 'claim.purge', $1::uuid, $2, $3::jsonb)`,
-    [actorUserId, claimId.slice(0, 200), JSON.stringify({ claim_no: claimNo })],
-  );
 }
 
 export type PurgeRunStats = { purged: number };

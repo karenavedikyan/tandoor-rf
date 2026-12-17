@@ -774,11 +774,6 @@ export async function notifyUser(pool: Pool, b24UserId: number, text: string, cl
   );
   const profile = p.rows[0];
   if (!profile) throw new OrkError(404, "USER_NOT_FOUND", "Нет активного профиля ОРК с таким ID Б24.");
-  const config = loadOrkConfig();
-  if (!config.messengerDeliveryEnabled) {
-    await writeOrkAudit(pool, { channel: "lk", action: "notify", actorUserId: profile.user_id, details: { status: "disabled" } });
-    return { status: "disabled" };
-  }
   let testMode = false;
   if (claimB24TaskId) {
     const claim = await pool.query<{ id: string; test_mode: boolean; deleted_at: Date | null; archived_at: Date | null }>(
@@ -792,6 +787,11 @@ export async function notifyUser(pool: Pool, b24UserId: number, text: string, cl
         throw new OrkError(409, crow.deleted_at ? "claim_deleted" : "claim_archived", "Рекламация недоступна.");
       }
     }
+  }
+  const config = loadOrkConfig();
+  if (!config.messengerDeliveryEnabled) {
+    await writeOrkAudit(pool, { channel: "lk", action: "notify", actorUserId: profile.user_id, details: { status: "disabled" } });
+    return { status: "disabled" };
   }
   const body = `${testMode ? "[ТЕСТ] " : ""}${redactPersonalData(text)}`;
   const client = await pool.connect();

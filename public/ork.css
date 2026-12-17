@@ -240,6 +240,10 @@
   color: var(--rf-text);
 }
 .ork-dropdown button:hover { background: color-mix(in srgb, var(--rf-primary) 10%, var(--rf-surface)); }
+.ork-dropdown button.ork-menu-danger,
+.ork-dropdown button.ork-menu-danger:hover {
+  color: #e25252;
+}
 .ork-claim-action-card { margin-top: 10px; }
 .ork-claim-action-card .ork-action-form { margin-top: 8px; padding-top: 0; border-top: 0; }
 .ork-action-form {
@@ -1516,12 +1520,43 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
 .ork-agent-card--manual-lead { border-color: var(--rf-primary-hover, #507f22); }
 .ork-agent-card__manual-links { margin: 8px 0 4px; display: flex; flex-wrap: wrap; gap: 8px; }
 
-.ork-cl-bulk { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.ork-cl-bulk-h { margin: 0; font-size: 15px; font-weight: 700; }
+.ork-cl-bulk-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; width: 100%;
+}
+.ork-cl-bulk-bar__label { font-weight: 600; margin-right: 4px; }
+.ork-cl-bulk-bar__btn { display: inline-flex; align-items: center; gap: 6px; }
 .ork-cl-rowchk { display: inline-flex; align-items: center; gap: 8px; margin-right: 8px; vertical-align: middle; }
+.ork-cl-rowchk--mcard { margin-right: 6px; flex-shrink: 0; }
+.ork-mcard__top { display: flex; align-items: flex-start; gap: 8px; }
+.workspace-button--outline {
+  border: 1px solid var(--rf-primary-hover, #507f22);
+  color: var(--rf-primary-hover, #507f22);
+  background: transparent;
+}
+.workspace-button--danger-outline {
+  border: 1px solid #e25252;
+  color: #e25252;
+  background: transparent;
+}
+.ork-btn-icon { font-size: 14px; line-height: 1; }
 .ork-cl-rowchk input { margin: 0; }
 .ork-claim-row--selected { background: color-mix(in srgb, var(--rf-primary-hover, #507f22) 8%, var(--rf-surface)); }
 .ork-chip--danger { color: #e25252; border: 1px solid #e25252; background: color-mix(in srgb, #e25252 10%, var(--rf-surface)); }
+.ork-chip--xs {
+  font-size: 0.75rem;
+  padding: 0.1rem 0.35rem;
+  vertical-align: middle;
+}
+
+.ork-chip--danger-filled {
+  display: inline-flex; align-items: center; gap: 4px;
+  color: #fff; border: 0; background: #e25252; padding: 2px 8px;
+}
+.ork-chip-ico--del {
+  width: 12px; height: 12px; background: currentColor; opacity: 0.95;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='black' d='M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z'/%3E%3C/svg%3E") center / contain no-repeat;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='black' d='M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
 .ork-chip--muted { color: var(--rf-text-muted); border: 1px solid var(--rf-border); background: var(--rf-surface-muted); }
 .ork-lc-overlay {
   position: fixed; inset: 0; z-index: 1200; background: color-mix(in srgb, #000 35%, transparent);
@@ -1531,9 +1566,19 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
   width: min(480px, 100%); max-height: 90vh; overflow: auto; padding: 20px 22px; border-radius: var(--rf-radius);
   background: var(--rf-surface); border: 1px solid var(--rf-border); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
 }
-.ork-lc-list { margin: 0 0 12px; padding-left: 18px; font-size: 14px; }
+.ork-lc-rows {
+  margin: 0 0 12px; padding: 10px 12px; border-radius: 8px;
+  background: var(--rf-surface-muted, #f4f4f4); font-size: 14px;
+}
+.ork-lc-row + .ork-lc-row { margin-top: 4px; }
 .ork-lc-field { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; }
-.ork-lc-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.ork-lc-label { font-size: 13px; color: var(--rf-text-muted); }
+.ork-lc-close {
+  position: absolute; top: 10px; right: 12px; border: 0; background: transparent;
+  font-size: 22px; line-height: 1; cursor: pointer; color: var(--rf-text-muted);
+}
+.ork-lc-modal { position: relative; }
+.ork-lc-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .workspace-button--danger { border-color: #e25252; color: #fff; background: #e25252; }
 .ork-menu-danger { color: #e25252; }
 .ork-menu-sep { display: block; height: 1px; margin: 6px 0; background: var(--rf-border); border: 0; }

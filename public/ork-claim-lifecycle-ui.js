@@ -79,8 +79,9 @@
       '<h2 class="ork-h2" id="ork-lc-title">' + esc(modalTitles(modal)) + "</h2>" +
       claimRowsPreview(esc, rows) +
       '<p class="ork-muted ork-lc-body">' + esc(modalBody(modal, me)) + "</p>" + reasonBlock +
-      '<div class="ork-lc-actions"><button type="button" class="workspace-button workspace-button--secondary" data-lc-cancel>Отмена</button>' +
-      '<button type="button" class="workspace-button ' + okCls + '"' + (purgeDisabled ? " disabled" : "") + ' data-lc-ok>' + okIcon + esc(okLabel) + "</button></div>" +
+      '<div class="ork-lc-actions">' +
+      '<button type="button" class="workspace-button workspace-button--secondary" data-lc-cancel>Отмена</button>' +
+      '<button type="button" class="workspace-button ' + okCls + '"' + (purgeDisabled ? " disabled" : "") + " data-lc-ok>" + okIcon + esc(okLabel) + "</button></div>" +
       '<p class="ork-status" data-lc-status></p></div></div>';
   }
 
