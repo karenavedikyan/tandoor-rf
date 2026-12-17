@@ -813,7 +813,21 @@ async function upsertOpenApproverRow(
   if (ex && !ex.closed_without_decision && ex.approver_slot === t.slot) return "unchanged";
   if (ex?.closed_without_decision) {
     const note = ex.closed_note ?? "";
-    if (note.startsWith("Ответил")) return "unchanged";
+    if (note.startsWith("Ответил")) {
+      if (ex.approver_slot === t.slot) return "unchanged";
+      const decidedOnTargetSlot = await db.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ork_approval_approvers WHERE approval_id=$1 AND approver_slot=$2 AND decision IS NOT NULL`,
+        [approvalId, t.slot],
+      );
+      if (Number(decidedOnTargetSlot.rows[0]?.n ?? 0) > 0) return "unchanged";
+      await db.query(
+        `UPDATE ork_approval_approvers SET closed_without_decision=FALSE, closed_note=NULL,
+           approver_slot=$3, reason=$4, ork_role=$5
+         WHERE approval_id=$1 AND user_id=$2::uuid AND decision IS NULL`,
+        [approvalId, t.userId, t.slot, approverReasonForDb(t.reason), prof.rows[0]?.ork_role ?? null],
+      );
+      return "reopened";
+    }
     if (!routeApproverMayReopen(note)) return "unchanged";
     const decidedOnTargetSlot = await db.query<{ n: string }>(
       `SELECT COUNT(*)::text AS n FROM ork_approval_approvers WHERE approval_id=$1 AND approver_slot=$2 AND decision IS NOT NULL`,
