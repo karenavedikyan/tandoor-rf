@@ -1200,13 +1200,51 @@
     });
   }
 
-  function renderEmployeeForm(row, meta, opts, mode) {
+  var settingsEmployeeFormDraft = null;
+
+  function readEmployeeFormFromDom(formRoot, userId) {
+    var roles = [];
+    var categories = [];
+    formRoot.querySelectorAll("[data-emp-role].ork-role-tag--on").forEach(function (t) {
+      roles.push(t.getAttribute("data-emp-role"));
+    });
+    formRoot.querySelectorAll("[data-emp-cat].ork-role-tag--on").forEach(function (t) {
+      categories.push(t.getAttribute("data-emp-cat"));
+    });
+    var factoryCb = formRoot.querySelector("[data-emp-factory]");
+    var b24El = formRoot.querySelector("[data-emp-b24]");
+    return {
+      user_id: userId,
+      roles: roles,
+      categories: categories,
+      factory_coordinator: !!(factoryCb && factoryCb.checked),
+      b24: b24El ? String(b24El.value || "") : "",
+    };
+  }
+
+  function employeeFormState(userId, baseRow) {
+    if (settingsEmployeeFormDraft && settingsEmployeeFormDraft.user_id === userId) {
+      return settingsEmployeeFormDraft;
+    }
+    if (!baseRow) {
+      return { user_id: userId, roles: [], categories: [], factory_coordinator: false, b24: "" };
+    }
+    return {
+      user_id: userId,
+      roles: (baseRow.roles || []).slice(),
+      categories: (baseRow.categories || []).slice(),
+      factory_coordinator: !!baseRow.factory_coordinator,
+      b24: String(baseRow.ork_b24_user_id || baseRow.user_b24_user_id || ""),
+    };
+  }
+
+  function renderEmployeeForm(formState, meta, opts, mode) {
     var rolesMeta = meta.roles || [];
     var categories = meta.categories || [];
-    var selectedRoles = (row && row.roles) ? row.roles.slice() : [];
-    var selectedCats = (row && row.categories) ? row.categories.slice() : [];
-    var factory = row && row.factory_coordinator;
-    var b24 = row ? String(row.ork_b24_user_id || row.user_b24_user_id || "") : "";
+    var selectedRoles = (formState && formState.roles) ? formState.roles.slice() : [];
+    var selectedCats = (formState && formState.categories) ? formState.categories.slice() : [];
+    var factory = formState && formState.factory_coordinator;
+    var b24 = formState ? String(formState.b24 || "") : "";
     var showCats = selectedRoles.indexOf("project_expert") >= 0;
     var roleTags = rolesMeta.map(function (r) {
       var on = selectedRoles.indexOf(r.code) >= 0;
@@ -1262,33 +1300,12 @@
           return '<button type="button" class="ork-emp-add__user" data-emp-pick="' + esc(u.id) + '">' +
             esc(u.full_name) + '<span class="ork-muted">' + esc(u.role_label || "") + "</span></button>";
         }).join("") + (picks.length ? "" : '<p class="ork-muted">Никого не найдено.</p>') + "</div>" +
-        (settingsEmployeeEditId === "__add__" ? renderEmployeeForm(settingsEmployeeDraft || null, meta, opts, "add") : "") +
+        (settingsEmployeeEditId === "__add__"
+          ? renderEmployeeForm(employeeFormState(settingsEmployeeDraft && settingsEmployeeDraft.user_id, settingsEmployeeDraft), meta, opts, "add")
+          : "") +
         "</section>";
     }
-    var rowsHtml = filtered.map(function (row) {
-      var b24 = row.ork_b24_user_id || row.user_b24_user_id;
-      var lkLabel = lkRoleLabelForUser(row.user_id, opts);
-      var roleTags = (row.roles || []).map(function (code) {
-        var r = (meta.roles || []).find(function (x) { return x.code === code; });
-        return '<span class="ork-emp-chip">' + esc(r ? r.label : code) + "</span>";
-      }).join("");
-      var catTags = (row.categories || []).map(function (code) {
-        var c = (meta.categories || []).find(function (x) { return x.code === code; });
-        return '<span class="ork-emp-chip ork-emp-chip--muted">' + esc(c ? (c.label || c.code) : code) + "</span>";
-      }).join("");
-      var editBtn = canManage
-        ? '<button type="button" class="ork-emp-edit" data-emp-edit="' + esc(row.user_id) + '" aria-label="Изменить"></button>'
-        : "";
-      var expanded = settingsEmployeeEditId === row.user_id
-        ? renderEmployeeForm(row, meta, opts, "edit")
-        : "";
-      return '<div class="ork-emp-row" data-emp-row="' + esc(row.user_id) + '">' +
-        '<div class="ork-emp-row__main">' +
-        '<div class="ork-emp-row__who"><strong>' + esc(row.full_name) + "</strong>" +
-        '<span class="ork-muted">' + esc(lkLabel || "—") + (b24 ? " · ID Б24 " + esc(String(b24)) : "") + "</span></div>" +
-        '<div class="ork-emp-row__tags">' + roleTags + catTags + editBtn + "</div></div>" + expanded + "</div>";
-    }).join("");
-    var listBody = rowsHtml || '<p class="ork-muted">В ОРК пока никого нет.</p>';
+    var listBody = buildEmployeeRowsHtml(filtered, meta, opts, canManage) || '<p class="ork-muted">В ОРК пока никого нет.</p>';
     var addBtn = canManage
       ? '<button type="button" class="workspace-button workspace-button--secondary" id="ork-emp-add-btn">Добавить сотрудника</button>'
       : "";
@@ -1315,17 +1332,61 @@
 
   var settingsEmployeeDraft = null;
 
+  function buildEmployeeRowsHtml(filtered, meta, opts, canManage) {
+    return (filtered || []).map(function (row) {
+      var b24 = row.ork_b24_user_id || row.user_b24_user_id;
+      var lkLabel = lkRoleLabelForUser(row.user_id, opts);
+      var roleTags = (row.roles || []).map(function (code) {
+        var r = (meta.roles || []).find(function (x) { return x.code === code; });
+        return '<span class="ork-emp-chip">' + esc(r ? r.label : code) + "</span>";
+      }).join("");
+      var catTags = (row.categories || []).map(function (code) {
+        var c = (meta.categories || []).find(function (x) { return x.code === code; });
+        return '<span class="ork-emp-chip ork-emp-chip--muted">' + esc(c ? (c.label || c.code) : code) + "</span>";
+      }).join("");
+      var editBtn = canManage
+        ? '<button type="button" class="ork-emp-edit" data-emp-edit="' + esc(row.user_id) + '" aria-label="Изменить"></button>'
+        : "";
+      var expanded = settingsEmployeeEditId === row.user_id
+        ? renderEmployeeForm(employeeFormState(row.user_id, row), meta, opts, "edit")
+        : "";
+      return '<div class="ork-emp-row" data-emp-row="' + esc(row.user_id) + '">' +
+        '<div class="ork-emp-row__main">' +
+        '<div class="ork-emp-row__who"><strong>' + esc(row.full_name) + "</strong>" +
+        '<span class="ork-muted">' + esc(lkLabel || "—") + (b24 ? " · ID Б24 " + esc(String(b24)) : "") + "</span></div>" +
+        '<div class="ork-emp-row__tags">' + roleTags + catTags + editBtn + "</div></div>" + expanded + "</div>";
+    }).join("");
+  }
+
+  function updateEmployeesListOnly(el, meta, opts, canManage) {
+    var staff = activeOrkStaffItems(meta.items);
+    var filtered = staff.filter(function (row) { return employeeMatchesQuery(row, meta, settingsEmployeesQuery, opts); });
+    var listEl = el.querySelector("#ork-emp-list");
+    if (!listEl) return;
+    listEl.innerHTML = buildEmployeeRowsHtml(filtered, meta, opts, canManage) || '<p class="ork-muted">В ОРК пока никого нет.</p>';
+    bindEmployeeRowActions(el, meta, opts, canManage);
+  }
+
   function bindEmployeesPanel(el, meta, opts, canManage) {
-    if (!meta || !canManage) return;
+    if (!meta) return;
     var search = el.querySelector("#ork-emp-search");
     if (search) search.addEventListener("input", function () {
+      var caret = search.selectionStart;
+      var caretEnd = search.selectionEnd;
       settingsEmployeesQuery = search.value || "";
-      renderSettingsEditor();
+      updateEmployeesListOnly(el, meta, opts, canManage);
+      var again = el.querySelector("#ork-emp-search");
+      if (again) {
+        again.focus();
+        try { again.setSelectionRange(caret, caretEnd); } catch (_e) { /* ignore */ }
+      }
     });
+    if (!canManage) return;
     var addBtn = el.querySelector("#ork-emp-add-btn");
     if (addBtn) addBtn.addEventListener("click", function () {
       settingsEmployeeAddOpen = true;
       settingsEmployeeEditId = null;
+      settingsEmployeeFormDraft = null;
       settingsEmployeeDraft = { roles: [], categories: [], factory_coordinator: false };
       renderSettingsEditor();
     });
@@ -1334,6 +1395,7 @@
         var id = btn.getAttribute("data-emp-pick");
         var u = (opts.users || []).find(function (x) { return x.id === id; });
         settingsEmployeeEditId = "__add__";
+        settingsEmployeeFormDraft = null;
         settingsEmployeeDraft = {
           user_id: id,
           full_name: u ? u.full_name : "",
@@ -1344,14 +1406,24 @@
         renderSettingsEditor();
       });
     });
+    bindEmployeeRowActions(el, meta, opts, canManage);
+  }
+
+  function bindEmployeeRowActions(el, meta, opts, canManage) {
+    if (!canManage) return;
     el.querySelectorAll("[data-emp-edit]").forEach(function (btn) {
+      if (btn.getAttribute("data-emp-edit-bound")) return;
+      btn.setAttribute("data-emp-edit-bound", "1");
       btn.addEventListener("click", function () {
         settingsEmployeeEditId = btn.getAttribute("data-emp-edit");
         settingsEmployeeAddOpen = false;
+        settingsEmployeeFormDraft = null;
         renderSettingsEditor();
       });
     });
     el.querySelectorAll("[data-emp-form]").forEach(function (formRoot) {
+      if (formRoot.getAttribute("data-emp-form-bound")) return;
+      formRoot.setAttribute("data-emp-form-bound", "1");
       var rowEl = formRoot.closest("[data-emp-row]");
       var addSection = formRoot.closest(".ork-emp-add");
       var userId = rowEl ? rowEl.getAttribute("data-emp-row") : (settingsEmployeeDraft && settingsEmployeeDraft.user_id);
@@ -1382,15 +1454,26 @@
           readRoles();
           var showCats = selectedRoles.indexOf("project_expert") >= 0;
           var catRow = formRoot.querySelector("[data-emp-cat]");
+          settingsEmployeeFormDraft = readEmployeeFormFromDom(formRoot, userId);
           if ((showCats && !catRow) || (!showCats && catRow)) renderSettingsEditor();
           else refreshMenuPreview();
         });
       });
       formRoot.querySelectorAll("[data-emp-cat]").forEach(function (tag) {
-        tag.addEventListener("click", function () { tag.classList.toggle("ork-role-tag--on"); });
+        tag.addEventListener("click", function () {
+          tag.classList.toggle("ork-role-tag--on");
+          settingsEmployeeFormDraft = readEmployeeFormFromDom(formRoot, userId);
+        });
       });
       var factoryCb = formRoot.querySelector("[data-emp-factory]");
-      if (factoryCb) factoryCb.addEventListener("change", refreshMenuPreview);
+      if (factoryCb) factoryCb.addEventListener("change", function () {
+        settingsEmployeeFormDraft = readEmployeeFormFromDom(formRoot, userId);
+        refreshMenuPreview();
+      });
+      var b24Input = formRoot.querySelector("[data-emp-b24]");
+      if (b24Input) b24Input.addEventListener("input", function () {
+        settingsEmployeeFormDraft = readEmployeeFormFromDom(formRoot, userId);
+      });
       function showErr(msg) {
         if (!errEl) return;
         if (!msg) { errEl.textContent = ""; errEl.classList.add("clients-hidden"); return; }
@@ -1402,22 +1485,42 @@
         settingsEmployeeEditId = null;
         settingsEmployeeAddOpen = false;
         settingsEmployeeDraft = null;
+        settingsEmployeeFormDraft = null;
         renderSettingsEditor();
       });
       var removeBtn = formRoot.querySelector("[data-emp-remove]");
       if (removeBtn) removeBtn.addEventListener("click", function () {
         if (!userId) return;
         if (!window.confirm("Убрать сотрудника из ОРК? Он потеряет доступ к разделу после сохранения.")) return;
-        request("/api/ork/admin/profiles/" + encodeURIComponent(userId), { method: "PUT", body: { ork_role: "client_manager", ork_roles: [], active: false, b24_user_id: 1 } })
-          .catch(function () {})
+        var profileRow = (meta.items || []).find(function (r) { return r.user_id === userId; });
+        if (!profileRow) { showErr("Не найден профиль сотрудника."); return; }
+        var roles = (profileRow.roles || []).length
+          ? profileRow.roles.slice()
+          : (profileRow.ork_role ? [profileRow.ork_role] : []);
+        if (!roles.length) roles = ["client_manager"];
+        var cats = (profileRow.categories || []).slice();
+        var b24Raw = profileRow.ork_b24_user_id || profileRow.user_b24_user_id;
+        if (!b24Raw) { showErr("У сотрудника нет ID Б24 для отключения профиля."); return; }
+        removeBtn.disabled = true;
+        request("/api/ork/admin/profiles/" + encodeURIComponent(userId), {
+          method: "PUT",
+          body: {
+            ork_role: roles[0],
+            ork_roles: roles,
+            expert_categories: cats,
+            categories: cats,
+            factory_coordinator: !!profileRow.factory_coordinator,
+            b24_user_id: Number(b24Raw),
+            active: false,
+          },
+        })
           .then(function () {
-            return request("/api/ork/admin/profiles/" + encodeURIComponent(userId), {
-              method: "PUT",
-              body: { ork_role: "client_manager", ork_roles: ["client_manager"], active: false, b24_user_id: Number(formRoot.querySelector("[data-emp-b24]").value) || 1 },
-            });
+            settingsEmployeeEditId = null;
+            settingsEmployeeFormDraft = null;
+            return loadSettings();
           })
-          .then(function () { return loadSettings(); })
-          .catch(function (err) { showErr((err && err.message) || "Не удалось убрать из ОРК."); });
+          .catch(function (err) { showErr((err && err.message) || "Не удалось убрать из ОРК."); })
+          .then(function () { removeBtn.disabled = false; });
       });
       var save = formRoot.querySelector("[data-emp-save]");
       if (save) save.addEventListener("click", function () {
@@ -1448,6 +1551,7 @@
             settingsEmployeeEditId = null;
             settingsEmployeeAddOpen = false;
             settingsEmployeeDraft = null;
+            settingsEmployeeFormDraft = null;
             return loadSettings();
           })
           .catch(function (err) { showErr((err && err.message) || "Не удалось сохранить."); })
@@ -1966,6 +2070,7 @@
 
   function loadHub() {
     currentSection = pageFromPath();
+    if (currentSection === "settings") settingsTab = readSettingsTabFromUrl();
     if (currentSection === "claim") return loadClaim();
     return request("/api/ork/me").then(function (me) {
       meCache = me;
@@ -1985,7 +2090,6 @@
         if (!me.menu.settings) {
           return showState("Нет доступа", "Настройки ОРК доступны координатору, администратору и директору.");
         }
-        settingsTab = readSettingsTabFromUrl();
         return loadSettings();
       }
       return loadApprovals("waiting_me");
