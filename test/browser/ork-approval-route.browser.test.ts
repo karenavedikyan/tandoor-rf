@@ -464,9 +464,120 @@ describe("ORK approval route (browser)", { concurrency: false }, () => {
     await page.close();
   });
 
+  it("claim path: open request slot1 gap and answered chip", async () => {
+    async function cleanupApprovals() {
+      await pool.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [claimId]);
+      await pool.query(
+        `DELETE FROM ork_approval_approvers WHERE approval_id IN (SELECT id FROM ork_approvals WHERE claim_id=$1::uuid)`,
+        [claimId],
+      );
+      await pool.query(`DELETE FROM ork_approvals WHERE claim_id=$1::uuid`, [claimId]);
+      await pool.query(`UPDATE ork_claims SET stage='P4' WHERE id=$1::uuid`, [claimId]);
+      await pool.query(`UPDATE users SET status='active' WHERE role='director'`);
+    }
+    await cleanupApprovals();
+    await fetch(`${fx.baseUrl}/api/ork/settings/approvals/P4`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Cookie: adminCookie, Origin: fx.baseUrl },
+      body: JSON.stringify({ approver_kind: "role", approver_role: "director" }),
+    });
+
+    let approvalId = "";
+    try {
+      let appr = await fetch(`${fx.baseUrl}/api/ork/v1/approvals`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${AGENT_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          claim_b24_task_id: taskId,
+          stage: "P4",
+          section: "ork",
+          object_type: "claim",
+          agent_code: "coordinator",
+          question: "Ответил первый",
+          options: ["ok"],
+          due_at: new Date(Date.now() + 86400000).toISOString(),
+          priority: "normal",
+        }),
+      });
+      assert.equal(appr.status, 201);
+      approvalId = String((await appr.json()).approval_id);
+      let routePut = await fetch(`${fx.baseUrl}/api/ork/claims/${claimId}/approval-route/P4`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Cookie: headCookie, Origin: fx.baseUrl },
+        body: JSON.stringify({
+          slot1: { approver_kind: "role", approver_role: "director" },
+          slot2: { approver_kind: "user", approver_user_id: adminUserId },
+        }),
+      });
+      assert.equal(routePut.status, 200);
+      const dec = await fetch(`${fx.baseUrl}/api/ork/approvals/${approvalId}/decision`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: directorCookie, Origin: fx.baseUrl },
+        body: JSON.stringify({ decision: "ok", comment: "вижу" }),
+      });
+      assert.equal(dec.status, 200);
+      let page = await openClaimPath(headCookie, "light", 1280);
+      await page.waitForSelector(".ork-route-slot-answered", { timeout: 15_000 });
+      assert.equal(await page.locator('.ork-route-step[data-route-step="P4"] .ork-route-slot[data-route-slot="1"]').count(), 0);
+      assert.match(await page.locator('.ork-route-step[data-route-step="P4"] .ork-route-slot-answered').innerText(), /да/i);
+      await page.close();
+
+      await pool.query(`DELETE FROM ork_approval_approvers WHERE approval_id = $1`, [approvalId]);
+      await pool.query(`DELETE FROM ork_approvals WHERE id = $1`, [approvalId]);
+      approvalId = "";
+
+      await pool.query(`UPDATE users SET status='disabled' WHERE role='director'`);
+      appr = await fetch(`${fx.baseUrl}/api/ork/v1/approvals`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${AGENT_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          claim_b24_task_id: taskId,
+          stage: "P4",
+          section: "ork",
+          object_type: "claim",
+          agent_code: "coordinator",
+          question: "Без живого первого",
+          options: ["ok"],
+          due_at: new Date(Date.now() + 86400000).toISOString(),
+          priority: "normal",
+        }),
+      });
+      assert.equal(appr.status, 201);
+      approvalId = String((await appr.json()).approval_id);
+      routePut = await fetch(`${fx.baseUrl}/api/ork/claims/${claimId}/approval-route/P4`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Cookie: headCookie, Origin: fx.baseUrl },
+        body: JSON.stringify({
+          slot1: { approver_kind: "role", approver_role: "director" },
+          slot2: { approver_kind: "user", approver_user_id: adminUserId },
+        }),
+      });
+      assert.equal(routePut.status, 200);
+      await pool.query(
+        `DELETE FROM ork_approval_approvers WHERE approval_id = $1 AND approver_slot = 1 AND decision IS NULL`,
+        [approvalId],
+      );
+      page = await openClaimPath(headCookie, "light", 1280);
+      await page.waitForSelector('.ork-route-step[data-route-step="P4"] .ork-route-slot[data-route-slot="1"]', { timeout: 15_000 });
+      assert.ok((await page.locator('.ork-route-step[data-route-step="P4"] .ork-route-slot[data-route-slot="1"]').count()) >= 1);
+      await page.close();
+    } finally {
+      if (approvalId) {
+        await pool.query(`DELETE FROM ork_approval_approvers WHERE approval_id = $1`, [approvalId]);
+        await pool.query(`DELETE FROM ork_approvals WHERE id = $1`, [approvalId]);
+      }
+      await cleanupApprovals();
+    }
+  });
+
   it("claim path: override chip with open pending request", async () => {
     await pool.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [claimId]);
     await pool.query(`UPDATE ork_claims SET stage='P4' WHERE id=$1::uuid`, [claimId]);
+    await pool.query(
+      `DELETE FROM ork_approval_approvers WHERE approval_id IN (SELECT id FROM ork_approvals WHERE claim_id=$1::uuid)`,
+      [claimId],
+    );
+    await pool.query(`DELETE FROM ork_approvals WHERE claim_id=$1::uuid`, [claimId]);
     const appr = await fetch(`${fx.baseUrl}/api/ork/v1/approvals`, {
       method: "POST",
       headers: { Authorization: `Bearer ${AGENT_KEY}`, "Content-Type": "application/json" },

@@ -18,7 +18,11 @@ import {
   loadOrkActor,
   type OrkActor,
 } from "./access";
-import type { OrkApprovalCategory } from "./approval-resolve";
+import type { OrkApprovalCategory, StoredApproverSpec } from "./approval-resolve";
+import {
+  evaluateStoredRuleBroken,
+  resolvePrimaryRule,
+} from "./approval-resolve";
 import {
   deleteCategoryApprovalRule,
   deleteCategoryRulesForAction,
@@ -26,8 +30,10 @@ import {
   deleteClaimApprovalRouteStep,
   getClaimApprovalRoute,
   putClaimApprovalRouteStep,
+  type RouteSlotView,
   upsertCategoryApprovalRule,
 } from "./approval-route";
+import { LK_POSITION_OPTIONS } from "./approval-settings";
 import { loadOrkDashboard } from "./dashboard";
 import { loadBitrix24Config } from "../bitrix24/config";
 import { findActiveSummaryPublicationMeta } from "../bitrix24/tasks/work-repository";
@@ -237,6 +243,119 @@ async function inboxFor(pool: Pool, actor: OrkActor) {
     });
     return { ...row, stage_title: labels.stage_title, agent_title: labels.agent_title, stage_name: labels.stage_name };
   });
+}
+
+function displayRouteSpecLabel(
+  spec: StoredApproverSpec,
+  userNames: Map<string, string>,
+  slot: 1 | 2,
+): string {
+  if (spec.approver_kind === "none") return slot === 2 ? "Без второго" : "Без подтверждения";
+  if (spec.approver_kind === "user" && spec.approver_user_id) {
+    return userNames.get(spec.approver_user_id) ?? "Сотрудник";
+  }
+  if (spec.approver_kind === "role" && spec.approver_role) {
+    return LK_POSITION_OPTIONS.find((p) => p.code === spec.approver_role)?.label ?? spec.approver_role;
+  }
+  return "—";
+}
+
+/** UI-only merge for open approvals: answered chips + missing first slot when only live pending remain. */
+async function enrichApprovalRouteStepsForOpenUi(
+  pool: Pool,
+  claimId: string,
+  route: Awaited<ReturnType<typeof getClaimApprovalRoute>>,
+  claim: { category: string | null; lk_client_guid: string | null },
+): Promise<void> {
+  const openRows = await pool.query<{
+    action_code: string;
+    approver_slot: number;
+    decision: string | null;
+    full_name: string;
+    user_id: string;
+  }>(
+    `SELECT a.action_code, aa.approver_slot, aa.decision, u.full_name, u.id::text AS user_id
+       FROM ork_approvals a
+       JOIN ork_approval_approvers aa ON aa.approval_id = a.id
+       JOIN users u ON u.id = aa.user_id
+      WHERE a.claim_id = $1::uuid AND a.status = 'pending' AND NOT aa.closed_without_decision`,
+    [claimId],
+  );
+  const byAction = new Map<string, (typeof openRows.rows)[number][]>();
+  for (const row of openRows.rows) {
+    const list = byAction.get(row.action_code) ?? [];
+    list.push(row);
+    byAction.set(row.action_code, list);
+  }
+  const userNames = new Map<string, string>();
+  for (const u of route.approver_options?.users ?? []) {
+    userNames.set(u.id, u.full_name);
+  }
+
+  for (const step of route.steps) {
+    if (step.state === "done" || !step.has_open_request) continue;
+    const rows = byAction.get(step.action_code) ?? [];
+    const base = step.slots;
+    const pendingOnly = base.length > 0 && base.every((s) => s.source === "pending");
+    if (!rows.some((r) => r.decision) && !pendingOnly) continue;
+
+    type UiSlot = RouteSlotView & { answered_decision?: string | null };
+    const merged: UiSlot[] = [];
+    for (const slot of [1, 2] as const) {
+      const decided = rows.find((r) => r.approver_slot === slot && r.decision);
+      if (decided) {
+        merged.push({
+          slot,
+          approver_kind: "user",
+          approver_user_id: decided.user_id,
+          approver_role: null,
+          display_name: decided.full_name,
+          source: "pending",
+          source_label: "",
+          claim_override: false,
+          broken: false,
+          condition_key: null,
+          answered_decision: decided.decision,
+        });
+        continue;
+      }
+      const live = base.find((s) => s.slot === slot);
+      if (live) {
+        merged.push(live);
+        continue;
+      }
+      if (slot === 1 && pendingOnly) {
+        const primary = await resolvePrimaryRule(pool, {
+          claimId,
+          category: claim.category,
+          actionCode: step.action_code,
+          stage: step.stage_code,
+          clientGuid: claim.lk_client_guid,
+        });
+        if (primary && primary.spec.approver_kind !== "none") {
+          const broken = await evaluateStoredRuleBroken(pool, primary.spec, claim.lk_client_guid);
+          const source =
+            primary.layer === "claim" ? "claim" : primary.layer === "category" ? "category" : "general";
+          merged.push({
+            slot: 1,
+            approver_kind: primary.spec.approver_kind,
+            approver_user_id: primary.spec.approver_user_id,
+            approver_role: primary.spec.approver_role,
+            display_name: displayRouteSpecLabel(primary.spec, userNames, 1),
+            source,
+            source_label: "",
+            claim_override: source === "claim",
+            broken,
+            condition_key: null,
+          });
+        }
+      }
+    }
+    if (merged.length) {
+      merged.sort((a, b) => a.slot - b.slot);
+      step.slots = merged;
+    }
+  }
 }
 
 export function createOrkLkRouter(): express.Router {
@@ -1030,6 +1149,13 @@ export function createOrkLkRouter(): express.Router {
       throw new OrkError(403, "FORBIDDEN", "Путь согласования недоступен.");
     }
     const route = await getClaimApprovalRoute(pool, id, actor);
+    const claimBrief = await pool.query<{ category: string | null; lk_client_guid: string | null }>(
+      `SELECT category, lk_client_guid::text FROM ork_claims WHERE id = $1::uuid`,
+      [id],
+    );
+    if (claimBrief.rows[0]) {
+      await enrichApprovalRouteStepsForOpenUi(pool, id, route, claimBrief.rows[0]);
+    }
     const overridden = await pool.query<{ action_code: string }>(
       `SELECT DISTINCT action_code FROM ork_claim_approval_route WHERE claim_id = $1::uuid`,
       [id],

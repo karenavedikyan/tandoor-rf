@@ -929,6 +929,13 @@
     return sl.display_name || "—";
   }
 
+  function routeAnsweredDecisionLabel(decision) {
+    if (decision === "ok") return "да";
+    if (decision === "no") return "нет";
+    if (decision === "edit") return "правка";
+    return decision || "";
+  }
+
   function routePickerButton(label, attrs, extraCls) {
     extraCls = extraCls || "";
     var t = label && label !== "—" ? ' title="' + esc(label) + '"' : "";
@@ -2226,6 +2233,13 @@
         slotsHtml = '<span class="ork-muted">' + esc(roNames.join(" · ")) + "</span>";
       } else {
         (st.slots || []).forEach(function (sl) {
+          if (sl.answered_decision) {
+            var ans = routeAnsweredDecisionLabel(sl.answered_decision);
+            slotsHtml += '<span class="ork-chip ork-chip--ok ork-route-slot-answered" title="' +
+              esc(sl.display_name + " · " + ans) + '"><span class="ork-route-slot-answered__name">' +
+              esc(sl.display_name) + '</span><span class="ork-muted"> · ' + esc(ans) + "</span></span>";
+            return;
+          }
           var brokenCls = sl.broken ? " ork-route-slot--broken" : "";
           var label = routeSlotDisplayName(sl);
           slotsHtml += routePickerButton(label, ' data-route-action="' + esc(st.action_code) + '" data-route-slot="' + sl.slot + '"', brokenCls);
