@@ -9,7 +9,7 @@ import {
   loadClaimRouteSlot,
   loadSecondRule,
   ORK_APPROVAL_CATEGORIES,
-  resolveApprovers,
+  resolveApproversWithMeta,
   resolvePrimaryRule,
   approversTargetsBySlot,
   ensureEscalationApprovers,
@@ -876,7 +876,7 @@ async function syncOneOpenApproval(
 
   const amount = claim.amount_estimate !== null ? Number(claim.amount_estimate) : null;
   const repeatHints = await secondApproverReasons(db, claim as never, stageCode, amount, settings);
-  const resolved = await resolveApprovers(db, {
+  const { approvers: resolved, secondHadCandidates: slot2HadCandidates } = await resolveApproversWithMeta(db, {
     claimId: claim.id,
     category: claim.category,
     actionCode,
@@ -890,7 +890,6 @@ async function syncOneOpenApproval(
   });
 
   const targetBySlot = approversTargetsBySlot(resolved);
-  const slot2HadCandidates = resolved.some((r) => r.slot === 2);
   const slot2Targets = targetBySlot.get(2) ?? [];
 
   const answeredRows = await db.query<{ user_id: string }>(
@@ -949,11 +948,21 @@ async function syncOneOpenApproval(
     slotHasDecisionMap.set(slot, Number(slotDecided.rows[0]?.n ?? 0) > 0);
   }
 
+  const claimSlot1ForPromote = await loadClaimRouteSlot(db, claim.id, actionCode, 1);
+  const explicitFirstSlotUser = (userId: string): boolean =>
+    claimSlot1ForPromote?.approver_kind === "user"
+    && Boolean(claimSlot1ForPromote.approver_user_id)
+    && claimSlot1ForPromote.approver_user_id === userId;
+
   for (const row of openBefore.rows) {
     const wantSlot = targetSlotByUser.get(row.user_id);
     if (!wantSlot || wantSlot === row.approver_slot) continue;
     if (!slotTouched(row.approver_slot as 1 | 2) && !slotTouched(wantSlot)) continue;
-    if (slotHasDecisionMap.get(wantSlot) && !(row.approver_slot === 2 && wantSlot === 1)) continue;
+    if (slotHasDecisionMap.get(wantSlot)) {
+      const allowPromoteAnsweredFirst =
+        row.approver_slot === 2 && wantSlot === 1 && explicitFirstSlotUser(row.user_id);
+      if (!allowPromoteAnsweredFirst) continue;
+    }
     const t = (effectiveBySlot.get(wantSlot) ?? []).find((x) => x.userId === row.user_id);
     if (!t) continue;
     if (row.approver_slot === 2 && wantSlot === 1) {
@@ -1116,6 +1125,12 @@ async function syncOneOpenApproval(
       };
     }
     throw new OrkValidationError("Некому согласовать: выберите сотрудника.");
+  }
+
+  if (!changed && removedUserIds.length === 0 && newUserIds.length === 0) {
+    secondMergedIntoFirst = false;
+    promotedFromSecond = false;
+    secondOverlapDropped = false;
   }
 
   return {
