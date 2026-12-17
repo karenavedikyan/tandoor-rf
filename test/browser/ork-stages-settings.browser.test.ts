@@ -90,10 +90,10 @@ describe("ORK stages settings screen (browser)", { concurrency: false }, () => {
       if (allowHttpFail(u.replace(fx.baseUrl, ""), r.status())) return;
       httpFails.push(`${r.status()} ${u.replace(fx.baseUrl, "")}`);
     });
-    await page.goto(`${fx.baseUrl}/ork/settings`, { waitUntil: "networkidle" });
+    await page.goto(`${fx.baseUrl}/ork/settings?tab=stages`, { waitUntil: "networkidle" });
     await page.waitForSelector("#ork-app:not(.clients-hidden)", { timeout: 15_000 });
     await page.waitForSelector('button[data-settings-tab="stages"]', { timeout: 15_000 });
-    await page.click('button[data-settings-tab="stages"]');
+    assert.match(await page.locator("#ork-page-subtitle").innerText(), /Названия этапов/);
     await page.waitForSelector(".ork-stages-panel", { timeout: 15_000 });
     await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
     await page.waitForTimeout(350);

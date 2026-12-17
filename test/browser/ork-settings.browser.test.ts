@@ -121,13 +121,15 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
       assert.match(text, /Приём/);
       assert.match(text, /Специалист ОРК|Ксения|Админ/);
       assert.match(text, /Второй ответ на «Решении»/);
-      assert.match(text, /Журнал изменений/);
       assert.match(text, /Как приходит запрос/);
+      assert.match(text, /Согласования/);
+      assert.match(text, /Сотрудники/);
       assert.match(text, /Без подтверждения/);
       assert.ok(await page.locator(".ork-picker__chev").count() >= 2);
       assert.ok(await page.locator(".ork-settings-none__chev").count() >= 1);
       assert.ok(!text.includes("<span"), `raw HTML: ${text.slice(0, 120)}`);
-      assert.match(await page.locator("#ork-page-subtitle").innerText(), /Когда агент спрашивает человека/);
+      assert.match(await page.locator("#ork-page-title").innerText(), /Настройка рекламаций/);
+      assert.match(await page.locator("#ork-page-subtitle").innerText(), /Кто подтверждает действия агента/);
       const overflow = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }));
       assert.ok(overflow.sw <= overflow.cw + 1);
       assert.equal(errors.length, 0, errors.join("; "));
@@ -145,8 +147,12 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
     });
     await page.goto(`${fx.baseUrl}/ork/settings`, { waitUntil: "networkidle" });
     await page.waitForSelector(".ork-settings-table", { timeout: 15_000 });
-    const beforeJournal = await page.locator("#ork-settings").innerText();
-    assert.match(beforeJournal, /Изменений пока нет|Журнал изменений/);
+    await page.click('button[data-settings-tab="journal"]');
+    await page.waitForSelector(".ork-journal-list", { timeout: 5000 });
+    const beforeJournal = await page.locator(".ork-journal-list").innerText();
+    assert.match(beforeJournal, /Изменений пока нет/);
+    await page.click('button[data-settings-tab="approvals"]');
+    await page.waitForSelector(".ork-settings-table", { timeout: 5000 });
     await page.locator('[data-action="P1"]').click();
     await page.waitForSelector("#ork-settings-pick[open]", { timeout: 5000 });
     await page.locator("#ork-settings-pick .ork-picker-item[data-kind='role'][data-role='rop']").click();
@@ -154,14 +160,15 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
       () => document.querySelector('[data-action="P1"] .ork-picker__label')?.textContent?.includes("РОП"),
       { timeout: 15_000 },
     );
+    await page.click('button[data-settings-tab="journal"]');
     await page.waitForFunction(
       () => {
-        const t = document.querySelector(".ork-audit")?.textContent || "";
+        const t = document.querySelector(".ork-journal-list")?.textContent || "";
         return t.length > 0 && !t.includes("Изменений пока нет");
       },
       { timeout: 15_000 },
     );
-    const after = await page.locator(".ork-audit").innerText();
+    const after = await page.locator(".ork-journal-list").innerText();
     assert.match(after, /Приём|второй ответ/);
     assert.match(after, /Админ/);
     await page.close();
