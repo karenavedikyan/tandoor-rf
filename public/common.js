@@ -58,12 +58,15 @@
       options && options.headers ? options.headers : {},
     );
 
+    var method = (options && options.method) || "GET";
     if (options && options.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+    } else if (/^(POST|PUT|PATCH|DELETE)$/i.test(method)) {
       headers["Content-Type"] = "application/json";
     }
 
     return fetch(path, {
-      method: (options && options.method) || "GET",
+      method: method,
       headers: headers,
       body:
         options && options.body !== undefined

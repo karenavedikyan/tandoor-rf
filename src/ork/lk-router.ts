@@ -9,9 +9,11 @@ import { requireDatabaseReady } from "../middleware/database";
 import { apiError } from "../shared/errors";
 import {
   canCreateOrkClaim,
+  canEditClaimApprovalRoute,
   canEditOrkClaimSettings,
   canSeeClientContacts,
   canSeeOrkDashboard,
+  canViewClaimApprovalRoute,
   hasOrkClaimTeamView,
   loadOrkActor,
   type OrkActor,
@@ -30,6 +32,22 @@ import {
   softDeleteOrkClaims,
   unarchiveOrkClaims,
 } from "./claim-lifecycle";
+import type { OrkApprovalCategory, StoredApproverSpec } from "./approval-resolve";
+import {
+  evaluateStoredRuleBroken,
+  resolvePrimaryRule,
+} from "./approval-resolve";
+import {
+  deleteCategoryApprovalRule,
+  deleteCategoryRulesForAction,
+  deleteClaimApprovalRouteAll,
+  deleteClaimApprovalRouteStep,
+  getClaimApprovalRoute,
+  putClaimApprovalRouteStep,
+  type RouteSlotView,
+  upsertCategoryApprovalRule,
+} from "./approval-route";
+import { LK_POSITION_OPTIONS } from "./approval-settings";
 import { loadOrkDashboard } from "./dashboard";
 import { loadBitrix24Config } from "../bitrix24/config";
 import { findActiveSummaryPublicationMeta } from "../bitrix24/tasks/work-repository";
@@ -110,7 +128,10 @@ async function resolveApprovalActor(
   approvalId: string,
   lkUserId: string,
 ): Promise<{ approverUserId: string; actorUserId: string; actorLabel: string } | null> {
-  const direct = await pool.query("SELECT 1 FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid", [approvalId, lkUserId]);
+  const direct = await pool.query(
+    "SELECT 1 FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid AND NOT closed_without_decision",
+    [approvalId, lkUserId],
+  );
   if (direct.rowCount) {
     const name = await pool.query<{ full_name: string }>("SELECT full_name FROM users WHERE id=$1::uuid", [lkUserId]);
     return { approverUserId: lkUserId, actorUserId: lkUserId, actorLabel: name.rows[0]?.full_name ?? "" };
@@ -121,12 +142,39 @@ async function resolveApprovalActor(
        JOIN user_work_settings ws ON ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $2::uuid
        JOIN users u ON u.id = aa.user_id
        JOIN users d ON d.id = ws.deputy_user_id
-      WHERE aa.approval_id = $1 AND aa.decision IS NULL
+      WHERE aa.approval_id = $1 AND aa.decision IS NULL AND NOT aa.closed_without_decision
       LIMIT 1`,
     [approvalId, lkUserId],
   );
   const row = deputy.rows[0];
-  if (!row) return null;
+  if (!row) {
+    const deputyOfClosed = await pool.query<{ closed_note: string | null }>(
+      `SELECT aa.closed_note FROM ork_approval_approvers aa
+       JOIN user_work_settings ws ON ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $2::uuid
+       WHERE aa.approval_id = $1 AND aa.closed_without_decision
+       LIMIT 1`,
+      [approvalId, lkUserId],
+    );
+    if (deputyOfClosed.rowCount) {
+      const note = deputyOfClosed.rows[0]?.closed_note ?? "";
+      if (note.startsWith("Ответил")) {
+        throw new OrkError(409, "ALREADY_DECIDED", "Решение по этому запросу уже принято.");
+      }
+      throw new OrkError(409, "REASSIGNED", "Запрос переназначен другому согласующему.");
+    }
+    const removed = await pool.query<{ closed_note: string | null }>(
+      "SELECT closed_note FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid AND closed_without_decision",
+      [approvalId, lkUserId],
+    );
+    if (removed.rowCount) {
+      const note = removed.rows[0]?.closed_note ?? "";
+      if (note.startsWith("Ответил")) {
+        throw new OrkError(409, "ALREADY_DECIDED", "Решение по этому запросу уже принято.");
+      }
+      throw new OrkError(409, "REASSIGNED", "Запрос переназначен другому согласующему.");
+    }
+    return null;
+  }
   return {
     approverUserId: row.approver_id,
     actorUserId: lkUserId,
@@ -197,7 +245,7 @@ async function inboxFor(pool: Pool, actor: OrkActor) {
        FROM ork_approval_approvers aa
        JOIN ork_approvals a ON a.id = aa.approval_id
        JOIN ork_claims c ON c.id = a.claim_id
-      WHERE aa.decision IS NULL AND a.status = 'pending'
+      WHERE aa.decision IS NULL AND NOT aa.closed_without_decision AND a.status = 'pending'
         AND c.archived_at IS NULL AND c.deleted_at IS NULL
         AND (aa.user_id = $1::uuid OR EXISTS (
           SELECT 1 FROM user_work_settings ws
@@ -215,6 +263,119 @@ async function inboxFor(pool: Pool, actor: OrkActor) {
     });
     return { ...row, stage_title: labels.stage_title, agent_title: labels.agent_title, stage_name: labels.stage_name };
   });
+}
+
+function displayRouteSpecLabel(
+  spec: StoredApproverSpec,
+  userNames: Map<string, string>,
+  slot: 1 | 2,
+): string {
+  if (spec.approver_kind === "none") return slot === 2 ? "Без второго" : "Без подтверждения";
+  if (spec.approver_kind === "user" && spec.approver_user_id) {
+    return userNames.get(spec.approver_user_id) ?? "Сотрудник";
+  }
+  if (spec.approver_kind === "role" && spec.approver_role) {
+    return LK_POSITION_OPTIONS.find((p) => p.code === spec.approver_role)?.label ?? spec.approver_role;
+  }
+  return "—";
+}
+
+/** UI-only merge for open approvals: answered chips + missing first slot when only live pending remain. */
+async function enrichApprovalRouteStepsForOpenUi(
+  pool: Pool,
+  claimId: string,
+  route: Awaited<ReturnType<typeof getClaimApprovalRoute>>,
+  claim: { category: string | null; lk_client_guid: string | null },
+): Promise<void> {
+  const openRows = await pool.query<{
+    action_code: string;
+    approver_slot: number;
+    decision: string | null;
+    full_name: string;
+    user_id: string;
+  }>(
+    `SELECT a.action_code, aa.approver_slot, aa.decision, u.full_name, u.id::text AS user_id
+       FROM ork_approvals a
+       JOIN ork_approval_approvers aa ON aa.approval_id = a.id
+       JOIN users u ON u.id = aa.user_id
+      WHERE a.claim_id = $1::uuid AND a.status = 'pending' AND NOT aa.closed_without_decision`,
+    [claimId],
+  );
+  const byAction = new Map<string, (typeof openRows.rows)[number][]>();
+  for (const row of openRows.rows) {
+    const list = byAction.get(row.action_code) ?? [];
+    list.push(row);
+    byAction.set(row.action_code, list);
+  }
+  const userNames = new Map<string, string>();
+  for (const u of route.approver_options?.users ?? []) {
+    userNames.set(u.id, u.full_name);
+  }
+
+  for (const step of route.steps) {
+    if (step.state === "done" || !step.has_open_request) continue;
+    const rows = byAction.get(step.action_code) ?? [];
+    const base = step.slots;
+    const pendingOnly = base.length > 0 && base.every((s) => s.source === "pending");
+    if (!rows.some((r) => r.decision) && !pendingOnly) continue;
+
+    type UiSlot = RouteSlotView & { answered_decision?: string | null };
+    const merged: UiSlot[] = [];
+    for (const slot of [1, 2] as const) {
+      const decided = rows.find((r) => r.approver_slot === slot && r.decision);
+      if (decided) {
+        merged.push({
+          slot,
+          approver_kind: "user",
+          approver_user_id: decided.user_id,
+          approver_role: null,
+          display_name: decided.full_name,
+          source: "pending",
+          source_label: "",
+          claim_override: false,
+          broken: false,
+          condition_key: null,
+          answered_decision: decided.decision,
+        });
+        continue;
+      }
+      const live = base.find((s) => s.slot === slot);
+      if (live) {
+        merged.push(live);
+        continue;
+      }
+      if (slot === 1 && pendingOnly) {
+        const primary = await resolvePrimaryRule(pool, {
+          claimId,
+          category: claim.category,
+          actionCode: step.action_code,
+          stage: step.stage_code,
+          clientGuid: claim.lk_client_guid,
+        });
+        if (primary && primary.spec.approver_kind !== "none") {
+          const broken = await evaluateStoredRuleBroken(pool, primary.spec, claim.lk_client_guid);
+          const source =
+            primary.layer === "claim" ? "claim" : primary.layer === "category" ? "category" : "general";
+          merged.push({
+            slot: 1,
+            approver_kind: primary.spec.approver_kind,
+            approver_user_id: primary.spec.approver_user_id,
+            approver_role: primary.spec.approver_role,
+            display_name: displayRouteSpecLabel(primary.spec, userNames, 1),
+            source,
+            source_label: "",
+            claim_override: source === "claim",
+            broken,
+            condition_key: null,
+          });
+        }
+      }
+    }
+    if (merged.length) {
+      merged.sort((a, b) => a.slot - b.slot);
+      step.slots = merged;
+    }
+  }
 }
 
 export function createOrkLkRouter(): express.Router {
@@ -244,7 +405,7 @@ export function createOrkLkRouter(): express.Router {
       `SELECT COUNT(*)::int AS n FROM ork_approval_approvers aa
         JOIN ork_approvals a ON a.id=aa.approval_id
         JOIN ork_claims c ON c.id = a.claim_id
-        WHERE aa.decision IS NULL AND a.status='pending'
+        WHERE aa.decision IS NULL AND NOT aa.closed_without_decision AND a.status='pending'
           AND c.archived_at IS NULL AND c.deleted_at IS NULL
           AND (aa.user_id=$1::uuid OR EXISTS (
             SELECT 1 FROM user_work_settings ws
@@ -268,6 +429,7 @@ export function createOrkLkRouter(): express.Router {
         isAdmin: actor.isAdmin, canConfigure: actor.canConfigure,
         canManageExpertProfiles: actor.canManageExpertProfiles,
         canEditApprovalSettings: actor.canEditApprovalSettings,
+        canEditClaimApprovalRoute: canEditClaimApprovalRoute(actor),
         canEditStageSettings: actor.canEditStageSettings,
         canEditTechnicalSettings: actor.canEditTechnicalSettings,
         canCreateClaim: canCreateOrkClaim(actor),
@@ -377,6 +539,23 @@ export function createOrkLkRouter(): express.Router {
   router.get("/settings/approvals", handle(async ({ pool }) => listApprovalSettings(pool), { approvals: true }));
 
   router.get("/settings/approver-options", handle(async ({ pool }) => listApproverOptions(pool), { approvals: true }));
+
+  router.put("/settings/approvals/:actionCode/category/:category", handle(async ({ pool, actor, req }) => {
+    const cat = String(req.params.category).toUpperCase();
+    await upsertCategoryApprovalRule(pool, actor.userId, String(req.params.actionCode), cat as OrkApprovalCategory, (req.body ?? {}) as Record<string, unknown>);
+    return { ok: true };
+  }, { approvals: true }));
+
+  router.delete("/settings/approvals/:actionCode/category/:category", handle(async ({ pool, actor, req }) => {
+    const cat = String(req.params.category).toUpperCase();
+    await deleteCategoryApprovalRule(pool, actor.userId, String(req.params.actionCode), cat as OrkApprovalCategory);
+    return { ok: true };
+  }, { approvals: true }));
+
+  router.delete("/settings/approvals/:actionCode/categories", handle(async ({ pool, actor, req }) => {
+    await deleteCategoryRulesForAction(pool, actor.userId, String(req.params.actionCode));
+    return { ok: true };
+  }, { approvals: true }));
 
   router.put("/settings/approvals/:actionCode", handle(async ({ pool, actor, req }) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -648,7 +827,8 @@ export function createOrkLkRouter(): express.Router {
               a.status, a.decision, a.decided_at, a.created_at, a.rules_applied,
               COALESCE((SELECT json_agg(json_build_object('userId', aa.user_id, 'name', u.full_name, 'role', aa.ork_role,
                   'reason', aa.reason, 'decision', aa.decision, 'comment', aa.comment, 'channel', aa.channel,
-                  'decidedAt', aa.decided_at, 'maxDelivery', aa.max_delivery_status, 'edited_draft_text', aa.edited_draft_text)
+                  'decidedAt', aa.decided_at, 'maxDelivery', aa.max_delivery_status, 'edited_draft_text', aa.edited_draft_text,
+                  'closed_without_decision', aa.closed_without_decision, 'closed_note', aa.closed_note)
                   ORDER BY aa.created_at)
                  FROM ork_approval_approvers aa JOIN users u ON u.id=aa.user_id WHERE aa.approval_id=a.id), '[]'::json) AS approvers
          FROM ork_approvals a WHERE a.claim_id=$1::uuid ORDER BY a.created_at DESC`,
@@ -732,6 +912,16 @@ export function createOrkLkRouter(): express.Router {
         stages: [],
         canComment: false,
       };
+    }
+
+    const canViewRoute = canViewClaimApprovalRoute(actor) && !actorIsProjectExpert(actor.orkRoles);
+    let approvalRouteOverrideCount = 0;
+    if (canViewRoute) {
+      const oc = await pool.query<{ n: number }>(
+        `SELECT COUNT(DISTINCT action_code)::int AS n FROM ork_claim_approval_route WHERE claim_id = $1::uuid`,
+        [id],
+      );
+      approvalRouteOverrideCount = oc.rows[0]?.n ?? 0;
     }
 
     const paymentHint = srvPaymentHint({
@@ -940,6 +1130,9 @@ export function createOrkLkRouter(): express.Router {
               reason: claim.delete_reason,
             }
           : null,
+      can_view_approval_route: canViewRoute,
+      can_edit_approval_route: canEditClaimApprovalRoute(actor) && !claim.closed_at,
+      approval_route_override_count: canViewRoute ? approvalRouteOverrideCount : 0,
       isExpertViewer,
       agent_link: agentLink,
       manual_lead: enrichTeam
@@ -1052,6 +1245,50 @@ export function createOrkLkRouter(): express.Router {
     return { ok: true, message: r.message, outbox_id: r.outboxId };
   }));
 
+  router.get("/claims/:id/approval-route", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    if (!canViewClaimApprovalRoute(actor) || actorIsProjectExpert(actor.orkRoles)) {
+      throw new OrkError(403, "FORBIDDEN", "Путь согласования недоступен.");
+    }
+    const route = await getClaimApprovalRoute(pool, id, actor);
+    const claimBrief = await pool.query<{ category: string | null; lk_client_guid: string | null }>(
+      `SELECT category, lk_client_guid::text FROM ork_claims WHERE id = $1::uuid`,
+      [id],
+    );
+    if (claimBrief.rows[0]) {
+      await enrichApprovalRouteStepsForOpenUi(pool, id, route, claimBrief.rows[0]);
+    }
+    const overridden = await pool.query<{ action_code: string }>(
+      `SELECT DISTINCT action_code FROM ork_claim_approval_route WHERE claim_id = $1::uuid`,
+      [id],
+    );
+    return {
+      ...route,
+      claim_override_actions: overridden.rows.map((row) => row.action_code),
+    };
+  }));
+
+  router.put("/claims/:id/approval-route/:actionCode", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    return putClaimApprovalRouteStep(pool, id, String(req.params.actionCode), actor, (req.body ?? {}) as Record<string, unknown>);
+  }));
+
+  router.delete("/claims/:id/approval-route/:actionCode", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const slotRaw = req.query.slot;
+    const slot = slotRaw === "1" || slotRaw === "2" ? (Number(slotRaw) as 1 | 2) : undefined;
+    return deleteClaimApprovalRouteStep(pool, id, String(req.params.actionCode), actor, slot);
+  }));
+
+  router.delete("/claims/:id/approval-route", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    return deleteClaimApprovalRouteAll(pool, id, actor);
+  }));
+
   router.post("/claims/:id/approval-requests", handle(async ({ pool, actor, req }) => {
     const id = String(req.params.id);
     if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
@@ -1146,6 +1383,10 @@ export function createOrkLkRouter(): express.Router {
       channel: "lk",
     });
     if (result.kind === "not_found" || result.kind === "not_approver") throw new OrkError(404, "NOT_FOUND", "Запрос не найден.");
+    if (result.kind === "reassigned") {
+      fail(res, 409, "REASSIGNED", "Запрос переназначен другому согласующему.");
+      return null;
+    }
     if (result.kind === "already_decided" || result.kind === "closed") {
       fail(res, 409, "ALREADY_DECIDED", "Решение по этому запросу уже принято.");
       return null;

@@ -4,7 +4,14 @@ import { buildDeliveryId, deliverSoon, enqueueAgentEvent } from "./agent-webhook
 import { enqueueApprovalMessengerDeliveries } from "./messenger/delivery";
 import { maybeSendAdminCopy } from "./admin-copy";
 import { maybeNotifyProjectExperts, listActiveProjectExperts, expertWantsClaim } from "./expert-inform";
-import { mapStageToActionCode, pickHumanApprovalInserts, resolveApprovers, uniqueApproversForPicker } from "./approval-resolve";
+import {
+  actionCodeForClaim,
+  approverReasonForDb,
+  pickHumanApprovalInserts,
+  resolveApprovers,
+  uniqueApproversForPicker,
+} from "./approval-resolve";
+import { detectAutoApprovalNone, insertAutoDecidedApproval } from "./approval-auto";
 import { toMskIso } from "./format";
 import { orkStageTitle } from "./stage-catalog";
 import { OrkError } from "./errors";
@@ -266,9 +273,12 @@ function humanApprovalActionCode(
   row: Pick<ClaimApprovalContext, "category" | "client_is_top" | "client_is_key">,
   stage: string,
 ): string {
-  let actionCode = mapStageToActionCode(stage, row.client_is_top, row.client_is_key);
-  if (row.category === "SRV") actionCode = stage === "P4" ? "SRV_P4" : "SRV_DECISION";
-  return actionCode;
+  return actionCodeForClaim({
+    category: row.category,
+    clientIsTop: row.client_is_top,
+    clientIsKey: row.client_is_key,
+    stage,
+  });
 }
 
 async function resolveClaimStageApprovers(
@@ -281,6 +291,8 @@ async function resolveClaimStageApprovers(
   const repeatHints = await secondApproverReasons(db, row, stage, amount, settings);
   const actionCode = humanApprovalActionCode(row, stage);
   return resolveApprovers(db, {
+    claimId: row.id,
+    category: row.category,
     actionCode,
     stage,
     clientGuid: row.lk_client_guid ?? null,
@@ -411,6 +423,57 @@ export async function requestApprovalByHuman(
       lk_client_guid: row.lk_client_guid,
     };
     const repeatHints = await secondApproverReasons(db, claimRow, input.stage, amount, settings);
+    const actionCode = humanApprovalActionCode(row, input.stage);
+    const question =
+      input.question.trim() ||
+      `${orkStageTitle(input.stage)}: нужно ваше подтверждение`;
+    const autoNone = await detectAutoApprovalNone(db, {
+      claimId: row.id,
+      category: row.category,
+      actionCode,
+      stage: input.stage,
+      clientGuid: row.lk_client_guid,
+      amount,
+      thresholdRub: settings.thresholdRub,
+      clientIsTop: row.client_is_top,
+      clientIsKey: row.client_is_key,
+      repeatReasons: repeatHints,
+    });
+    if (autoNone) {
+      const { approvalId } = await insertAutoDecidedApproval(
+        db,
+        {
+          claimB24TaskId: Number(row.b24_task_id),
+          stage: input.stage,
+          section: "ork",
+          objectType: "claim",
+          agentCode: null,
+          approverRoles: [],
+          approverB24Ids: [],
+          question,
+          options: ["ok", "no", "edit"],
+          dueAt: new Date(Date.now() + 86400000).toISOString(),
+          priority: "normal",
+          draftKind: null,
+          draftText: null,
+          claimId: row.id,
+          claimNo: row.claim_no,
+          actionCode,
+          testMode: row.test_mode || settings.globalTestMode,
+          amount,
+        },
+        autoNone,
+        { actorUserId, actorName, question },
+      );
+      return {
+        approvalId,
+        claimNo: row.claim_no,
+        testMode: row.test_mode || settings.globalTestMode,
+        question: input.question,
+        outboxId: null,
+        auto: true as const,
+      };
+    }
     const resolved = await resolveClaimStageApprovers(db, { ...claimRow, lk_client_guid: row.lk_client_guid }, input.stage, settings);
     if (!resolved.length) throw new OrkError(422, "APPROVER_NOT_FOUND", "Не найден согласующий по правилам.");
     const slot1Ids = new Set(resolved.filter((r) => r.slot === 1).map((r) => r.userId));
@@ -419,12 +482,8 @@ export async function requestApprovalByHuman(
     }
     const approvers = pickHumanApprovalInserts(resolved, input.approverUserId);
     if (!approvers.length) throw new OrkError(422, "APPROVER_NOT_FOUND", "Не найден согласующий по правилам.");
-    const actionCode = humanApprovalActionCode(row, input.stage);
     const approvalId = newApprovalId();
     const testMode = row.test_mode || settings.globalTestMode;
-    const question =
-      input.question.trim() ||
-      `${orkStageTitle(input.stage)}: нужно ваше подтверждение`;
     const slotRoles = new Map<number, string>();
     for (const c of approvers) {
       if (!slotRoles.has(c.slot)) slotRoles.set(c.slot, c.lkRole);
@@ -461,7 +520,7 @@ export async function requestApprovalByHuman(
       await db.query(
         `INSERT INTO ork_approval_approvers (approval_id, user_id, ork_role, reason, approver_slot)
          VALUES ($1, $2::uuid, $3, $4, $5)`,
-        [approvalId, c.userId, prof.rows[0].ork_role, c.reason, c.slot],
+        [approvalId, c.userId, prof.rows[0].ork_role, approverReasonForDb(c.reason), c.slot],
       );
     }
     await db.query(
@@ -492,8 +551,16 @@ export async function requestApprovalByHuman(
         created_at: toMskIso(new Date()),
       },
     );
-    return { approvalId, claimNo: row.claim_no, testMode, question, outboxId };
+    return { approvalId, claimNo: row.claim_no, testMode, question, outboxId, auto: false as const };
   });
+  if ((result as { auto?: boolean }).auto) {
+    deliverSoon(pool, null);
+    return {
+      message: `№${result.claimNo}: согласование не требуется по правилам.`,
+      approvalId: result.approvalId,
+      outboxId: result.outboxId,
+    };
+  }
   await enqueueApprovalMessengerDeliveries(pool, result.approvalId);
   await maybeSendAdminCopy(pool, {
     kind: "approval_created",
