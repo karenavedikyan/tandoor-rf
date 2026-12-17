@@ -967,8 +967,26 @@ async function syncOneOpenApproval(
     }
   }
 
-  if (slot2HadCandidates && !slot2Targets.length && (targetBySlot.get(1) ?? []).length) {
-    secondMergedIntoFirst = true;
+  const slot1TargetIds = new Set((targetBySlot.get(1) ?? []).map((r) => r.userId));
+  const slot2RedundantWithFirst =
+    slot2HadCandidates
+    && slot1TargetIds.size > 0
+    && (
+      !slot2Targets.length
+      || slot2Targets.every((t) => slot1TargetIds.has(t.userId))
+    );
+  if (slot2RedundantWithFirst) {
+    if (!slot2Targets.length) secondMergedIntoFirst = true;
+    secondOverlapDropped = true;
+  }
+  const claimSlot1 = await loadClaimRouteSlot(db, claim.id, actionCode, 1);
+  const claimSlot2 = await loadClaimRouteSlot(db, claim.id, actionCode, 2);
+  if (
+    claimSlot1?.approver_kind === "user"
+    && claimSlot2?.approver_kind === "user"
+    && claimSlot1.approver_user_id
+    && claimSlot1.approver_user_id === claimSlot2.approver_user_id
+  ) {
     secondOverlapDropped = true;
   }
 
@@ -1104,7 +1122,9 @@ async function syncOneOpenApproval(
     approvalId: approval.id,
     removedUserIds,
     newUserIds,
-    reassigned: changed && (removedUserIds.length > 0 || newUserIds.length > 0),
+    reassigned:
+      changed
+      && (removedUserIds.length > 0 || newUserIds.length > 0 || promotedFromSecond || secondOverlapDropped),
     autoClosed: false,
     secondMergedIntoFirst: secondMergedIntoFirst || undefined,
     promotedFromSecond: promotedFromSecond || undefined,
@@ -1148,7 +1168,12 @@ async function syncOpenApprovalForSlot(
     merged.promotedFromSecond = merged.promotedFromSecond || Boolean(one.promotedFromSecond);
     merged.secondOverlapDropped = merged.secondOverlapDropped || Boolean(one.secondOverlapDropped);
   }
-  return merged.reassigned || merged.autoClosed || merged.routeFinalized || merged.removedUserIds.length > 0
+  return merged.reassigned
+    || merged.autoClosed
+    || merged.routeFinalized
+    || merged.removedUserIds.length > 0
+    || merged.promotedFromSecond
+    || merged.secondOverlapDropped
     ? merged
     : null;
 }
