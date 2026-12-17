@@ -264,6 +264,7 @@ export function createKbLkRouter(): express.Router {
         state: row.state,
         result: row.result,
         comment: row.comment_text,
+        decided_at: row.decided_at,
       });
       return { status: 200, body: { question: row } };
     }),

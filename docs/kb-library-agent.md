@@ -38,7 +38,7 @@
 |---|---|
 | `Content-Type` | `application/json` |
 | `X-Pplx-Automation-Webhook-Token` | значение `KB_AGENT_WEBHOOK_TOKEN` (без префикса Bearer) |
-| `x-pplx-webhook-delivery-id` | UUID события (`crypto.randomUUID()`); при повторной отправке того же события (тот же `event` и `upload_id` / `question_id`) id не меняется |
+| `x-pplx-webhook-delivery-id` | UUID события (`crypto.randomUUID()`); при повторной отправке того же события id не меняется (`upload_created` — тот же `upload_id`; `question_decided` — те же `question_id`, `state`, `decided_at`) |
 
 Заголовок `Authorization` не используется.
 
@@ -47,7 +47,7 @@
 | `event` | Когда | Обязательные поля | Дополнительно |
 |---|---|---|---|
 | `upload_created` | новая загрузка в очередь (ссылка, заметка, файл) | `upload_id` (строка) | — |
-| `question_decided` | админ принял решение по вопросу | `question_id` (строка) | `state`, `result`, `comment` и др. при наличии |
+| `question_decided` | админ принял решение по вопросу | `question_id` (строка) | `state`, `result`, `comment`, `decided_at` и др. при наличии |
 
 Размер тела — не больше 256 КБ. Без URL или токена запросы не отправляются.
 

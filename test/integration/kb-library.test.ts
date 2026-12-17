@@ -4,7 +4,11 @@ import request from "supertest";
 import { Pool } from "pg";
 import type express from "express";
 import { resetPoolForTests } from "../../src/db/pool";
-import { notifyKbAgent, setKbWebhookFetchForTests } from "../../src/kb/webhook";
+import {
+  KB_WEBHOOK_DELIVERY_ID_CACHE_MAX,
+  notifyKbAgent,
+  setKbWebhookFetchForTests,
+} from "../../src/kb/webhook";
 import { createTestUser, getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
 
 const ORIGIN = "http://127.0.0.1:3000";
@@ -259,8 +263,9 @@ describe("KB library", { concurrency: false }, () => {
       const body = JSON.parse(String(call.init.body));
       assert.equal(body.event, "question_decided");
       assert.equal(body.question_id, qId);
-      assert.equal(body.state, "decided");
+      assert.equal(body.state, "rejected");
       assert.equal(body.comment, "нет");
+      assert.ok(body.decided_at);
     });
 
     it("reuses delivery id for the same upload event", () => {
@@ -270,6 +275,39 @@ describe("KB library", { concurrency: false }, () => {
       const d1 = requestHeader(webhookCalls[0]!.init, "x-pplx-webhook-delivery-id");
       const d2 = requestHeader(webhookCalls[1]!.init, "x-pplx-webhook-delivery-id");
       assert.equal(d1, d2);
+    });
+
+    it("uses distinct delivery ids for different decision versions", () => {
+      const first = {
+        question_id: "q-versioned",
+        state: "rejected",
+        decided_at: "2026-12-17T10:00:00.000Z",
+      };
+      const second = {
+        question_id: "q-versioned",
+        state: "accepted",
+        decided_at: "2026-12-17T11:00:00.000Z",
+      };
+      notifyKbAgent("question_decided", first);
+      notifyKbAgent("question_decided", second);
+      notifyKbAgent("question_decided", first);
+      assert.equal(webhookCalls.length, 3);
+      const ids = webhookCalls.map((c) => requestHeader(c.init, "x-pplx-webhook-delivery-id"));
+      assert.notEqual(ids[0], ids[1]);
+      assert.equal(ids[0], ids[2]);
+    });
+
+    it("evicts oldest delivery id cache entries after limit", () => {
+      notifyKbAgent("upload_created", { upload_id: "cache-edge-0" });
+      const firstId = requestHeader(webhookCalls[0]!.init, "x-pplx-webhook-delivery-id");
+      for (let i = 1; i <= KB_WEBHOOK_DELIVERY_ID_CACHE_MAX; i += 1) {
+        notifyKbAgent("upload_created", { upload_id: `cache-edge-${i}` });
+      }
+      webhookCalls.length = 0;
+      notifyKbAgent("upload_created", { upload_id: "cache-edge-0" });
+      assert.equal(webhookCalls.length, 1);
+      const secondId = requestHeader(webhookCalls[0]!.init, "x-pplx-webhook-delivery-id");
+      assert.notEqual(firstId, secondId);
     });
 
     it("uses distinct delivery ids for different uploads", async () => {
