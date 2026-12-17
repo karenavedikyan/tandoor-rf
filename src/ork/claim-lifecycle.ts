@@ -320,16 +320,23 @@ export async function unarchiveOrkClaims(
       await insertLifecycleEvent(db, row.id, "claim_unarchived", "Возвращена из архива", actor.userId, actor.fullName, {});
       await enqueueLifecycleAgentEvent(db, row, "claim.unarchived", { userId: actor.userId, name: actor.fullName });
     }
+    if (toRestore.length && !canManageDeletedClaims(actor)) {
+      throw new OrkError(404, "NOT_FOUND", "Одна или несколько рекламаций не найдены или недоступны.");
+    }
     for (const row of toRestore) {
-      if (!canManageDeletedClaims(actor)) {
-        throw new OrkError(403, "FORBIDDEN", "Восстанавливать удалённые может только администратор раздела.");
-      }
+      const now = await dbNow(db);
       await db.query(
-        `UPDATE ork_claims SET deleted_at = NULL, deleted_by = NULL, delete_reason = NULL, updated_at = NOW()
+        `UPDATE ork_claims SET
+           deleted_at = NULL, deleted_by = NULL, delete_reason = NULL,
+           archived_at = COALESCE(archived_at, $2),
+           archived_by = COALESCE(archived_by, $3::uuid),
+           updated_at = NOW()
           WHERE id = $1::uuid AND deleted_at IS NOT NULL`,
-        [row.id],
+        [row.id, now, actor.userId],
       );
-      await insertLifecycleEvent(db, row.id, "claim_restored", "Восстановлена после удаления", actor.userId, actor.fullName, {});
+      const wasArchived = claimIsArchived(row);
+      const eventText = wasArchived ? "Восстановлена после удаления" : "Восстановлена в архив";
+      await insertLifecycleEvent(db, row.id, "claim_restored", eventText, actor.userId, actor.fullName, {});
       await enqueueLifecycleAgentEvent(db, row, "claim.restored", { userId: actor.userId, name: actor.fullName });
     }
     const n = toUnarchive.length + toRestore.length;
@@ -395,13 +402,20 @@ export async function restoreDeletedOrkClaims(
     const rows = await lockClaimsForLifecycle(db, actor, ids, { allowDeleted: true, allowArchived: true });
     const toRestore = rows.filter((r) => claimIsSoftDeleted(r));
     if (!toRestore.length) throw new OrkValidationError("Нет удалённых рекламаций в выборе.");
+    const now = await dbNow(db);
     for (const row of toRestore) {
+      const wasArchived = claimIsArchived(row);
       await db.query(
-        `UPDATE ork_claims SET deleted_at = NULL, deleted_by = NULL, delete_reason = NULL, updated_at = NOW()
+        `UPDATE ork_claims SET
+           deleted_at = NULL, deleted_by = NULL, delete_reason = NULL,
+           archived_at = COALESCE(archived_at, $2),
+           archived_by = COALESCE(archived_by, $3::uuid),
+           updated_at = NOW()
           WHERE id = $1::uuid`,
-        [row.id],
+        [row.id, now, actor.userId],
       );
-      await insertLifecycleEvent(db, row.id, "claim_restored", "Восстановлена после удаления", actor.userId, actor.fullName, {});
+      const eventText = wasArchived ? "Восстановлена после удаления" : "Восстановлена в архив";
+      await insertLifecycleEvent(db, row.id, "claim_restored", eventText, actor.userId, actor.fullName, {});
       await enqueueLifecycleAgentEvent(db, row, "claim.restored", { userId: actor.userId, name: actor.fullName });
     }
     const n = toRestore.length;
