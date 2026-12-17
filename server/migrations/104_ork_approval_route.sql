@@ -39,11 +39,19 @@ CREATE INDEX IF NOT EXISTS ork_claim_approval_route_claim_idx ON ork_claim_appro
 ALTER TABLE ork_approval_rule_audit
   ADD COLUMN IF NOT EXISTS category TEXT CHECK (category IS NULL OR category IN ('VH', 'MK', 'NP', 'HW', 'SRV'));
 
+ALTER TABLE ork_approval_approvers DROP CONSTRAINT IF EXISTS ork_approval_approvers_reason_check;
+ALTER TABLE ork_approval_approvers ADD CONSTRAINT ork_approval_approvers_reason_check
+  CHECK (reason IN (
+    'requested', 'threshold', 'top_key', 'repeat', 'stage', 'rule', 'second', 'fallback', 'escalation', 'superseded',
+    'category', 'claim'
+  ));
+
 ALTER TABLE ork_claim_events DROP CONSTRAINT IF EXISTS ork_claim_events_kind_check;
 ALTER TABLE ork_claim_events ADD CONSTRAINT ork_claim_events_kind_check
   CHECK (kind IN (
     'agent_log', 'comment', 'approval_created', 'approval_decision', 'approval_cancelled', 'claim_upsert',
     'claim_assigned', 'claim_stage_human', 'approval_requested_human', 'expert_requested', 'expert_answered',
     'draft_decided', 'claim_manual_created', 'claim_manual_taken', 'claim_manual_released', 'claim_compensation',
-    'approval_route_changed'
+    'approval_route_changed',
+    'claim_archived', 'claim_unarchived', 'claim_deleted', 'claim_restored'
   ));
