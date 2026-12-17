@@ -248,4 +248,69 @@ describe("ORK approval route", { concurrency: false }, () => {
     assert.ok(codes.includes("P4"));
     assert.ok(!codes.includes("M1"), `unexpected M1 in path: ${codes.join(",")}`);
   });
+
+  it("removed approver gets 409 on decision", async () => {
+    await db.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [claimId]);
+    await lk("put", "/settings/approvals/P4", "admin").send({ approver_kind: "user", approver_user_id: users.admin!.id }).expect(200);
+    const appr = await agent("post", "/approvals").send({
+      claim_b24_task_id: taskId,
+      stage: "P4",
+      section: "ork",
+      object_type: "claim",
+      agent_code: "coordinator",
+      question: "Переназначение",
+      options: ["ok"],
+      due_at: new Date(Date.now() + 86400000).toISOString(),
+      priority: "normal",
+    });
+    assert.equal(appr.status, 201);
+    await lk("put", `/claims/${claimId}/approval-route/P4`, "head")
+      .send({ slot1: { approver_kind: "user", approver_user_id: users.director!.id } }).expect(200);
+    const dec = await request(app)
+      .post(`/api/ork/approvals/${appr.body.approval_id}/decision`)
+      .set({ Origin: ORIGIN, "Content-Type": "application/json", Cookie: cookies.admin! })
+      .send({ decision: "ok" });
+    assert.equal(dec.status, 409);
+    const inbox = await lk("get", "/inbox", "admin");
+    assert.equal(inbox.body.items.length, 0);
+  });
+
+  it("first «Без подтверждения» keeps second approver pending", async () => {
+    await db.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [claimId]);
+    await lk("put", `/claims/${claimId}/approval-route/P4`, "head").send({
+      slot1: { approver_kind: "none" },
+      slot2: { approver_kind: "user", approver_user_id: users.admin!.id },
+    }).expect(200);
+    const appr = await agent("post", "/approvals").send({
+      claim_b24_task_id: taskId,
+      stage: "P4",
+      section: "ork",
+      object_type: "claim",
+      agent_code: "coordinator",
+      question: "Второй ждёт",
+      options: ["ok"],
+      due_at: new Date(Date.now() + 86400000).toISOString(),
+      priority: "normal",
+    });
+    assert.equal(appr.status, 201);
+    assert.equal(appr.body.status, "pending");
+    const rows = await db.query<{ user_id: string; approver_slot: number }>(
+      `SELECT user_id::text, approver_slot FROM ork_approval_approvers WHERE approval_id=$1`,
+      [appr.body.approval_id],
+    );
+    assert.equal(rows.rowCount, 1);
+    assert.equal(rows.rows[0]!.approver_slot, 2);
+    assert.equal(rows.rows[0]!.user_id, users.admin!.id);
+  });
+
+  it("rejects invalid user id and foreign action code on path", async () => {
+    const badUser = await lk("put", `/claims/${claimId}/approval-route/P4`, "head").send({
+      slot1: { approver_kind: "user", approver_user_id: "00000000-0000-4000-8000-000000009999" },
+    });
+    assert.equal(badUser.status, 422);
+    const badAction = await lk("put", `/claims/${claimId}/approval-route/DECISION`, "head").send({
+      slot1: { approver_kind: "role", approver_role: "director" },
+    });
+    assert.equal(badAction.status, 422);
+  });
 });
