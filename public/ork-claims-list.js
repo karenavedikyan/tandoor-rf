@@ -799,14 +799,15 @@
             '<section class="ork-new-claim-card" id="ork-new-claim-card">' +
             '<h2 class="ork-h2">Новая рекламация</h2>' +
             '<div class="ork-new-claim-grid">' +
-            '<label>Клиент<input type="search" class="field__input" id="ork-new-client-q" placeholder="Поиск в ЛК" value="' + esc(ui.newClaimClientQ) + '"></label>' +
-            '<div class="ork-new-claim-pick" id="ork-new-client-pick">' + (pick ? esc(pick.label) : "Выберите клиента из подсказок") + "</div>" +
-            '<label>Менеджер<input class="field__input" readonly value="' + esc(pick && pick.manager ? pick.manager : "") + '"></label>' +
-            '<label>Категория<select class="field__input" id="ork-new-cat"><option value="VH">ВХ</option><option value="MK">МК</option><option value="HW">Фурнитура</option><option value="NP">НП</option></select></label>' +
-            '<label>Тип<select class="field__input" id="ork-new-type"><option value="defect">брак</option><option value="mechanical">механика</option><option value="shortage">недопоставка</option></select></label>' +
-            '<label>Сумма ₽<input type="number" class="field__input" id="ork-new-amount" min="0" step="0.01"></label>' +
-            '<label>Срок<input type="date" class="field__input" id="ork-new-due"></label>' +
-            '<fieldset class="ork-new-claim-lead"><legend>Кто ведёт</legend>' +
+            '<label class="ork-new-claim-field">Клиент<input type="search" class="field__input" id="ork-new-client-q" placeholder="Поиск в ЛК" value="' +
+            esc(ui.newClaimClientQ) + '"><span class="ork-new-claim-hint" id="ork-new-client-pick">' +
+            (pick ? esc(pick.label) : "Выберите клиента из подсказок") + "</span></label>" +
+            '<label class="ork-new-claim-field">Менеджер<input class="field__input" readonly value="' + esc(pick && pick.manager ? pick.manager : "") + '"></label>' +
+            '<label class="ork-new-claim-field">Категория<select class="field__input" id="ork-new-cat"><option value="VH">ВХ</option><option value="MK">МК</option><option value="HW">Фурнитура</option><option value="NP">НП</option></select></label>' +
+            '<label class="ork-new-claim-field">Тип<select class="field__input" id="ork-new-type"><option value="defect">брак</option><option value="mechanical">механика</option><option value="shortage">недопоставка</option></select></label>' +
+            '<label class="ork-new-claim-field">Сумма ₽<input type="number" class="field__input" id="ork-new-amount" min="0" step="0.01"></label>' +
+            '<label class="ork-new-claim-field">Срок<input type="date" class="field__input" id="ork-new-due"></label>' +
+            '<fieldset class="ork-new-claim-lead ork-new-claim-field"><legend>Кто ведёт</legend>' +
             '<label><input type="radio" name="ork-new-lead" value="agents" checked> Агенты</label>' +
             '<label><input type="radio" name="ork-new-lead" value="manual"> Я, вручную</label></fieldset>' +
             '<label class="ork-new-claim-desc">Что случилось<textarea class="ork-textarea" id="ork-new-desc" rows="3" placeholder="Коротко: товар, дефект, чего хочет клиент"></textarea></label>' +

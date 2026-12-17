@@ -1453,10 +1453,24 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
   background: var(--rf-surface);
 }
 .ork-new-claim-grid {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; align-items: end;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px 16px;
+  align-items: start;
 }
+@media (max-width: 900px) {
+  .ork-new-claim-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 520px) {
+  .ork-new-claim-grid { grid-template-columns: 1fr; }
+}
+.ork-new-claim-field {
+  display: flex; flex-direction: column; gap: 6px; margin: 0; min-width: 0;
+}
+.ork-new-claim-hint { font-size: 12px; line-height: 1.35; color: var(--rf-text-muted); }
 .ork-new-claim-desc { grid-column: 1 / -1; }
-.ork-new-claim-lead { grid-column: 1 / -1; border: 0; padding: 0; display: flex; gap: 16px; flex-wrap: wrap; }
+.ork-new-claim-lead { border: 0; padding: 0; margin: 0; display: flex; gap: 16px; flex-wrap: wrap; align-items: center; min-height: 38px; }
+.ork-new-claim-lead legend { font-size: inherit; padding: 0; margin: 0 8px 0 0; }
 .ork-new-claim-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
 .ork-new-client-suggest { list-style: none; padding: 0; margin: 8px 0 0; }
 .ork-manual-lead__btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }

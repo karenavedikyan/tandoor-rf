@@ -187,6 +187,11 @@ describe("ORK manual lead screenshots", { concurrency: false }, () => {
     }
     if (setup) await setup(page);
     await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+    await page.evaluate(() => {
+      const el = document.activeElement;
+      if (el && el instanceof HTMLElement) el.blur();
+      document.body.focus();
+    });
     await page.waitForTimeout(500);
     assert.equal(errors.length, 0, errors.join("; "));
     assert.equal(httpFails.length, 0, httpFails.join("; "));

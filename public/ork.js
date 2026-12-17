@@ -1166,7 +1166,7 @@
         }).join("") + "</select>";
     }
     var btns = "";
-    if (!closed && ml.can_take) {
+    if (!closed && ml.can_take && !ml.failure_agent_lead) {
       btns += '<button type="button" class="workspace-button workspace-button--primary" data-claim-take-manual>Взять в работу</button>';
     }
     if (!closed && ml.can_release) {
