@@ -1521,10 +1521,34 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
 .ork-agent-card__manual-links { margin: 8px 0 4px; display: flex; flex-wrap: wrap; gap: 8px; }
 
 .ork-cl-bulk-bar {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; width: 100%;
+  display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 6px 10px;
+  max-width: 100%; vertical-align: middle;
 }
-.ork-cl-bulk-bar__label { font-weight: 600; margin-right: 4px; }
-.ork-cl-bulk-bar__btn { display: inline-flex; align-items: center; gap: 6px; }
+.ork-cl-bulk-bar__label { font-weight: 600; white-space: nowrap; }
+.ork-cl-bulk-bar__btn { padding: 6px 10px; font-size: 13px; min-height: 0; }
+.ork-cl-bulk-bar__btn--danger { color: #fff; background: #e25252; border-color: #e25252; }
+.ork-cl-bulk-bar__link { white-space: nowrap; }
+.ork-cl-claim-pin { display: flex; align-items: flex-start; gap: 8px; }
+.ork-cl-claim-pin__main { min-width: 0; flex: 1; }
+.ork-ico-archive {
+  display: inline-block; width: 16px; height: 16px; background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 8v13H3V8'/%3E%3Cpath d='M1 3h22v5H1z'/%3E%3Cpath d='M10 12h4'/%3E%3C/svg%3E") center / contain no-repeat;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 8v13H3V8'/%3E%3Cpath d='M1 3h22v5H1z'/%3E%3Cpath d='M10 12h4'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.ork-lc-row__num { font-weight: 600; }
+.ork-lc-row__client { font-weight: 400; color: var(--rf-text); }
+.ork-lc-ok-txt { margin-left: 6px; }
+@media (max-width: 520px) {
+  .ork-cl-bulk-bar { flex-wrap: wrap; max-width: 100%; }
+  .ork-lc-overlay { align-items: flex-end; padding: 0; }
+  .ork-lc-modal {
+    width: 100%; max-width: 100%; border-radius: 12px 12px 0 0; margin: 0;
+    max-height: 85vh;
+  }
+}
+@media (min-width: 900px) {
+  .ork-cl-stats-arch-line { white-space: nowrap; }
+}
 .ork-cl-rowchk { display: inline-flex; align-items: center; gap: 8px; margin-right: 8px; vertical-align: middle; }
 .ork-cl-rowchk--mcard { margin-right: 6px; flex-shrink: 0; }
 .ork-mcard__top { display: flex; align-items: flex-start; gap: 8px; }
