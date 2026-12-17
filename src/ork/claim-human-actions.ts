@@ -4,7 +4,7 @@ import { buildDeliveryId, deliverSoon, enqueueAgentEvent } from "./agent-webhook
 import { enqueueApprovalMessengerDeliveries } from "./messenger/delivery";
 import { maybeSendAdminCopy } from "./admin-copy";
 import { maybeNotifyProjectExperts, listActiveProjectExperts, expertWantsClaim } from "./expert-inform";
-import { actionCodeForClaim, mapStageToActionCode, pickHumanApprovalInserts, resolveApprovers, uniqueApproversForPicker } from "./approval-resolve";
+import { actionCodeForClaim, pickHumanApprovalInserts, resolveApprovers, uniqueApproversForPicker } from "./approval-resolve";
 import { toMskIso } from "./format";
 import { orkStageTitle } from "./stage-catalog";
 import { OrkError } from "./errors";
