@@ -1263,7 +1263,7 @@
     return '<div class="ork-emp-form" data-emp-form="1">' +
       '<div class="ork-emp-form__row"><span class="ork-field__label">Роли</span><div class="ork-emp-form__tags">' + roleTags + "</div></div>" +
       catBlock +
-      '<label class="ork-check"><input type="checkbox" data-emp-factory"' + (factory ? " checked" : "") +
+      '<label class="ork-check"><input type="checkbox" data-emp-factory' + (factory ? " checked" : "") +
       '> Координатор фабрики (стадии «Ф»)</label>' +
       '<label class="ork-field ork-field--compact"><span class="ork-field__label">ID в Битрикс24</span>' +
       '<input class="field__input" data-emp-b24 inputmode="numeric" pattern="[0-9]*" value="' + esc(b24) + '"></label>' +
@@ -1316,7 +1316,7 @@
       '<input type="search" class="field__input" id="ork-emp-search" placeholder="Имя, роль или направление" value="' +
       esc(settingsEmployeesQuery) + '"></label>' + addBtn + "</div>" +
       addBlock +
-      '<div class="ork-emp-list">' + listBody + "</div></div>" +
+      '<div class="ork-emp-list" id="ork-emp-list">' + listBody + "</div></div>" +
       '<aside class="ork-settings-aside">' +
       '<section class="ork-settings-card"><h3 class="ork-h2">Кто видит раздел «ОРК»</h3>' +
       "<p class=\"ork-muted\">Сотрудники из этого списка, администратор и директор. У остальных раздела в меню нет, рекламации им не видны. Согласующий не из списка видит только «Согласования», пока к нему есть запросы.</p></section>" +

@@ -20,6 +20,7 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
   let adminUserId: string;
   let specialistUserId: string;
   let disposableOrkUserId: string;
+  let factoryExpertUserId: string;
 
   before(async () => {
     fx = await startBrowserHttpFixture({
@@ -68,22 +69,32 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
       fullName: "На удаление из ОРК",
       role: "manager",
     });
+    const factoryExpert = await createTestUser({
+      databaseUrl: fx.databaseUrl,
+      email: "ork-settings-factory@test.local",
+      password: fx.password,
+      fullName: "Ксения Фабрика",
+      role: "manager",
+    });
     adminUserId = admin.id;
     specialistUserId = specialist.id;
     disposableOrkUserId = disposable.id;
+    factoryExpertUserId = factoryExpert.id;
     await pool.query(
-      `INSERT INTO ork_profiles (user_id, ork_role, ork_roles, b24_user_id, active, factory_coordinator) VALUES
-        ($1::uuid, 'ork_head', ARRAY['ork_head']::text[], 111318, TRUE, TRUE),
-        ($2::uuid, 'ork_executor', ARRAY['ork_executor']::text[], 111319, TRUE, FALSE),
-        ($3::uuid, 'sales_head', ARRAY['sales_head']::text[], 12, TRUE, FALSE),
-        ($4::uuid, 'client_manager', ARRAY['client_manager']::text[], 111320, TRUE, FALSE)
+      `INSERT INTO ork_profiles (user_id, ork_role, ork_roles, b24_user_id, active, factory_coordinator, expert_categories) VALUES
+        ($1::uuid, 'ork_head', ARRAY['ork_head']::text[], 111318, TRUE, FALSE, ARRAY[]::text[]),
+        ($2::uuid, 'ork_executor', ARRAY['ork_executor']::text[], 111319, TRUE, FALSE, ARRAY[]::text[]),
+        ($3::uuid, 'sales_head', ARRAY['sales_head']::text[], 12, TRUE, FALSE, ARRAY[]::text[]),
+        ($4::uuid, 'client_manager', ARRAY['client_manager']::text[], 111320, TRUE, FALSE, ARRAY[]::text[]),
+        ($5::uuid, 'project_expert', ARRAY['project_expert']::text[], 111321, TRUE, TRUE, ARRAY['VH']::text[])
        ON CONFLICT (user_id) DO UPDATE SET
          ork_role = EXCLUDED.ork_role,
          ork_roles = EXCLUDED.ork_roles,
          b24_user_id = EXCLUDED.b24_user_id,
          active = EXCLUDED.active,
-         factory_coordinator = EXCLUDED.factory_coordinator`,
-      [admin.id, specialist.id, rop.id, disposable.id],
+         factory_coordinator = EXCLUDED.factory_coordinator,
+         expert_categories = EXCLUDED.expert_categories`,
+      [admin.id, specialist.id, rop.id, disposable.id, factoryExpert.id],
     );
     await pool.end();
 
@@ -263,13 +274,15 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
     await page.goto(`${fx.baseUrl}/ork/settings?tab=employees`, { waitUntil: "networkidle" });
     await page.waitForSelector("#ork-emp-search", { timeout: 15_000 });
     const search = page.locator("#ork-emp-search");
+    const rowCount = () => page.locator("#ork-emp-list .ork-emp-row").count();
+    assert.ok((await rowCount()) >= 4, "expected several employees in seed");
     await search.click();
-    for (const ch of ["Г", "о", "н"]) {
-      await search.press(ch);
-      assert.equal(await search.evaluate((el) => document.activeElement === el), true);
-    }
+    await page.keyboard.type("Ксе");
+    assert.equal(await search.evaluate((el) => document.activeElement === el), true);
+    assert.equal(await rowCount(), 1, "search «Ксе» must leave one row");
+    assert.match(await page.locator("#ork-emp-list").innerText(), /Ксения/);
     await search.fill("");
-    await page.locator(`[data-emp-edit="${adminUserId}"]`).click();
+    await page.locator(`[data-emp-edit="${factoryExpertUserId}"]`).click();
     await page.waitForSelector("[data-emp-factory]", { timeout: 5000 });
     assert.equal(await page.locator("[data-emp-factory]").isChecked(), true);
     await page.locator("[data-emp-factory]").click();
@@ -278,12 +291,16 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
       () => !document.querySelector(".ork-emp-form"),
       { timeout: 15_000 },
     );
-    await page.locator(`[data-emp-edit="${adminUserId}"]`).click();
+    await page.locator(`[data-emp-edit="${factoryExpertUserId}"]`).click();
     await page.waitForSelector("[data-emp-factory]", { timeout: 5000 });
     assert.equal(await page.locator("[data-emp-factory]").isChecked(), false);
     await page.locator("[data-emp-factory]").click();
     await page.locator("[data-emp-save]").click();
     await page.waitForFunction(() => !document.querySelector(".ork-emp-form"), { timeout: 15_000 });
+    await page.locator(`[data-emp-edit="${factoryExpertUserId}"]`).click();
+    await page.waitForSelector("[data-emp-factory]", { timeout: 5000 });
+    assert.equal(await page.locator("[data-emp-factory]").isChecked(), true);
+    await page.locator("[data-emp-cancel]").click();
 
     await page.locator(`[data-emp-edit="${specialistUserId}"]`).click();
     await page.waitForSelector('[data-emp-role="project_expert"]', { timeout: 5000 });
@@ -292,7 +309,7 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
     await page.locator('[data-emp-cat="VH"]').click();
     await page.locator("[data-emp-save]").click();
     await page.waitForFunction(() => !document.querySelector(".ork-emp-form"), { timeout: 15_000 });
-    assert.match(await page.locator(".ork-emp-list").innerText(), /Эксперт проекта|ВХ/);
+    assert.match(await page.locator("#ork-emp-list").innerText(), /Эксперт проекта|ВХ/);
 
     await page.locator(`[data-emp-edit="${specialistUserId}"]`).click();
     await page.waitForSelector("[data-emp-save]", { timeout: 5000 });
