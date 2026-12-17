@@ -1015,7 +1015,15 @@ export function createOrkLkRouter(): express.Router {
     if (!canViewClaimApprovalRoute(actor) || actorIsProjectExpert(actor.orkRoles)) {
       throw new OrkError(403, "FORBIDDEN", "Путь согласования недоступен.");
     }
-    return getClaimApprovalRoute(pool, id, actor);
+    const route = await getClaimApprovalRoute(pool, id, actor);
+    const overridden = await pool.query<{ action_code: string }>(
+      `SELECT DISTINCT action_code FROM ork_claim_approval_route WHERE claim_id = $1::uuid`,
+      [id],
+    );
+    return {
+      ...route,
+      claim_override_actions: overridden.rows.map((row) => row.action_code),
+    };
   }));
 
   router.put("/claims/:id/approval-route/:actionCode", handle(async ({ pool, actor, req }) => {
