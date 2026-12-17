@@ -106,10 +106,13 @@ export async function updateAdminNotifySettings(
 
 export async function listWebhookDeliveries(pool: Pool, eventType: string | null, limit = 100) {
   const r = await pool.query(
-    `SELECT id::text, delivery_id, event_type, status, attempts, last_http_status, delivered_at, created_at, updated_at
-       FROM ork_agent_webhook_outbox
-      WHERE ($1::text IS NULL OR event_type = $1)
-      ORDER BY created_at DESC LIMIT $2`,
+    `SELECT o.id::text, o.delivery_id, o.event_type, o.status, o.attempts, o.last_http_status, o.delivered_at,
+            o.created_at, o.updated_at,
+            COALESCE(NULLIF(TRIM(o.payload->>'claim_no'), ''), c.claim_no) AS claim_no
+       FROM ork_agent_webhook_outbox o
+       LEFT JOIN ork_claims c ON c.b24_task_id = (NULLIF(o.payload->>'claim_b24_task_id', ''))::bigint
+      WHERE ($1::text IS NULL OR o.event_type = $1)
+      ORDER BY o.created_at DESC LIMIT $2`,
     [eventType, limit],
   );
   return r.rows;

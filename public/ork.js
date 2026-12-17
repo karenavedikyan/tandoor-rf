@@ -627,8 +627,23 @@
     ping: "Проверка связи",
     "approval.decided": "Решение по согласованию",
     "approval.overdue": "Просрочено согласование",
+    "approval.cancelled": "Согласование отменено",
+    "approval.requested_by_human": "Запрос согласования от сотрудника",
+    "claim.created": "Рекламация создана",
+    "claim.assigned": "Назначен ответственный",
+    "claim.taken": "Рекламация взята в работу",
+    "claim.released": "Рекламация возвращена агенту",
     "claim.stage_changed": "Смена этапа",
     "claim.updated": "Обновление рекламации",
+    "claim.updated_by_human": "Рекламация изменена сотрудником",
+    "claim.draft_decided": "Решение по черновику",
+    "claim.expert_requested": "Запрос эксперту",
+    "claim.expert_answered": "Эксперт ответил",
+    "claim.comment": "Комментарий в рекламации",
+    "claim.archived": "Рекламация в архиве",
+    "claim.unarchived": "Рекламация возвращена из архива",
+    "claim.deleted": "Рекламация удалена",
+    "claim.restored": "Рекламация восстановлена",
   };
   var LK_ROLE_LABELS = {
     admin: "Администратор ЛК",
@@ -1649,7 +1664,22 @@
   }
 
   function webhookEventLabel(eventType) {
-    return WEBHOOK_EVENT_LABELS[eventType] || eventType || "—";
+    if (!eventType) return "—";
+    return WEBHOOK_EVENT_LABELS[eventType] || "Другое событие";
+  }
+
+  function webhookEventLabelTitle(eventType) {
+    if (!eventType || WEBHOOK_EVENT_LABELS[eventType]) return "";
+    return eventType;
+  }
+
+  function webhookEventFilterOptionsHtml() {
+    var codes = Object.keys(WEBHOOK_EVENT_LABELS).sort(function (a, b) {
+      return WEBHOOK_EVENT_LABELS[a].localeCompare(WEBHOOK_EVENT_LABELS[b], "ru");
+    });
+    return '<option value="">Все события</option>' + codes.map(function (code) {
+      return '<option value="' + esc(code) + '">' + esc(WEBHOOK_EVENT_LABELS[code]) + "</option>";
+    }).join("");
   }
 
   function webhookDeliveryStatusLabel(row) {
@@ -1668,7 +1698,7 @@
       '<section class="ork-settings-card"><h3 class="ork-h2">Доставка исполнителю</h3>' + readOnly +
       (canTech
         ? '<div class="ork-webhook-toolbar"><label class="ork-field"><span class="ork-field__label">Событие</span>' +
-          '<input class="field__input" id="ork-webhook-event-filter" placeholder="approval.decided"></label>' +
+          '<select class="field__input" id="ork-webhook-event-filter">' + webhookEventFilterOptionsHtml() + "</select></label>" +
           '<button type="button" class="workspace-button workspace-button--secondary" id="ork-webhook-refresh">Обновить</button>' +
           '<button type="button" class="workspace-button workspace-button--secondary" id="ork-webhook-test">Проверить связь</button></div>'
         : "") +
@@ -1749,16 +1779,23 @@
       var filterEl = el.querySelector("#ork-webhook-event-filter");
       var listEl = el.querySelector("#ork-webhook-log");
       if (!listEl) return;
-      var q = filterEl && filterEl.value ? "?event=" + encodeURIComponent(filterEl.value.trim()) : "";
+      var q = filterEl && filterEl.value ? "?event=" + encodeURIComponent(filterEl.value) : "";
       request("/api/ork/settings/webhook-deliveries" + q).then(function (r) {
         listEl.innerHTML = (r.items || []).slice(0, 20).map(function (row) {
           var statusCls = row.status === "delivered" ? " ork-webhook-status--ok" : " ork-webhook-status--retry";
+          var labelTitle = webhookEventLabelTitle(row.event_type);
+          var labelHtml = labelTitle
+            ? '<span title="' + esc(labelTitle) + '">' + esc(webhookEventLabel(row.event_type)) + "</span>"
+            : esc(webhookEventLabel(row.event_type));
+          var claimHtml = row.claim_no ? " · №" + esc(String(row.claim_no)) : "";
           return "<li><span class=\"ork-muted\">" + fmtDate(row.created_at) + "</span> " +
-            esc(webhookEventLabel(row.event_type)) + " · №— · " +
+            labelHtml + claimHtml + " · " +
             '<span class="ork-webhook-status' + statusCls + '">' + esc(webhookDeliveryStatusLabel(row)) + "</span></li>";
         }).join("") || '<li class="ork-audit-empty">Событий пока нет</li>';
       }).catch(function () { listEl.innerHTML = '<li class="ork-muted">Не удалось загрузить журнал</li>'; });
     }
+    var filterEl = el.querySelector("#ork-webhook-event-filter");
+    if (filterEl) filterEl.addEventListener("change", loadWebhookLog);
     var refreshBtn = el.querySelector("#ork-webhook-refresh");
     if (refreshBtn) refreshBtn.addEventListener("click", loadWebhookLog);
     var testBtn = el.querySelector("#ork-webhook-test");
