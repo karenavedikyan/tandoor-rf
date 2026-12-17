@@ -223,10 +223,17 @@
     var p = data.permissions || {};
     var sources = data.sources || [];
 
-    var adminBtns = p.canApprove
-      ? '<button type="button" class="workspace-button workspace-button--primary" id="kb-approve">Подтвердить</button> ' +
-        '<button type="button" class="workspace-button workspace-button--secondary" id="kb-archive">В архив</button> '
-      : "";
+    var adminBtns = "";
+    if (p.canApprove) {
+      if (e.status === "draft" || e.status === "review") {
+        adminBtns +=
+          '<button type="button" class="workspace-button workspace-button--primary" id="kb-approve">Подтвердить</button> ';
+      }
+      if (e.status !== "archive") {
+        adminBtns +=
+          '<button type="button" class="workspace-button workspace-button--secondary" id="kb-archive">В архив</button> ';
+      }
+    }
     if (p.canEdit && !editOpen) {
       adminBtns += '<button type="button" class="workspace-button workspace-button--secondary" id="kb-edit-open">Изменить</button>';
     }
@@ -271,18 +278,18 @@
       );
     }).join("");
     var editPanel =
-      '<div id="kb-edit-panel" class="ork-action-form kb-edit-panel' +
+      '<div id="kb-edit-panel" class="kb-edit-panel' +
       (editOpen ? "" : " clients-hidden") +
-      '"><label>Текст<textarea id="kb-edit-text" class="ork-textarea" rows="8">' +
+      '"><label class="kb-edit-block">Текст<textarea id="kb-edit-text" class="ork-textarea" rows="8">' +
       esc(e.text) +
-      '</textarea></label><p class="ork-muted">Поля «ключ — значение»</p><div id="kb-field-rows">' +
+      '</textarea></label><div class="kb-edit-block"><h3 class="kb-edit-subtitle">Поля «ключ — значение»</h3><div id="kb-field-rows">' +
       fieldRows +
-      '</div><button type="button" class="workspace-button workspace-button--secondary" id="kb-field-add">+ поле</button>' +
-      '<p class="ork-muted">Отделы</p><div class="kb-dept-checks">' +
+      '</div><button type="button" class="workspace-button workspace-button--secondary" id="kb-field-add">+ поле</button></div>' +
+      '<div class="kb-edit-block"><h3 class="kb-edit-subtitle">Отделы</h3><div class="kb-dept-checks">' +
       deptChecks +
-      '</div><label>Теги (через запятую)<input id="kb-edit-tags" class="field__input" type="text" value="' +
+      '</div></div><label class="kb-edit-block kb-edit-tags">Теги (через запятую)<input id="kb-edit-tags" class="field__input" type="text" value="' +
       esc((e.tags || []).join(", ")) +
-      '" /></label><div class="ork-action-form__btns"><button type="button" class="workspace-button workspace-button--primary" id="kb-save-edit">Сохранить</button><button type="button" class="workspace-button workspace-button--secondary" id="kb-edit-cancel">Отмена</button></div></div>';
+      '" /></label><div class="ork-action-form__btns kb-edit-actions"><button type="button" class="workspace-button workspace-button--primary" id="kb-save-edit">Сохранить</button><button type="button" class="workspace-button workspace-button--secondary" id="kb-edit-cancel">Отмена</button></div></div>';
 
     var versions = (data.versions || [])
       .map(function (v) {
