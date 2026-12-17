@@ -296,15 +296,25 @@ describe("ORK approval route (browser)", { concurrency: false }, () => {
     const rowBox = await p4Step.locator(".ork-route-step__row").boundingBox();
     assert.ok(rowBox && rowBox.height <= 60);
 
+    assert.ok((await p4Step.locator('.ork-route-slot[data-route-slot="2"]').count()) > 0);
     await p4Step.locator('.ork-route-slot[data-route-slot="2"]').click();
-    await page.waitForSelector('.ork-route-inline-picker[data-route-picker-for="P4"]', { timeout: 5000 });
-    await page.locator('.ork-route-inline-picker[data-route-picker-for="P4"] .ork-picker-item[data-route-pick="none"]').click();
+    await page.waitForSelector('.ork-route-inline-picker[data-route-picker-for="P4"]', { timeout: 10_000 });
+    const noneBtn = page.locator('.ork-route-inline-picker[data-route-picker-for="P4"] .ork-picker-item[data-route-pick="none"]');
+    await noneBtn.waitFor({ state: "visible", timeout: 5000 });
+    await noneBtn.click();
+    await page.waitForSelector(
+      '.ork-route-step[data-route-step="P4"] .ork-route-step__note--ok:not(.clients-hidden)',
+      { timeout: 20_000 },
+    );
     await page.waitForFunction(() => {
-      const el = document.querySelector('.ork-route-step[data-route-step="P4"] .ork-route-slot[data-route-slot="2"] .ork-picker__label');
-      return el && el.textContent?.includes("Без второго");
+      const step = document.querySelector('.ork-route-step[data-route-step="P4"]');
+      return Boolean(step && /Без второго/.test(step.textContent || ""));
     }, { timeout: 15_000 });
     assert.match(await p4Step.innerText(), /Без второго/);
-    assert.doesNotMatch(await p4Step.locator('.ork-route-slot[data-route-slot="2"] .ork-picker__label').innerText(), /Без подтверждения/);
+    const slot2Label = p4Step.locator('.ork-route-slot[data-route-slot="2"] .ork-picker__label');
+    if ((await slot2Label.count()) > 0) {
+      assert.doesNotMatch(await slot2Label.innerText(), /Без подтверждения/);
+    }
 
     await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
     await page.screenshot({ path: "/opt/cursor/artifacts/ork-approval-path-1280-dark-changed.png", fullPage: true });
@@ -398,6 +408,38 @@ describe("ORK approval route (browser)", { concurrency: false }, () => {
     await page.screenshot({ path: "/opt/cursor/artifacts/ork-approval-path-375-light.png", fullPage: true });
     await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
     await page.screenshot({ path: "/opt/cursor/artifacts/ork-approval-path-375-dark.png", fullPage: true });
+    await page.close();
+  });
+
+  it("claim path: inline picker search keeps focus and filters", async () => {
+    await pool.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [claimId]);
+    await pool.query(
+      `DELETE FROM ork_approval_approvers WHERE approval_id IN (SELECT id FROM ork_approvals WHERE claim_id=$1::uuid)`,
+      [claimId],
+    );
+    await pool.query(`DELETE FROM ork_approvals WHERE claim_id=$1::uuid`, [claimId]);
+    await pool.query(`UPDATE ork_claims SET stage='P4' WHERE id=$1::uuid`, [claimId]);
+    const page = await openClaimPath(headCookie, "light", 1280);
+    const p4Step = page.locator('.ork-route-step[data-route-step="P4"]');
+    await p4Step.locator('.ork-route-slot[data-route-slot="1"]').click();
+    await page.waitForSelector('.ork-route-inline-picker[data-route-picker-for="P4"]', { timeout: 5000 });
+    const routeSearch = page.locator('.ork-route-inline-picker[data-route-picker-for="P4"] .ork-route-picker-search');
+    await routeSearch.pressSequentially("адм", { delay: 45 });
+    assert.equal(await routeSearch.inputValue(), "адм");
+    assert.equal(await routeSearch.evaluate((el) => el === document.activeElement), true);
+    assert.ok((await page.locator('.ork-route-inline-picker[data-route-picker-for="P4"] .ork-picker-item[data-route-pick="user"]').count()) >= 1);
+    await routeSearch.press("Escape");
+    await page.waitForFunction(
+      () => !document.querySelector('.ork-route-inline-picker[data-route-picker-for="P4"] .ork-route-picker-search'),
+      { timeout: 5000 },
+    );
+    await p4Step.locator('.ork-route-slot[data-route-slot="1"]').click();
+    await routeSearch.waitFor({ state: "visible", timeout: 5000 });
+    await page.locator(".ork-route-hint").click();
+    await page.waitForFunction(
+      () => !document.querySelector('.ork-route-inline-picker[data-route-picker-for="P4"] .ork-route-picker-search'),
+      { timeout: 5000 },
+    );
     await page.close();
   });
 

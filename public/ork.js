@@ -2603,8 +2603,28 @@
       var opts = routeApproverOptions(route);
       var host = root.querySelector('[data-route-picker-for="' + actionCode + '"]');
       if (!host) return;
-      var needle = "";
+      host.innerHTML =
+        '<input type="search" class="field__input ork-route-picker-search" placeholder="Сотрудник или должность" autocomplete="off">' +
+        '<div class="ork-route-picker-list" data-route-picker-list></div>';
+      var searchEl = host.querySelector(".ork-route-picker-search");
+      var listEl = host.querySelector("[data-route-picker-list]");
+      if (!searchEl || !listEl) return;
+      function closeRoutePicker() {
+        root.removeEventListener("click", onRootClick, true);
+        claimRoutePicker = null;
+        renderClaim(data);
+      }
+      function onRootClick(ev) {
+        var t = ev.target;
+        if (host.contains(t)) return;
+        if (t && t.closest && t.closest(".ork-route-slot, .ork-route-add-second")) return;
+        closeRoutePicker();
+      }
+      root.addEventListener("click", onRootClick, true);
+      searchEl.focus();
+
       function renderPickList() {
+        var needle = searchEl.value || "";
         var q = needle.toLowerCase();
         var users = (opts.users || []).filter(function (u) {
           return !q || u.full_name.toLowerCase().indexOf(q) >= 0;
@@ -2615,8 +2635,7 @@
         var noneBtn = slot === 1
           ? '<button type="button" class="ork-picker-item ork-picker-item--none" data-route-pick="none"><span class="ork-picker-item__main"><strong>Без подтверждения</strong></span></button>'
           : '<button type="button" class="ork-picker-item ork-picker-item--none" data-route-pick="none"><span class="ork-picker-item__main"><strong>Без второго</strong></span></button>';
-        host.innerHTML =
-          '<input type="search" class="field__input ork-route-picker-search" placeholder="Сотрудник или должность">' +
+        listEl.innerHTML =
           noneBtn +
           (pos.length ? '<p class="ork-picker-section">Должность</p>' + pos.map(function (p) {
             return '<button type="button" class="ork-picker-item" data-route-pick="role" data-role="' + esc(p.code) + '"><span class="ork-picker-item__main"><strong>' +
@@ -2626,15 +2645,9 @@
             return '<button type="button" class="ork-picker-item" data-route-pick="user" data-user="' + esc(u.id) + '"><span class="ork-picker-item__main"><strong>' +
               esc(u.full_name) + "</strong></span></button>";
           }).join("") : "");
-        var searchEl = host.querySelector(".ork-route-picker-search");
-        if (searchEl) {
-          searchEl.addEventListener("input", function (ev) {
-            needle = ev.target.value;
-            renderPickList();
-          });
-        }
-        host.querySelectorAll("[data-route-pick]").forEach(function (btn) {
+        listEl.querySelectorAll("[data-route-pick]").forEach(function (btn) {
           btn.addEventListener("click", function () {
+            root.removeEventListener("click", onRootClick, true);
             var kind = btn.getAttribute("data-route-pick");
             var body = {};
             if (kind === "none") {
@@ -2669,6 +2682,16 @@
           });
         });
       }
+      searchEl.addEventListener("input", function () {
+        renderPickList();
+      });
+      searchEl.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeRoutePicker();
+        }
+      });
       renderPickList();
     }
     root.querySelectorAll(".ork-route-slot").forEach(function (btn) {
