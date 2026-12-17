@@ -1515,3 +1515,27 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
 .ork-cl-agent-down { color: #e25252; font-size: 12px; }
 .ork-agent-card--manual-lead { border-color: var(--rf-primary-hover, #507f22); }
 .ork-agent-card__manual-links { margin: 8px 0 4px; display: flex; flex-wrap: wrap; gap: 8px; }
+
+.ork-cl-bulk { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ork-cl-bulk-h { margin: 0; font-size: 15px; font-weight: 700; }
+.ork-cl-rowchk { display: inline-flex; align-items: center; gap: 8px; margin-right: 8px; vertical-align: middle; }
+.ork-cl-rowchk input { margin: 0; }
+.ork-claim-row--selected { background: color-mix(in srgb, var(--rf-primary-hover, #507f22) 8%, var(--rf-surface)); }
+.ork-chip--danger { color: #e25252; border: 1px solid #e25252; background: color-mix(in srgb, #e25252 10%, var(--rf-surface)); }
+.ork-chip--muted { color: var(--rf-text-muted); border: 1px solid var(--rf-border); background: var(--rf-surface-muted); }
+.ork-lc-overlay {
+  position: fixed; inset: 0; z-index: 1200; background: color-mix(in srgb, #000 35%, transparent);
+  display: flex; align-items: center; justify-content: center; padding: 16px;
+}
+.ork-lc-modal {
+  width: min(480px, 100%); max-height: 90vh; overflow: auto; padding: 20px 22px; border-radius: var(--rf-radius);
+  background: var(--rf-surface); border: 1px solid var(--rf-border); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
+}
+.ork-lc-list { margin: 0 0 12px; padding-left: 18px; font-size: 14px; }
+.ork-lc-field { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; }
+.ork-lc-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.workspace-button--danger { border-color: #e25252; color: #fff; background: #e25252; }
+.ork-menu-danger { color: #e25252; }
+.ork-menu-sep { display: block; height: 1px; margin: 6px 0; background: var(--rf-border); border: 0; }
+.ork-lifecycle-note { margin: 0; font-size: 14px; line-height: 1.45; }
+.ork-claim-card--danger { border-color: color-mix(in srgb, #e25252 35%, var(--rf-border)); }

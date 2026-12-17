@@ -9,6 +9,7 @@ import { orkStageTitle } from "./stage-catalog";
 import { OrkValidationError, parseText } from "./validate";
 import { withTx, loadOrkSettings } from "./service";
 import { patchClaimStageByHuman } from "./claim-human-actions";
+import { assertClaimWritableByAgent } from "./claim-lifecycle";
 import { v3JsonManagerField } from "../clients/v3/json-paths";
 
 type Db = Pool | PoolClient;
@@ -18,12 +19,8 @@ export function isManualLeadClaim(manualBy: string | null | undefined): boolean 
 }
 
 export async function assertAgentMayWriteClaim(db: Db, claimId: string): Promise<void> {
-  const r = await db.query<{ manual_by: string | null }>(
-    `SELECT manual_by::text FROM ork_claims WHERE id = $1::uuid`,
-    [claimId],
-  );
-  if (!r.rows[0]) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
-  if (r.rows[0].manual_by) {
+  const row = await assertClaimWritableByAgent(db, claimId);
+  if (row.manual_by) {
     throw new OrkError(409, "manual_lead", "Рекламация ведётся вручную в ЛК; запись агента недоступна.");
   }
 }

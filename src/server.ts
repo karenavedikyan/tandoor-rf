@@ -51,6 +51,7 @@ import { createKbAgentApiRouter } from "./kb/agent-api-router";
 import { createKbLkRouter, kbFileUploadHandler } from "./kb/lk-router";
 import { startOrkAgentWebhookWorker } from "./ork/agent-webhook";
 import { startOrkApprovalReminderWorker } from "./ork/reminder-scheduler";
+import { startOrkClaimPurgeWorker } from "./ork/claim-lifecycle";
 import { loadOrkConfig } from "./ork/config";
 import { stageAttachmentHandler } from "./tan-tracker/attachments";
 import { publicHolderStageAttachmentHandler } from "./tan-tracker/public-holder";
@@ -572,6 +573,10 @@ export function startServer(): ReturnType<express.Application["listen"]> {
       if (ork.enabled && ork.reminderWorkerEnabled) {
         stopOrkApprovalReminderWorker = startOrkApprovalReminderWorker(pool).stop;
         console.log("ORK approval reminder worker enabled");
+      }
+      if (ork.enabled) {
+        startOrkClaimPurgeWorker(pool).stop;
+        console.log("ORK claim purge worker enabled");
       }
       void ensureApprovedTechnicalWebhooks(pool).catch(() =>
         console.error("Technical bot webhook: startup verification failed"),

@@ -16,6 +16,18 @@ import {
   loadOrkActor,
   type OrkActor,
 } from "./access";
+import {
+  archiveOrkClaims,
+  canArchiveDeleteClaims,
+  canManageDeletedClaims,
+  claimIsArchived,
+  claimIsSoftDeleted,
+  loadClaimLifecycleState,
+  purgeOrkClaimsPermanently,
+  restoreDeletedOrkClaims,
+  softDeleteOrkClaims,
+  unarchiveOrkClaims,
+} from "./claim-lifecycle";
 import { loadOrkDashboard } from "./dashboard";
 import { loadBitrix24Config } from "../bitrix24/config";
 import { findActiveSummaryPublicationMeta } from "../bitrix24/tasks/work-repository";
@@ -179,6 +191,7 @@ async function inboxFor(pool: Pool, actor: OrkActor) {
        JOIN ork_approvals a ON a.id = aa.approval_id
        JOIN ork_claims c ON c.id = a.claim_id
       WHERE aa.decision IS NULL AND a.status = 'pending'
+        AND c.archived_at IS NULL AND c.deleted_at IS NULL
         AND (aa.user_id = $1::uuid OR EXISTS (
           SELECT 1 FROM user_work_settings ws
           WHERE ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $1::uuid
@@ -248,6 +261,8 @@ export function createOrkLkRouter(): express.Router {
         canEditStageSettings: actor.canEditStageSettings,
         canEditTechnicalSettings: actor.canEditTechnicalSettings,
         canCreateClaim: canCreateOrkClaim(actor),
+        canArchiveClaims: canArchiveDeleteClaims(actor) && !actorIsProjectExpert(actor.orkRoles),
+        canManageDeletedClaims: canManageDeletedClaims(actor),
         b24UserId: actor.b24UserId, scope: actor.scope,
         receivesAdminCopies: adminNotify.userId === actor.userId,
       },
@@ -510,6 +525,40 @@ export function createOrkLkRouter(): express.Router {
     return { ok: true, message: r.message, outbox_id: r.outbox_id };
   }));
 
+  router.post("/claims/archive", handle(async ({ pool, actor, req }) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const r = await archiveOrkClaims(pool, actor, body);
+    await writeOrkAudit(pool, { channel: "lk", action: "claim.archive", actorUserId: actor.userId, details: { n: r.processed } });
+    return { ok: true, ...r };
+  }));
+
+  router.post("/claims/unarchive", handle(async ({ pool, actor, req }) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const r = await unarchiveOrkClaims(pool, actor, body);
+    await writeOrkAudit(pool, { channel: "lk", action: "claim.unarchive", actorUserId: actor.userId, details: { n: r.processed } });
+    return { ok: true, ...r };
+  }));
+
+  router.post("/claims/delete", handle(async ({ pool, actor, req }) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const r = await softDeleteOrkClaims(pool, actor, body);
+    await writeOrkAudit(pool, { channel: "lk", action: "claim.delete", actorUserId: actor.userId, details: { n: r.processed } });
+    return { ok: true, ...r };
+  }));
+
+  router.post("/claims/restore", handle(async ({ pool, actor, req }) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const r = await restoreDeletedOrkClaims(pool, actor, body);
+    await writeOrkAudit(pool, { channel: "lk", action: "claim.restore", actorUserId: actor.userId, details: { n: r.processed } });
+    return { ok: true, ...r };
+  }));
+
+  router.post("/claims/purge", handle(async ({ pool, actor, req }) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const r = await purgeOrkClaimsPermanently(pool, actor, body);
+    return { ok: true, ...r };
+  }));
+
   router.post("/claims/:id/compensation", handle(async ({ pool, actor, req }) => {
     if (!canEditOrkClaimSettings(actor)) {
       throw new OrkError(403, "FORBIDDEN", "Нет прав на отметку возмещения.");
@@ -548,15 +597,32 @@ export function createOrkLkRouter(): express.Router {
               c.srv_contractor_id::text, c.srv_contractor_name, c.srv_act_reference, c.srv_act_status,
               c.srv_contractor_responsibility, c.srv_recommendation,
               c.responsible_user_id::text, ru.full_name AS responsible_full_name, c.draft_decisions,
-              c.manual_by::text, c.manual_at, c.lk_source, mu.full_name AS manual_by_name
+              c.manual_by::text, c.manual_at, c.lk_source, mu.full_name AS manual_by_name,
+              c.archived_at, c.archive_reason, c.deleted_at, c.delete_reason,
+              au.full_name AS archived_by_name, du.full_name AS deleted_by_name
          FROM ork_claims c
          LEFT JOIN users ru ON ru.id = c.responsible_user_id
          LEFT JOIN users mu ON mu.id = c.manual_by
+         LEFT JOIN users au ON au.id = c.archived_by
+         LEFT JOIN users du ON du.id = c.deleted_by
         WHERE c.id=$1::uuid`,
       [id],
     );
     const claim = r.rows[0];
   if (!claim || !(await canViewClaim(pool, actor, claim))) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const lifecycle = await loadClaimLifecycleState(pool, id);
+    if (lifecycle && claimIsSoftDeleted(lifecycle) && !canManageDeletedClaims(actor)) {
+      throw new OrkError(404, "claim_deleted", "Рекламация удалена.");
+    }
+    if (lifecycle && claimIsArchived(lifecycle) && actorIsProjectExpert(actor.orkRoles) && !canArchiveDeleteClaims(actor)) {
+      throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    }
+    const lifecycleMode: "active" | "archived" | "deleted" =
+      lifecycle && claimIsSoftDeleted(lifecycle)
+        ? "deleted"
+        : lifecycle && claimIsArchived(lifecycle)
+          ? "archived"
+          : "active";
     if (!canSeeClientContacts(actor)) {
       claim.client_inn = "";
       claim.client_phone = "";
@@ -711,7 +777,8 @@ export function createOrkLkRouter(): express.Router {
       })),
     });
     const norms = slaNormsFromSettings(settings);
-    const canEditActions = canEditOrkClaimSettings(actor);
+    const canEditActions = canEditOrkClaimSettings(actor) && lifecycleMode === "active";
+    const canArchiveActions = canArchiveDeleteClaims(actor) && !actorIsProjectExpert(actor.orkRoles);
     const isExpertViewer = actorIsProjectExpert(actor.orkRoles);
     const enrichedDrafts = enrichTeam
       ? enrichClaimDrafts(
@@ -835,8 +902,24 @@ export function createOrkLkRouter(): express.Router {
       agents_catalog: enrichTeam
         ? catalogRes.rows.map((r) => ({ code: r.code, title: orkAgentDisplayTitle(r.code, r.title, catalogRes.rows) }))
         : [],
-      canEditSrv: canEditOrkClaimSettings(actor),
+      canEditSrv: canEditOrkClaimSettings(actor) && lifecycleMode === "active",
       canEditClaimActions: canEditActions,
+      canArchiveClaimActions: canArchiveActions,
+      canManageDeletedClaims: canManageDeletedClaims(actor),
+      lifecycle_mode: lifecycleMode,
+      lifecycle_banner: lifecycleMode === "archived"
+        ? {
+            at: claim.archived_at,
+            by: claim.archived_by_name,
+            reason: claim.archive_reason,
+          }
+        : lifecycleMode === "deleted"
+          ? {
+              at: claim.deleted_at,
+              by: claim.deleted_by_name,
+              reason: claim.delete_reason,
+            }
+          : null,
       isExpertViewer,
       agent_link: agentLink,
       manual_lead: enrichTeam

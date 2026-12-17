@@ -152,8 +152,16 @@ export function createOrkAgentApiRouter(): express.Router {
   router.get("/claims/:taskId", run("claims.get", async (pool, req) => {
     const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
     if (!taskId) throw new OrkValidationError("Поле b24_task_id обязательно.");
-    const row = await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
+    const includeArchived = req.query.include_archived === "1";
+    const row = await pool.query<{ id: string; archived_at: Date | null; deleted_at: Date | null }>(
+      `SELECT id::text, archived_at, deleted_at FROM ork_claims WHERE b24_task_id = $1`,
+      [taskId],
+    );
     if (!row.rows[0]) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const lc = row.rows[0];
+    if (!includeArchived && (lc.archived_at || lc.deleted_at)) {
+      throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    }
     const snapshot = await loadClaimAgentSnapshot(pool, row.rows[0].id);
     const summary = await loadClaimSummaryForAgent(pool, taskId!);
     return {
@@ -204,7 +212,8 @@ export function createOrkAgentApiRouter(): express.Router {
       if (!Number.isFinite(t)) throw new OrkValidationError("since: ожидается дата ISO 8601.");
       since = new Date(t).toISOString();
     }
-    const items = await listApprovalsForAgent(pool, (statusRaw || null) as "pending" | null, since);
+    const includeArchived = req.query.include_archived === "1";
+    const items = await listApprovalsForAgent(pool, (statusRaw || null) as "pending" | null, since, includeArchived);
     return { status: 200, body: { items } };
   }));
 

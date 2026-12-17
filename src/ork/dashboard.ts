@@ -261,7 +261,7 @@ export async function loadOrkDashboard(pool: Pool, actor: OrkActor, now = new Da
   const list = await loadOrkClaimsList(pool, actor);
   const settings = await loadOrkSettings(pool);
   const norms = slaNormsFromSettings(settings);
-  const openRows = list.items.filter((r) => !r.closed);
+  const openRows = list.items.filter((r) => r.list_bucket !== "archive" && !r.closed);
   const since30 = new Date(now.getTime() - MS_30D);
 
   let overdue = 0;
@@ -305,6 +305,7 @@ export async function loadOrkDashboard(pool: Pool, actor: OrkActor, now = new Da
   }
 
   const closed30d = list.items.filter((r) => {
+    if (r.list_bucket === "archive") return false;
     if (!r.closed) return false;
     const closed = new Date(String(r.closed));
     return !Number.isNaN(closed.getTime()) && closed >= since30;
