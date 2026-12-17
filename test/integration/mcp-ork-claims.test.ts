@@ -149,11 +149,11 @@ describe("MCP ork_claims filters and dates", { concurrency: false }, () => {
     });
   }
 
-  it("expert director sees only claims in expert categories", async () => {
+  it("director with project_expert sees all claims as LK director", async () => {
     const r = await rpc(`Bearer ${expertDirectorToken}`, { name: "ork_claims", arguments: { status: "all" } });
     const ids = parseItems(r.body).map((row) => row.id);
     assert.ok(ids.includes(claimVhId));
-    assert.equal(ids.includes(claimMkId), false);
+    assert.ok(ids.includes(claimMkId));
   });
 
   it("admin sees both seeded claims", async () => {

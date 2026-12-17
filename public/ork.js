@@ -3425,7 +3425,12 @@
   }
 
   function handleLoadError(err) {
-    if (err && err.status === 403) return showState("Нет доступа", "Раздел «Рекламации» доступен участникам ОРК, РОП и менеджерам по своим клиентам.");
+    if (err && err.status === 403) {
+      return showState(
+        "Недоступно для вашей роли",
+        "Раздел «ОРК» видят сотрудники ОРК, администратор и директор.",
+      );
+    }
     if (err && err.status === 404 && err.code === "claim_deleted") return showState("Рекламация удалена", "");
     if (err && err.status === 404) return showState("Не найдено", "Претензия не найдена или недоступна.");
     showState("Ошибка", (err && err.message) || "Повторите попытку позже.");

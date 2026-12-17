@@ -1,7 +1,6 @@
 import type { Pool, PoolClient } from "pg";
-import { loadAccessContext } from "../access/context";
 import { EFFECTIVE_USER_B24_SQL } from "../shared/b24-user-id";
-import type { UserRole } from "../shared/user";
+import { COUNT_OPEN_APPROVALS_FOR_USER_SQL } from "./pending-approval-sql";
 import type { OrkRole } from "./format";
 import { actorHasExpertCategoryScope, actorIncludesFactoryClaims, expertClaimVisibilitySql } from "./expert-scope";
 import {
@@ -31,6 +30,8 @@ export type OrkActor = {
   factoryCoordinator: boolean;
   scope: OrkScope;
   hasOrkAccess: boolean;
+  isOrkParticipant: boolean;
+  hasPendingApprovals: boolean;
 };
 
 const CLIENT_MANAGER_ROLE: OrkRole = "client_manager";
@@ -72,17 +73,11 @@ export async function loadOrkActor(db: Pool | PoolClient, userId: string): Promi
     else if (expert) scope = "expert";
   }
 
-  const hasApprovals = await db.query<{ n: string }>(
-    `SELECT COUNT(*)::text AS n FROM ork_approval_approvers aa WHERE aa.user_id = $1::uuid`,
-    [userId],
-  );
-  const hasPendingApprovals = Number(hasApprovals.rows[0]?.n ?? 0) > 0;
-  const ctx = await loadAccessContext(userId, row.role as UserRole);
-  const zoneBrowse =
-    ["manager", "regional_manager", "rop"].includes(row.role) && ctx.hasScopedClientAccess && !ctx.explicitlyDeniedAll;
+  const pendingRes = await db.query<{ n: string }>(COUNT_OPEN_APPROVALS_FOR_USER_SQL, [userId]);
+  const hasPendingApprovals = Number(pendingRes.rows[0]?.n ?? 0) > 0;
   const hasOrkProfile = Boolean(row.active && (orkRole || orkRoles.length));
-  const hasOrkAccess =
-    scope !== "none" || hasPendingApprovals || canConfigure || hasOrkProfile || zoneBrowse;
+  const isOrkParticipant = row.role === "admin" || row.role === "director" || hasOrkProfile;
+  const hasOrkAccess = isOrkParticipant || hasPendingApprovals;
 
   const effectiveScope = orkRoles.includes(CLIENT_MANAGER_ROLE) && !hasPendingApprovals && scope !== "all"
     ? "none"
@@ -106,7 +101,20 @@ export async function loadOrkActor(db: Pool | PoolClient, userId: string): Promi
     factoryCoordinator,
     scope: effectiveScope,
     hasOrkAccess,
+    isOrkParticipant,
+    hasPendingApprovals,
   };
+}
+
+/** Список рекламаций в ЛК: роли ОРК по scope или администратор/директор ЛК. */
+export function canListOrkClaims(actor: OrkActor): boolean {
+  if (actor.lkRole === "admin" || actor.lkRole === "director") return true;
+  return (
+    actor.scope === "all"
+    || actor.scope === "factory"
+    || actor.scope === "expert"
+    || actor.scope === "combined"
+  );
 }
 
 /** SQL predicate restricting ork_claims rows (alias `c`) to the actor's scope. */
@@ -162,6 +170,13 @@ export function canCreateOrkClaim(actor: OrkActor): boolean {
 
 /** Дашборд рекламаций: руководитель ОРК и администратор (ЛК или раздела). */
 export function canSeeOrkDashboard(actor: OrkActor): boolean {
-  if (actor.lkRole === "admin") return true;
+  if (actor.lkRole === "admin" || actor.lkRole === "director") return true;
   return actor.orkRoles.includes("ork_head") || actor.orkRoles.includes("ork_admin");
+}
+
+const ORK_MEMBER_ONLY_MESSAGE =
+  "Недоступно для вашей роли. Раздел «ОРК» видят сотрудники ОРК, администратор и директор.";
+
+export function orkMemberOnlyMessage(): string {
+  return ORK_MEMBER_ONLY_MESSAGE;
 }
