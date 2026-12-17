@@ -15,7 +15,7 @@ export type ResolvedApprover = {
 
 const ZONE_LK_ROLES = new Set(["manager", "regional_manager", "rop"]);
 
-async function activeDirectors(db: Db): Promise<string[]> {
+export async function activeDirectors(db: Db): Promise<string[]> {
   const r = await db.query<{ id: string }>(
     `SELECT u.id::text FROM users u WHERE u.status = 'active' AND u.role = 'director' ORDER BY u.created_at`,
   );
@@ -134,6 +134,157 @@ export type SecondRuleRow = {
   on_repeat: boolean;
 };
 
+export const ORK_APPROVAL_CATEGORIES = ["VH", "MK", "NP", "HW", "SRV"] as const;
+export type OrkApprovalCategory = (typeof ORK_APPROVAL_CATEGORIES)[number];
+
+export type StoredApproverSpec = {
+  approver_kind: "none" | "user" | "role";
+  approver_user_id: string | null;
+  approver_role: string | null;
+  broken: boolean;
+};
+
+export type ApproverRuleLayer = "claim" | "category" | "general";
+
+export function actionCodeForClaim(input: {
+  category: string | null;
+  clientIsTop: boolean;
+  clientIsKey: boolean;
+  stage: string;
+}): string {
+  let actionCode = mapStageToActionCode(input.stage, input.clientIsTop, input.clientIsKey);
+  if (input.category === "SRV") {
+    actionCode = input.stage === "P4" ? "SRV_P4" : "SRV_DECISION";
+  }
+  return actionCode;
+}
+
+export async function evaluateStoredRuleBroken(
+  db: Db,
+  spec: StoredApproverSpec,
+  clientGuid: string | null,
+): Promise<boolean> {
+  if (spec.approver_kind === "none") return false;
+  if (spec.broken) return true;
+  if (spec.approver_kind === "user") {
+    if (!spec.approver_user_id) return true;
+    const u = await userById(db, spec.approver_user_id);
+    return !u || u.status !== "active";
+  }
+  if (spec.approver_kind === "role" && spec.approver_role) {
+    const ids = await pickFromRole(db, spec.approver_role, clientGuid, null);
+    return !ids.length;
+  }
+  return true;
+}
+
+export async function loadCategoryApprovalRule(
+  db: Db,
+  actionCode: string,
+  category: string,
+): Promise<StoredApproverSpec | null> {
+  const r = await db.query<StoredApproverSpec>(
+    `SELECT approver_kind, approver_user_id::text, approver_role, broken
+       FROM ork_approval_category_rules WHERE action_code = $1 AND category = $2`,
+    [actionCode, category],
+  );
+  return r.rows[0] ?? null;
+}
+
+export async function loadClaimRouteSlot(
+  db: Db,
+  claimId: string,
+  actionCode: string,
+  slot: 1 | 2,
+): Promise<StoredApproverSpec | null> {
+  const r = await db.query<StoredApproverSpec>(
+    `SELECT approver_kind, approver_user_id::text, approver_role, FALSE AS broken
+       FROM ork_claim_approval_route WHERE claim_id = $1::uuid AND action_code = $2 AND slot = $3`,
+    [claimId, actionCode, slot],
+  );
+  return r.rows[0] ?? null;
+}
+
+export function approverReasonForDb(reason: string): string {
+  const allowed = new Set([
+    "requested", "threshold", "top_key", "repeat", "stage", "rule", "second", "fallback", "escalation", "superseded",
+    "category", "claim",
+  ]);
+  return allowed.has(reason) ? reason : "rule";
+}
+
+export async function resolvePrimaryRule(
+  db: Db,
+  input: { claimId: string | null; category: string | null; actionCode: string; stage: string; clientGuid: string | null },
+): Promise<{ spec: StoredApproverSpec; layer: ApproverRuleLayer } | null> {
+  const tryLayers: Array<{ layer: ApproverRuleLayer; load: () => Promise<StoredApproverSpec | null> }> = [
+    {
+      layer: "claim",
+      load: async () => (input.claimId ? loadClaimRouteSlot(db, input.claimId, input.actionCode, 1) : null),
+    },
+    {
+      layer: "category",
+      load: async () => (input.category ? loadCategoryApprovalRule(db, input.actionCode, input.category) : null),
+    },
+    {
+      layer: "general",
+      load: async () => {
+        let rule = await loadApprovalRule(db, input.actionCode);
+        if (!rule) {
+          const stage = input.stage?.trim() || input.actionCode;
+          await ensureActionRegistered(db, input.actionCode, stage, stage);
+          rule = await loadApprovalRule(db, "P4");
+        }
+        return rule
+          ? {
+              approver_kind: rule.approver_kind as StoredApproverSpec["approver_kind"],
+              approver_user_id: rule.approver_user_id,
+              approver_role: rule.approver_role,
+              broken: rule.broken,
+            }
+          : null;
+      },
+    },
+  ];
+  for (const entry of tryLayers) {
+    const raw = await entry.load();
+    if (!raw) continue;
+    if (raw.approver_kind === "none" && entry.layer !== "general") {
+      return { spec: raw, layer: entry.layer };
+    }
+    const broken = await evaluateStoredRuleBroken(db, raw, input.clientGuid);
+    if (broken && entry.layer !== "general") continue;
+    const spec = broken && entry.layer === "general" ? { ...raw, broken: true } : raw;
+    if (spec.approver_kind === "none" && entry.layer === "general") {
+      const fallback = await loadApprovalRule(db, "P4");
+      if (!fallback) return null;
+      return {
+        spec: {
+          approver_kind: fallback.approver_kind as StoredApproverSpec["approver_kind"],
+          approver_user_id: fallback.approver_user_id,
+          approver_role: fallback.approver_role,
+          broken: fallback.broken,
+        },
+        layer: "general",
+      };
+    }
+    return { spec, layer: entry.layer };
+  }
+  return null;
+}
+
+async function userIdsFromSpec(db: Db, spec: StoredApproverSpec, clientGuid: string | null): Promise<string[]> {
+  if (spec.approver_kind === "none") return [];
+  if (spec.approver_kind === "user" && spec.approver_user_id) {
+    return pickFromRole(db, "manager", clientGuid, spec.approver_user_id);
+  }
+  if (spec.approver_kind === "role" && spec.approver_role) {
+    return pickFromRole(db, spec.approver_role, clientGuid, null);
+  }
+  if (spec.broken) return activeDirectors(db);
+  return activeDirectors(db);
+}
+
 export function mapStageToActionCode(stage: string, clientIsTop: boolean, clientIsKey: boolean): string {
   if (stage === "M5") return clientIsTop || clientIsKey ? "M5_KEY" : "M5_REGULAR";
   const known = new Set(["P1", "M2", "F1", "P4", "M4", "P5", "P7", "F4"]);
@@ -181,6 +332,8 @@ export async function loadSecondRule(db: Db): Promise<SecondRuleRow> {
 }
 
 export type ResolveInput = {
+  claimId?: string | null;
+  category?: string | null;
   actionCode: string;
   stage: string;
   clientGuid: string | null;
@@ -191,72 +344,136 @@ export type ResolveInput = {
   repeatReasons: string[];
 };
 
+export async function ensureEscalationApprovers(db: Db, approvalId: string, slot: 1 | 2): Promise<string[]> {
+  const directors = await activeDirectors(db);
+  const added: string[] = [];
+  for (const uid of directors) {
+    const open = await db.query(
+      `SELECT 1 FROM ork_approval_approvers
+        WHERE approval_id=$1 AND user_id=$2::uuid AND decision IS NULL AND NOT closed_without_decision`,
+      [approvalId, uid],
+    );
+    if (open.rowCount) continue;
+    const prof = await db.query<{ ork_role: string | null }>(
+      `SELECT p.ork_role FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id AND p.active WHERE u.id=$1::uuid`,
+      [uid],
+    );
+    const ins = await db.query(
+      `INSERT INTO ork_approval_approvers (approval_id, user_id, ork_role, reason, approver_slot)
+       VALUES ($1, $2::uuid, $3, 'escalation', $4)
+       ON CONFLICT (approval_id, user_id) DO UPDATE SET
+         approver_slot=EXCLUDED.approver_slot, reason=EXCLUDED.reason,
+         closed_without_decision=FALSE, closed_note=NULL
+       WHERE ork_approval_approvers.decision IS NULL
+         AND (NOT ork_approval_approvers.closed_without_decision
+              OR ork_approval_approvers.closed_note LIKE 'Переназначено%'
+              OR ork_approval_approvers.closed_note = 'Маршрут изменён')`,
+      [approvalId, uid, prof.rows[0]?.ork_role ?? null, slot],
+    );
+    if ((ins.rowCount ?? 0) > 0) added.push(uid);
+  }
+  return added;
+}
+
+export type ResolvedApproversResult = {
+  approvers: ResolvedApprover[];
+  /** Второй слот задан правилом/путём до отсечения кандидатов, уже попавших в первый. */
+  secondHadCandidates: boolean;
+};
+
 export async function resolveApprovers(db: Db, input: ResolveInput): Promise<ResolvedApprover[]> {
-  let rule = await loadApprovalRule(db, input.actionCode);
-  if (!rule) {
-    await ensureActionRegistered(db, input.actionCode, input.stage, input.stage);
-    rule = await loadApprovalRule(db, "P4");
-  }
-  if (!rule) throw new OrkError(503, "RULES_MISSING", "Правила согласования не настроены.");
+  return (await resolveApproversWithMeta(db, input)).approvers;
+}
 
-  let primaryIds: string[] = [];
-  if (rule.approver_kind === "none") {
-    const fallback = await loadApprovalRule(db, "P4");
-    if (!fallback) throw new OrkError(503, "RULES_MISSING", "Не настроено правило для «Решение» (P4).");
-    rule = fallback;
-  }
-  if (rule.approver_kind === "user" && rule.approver_user_id) {
-    primaryIds = await pickFromRole(db, "manager", input.clientGuid, rule.approver_user_id);
-  } else if (rule.approver_kind === "role" && rule.approver_role) {
-    primaryIds = await pickFromRole(db, rule.approver_role, input.clientGuid, null);
-  } else if (rule.broken) {
-    primaryIds = await activeDirectors(db);
-  }
-
-  if (!primaryIds.length) primaryIds = await activeDirectors(db);
-
-  const secondRule = await loadSecondRule(db);
-  const secondReasons: string[] = [];
-  const flags = await db.query<{ on_threshold: boolean; on_top_or_key: boolean; on_repeat: boolean }>(
-    `SELECT on_threshold, on_top_or_key, on_repeat FROM ork_approval_second_flags WHERE action_code = $1`,
-    [input.actionCode],
-  );
-  const f = flags.rows[0];
-  const allowSecond = f && (f.on_threshold || f.on_top_or_key || f.on_repeat);
-  if (allowSecond && secondRule.on_threshold && input.amount !== null && input.amount >= input.thresholdRub) {
-    secondReasons.push("threshold");
-  }
-  if (allowSecond && secondRule.on_top_or_key && (input.clientIsTop || input.clientIsKey)) secondReasons.push("top_key");
-  if (allowSecond && secondRule.on_repeat && input.repeatReasons.length) secondReasons.push("repeat");
+export async function resolveApproversWithMeta(db: Db, input: ResolveInput): Promise<ResolvedApproversResult> {
+  const claimId = input.claimId ?? null;
+  const category = input.category ?? null;
+  const primaryRule = await resolvePrimaryRule(db, {
+    claimId,
+    category,
+    actionCode: input.actionCode,
+    stage: input.stage,
+    clientGuid: input.clientGuid,
+  });
+  if (!primaryRule) throw new OrkError(503, "RULES_MISSING", "Правила согласования не настроены.");
 
   const out: ResolvedApprover[] = [];
-  const primarySet = new Set(primaryIds);
-  for (const userId of primaryIds) {
-    const p = await db.query<{ ork_role: string | null; role: string }>(
-      `SELECT p.ork_role, u.role FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id WHERE u.id = $1::uuid`,
-      [userId],
-    );
-    out.push({
-      userId,
-      lkRole: p.rows[0]?.role ?? "manager",
-      orkRole: p.rows[0]?.ork_role ?? null,
-      slot: 1,
-      reason: "rule",
-    });
+  const primarySet = new Set<string>();
+  const primaryIsExplicitNone =
+    primaryRule.spec.approver_kind === "none"
+    && (primaryRule.layer === "claim" || primaryRule.layer === "category");
+
+  if (!primaryIsExplicitNone && primaryRule.spec.approver_kind !== "none") {
+    const broken = await evaluateStoredRuleBroken(db, primaryRule.spec, input.clientGuid);
+    const allowGeneralEscalation = primaryRule.layer === "general";
+    if (!broken || allowGeneralEscalation) {
+      let primaryIds = await userIdsFromSpec(db, primaryRule.spec, input.clientGuid);
+      if (!primaryIds.length) primaryIds = await activeDirectors(db);
+      const primaryReason = approverReasonForDb(primaryRule.layer === "general" ? "rule" : primaryRule.layer);
+      for (const userId of primaryIds) {
+        const p = await db.query<{ ork_role: string | null; role: string }>(
+          `SELECT p.ork_role, u.role FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id WHERE u.id = $1::uuid`,
+          [userId],
+        );
+        out.push({
+          userId,
+          lkRole: p.rows[0]?.role ?? "manager",
+          orkRole: p.rows[0]?.ork_role ?? null,
+          slot: 1,
+          reason: primaryReason,
+        });
+        primarySet.add(userId);
+      }
+    }
   }
 
-  if (secondReasons.length) {
-    const role = secondRule.approver_kind === "user" ? "manager" : (secondRule.approver_role ?? "rop");
-    const secondIds = await pickFromRole(
-      db,
-      role,
-      input.clientGuid,
-      secondRule.approver_kind === "user" ? secondRule.approver_user_id : null,
+  const claimSecond = claimId ? await loadClaimRouteSlot(db, claimId, input.actionCode, 2) : null;
+  let useDefaultSecond = true;
+  if (claimSecond) {
+    if (claimSecond.approver_kind === "none") useDefaultSecond = false;
+    else {
+      const broken = await evaluateStoredRuleBroken(db, claimSecond, input.clientGuid);
+      if (!broken) useDefaultSecond = false;
+    }
+  }
+  let secondIds: string[] = [];
+  let secondReason = "";
+  if (claimSecond && !useDefaultSecond) {
+    if (claimSecond.approver_kind !== "none") {
+      secondIds = await userIdsFromSpec(db, claimSecond, input.clientGuid);
+      secondReason = approverReasonForDb("claim");
+    }
+  } else if (useDefaultSecond) {
+    const secondRule = await loadSecondRule(db);
+    const secondReasons: string[] = [];
+    const flags = await db.query<{ on_threshold: boolean; on_top_or_key: boolean; on_repeat: boolean }>(
+      `SELECT on_threshold, on_top_or_key, on_repeat FROM ork_approval_second_flags WHERE action_code = $1`,
+      [input.actionCode],
     );
+    const f = flags.rows[0];
+    const allowSecond = f && (f.on_threshold || f.on_top_or_key || f.on_repeat);
+    if (allowSecond && secondRule.on_threshold && input.amount !== null && input.amount >= input.thresholdRub) {
+      secondReasons.push("threshold");
+    }
+    if (allowSecond && secondRule.on_top_or_key && (input.clientIsTop || input.clientIsKey)) secondReasons.push("top_key");
+    if (allowSecond && secondRule.on_repeat && input.repeatReasons.length) secondReasons.push("repeat");
+    if (secondReasons.length) {
+      const role = secondRule.approver_kind === "user" ? "manager" : (secondRule.approver_role ?? "rop");
+      secondIds = await pickFromRole(
+        db,
+        role,
+        input.clientGuid,
+        secondRule.approver_kind === "user" ? secondRule.approver_user_id : null,
+      );
+      secondReason = approverReasonForDb(secondReasons[0] ?? "second");
+    }
+  }
+
+  const secondHadCandidates = secondIds.length > 0;
+  if (secondIds.length) {
     const uniqueSecond = secondIds.filter((id) => !primarySet.has(id));
     if (!uniqueSecond.length && secondIds.length) {
-      // same person — one request
-      return out;
+      return { approvers: out, secondHadCandidates: true };
     }
     for (const userId of uniqueSecond.length ? uniqueSecond : secondIds.slice(0, 1)) {
       if (out.some((a) => a.userId === userId)) continue;
@@ -269,12 +486,27 @@ export async function resolveApprovers(db: Db, input: ResolveInput): Promise<Res
         lkRole: p.rows[0]?.role ?? "rop",
         orkRole: p.rows[0]?.ork_role ?? null,
         slot: 2,
-        reason: secondReasons[0] ?? "second",
+        reason: secondReason,
       });
     }
   }
 
-  return out;
+  return { approvers: out, secondHadCandidates };
+}
+
+/** Все кандидаты каждого слота; на втором — без повтора user_id с первого. */
+export function approversTargetsBySlot(resolved: ResolvedApprover[]): Map<1 | 2, ResolvedApprover[]> {
+  const bySlot = new Map<1 | 2, ResolvedApprover[]>([
+    [1, []],
+    [2, []],
+  ]);
+  for (const r of resolved) {
+    const list = bySlot.get(r.slot)!;
+    if (!list.some((x) => x.userId === r.userId)) list.push(r);
+  }
+  const primaryIds = new Set(bySlot.get(1)!.map((t) => t.userId));
+  bySlot.set(2, bySlot.get(2)!.filter((t) => !primaryIds.has(t.userId)));
+  return bySlot;
 }
 
 /** Уникальные пользователи для списка «Кто согласует» (все кандидаты правила). */

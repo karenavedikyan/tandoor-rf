@@ -134,7 +134,7 @@ function stageTooltip(code: string, category: string | null, agentCode: string |
   return formatOrkStageAgentLine({ stage: code, category, agent_code: agentCode, catalog }).stage_name;
 }
 
-function detectBranchVariant(input: {
+export function detectBranchVariant(input: {
   claimType: string | null;
   currentStage: string | null;
   historyStages: string[];
