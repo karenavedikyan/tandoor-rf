@@ -102,7 +102,7 @@
       '<p class="ork-muted ork-lc-body">' + esc(modalBody(modal, me)) + "</p>" + reasonBlock +
       '<div class="ork-lc-actions">' +
       '<button type="button" class="workspace-button workspace-button--secondary" data-lc-cancel>Отмена</button>' +
-      '<button type="button" class="workspace-button ' + okCls + '"' + (purgeDisabled ? " disabled" : "") + " data-lc-ok>" + okIcon +
+      '<button type="button" class="workspace-button ork-lc-ok ' + okCls + (purgeDisabled ? " ork-lc-ok--disabled" : "") + '"' + (purgeDisabled ? " disabled" : "") + " data-lc-ok>" + okIcon +
       '<span class="ork-lc-ok-txt">' + esc(okLabel) + "</span></button></div>" +
       '<p class="ork-status" data-lc-status></p></div></div>';
   }
@@ -110,7 +110,9 @@
   function syncPurgeOk(root, modal) {
     var ok = root.querySelector("[data-lc-ok]");
     if (!ok || !modal || modal.kind !== "purge") return;
-    ok.disabled = String(modal.confirm || "").trim() !== purgeExpect(modal);
+    var bad = String(modal.confirm || "").trim() !== purgeExpect(modal);
+    ok.disabled = bad;
+    ok.classList.toggle("ork-lc-ok--disabled", bad);
   }
 
   function bindModal(root, getModal, setModal, onOk) {

@@ -913,12 +913,13 @@
           } else {
             selLabel = "Выбрано " + selN;
           }
+          var archBtnLabel = bulkRestore ? "Вернуть" : "В архив";
           statsContent =
             '<span class="ork-cl-bulk-bar">' +
             '<span class="ork-cl-bulk-bar__label">' + esc(selLabel) + "</span>" +
-            '<button type="button" class="ork-cl-iconbtn ork-cl-bulk-bar__btn" data-cl-bulk-archive>' +
-            iconArch + '<span class="ork-cl-iconbtn__txt">' + (bulkRestore ? "Вернуть" : "В архив") + "</span></button>" +
-            '<button type="button" class="ork-cl-iconbtn ork-cl-bulk-bar__btn ork-cl-bulk-bar__btn--danger" data-cl-bulk-delete>' +
+            '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn ork-cl-bulk-bar__btn" data-cl-bulk-archive title="' + esc(archBtnLabel) + '" aria-label="' + esc(archBtnLabel) + '">' +
+            iconArch + '<span class="ork-cl-iconbtn__txt">' + esc(archBtnLabel) + "</span></button>" +
+            '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn ork-cl-bulk-bar__btn ork-cl-bulk-bar__btn--danger" data-cl-bulk-delete title="' + esc(delBtnLabel) + '" aria-label="' + esc(delBtnLabel) + '">' +
             iconDel + '<span class="ork-cl-iconbtn__txt">' + esc(delBtnLabel) + "</span></button>" +
             selAllLink +
             ' <button type="button" class="pc-link ork-cl-bulk-bar__link" data-cl-sel-none>Снять выбор</button></span>';
@@ -992,7 +993,7 @@
             (data.truncated ? '<p class="ork-muted ork-cl-trunc">Показаны первые 3000</p>' : "") + "</div>";
         } else {
           var bar3Left = state.view === "summary" ? summaryCtrls : statsLine;
-          var bar3Cls = "ork-cl-bar3" + (state.view === "summary" ? " ork-cl-bar3--summary" : "");
+          var bar3Cls = "ork-cl-bar3" + (state.view === "summary" ? " ork-cl-bar3--summary" : "") + (state.tab === "arch" ? " ork-cl-bar3--arch" : "");
           toolbar =
             '<div class="ork-cl-shell">' +
             '<div class="ork-cl-bar1">' +
@@ -1711,12 +1712,14 @@
       }
       var lcConfirm = root.querySelector("[data-lc-confirm]");
       if (lcConfirm) {
+        lcConfirm.focus();
         lcConfirm.addEventListener("input", function () {
           lifecycleModal.confirm = lcConfirm.value;
-          if (window.OrkClaimLifecycleUi) window.OrkClaimLifecycleUi.bindModal;
           var okBtn = root.querySelector("[data-lc-ok]");
           if (okBtn && window.OrkClaimLifecycleUi) {
-            okBtn.disabled = String(lcConfirm.value).trim() !== window.OrkClaimLifecycleUi.purgeExpect(lifecycleModal);
+            var bad = String(lcConfirm.value).trim() !== window.OrkClaimLifecycleUi.purgeExpect(lifecycleModal);
+            okBtn.disabled = bad;
+            okBtn.classList.toggle("ork-lc-ok--disabled", bad);
           }
         });
         lcConfirm.addEventListener("keydown", function (e) {
