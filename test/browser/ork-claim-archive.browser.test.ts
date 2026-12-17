@@ -6,10 +6,11 @@ import { startBrowserHttpFixture, stopBrowserHttpFixture, type BrowserHttpFixtur
 
 const AGENT_KEY = "test-agent-key-0123456789abcdef-XYZ";
 const ART = "/opt/cursor/artifacts";
+const TASKS = [1078001, 1078002, 1078003, 1078004] as const;
 
 async function seedClaims(baseUrl: string) {
   const headers = { Authorization: `Bearer ${AGENT_KEY}`, "Content-Type": "application/json" };
-  for (const taskId of [1077001, 1077002, 1077003, 1077004]) {
+  for (const taskId of TASKS) {
     const body = {
       b24_task_id: taskId,
       claim_no: String(taskId).slice(-4),
@@ -25,9 +26,20 @@ async function seedClaims(baseUrl: string) {
   }
 }
 
+async function loginCookie(baseUrl: string, email: string, password: string) {
+  const login = await fetch(`${baseUrl}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: baseUrl },
+    body: JSON.stringify({ email, password }),
+  });
+  assert.equal(login.status, 200);
+  return login.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+}
+
 describe("ORK claim archive and delete (browser)", { concurrency: false }, () => {
   let fx: BrowserHttpFixture;
   let adminCookie = "";
+  let orkCookie = "";
   let claimIds: string[] = [];
   let claimNos: string[] = [];
 
@@ -48,120 +60,280 @@ describe("ORK claim archive and delete (browser)", { concurrency: false }, () =>
       fullName: "Админ ОРК",
       role: "admin",
     });
+    const ork = await createTestUser({
+      databaseUrl: fx.databaseUrl,
+      email: "ork-arch-coord@test.local",
+      password: fx.password,
+      fullName: "Координатор ОРК",
+      role: "manager",
+    });
     await pool.query(
       `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active)
        VALUES ($1::uuid, 'ork_admin', 2, TRUE)
        ON CONFLICT (user_id) DO UPDATE SET ork_role='ork_admin', b24_user_id=2, active=TRUE`,
       [admin.id],
     );
+    await pool.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active)
+       VALUES ($1::uuid, 'ork_head', 991110, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET ork_role='ork_head', b24_user_id=991110, active=TRUE`,
+      [ork.id],
+    );
     await pool.end();
     await seedClaims(fx.baseUrl);
     const pool2 = new Pool({ connectionString: fx.databaseUrl, max: 1 });
     const q = await pool2.query<{ id: string; claim_no: string }>(
       `SELECT id::text, claim_no FROM ork_claims WHERE b24_task_id = ANY($1::bigint[]) ORDER BY b24_task_id`,
-      [[1077001, 1077002, 1077003, 1077004]],
+      [TASKS],
     );
     claimIds = q.rows.map((r) => r.id);
     claimNos = q.rows.map((r) => r.claim_no);
     await pool2.end();
-    const login = await fetch(`${fx.baseUrl}/api/auth/login`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Origin: fx.baseUrl },
-      body: JSON.stringify({ email: "ork-arch-admin@test.local", password: fx.password }),
-    });
-    assert.equal(login.status, 200);
-    adminCookie = login.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+    adminCookie = await loginCookie(fx.baseUrl, "ork-arch-admin@test.local", fx.password);
+    orkCookie = await loginCookie(fx.baseUrl, "ork-arch-coord@test.local", fx.password);
   });
 
   after(async () => {
     await stopBrowserHttpFixture(fx);
   });
 
-  async function pageWithCookie(theme: "light" | "dark", width: number, height: number) {
+  async function pageWithCookie(cookie: string, theme: "light" | "dark", width: number, height: number) {
     const page = await fx.browser.newPage({
       viewport: { width, height },
-      extraHTTPHeaders: { Cookie: adminCookie },
+      extraHTTPHeaders: { Cookie: cookie },
     });
     await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
     return page;
   }
 
-  it("list selection, lifecycle modals and phone 375 panel", async () => {
-    await seedClaims(fx.baseUrl);
-    const page = await pageWithCookie("light", 375, 812);
-    await page.goto(`${fx.baseUrl}/ork/claims`, { waitUntil: "networkidle" });
-    await page.waitForSelector(".ork-mcard input[data-cl-row-id]", { timeout: 20_000 });
-    await page.locator(".ork-mcard input[data-cl-row-id]").first().check();
-    await page.locator(".ork-mcard input[data-cl-row-id]").nth(1).check();
-    await page.waitForSelector(".ork-cl-bulk-bar", { timeout: 20_000 });
-    await page.screenshot({ path: `${ART}/ork-archive-list-phone-375-light.png`, fullPage: true });
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await page.waitForTimeout(500);
+  async function waitListReady(page: Awaited<ReturnType<typeof pageWithCookie>>) {
+    await page.waitForFunction(async () => {
+      const r = await fetch("/api/ork/claims", { credentials: "include" });
+      if (!r.ok) return false;
+      const d = await r.json();
+      return Boolean(d.capabilities?.archive_actions) && Array.isArray(d.items) && d.items.length > 0;
+    }, undefined, { timeout: 25_000 });
+  }
+
+  async function openActiveList(page: Awaited<ReturnType<typeof pageWithCookie>>, mobile = false) {
+    await page.goto(`${fx.baseUrl}/ork/claims?tab=open&view=list`, { waitUntil: "networkidle" });
+    await waitListReady(page);
+    const sel = mobile ? ".ork-mcard input[data-cl-row-id]" : ".ork-cl-table input[data-cl-row-id]";
+    await page.waitForSelector(sel, { state: "visible", timeout: 25_000 });
+    await page.locator('[data-cl-tab="arch"]').waitFor({ state: "visible", timeout: 10_000 });
+    const listViewOn = page.locator('[data-cl-view="list"].ork-cl-toggle__on');
+    if ((await listViewOn.count()) === 0) await page.click('[data-cl-view="list"]');
+  }
+
+  function rowCheckbox(page: Awaited<ReturnType<typeof pageWithCookie>>, id: string, mobile = false) {
+    return page.locator(mobile ? `.ork-mcard input[data-cl-row-id="${id}"]` : `.ork-cl-table input[data-cl-row-id="${id}"]`).first();
+  }
+
+  async function selectClaimRow(page: Awaited<ReturnType<typeof pageWithCookie>>, id: string, mobile = false) {
+    const statsSnippet = await page.evaluate(
+      ({ claimId, useMobile }) => {
+        const root = useMobile
+          ? document.querySelector(".ork-cl-mobile")
+          : document.querySelector(".ork-cl-table");
+        const el = root?.querySelector(`input[data-cl-row-id="${claimId}"]`);
+        if (!(el instanceof HTMLInputElement)) {
+          return { error: "checkbox missing", html: document.querySelector(".ork-cl-stats")?.innerHTML?.slice(0, 300) ?? "" };
+        }
+        el.checked = true;
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+        return {
+          error: null,
+          html: document.querySelector(".ork-cl-stats")?.innerHTML?.slice(0, 400) ?? "",
+          hasBulk: Boolean(document.querySelector("[data-cl-bulk-archive]")),
+        };
+      },
+      { claimId: id, useMobile: mobile },
+    );
+    if (statsSnippet.error) assert.fail(statsSnippet.error + " stats=" + statsSnippet.html);
+    if (!statsSnippet.hasBulk) {
+      await page.waitForSelector("[data-cl-bulk-archive]", { state: "attached", timeout: 5000 });
+    }
+  }
+
+  async function unselectClaimRow(page: Awaited<ReturnType<typeof pageWithCookie>>, id: string, mobile = false) {
+    await rowCheckbox(page, id, mobile).uncheck({ force: true });
+  }
+
+  async function countVisibleRows(page: Awaited<ReturnType<typeof pageWithCookie>>, claimNo: string) {
+    return page.locator(".ork-cl-table tbody tr, .ork-mcard").filter({ hasText: claimNo }).count();
+  }
+
+  it("bulk archive, restore, delete and card modal keys on desktop", async () => {
+    const page = await pageWithCookie(adminCookie, "light", 1280, 900);
+    await openActiveList(page);
+    await page.waitForResponse((r) => r.url().includes("/api/ork/claims") && r.status() === 200, { timeout: 20_000 }).catch(() => {});
+    const idA = claimIds[0]!;
+    const idB = claimIds[1]!;
+    const noA = claimNos[0]!;
+    const noB = claimNos[1]!;
+
+    await selectClaimRow(page, idA);
+    await selectClaimRow(page, idB);
     await page.screenshot({ path: `${ART}/ork-archive-list-selected-1280-light.png`, fullPage: true });
+
     await page.click("[data-cl-bulk-archive]");
     await page.waitForSelector("[data-lc-overlay]", { timeout: 8000 });
     await page.screenshot({ path: `${ART}/ork-archive-modal-1280-light.png`, fullPage: true });
-    await page.click("[data-lc-cancel]");
-    await page.click("[data-cl-bulk-delete]");
-    await page.waitForSelector("[data-lc-overlay]", { timeout: 8000 });
-    await page.screenshot({ path: `${ART}/ork-delete-modal-1280-light.png`, fullPage: true });
-    await page.click("[data-lc-cancel]");
-    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: `${ART}/ork-archive-list-selected-1280-dark.png`, fullPage: true });
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("[data-lc-overlay]", { state: "hidden", timeout: 5000 });
+
+    await page.click("[data-cl-bulk-archive]");
+    await page.waitForSelector("[data-lc-reason]", { timeout: 8000 });
+    await page.focus("[data-lc-reason]");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("[data-lc-overlay]", { state: "hidden", timeout: 15_000 });
+    assert.equal(await countVisibleRows(page, noA), 0);
+    assert.equal(await countVisibleRows(page, noB), 0);
+
+    await page.goto(`${fx.baseUrl}/ork/claims?tab=arch&view=list`, { waitUntil: "networkidle" });
+    assert.ok((await countVisibleRows(page, noA)) >= 1);
+    assert.ok((await countVisibleRows(page, noB)) >= 1);
+
+    await selectClaimRow(page, idA);
+    await selectClaimRow(page, idB);
+    await page.click("[data-cl-bulk-archive]");
+    await openActiveList(page);
+    assert.ok((await countVisibleRows(page, noA)) >= 1);
+    assert.ok((await countVisibleRows(page, noB)) >= 1);
+
+    await selectClaimRow(page, idB);
+    const oneLabel = await page.locator(".ork-cl-bulk-bar__label").textContent();
+    assert.match(oneLabel || "", new RegExp(`Выбрана рекламация №${noB}`));
+    await page.screenshot({ path: `${ART}/ork-archive-list-one-selected-1280-light.png`, fullPage: true });
+
     await page.close();
+
+    const orkPage = await pageWithCookie(orkCookie, "light", 1280, 900);
+    await openActiveList(orkPage);
+    await selectClaimRow(orkPage, idA);
+    await orkPage.click("[data-cl-bulk-delete]");
+    await orkPage.waitForSelector("[data-lc-overlay]", { timeout: 8000 });
+    await orkPage.screenshot({ path: `${ART}/ork-delete-modal-1280-light.png`, fullPage: true });
+    await orkPage.click("[data-lc-ok]");
+    await orkPage.waitForSelector("[data-lc-overlay]", { state: "hidden", timeout: 15_000 });
+    assert.equal(await countVisibleRows(orkPage, noA), 0);
+    assert.ok((await countVisibleRows(orkPage, noB)) >= 1);
+    await orkPage.close();
+
+    const adminPage = await pageWithCookie(adminCookie, "light", 1280, 900);
+    await adminPage.goto(`${fx.baseUrl}/ork/claims?tab=arch&view=list`, { waitUntil: "networkidle" });
+    await adminPage.waitForSelector('.ork-chip:has-text("Удалена")', { timeout: 15_000 });
+    await adminPage.screenshot({ path: `${ART}/ork-archive-tab-admin-1280-light.png`, fullPage: true });
+    await selectClaimRow(adminPage, idA);
+    await adminPage.click("[data-cl-bulk-delete]");
+    await adminPage.waitForSelector("[data-lc-confirm]", { timeout: 8000 });
+    await adminPage.locator("[data-lc-confirm]").fill(noA);
+    await adminPage.click("[data-lc-ok]");
+    await adminPage.waitForSelector("[data-lc-overlay]", { state: "hidden", timeout: 20_000 });
+    assert.equal(await countVisibleRows(adminPage, noA), 0);
+    await adminPage.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await adminPage.waitForTimeout(200);
+    await adminPage.screenshot({ path: `${ART}/ork-archive-list-selected-1280-dark.png`, fullPage: true });
+    await adminPage.close();
   });
 
-  it("arch tab, cards, menus and purge/delete modals from card", async () => {
-    const archBody = (path: string, body: Record<string, unknown>) =>
-      fetch(`${fx.baseUrl}/api/ork${path}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Cookie: adminCookie, Origin: fx.baseUrl },
-        body: JSON.stringify(body),
-      });
-    await archBody("/claims/archive", { ids: [claimIds[0]], reason: "демо" });
-    await archBody("/claims/delete", { ids: [claimIds[1]], reason: "демо" });
+  it("archived and deleted claim cards with modals", async () => {
+    const pool = new Pool({ connectionString: fx.databaseUrl, max: 1 });
+    const idC = claimIds[2]!;
+    const idD = claimIds[3]!;
+    const noD = claimNos[3]!;
+    await fetch(`${fx.baseUrl}/api/ork/claims/${idC}/take-manual`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: orkCookie, Origin: fx.baseUrl },
+      body: "{}",
+    });
+    await fetch(`${fx.baseUrl}/api/ork/claims/archive`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: orkCookie, Origin: fx.baseUrl },
+      body: JSON.stringify({ ids: [idC], reason: "демо" }),
+    });
+    await fetch(`${fx.baseUrl}/api/ork/claims/delete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: orkCookie, Origin: fx.baseUrl },
+      body: JSON.stringify({ ids: [idD], reason: "демо" }),
+    });
+    await pool.end();
 
-    const page = await pageWithCookie("light", 1280, 900);
-    await page.goto(`${fx.baseUrl}/ork/claims?tab=arch`, { waitUntil: "networkidle" });
-    await page.waitForSelector('[data-cl-tab="arch"]', { timeout: 15_000 });
-    await page.screenshot({ path: `${ART}/ork-archive-tab-admin-1280-light.png`, fullPage: true });
-
-    await page.goto(`${fx.baseUrl}/ork/claims/${encodeURIComponent(claimIds[0]!)}`, { waitUntil: "networkidle" });
+    const page = await pageWithCookie(adminCookie, "light", 1280, 900);
+    await page.goto(`${fx.baseUrl}/ork/claims/${encodeURIComponent(idC)}`, { waitUntil: "networkidle" });
     await page.waitForSelector("#ork-claim", { timeout: 15_000 });
-    await page.waitForFunction(() => Boolean(window.OrkClaimLifecycleUi));
+    assert.ok((await page.locator("#ork-manager-summary-draft").count()) === 0);
+    assert.ok((await page.locator("[data-claim-take-manual]").count()) === 0);
     await page.screenshot({ path: `${ART}/ork-claim-archived-card-1280-light.png`, fullPage: true });
-    await page.locator("#ork-more-menu-btn").click();
-    await page.waitForSelector("#ork-more-menu:not(.clients-hidden)", { timeout: 5000 });
-    const hasDelete = await page.locator("[data-claim-delete]").count();
-    assert.ok(hasDelete > 0, "menu should expose delete on archived card");
-    await page.locator("[data-claim-delete]").click();
-    await page.locator("[data-lc-overlay]").waitFor({ state: "visible", timeout: 15_000 });
-    await page.screenshot({ path: `${ART}/ork-delete-modal-from-card-1280-light.png`, fullPage: true });
-    await page.click("[data-lc-cancel]");
 
-    await page.goto(`${fx.baseUrl}/ork/claims/${encodeURIComponent(claimIds[1]!)}`, { waitUntil: "networkidle" });
-    await page.waitForSelector("#ork-claim", { timeout: 15_000 });
+    await page.locator("#ork-more-menu-btn").click();
+    await page.locator("[data-claim-delete]").click();
+    await page.waitForSelector("[data-lc-overlay]", { timeout: 8000 });
+    await page.screenshot({ path: `${ART}/ork-delete-modal-from-card-1280-light.png`, fullPage: true });
+    await page.keyboard.press("Escape");
+
+    await page.goto(`${fx.baseUrl}/ork/claims/${encodeURIComponent(idD)}`, { waitUntil: "networkidle" });
     await page.screenshot({ path: `${ART}/ork-claim-deleted-card-1280-light.png`, fullPage: true });
     await page.locator("#ork-more-menu-btn").click();
-    await page.waitForSelector("#ork-more-menu:not(.clients-hidden)", { timeout: 5000 });
-    await page.screenshot({ path: `${ART}/ork-claim-deleted-menu-1280-light.png`, fullPage: true });
-    await page.locator("#ork-more-menu [data-claim-purge]").evaluate((el) => (el as HTMLElement).click());
-    await page.waitForSelector("#ork-claim [data-lc-confirm]", { timeout: 12_000 });
-    const confirm = page.locator("[data-lc-confirm]");
-    await confirm.fill("");
-    await confirm.type(claimNos[1]!, { delay: 40 });
+    await page.locator("[data-claim-purge]").click();
+    await page.waitForSelector("[data-lc-confirm]", { timeout: 8000 });
+    await page.locator("[data-lc-confirm]").fill(noD);
     await page.screenshot({ path: `${ART}/ork-purge-modal-from-card-1280-light.png`, fullPage: true });
-    await page.click("[data-lc-cancel]");
+    await page.locator(".ork-lc-close").click();
 
-    await page.goto(`${fx.baseUrl}/ork/claims?tab=arch`, { waitUntil: "networkidle" });
+    await page.goto(`${fx.baseUrl}/ork/claims?tab=arch&view=list`, { waitUntil: "networkidle" });
     await page.click("[data-cl-arch-del]");
     await page.screenshot({ path: `${ART}/ork-archive-tab-deleted-only-1280-light.png`, fullPage: true });
-
     await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
-    await page.waitForTimeout(200);
     await page.screenshot({ path: `${ART}/ork-archive-tab-deleted-only-1280-dark.png`, fullPage: true });
     await page.close();
   });
 
+  it("phone 375 selection panels and bulk archive", async () => {
+    const taskE = 1078005;
+    const taskF = 1078006;
+    const headers = { Authorization: `Bearer ${AGENT_KEY}`, "Content-Type": "application/json" };
+    for (const taskId of [taskE, taskF]) {
+      await fetch(`${fx.baseUrl}/api/ork/v1/claims/${taskId}`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          b24_task_id: taskId,
+          claim_no: String(taskId).slice(-4),
+          client: { name: `Клиент ${taskId}` },
+          manager: { name: "Менеджер", b24_id: 501 },
+          fields: { product: "Дверь" },
+          category: "VH",
+          stage: "P4",
+          test_mode: true,
+        }),
+      });
+    }
+    const pool = new Pool({ connectionString: fx.databaseUrl, max: 1 });
+    const rows = await pool.query<{ id: string; claim_no: string }>(
+      "SELECT id::text, claim_no FROM ork_claims WHERE b24_task_id = ANY($1::bigint[])",
+      [[taskE, taskF]],
+    );
+    await pool.end();
+    const idE = rows.rows[0]!.id;
+    const idF = rows.rows[1]!.id;
+    const noF = rows.rows[1]!.claim_no;
+
+    const page = await pageWithCookie(orkCookie, "light", 375, 812);
+    await openActiveList(page, true);
+    await selectClaimRow(page, idE, true);
+    await selectClaimRow(page, idF, true);
+    await page.waitForSelector("[data-cl-bulk-archive]", { state: "attached", timeout: 15_000 });
+    await page.screenshot({ path: `${ART}/ork-archive-list-phone-375-light.png`, fullPage: true });
+
+    await unselectClaimRow(page, idE, true);
+    const label375 = await page.locator(".ork-cl-bulk-bar__label").textContent();
+    assert.match(label375 || "", new RegExp(`Выбрана рекламация №${noF}`));
+
+    await page.click("[data-cl-bulk-archive]");
+    await page.waitForSelector("[data-lc-reason]", { timeout: 8000 });
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("[data-lc-overlay]", { state: "hidden", timeout: 15_000 });
+    await page.close();
+  });
 });
