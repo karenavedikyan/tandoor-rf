@@ -10,6 +10,8 @@ import {
   loadSecondRule,
   ORK_APPROVAL_CATEGORIES,
   resolveApprovers,
+  resolvePrimaryRule,
+  collapseApproversPerSlot,
   ensureEscalationApprovers,
   approverReasonForDb,
   type ResolvedApprover,
@@ -27,6 +29,7 @@ import {
   loadOrkSettings,
   finalizePendingApprovalFromDecisions,
   throwIfPgLockConflict,
+  type ApprovalFinalizeFromDecisions,
   type OrkSettings,
 } from "./service";
 import { attemptAgentDelivery } from "./agent-webhook";
@@ -35,9 +38,8 @@ import { enqueueApprovalMessengerDeliveries } from "./messenger/delivery";
 import { editApprovalMessengerDeliveries } from "./messenger/edit-deliveries";
 import { maybeSendAdminCopy } from "./admin-copy";
 import { EFFECTIVE_USER_B24_SQL } from "../shared/b24-user-id";
-import { formatRub } from "./format";
+import { formatRub, toMskIso } from "./format";
 import { enqueueAgentEvent, buildDeliveryId } from "./agent-webhook";
-import { toMskIso } from "./format";
 
 type Db = Pool | PoolClient;
 
@@ -737,11 +739,89 @@ type SyncMessenger = {
   reassigned: boolean;
   autoClosed?: boolean;
   routeFinalized?: boolean;
+  finalizeMeta?: ApprovalFinalizeFromDecisions;
+  secondMergedIntoFirst?: boolean;
   finalizeOutboxId?: string | null;
 };
 
 function routeApproverMayReopen(closedNote: string | null): boolean {
   return closedNote === "Переназначено" || closedNote === "Маршрут изменён";
+}
+
+async function primarySlotExplicitNone(
+  db: Db,
+  claim: ClaimRow,
+  actionCode: string,
+  stageCode: string,
+  clientGuid: string | null,
+): Promise<boolean> {
+  const primary = await resolvePrimaryRule(db, {
+    claimId: claim.id,
+    category: claim.category,
+    actionCode,
+    stage: stageCode,
+    clientGuid,
+  });
+  return Boolean(
+    primary
+      && primary.spec.approver_kind === "none"
+      && (primary.layer === "claim" || primary.layer === "category"),
+  );
+}
+
+async function upsertOpenApproverRow(
+  db: Db,
+  approvalId: string,
+  t: ResolvedApprover,
+): Promise<"inserted" | "moved" | "reopened" | "unchanged"> {
+  const prof = await db.query<{ ork_role: string | null }>(
+    `SELECT p.ork_role FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id AND p.active WHERE u.id=$1::uuid`,
+    [t.userId],
+  );
+  const existing = await db.query<{
+    approver_slot: number;
+    decision: string | null;
+    closed_without_decision: boolean;
+    closed_note: string | null;
+  }>(
+    `SELECT approver_slot, decision, closed_without_decision, closed_note FROM ork_approval_approvers
+      WHERE approval_id=$1 AND user_id=$2::uuid`,
+    [approvalId, t.userId],
+  );
+  const ex = existing.rows[0];
+  if (ex?.decision) return "unchanged";
+  if (ex && !ex.closed_without_decision && ex.approver_slot === t.slot) return "unchanged";
+  if (ex?.closed_without_decision) {
+    const note = ex.closed_note ?? "";
+    if (note.startsWith("Ответил")) return "unchanged";
+    if (!routeApproverMayReopen(note)) return "unchanged";
+    await db.query(
+      `UPDATE ork_approval_approvers SET closed_without_decision=FALSE, closed_note=NULL,
+         approver_slot=$3, reason=$4, ork_role=$5
+       WHERE approval_id=$1 AND user_id=$2::uuid AND decision IS NULL`,
+      [approvalId, t.userId, t.slot, approverReasonForDb(t.reason), prof.rows[0]?.ork_role ?? null],
+    );
+    return "reopened";
+  }
+  if (ex && !ex.closed_without_decision) {
+    await db.query(
+      `UPDATE ork_approval_approvers SET approver_slot=$3, reason=$4, ork_role=$5
+       WHERE approval_id=$1 AND user_id=$2::uuid AND decision IS NULL`,
+      [approvalId, t.userId, t.slot, approverReasonForDb(t.reason), prof.rows[0]?.ork_role ?? null],
+    );
+    return "moved";
+  }
+  const ins = await db.query(
+    `INSERT INTO ork_approval_approvers (approval_id, user_id, ork_role, reason, approver_slot)
+     VALUES ($1, $2::uuid, $3, $4, $5)
+     ON CONFLICT (approval_id, user_id) DO UPDATE SET
+       approver_slot=EXCLUDED.approver_slot, reason=EXCLUDED.reason, ork_role=EXCLUDED.ork_role,
+       closed_without_decision=FALSE, closed_note=NULL
+     WHERE ork_approval_approvers.decision IS NULL
+     RETURNING xmax`,
+    [approvalId, t.userId, prof.rows[0]?.ork_role ?? null, approverReasonForDb(t.reason), t.slot],
+  );
+  return ins.rowCount ? (ex ? "moved" : "inserted") : "unchanged";
 }
 
 async function syncOneOpenApproval(
@@ -768,14 +848,37 @@ async function syncOneOpenApproval(
     repeatReasons: repeatHints,
   });
 
+  const perSlot = collapseApproversPerSlot(resolved);
   const targetBySlot = new Map<1 | 2, ResolvedApprover[]>();
-  for (const r of resolved) {
-    const list = targetBySlot.get(r.slot) ?? [];
-    list.push(r);
-    targetBySlot.set(r.slot, list);
+  for (const slot of [1, 2] as const) {
+    targetBySlot.set(
+      slot,
+      perSlot.filter((r) => r.slot === slot),
+    );
   }
 
-  const targetUserIds = new Set(resolved.map((r) => r.userId));
+  const answeredRows = await db.query<{ user_id: string }>(
+    `SELECT user_id::text FROM ork_approval_approvers WHERE approval_id=$1 AND decision IS NOT NULL`,
+    [approval.id],
+  );
+  const answeredUserIds = new Set(answeredRows.rows.map((r) => r.user_id));
+
+  const effectiveBySlot = new Map<1 | 2, ResolvedApprover[]>();
+  for (const slot of [1, 2] as const) {
+    effectiveBySlot.set(
+      slot,
+      (targetBySlot.get(slot) ?? []).filter((t) => !answeredUserIds.has(t.userId)),
+    );
+  }
+
+  const targetSlotByUser = new Map<string, 1 | 2>();
+  for (const slot of [1, 2] as const) {
+    for (const t of effectiveBySlot.get(slot) ?? []) {
+      targetSlotByUser.set(t.userId, slot);
+    }
+  }
+
+  const targetUserIds = new Set(perSlot.map((r) => r.userId));
   for (const uid of targetUserIds) {
     const prof = await db.query<{ effective_b24_user_id: string | null }>(
       `SELECT ${EFFECTIVE_USER_B24_SQL}::text AS effective_b24_user_id FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id AND p.active WHERE u.id=$1::uuid`,
@@ -789,13 +892,33 @@ async function syncOneOpenApproval(
   const removedUserIds: string[] = [];
   const newUserIds: string[] = [];
   let changed = false;
+  let secondMergedIntoFirst = false;
+
+  const openBefore = await db.query<{ user_id: string; approver_slot: number }>(
+    `SELECT user_id::text, approver_slot FROM ork_approval_approvers
+      WHERE approval_id=$1 AND decision IS NULL AND NOT closed_without_decision`,
+    [approval.id],
+  );
+  for (const row of openBefore.rows) {
+    const wantSlot = targetSlotByUser.get(row.user_id);
+    if (!wantSlot || wantSlot === row.approver_slot) continue;
+    const t = (effectiveBySlot.get(wantSlot) ?? []).find((x) => x.userId === row.user_id);
+    if (!t) continue;
+    if (row.approver_slot === 2 && wantSlot === 1) secondMergedIntoFirst = true;
+    const kind = await upsertOpenApproverRow(db, approval.id, t);
+    if (kind !== "unchanged") {
+      changed = true;
+      if (kind === "inserted" || kind === "reopened") newUserIds.push(t.userId);
+    }
+  }
 
   for (const slot of [1, 2] as const) {
-    const slotAnswered = await db.query<{ n: string }>(
+    const slotDecided = await db.query<{ n: string }>(
       `SELECT COUNT(*)::text AS n FROM ork_approval_approvers WHERE approval_id=$1 AND approver_slot=$2 AND decision IS NOT NULL`,
       [approval.id, slot],
     );
-    const targets = targetBySlot.get(slot) ?? [];
+    const slotHasDecision = Number(slotDecided.rows[0]?.n ?? 0) > 0;
+    const targets = effectiveBySlot.get(slot) ?? [];
     const openRows = await db.query<{ user_id: string }>(
       `SELECT user_id::text FROM ork_approval_approvers
         WHERE approval_id=$1 AND approver_slot=$2 AND decision IS NULL AND NOT closed_without_decision`,
@@ -829,53 +952,24 @@ async function syncOneOpenApproval(
       }
     }
 
-    if (Number(slotAnswered.rows[0]?.n ?? 0) > 0) {
-      continue;
-    }
-
     for (const t of targets) {
-      if (openSet.has(t.userId)) continue;
-      const existing = await db.query<{
-        decision: string | null;
-        closed_without_decision: boolean;
-        closed_note: string | null;
-      }>(
-        `SELECT decision, closed_without_decision, closed_note FROM ork_approval_approvers
-          WHERE approval_id=$1 AND user_id=$2::uuid`,
+      const alreadyOpen = await db.query(
+        `SELECT 1 FROM ork_approval_approvers
+          WHERE approval_id=$1 AND user_id=$2::uuid AND decision IS NULL AND NOT closed_without_decision`,
         [approval.id, t.userId],
       );
-      const ex = existing.rows[0];
-      if (ex?.decision) continue;
-      if (ex?.closed_without_decision) {
-        const note = ex.closed_note ?? "";
-        if (note.startsWith("Ответил")) continue;
-        if (!routeApproverMayReopen(note)) continue;
-        const prof = await db.query<{ ork_role: string | null }>(
-          `SELECT p.ork_role FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id AND p.active WHERE u.id=$1::uuid`,
-          [t.userId],
-        );
-        await db.query(
-          `UPDATE ork_approval_approvers SET closed_without_decision=FALSE, closed_note=NULL,
-             approver_slot=$3, reason=$4, ork_role=$5
-           WHERE approval_id=$1 AND user_id=$2::uuid AND decision IS NULL`,
-          [approval.id, t.userId, t.slot, approverReasonForDb(t.reason), prof.rows[0]?.ork_role ?? null],
-        );
-        newUserIds.push(t.userId);
-        changed = true;
-        continue;
+      if (alreadyOpen.rowCount) continue;
+      if (slotHasDecision) {
+        const known = await db.query(`SELECT 1 FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid`, [
+          approval.id,
+          t.userId,
+        ]);
+        if (!known.rowCount) continue;
       }
-      const prof = await db.query<{ ork_role: string | null }>(
-        `SELECT p.ork_role FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id AND p.active WHERE u.id=$1::uuid`,
-        [t.userId],
-      );
-      await db.query(
-        `INSERT INTO ork_approval_approvers (approval_id, user_id, ork_role, reason, approver_slot)
-         VALUES ($1, $2::uuid, $3, $4, $5)
-         ON CONFLICT (approval_id, user_id) DO NOTHING`,
-        [approval.id, t.userId, prof.rows[0]?.ork_role ?? null, approverReasonForDb(t.reason), t.slot],
-      );
-      newUserIds.push(t.userId);
+      const kind = await upsertOpenApproverRow(db, approval.id, t);
+      if (kind === "unchanged") continue;
       changed = true;
+      if (kind === "inserted" || kind === "reopened" || kind === "moved") newUserIds.push(t.userId);
     }
   }
 
@@ -890,8 +984,18 @@ async function syncOneOpenApproval(
       [approval.id],
     );
     const slot2Required = (targetBySlot.get(2) ?? []).length > 0;
+    const slot2Decided = await db.query<{ n: string }>(
+      `SELECT COUNT(*)::text AS n FROM ork_approval_approvers WHERE approval_id=$1 AND approver_slot=2 AND decision IS NOT NULL`,
+      [approval.id],
+    );
+    const hasSlot2Decision = Number(slot2Decided.rows[0]?.n ?? 0) > 0;
+    const slot1None = await primarySlotExplicitNone(db, claim, actionCode, stageCode, claim.lk_client_guid);
+    const awaitingSecond = Boolean(awaitingRes.rows[0]?.awaiting_second);
     const mayFinalizeFromDecisions =
-      !awaitingRes.rows[0]?.awaiting_second || !slot2Required;
+      !awaitingSecond
+      || !slot2Required
+      || hasSlot2Decision
+      || slot1None;
     if (mayFinalizeFromDecisions) {
       const finalized = await finalizePendingApprovalFromDecisions(db, approval.id);
       if (finalized) {
@@ -902,6 +1006,8 @@ async function syncOneOpenApproval(
           reassigned: changed,
           autoClosed: false,
           routeFinalized: true,
+          finalizeMeta: finalized,
+          secondMergedIntoFirst,
         };
       }
     }
@@ -946,6 +1052,7 @@ async function syncOneOpenApproval(
     newUserIds,
     reassigned: changed && (removedUserIds.length > 0 || newUserIds.length > 0),
     autoClosed: false,
+    secondMergedIntoFirst: secondMergedIntoFirst || undefined,
   };
 }
 
@@ -979,6 +1086,8 @@ async function syncOpenApprovalForSlot(
     merged.reassigned = merged.reassigned || one.reassigned;
     merged.autoClosed = merged.autoClosed || Boolean(one.autoClosed);
     merged.routeFinalized = merged.routeFinalized || Boolean(one.routeFinalized);
+    if (one.finalizeMeta) merged.finalizeMeta = one.finalizeMeta;
+    merged.secondMergedIntoFirst = merged.secondMergedIntoFirst || Boolean(one.secondMergedIntoFirst);
   }
   return merged.reassigned || merged.autoClosed || merged.routeFinalized || merged.removedUserIds.length > 0
     ? merged
@@ -1089,8 +1198,9 @@ async function applyMessengerAfterSync(
   stageCode: string,
   actionTitle: string,
 ): Promise<boolean> {
-  if (!sync || (!sync.reassigned && !sync.autoClosed)) return false;
+  if (!sync) return false;
   const removed = new Set(sync.removedUserIds);
+  if (!sync.reassigned && !sync.autoClosed && !sync.routeFinalized) return false;
   await editApprovalMessengerDeliveries(
     pool,
     sync.approvalId,

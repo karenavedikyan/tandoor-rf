@@ -53,8 +53,18 @@ export function throwIfPgLockConflict(error: unknown): never {
   throw error;
 }
 
+export type ApprovalFinalizeFromDecisions = {
+  decision: "ok" | "no" | "edit";
+  decidedByName: string;
+  decidedByUserId: string;
+  decidedAt: Date;
+};
+
 /** Close a pending approval using decisions already recorded (route sync when nobody is left to wait). */
-export async function finalizePendingApprovalFromDecisions(db: Db, approvalId: string): Promise<boolean> {
+export async function finalizePendingApprovalFromDecisions(
+  db: Db,
+  approvalId: string,
+): Promise<ApprovalFinalizeFromDecisions | null> {
   const approvalRes = await db.query<{
     claim_id: string;
     stage: string;
@@ -62,28 +72,23 @@ export async function finalizePendingApprovalFromDecisions(db: Db, approvalId: s
     status: string;
   }>(`SELECT claim_id::text, stage, test_mode, status FROM ork_approvals WHERE id=$1`, [approvalId]);
   const approval = approvalRes.rows[0];
-  if (!approval || approval.status !== "pending") return false;
+  if (!approval || approval.status !== "pending") return null;
 
   const pendingAfter = await db.query<{ n: string }>(
     `SELECT COUNT(*)::text AS n FROM ork_approval_approvers
       WHERE approval_id=$1 AND decision IS NULL AND closed_without_decision = FALSE`,
     [approvalId],
   );
-  if (Number(pendingAfter.rows[0]?.n ?? 0) > 0) return false;
+  if (Number(pendingAfter.rows[0]?.n ?? 0) > 0) return null;
 
   const decisions = await db.query<{ approver_slot: number; decision: string }>(
     `SELECT approver_slot, decision FROM ork_approval_approvers
       WHERE approval_id=$1 AND decision IS NOT NULL ORDER BY approver_slot, decided_at`,
     [approvalId],
   );
-  if (!decisions.rows.length) return false;
+  if (!decisions.rows.length) return null;
 
-  const requiredSlots = await db.query<{ approver_slot: number }>(
-    `SELECT DISTINCT approver_slot FROM ork_approval_approvers WHERE approval_id=$1 ORDER BY approver_slot`,
-    [approvalId],
-  );
-  const slotSet = new Set(requiredSlots.rows.map((r) => r.approver_slot));
-  const decidedSlots = new Set(decisions.rows.map((r) => r.approver_slot));
+  const slotSet = new Set(decisions.rows.map((r) => r.approver_slot));
   const allOk = [...slotSet].every((s) => decisions.rows.some((d) => d.approver_slot === s && d.decision === "ok"));
   const anyNo = decisions.rows.some((d) => d.decision === "no");
   const anyEdit = decisions.rows.some((d) => d.decision === "edit");
@@ -91,7 +96,7 @@ export async function finalizePendingApprovalFromDecisions(db: Db, approvalId: s
   let finalDecision: "ok" | "no" | "edit";
   if (anyNo) finalDecision = "no";
   else if (anyEdit) finalDecision = "edit";
-  else if (allOk && [...slotSet].every((s) => decidedSlots.has(s))) finalDecision = "ok";
+  else if (allOk && slotSet.size > 0) finalDecision = "ok";
   else {
     finalDecision = aggregateDualDecision(
       decisions.rows.map((r) => ({ slot: r.approver_slot, decision: r.decision as "ok" | "no" | "edit" })),
@@ -102,6 +107,7 @@ export async function finalizePendingApprovalFromDecisions(db: Db, approvalId: s
   const decidedAt = now.rows[0]!.now;
 
   const lastDecider = await db.query<{
+    user_id: string;
     full_name: string;
     effective_b24_user_id: string | null;
     ork_role: string | null;
@@ -109,7 +115,7 @@ export async function finalizePendingApprovalFromDecisions(db: Db, approvalId: s
     channel: string;
     comment: string | null;
   }>(
-    `SELECT u.full_name, ${EFFECTIVE_USER_B24_SQL}::text AS effective_b24_user_id, aa.ork_role, u.role AS user_role, aa.channel, aa.comment
+    `SELECT aa.user_id::text, u.full_name, ${EFFECTIVE_USER_B24_SQL}::text AS effective_b24_user_id, aa.ork_role, u.role AS user_role, aa.channel, aa.comment
        FROM ork_approval_approvers aa
        JOIN users u ON u.id = aa.user_id
        LEFT JOIN ork_profiles p ON p.user_id = aa.user_id AND p.active
@@ -119,13 +125,32 @@ export async function finalizePendingApprovalFromDecisions(db: Db, approvalId: s
     [approvalId],
   );
   const decider = lastDecider.rows[0];
-  if (!decider) return false;
+  if (!decider) return null;
 
   await db.query(
     `UPDATE ork_approvals SET status='decided', decision=$2, decided_at=$3, awaiting_second=FALSE, updated_at=NOW() WHERE id=$1`,
     [approvalId, finalDecision, decidedAt],
   );
   await db.query(`DELETE FROM ork_approval_pending_replies WHERE approval_id=$1`, [approvalId]);
+
+  await db.query(
+    `INSERT INTO ork_claim_events (claim_id, kind, text, approval_id, actor_user_id, actor_label, payload)
+     VALUES ($1::uuid, 'approval_decision', $2, $3, $4::uuid, $5, $6::jsonb)`,
+    [
+      approval.claim_id,
+      decider.comment ?? "",
+      approvalId,
+      decider.user_id,
+      decider.full_name,
+      JSON.stringify({
+        decision: finalDecision,
+        channel: decider.channel || "lk",
+        final: true,
+        draft_edited: false,
+        via_route_sync: true,
+      }),
+    ],
+  );
 
   const claim = await db.query<{ b24_task_id: string; claim_no: string }>(
     "SELECT b24_task_id::text, claim_no FROM ork_claims WHERE id=$1::uuid",
@@ -180,7 +205,12 @@ export async function finalizePendingApprovalFromDecisions(db: Db, approvalId: s
       decided_at: toMskIso(r.decided_at),
     })),
   });
-  return true;
+  return {
+    decision: finalDecision,
+    decidedByName: decider.full_name,
+    decidedByUserId: decider.user_id,
+    decidedAt,
+  };
 }
 
 export type OrkSettings = {
