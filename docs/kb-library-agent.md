@@ -30,7 +30,26 @@
 - `POST /questions` — `kind`: `conflict|dup|private|web`, `variant_a`, опционально `variant_b`.
 - `GET /questions?state=decided` — решения с `comment`.
 
-События вебхука (если настроен): `kb.upload.queued`, `kb.question.decided`.
+### Вебхук Библиотекаря
+
+Если заданы `KB_AGENT_WEBHOOK_URL` и `KB_AGENT_WEBHOOK_TOKEN`, ЛК шлёт `POST` на URL (таймаут 10 с, ошибки не пробрасываются в API).
+
+| Заголовок | Значение |
+|---|---|
+| `Content-Type` | `application/json` |
+| `X-Pplx-Automation-Webhook-Token` | значение `KB_AGENT_WEBHOOK_TOKEN` (без префикса Bearer) |
+| `x-pplx-webhook-delivery-id` | UUID события (`crypto.randomUUID()`); при повторной отправке того же события (тот же `event` и `upload_id` / `question_id`) id не меняется |
+
+Заголовок `Authorization` не используется.
+
+События в теле JSON (поле `event`):
+
+| `event` | Когда | Обязательные поля | Дополнительно |
+|---|---|---|---|
+| `upload_created` | новая загрузка в очередь (ссылка, заметка, файл) | `upload_id` (строка) | — |
+| `question_decided` | админ принял решение по вопросу | `question_id` (строка) | `state`, `result`, `comment` и др. при наличии |
+
+Размер тела — не больше 256 КБ. Без URL или токена запросы не отправляются.
 
 ## API ЛК (сессия)
 
@@ -54,7 +73,7 @@
 |---|---|
 | `KB_AGENT_API_KEY` | Bearer для Библиотекаря (запись) |
 | `KB_AGENT_WEBHOOK_URL` | HTTPS вебхук (опционально) |
-| `KB_AGENT_WEBHOOK_TOKEN` | Bearer к вебхуку |
+| `KB_AGENT_WEBHOOK_TOKEN` | токен вебхука (`X-Pplx-Automation-Webhook-Token`) |
 
 ## Тесты
 
