@@ -53,7 +53,7 @@ import { LK_POSITION_OPTIONS } from "./approval-settings";
 import { loadOrkDashboard } from "./dashboard";
 import { loadBitrix24Config } from "../bitrix24/config";
 import { findActiveSummaryPublicationMeta } from "../bitrix24/tasks/work-repository";
-import { buildClaimVisibilitySql, canViewClaim } from "./claim-access";
+import { buildClaimVisibilitySql, canCommentOnClaim, canViewClaim } from "./claim-access";
 import { attemptAgentDelivery } from "./agent-webhook";
 import { writeOrkAudit } from "./audit";
 import { loadAdminNotifySettings } from "./admin-copy";
@@ -805,7 +805,10 @@ export function createOrkLkRouter(): express.Router {
       [id],
     );
     const claim = r.rows[0];
-  if (!claim || !(await canViewClaim(pool, actor, claim))) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    if (!claim) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    if (!(await canViewClaim(pool, actor, claim))) {
+      throw new OrkError(403, "FORBIDDEN", "Претензия недоступна для вашей роли.");
+    }
     const lifecycle = await loadClaimLifecycleState(pool, id);
     if (lifecycle && claimIsSoftDeleted(lifecycle) && !canManageDeletedClaims(actor)) {
       throw new OrkError(404, "claim_deleted", "Рекламация удалена.");
@@ -1358,8 +1361,9 @@ export function createOrkLkRouter(): express.Router {
       "SELECT lk_client_guid::text, manager_b24_id::text FROM ork_claims WHERE id=$1::uuid",
       [id],
     );
-    if (!row.rows[0] || !(await canViewClaim(pool, actor, { id, ...row.rows[0] }))) {
-      throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    if (!row.rows[0]) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    if (!(await canCommentOnClaim(pool, actor, { id, ...row.rows[0] }))) {
+      throw new OrkError(403, "FORBIDDEN", "Комментарий недоступен для вашей роли.");
     }
     const body = (req.body ?? {}) as Record<string, unknown>;
     const text = parseText(body.text, "text", 4000);
@@ -1368,7 +1372,7 @@ export function createOrkLkRouter(): express.Router {
     const r = await addClaimComment(pool, id, actor, text, category, expertReply);
     await writeOrkAudit(pool, { channel: "lk", action: "claim.comment", actorUserId: actor.userId, target: id });
     return { ok: true, message: r.message, eventId: r.eventId, open_timeline_comments: true };
-  }));
+  }, { orkMemberOnly: false }));
 
   router.post("/approvals/:id/decision", handle(async ({ pool, actor, req, res }) => {
     const id = String(req.params.id);

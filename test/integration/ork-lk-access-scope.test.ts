@@ -88,6 +88,7 @@ describe("ORK LK access scope", { concurrency: false }, () => {
       ["ropPlain", "РОП без ОРК", "rop"],
       ["former", "Бывший согласующий", "manager"],
       ["admin", "Админ ЛК", "admin"],
+      ["cmOrk", "Клиентский менеджер ОРК", "manager"],
     ];
     for (const [key, name, role] of defs) {
       const u = await createTestUser({
@@ -107,10 +108,13 @@ describe("ORK LK access scope", { concurrency: false }, () => {
     await login("ropPlain", users.ropPlain!.email);
     await login("former", users.former!.email);
     await login("admin", users.admin!.email);
+    await login("cmOrk", users.cmOrk!.email);
 
     await lk("put", `/admin/profiles/${users.ork!.id}`, "admin").send({ ork_role: "ork_head", b24_user_id: 88101 }).expect(200);
+    await lk("put", `/admin/profiles/${users.cmOrk!.id}`, "admin").send({ ork_role: "client_manager", b24_user_id: 88002 }).expect(200);
 
     const managerGuid = "e5555555-5555-4555-8555-555555555555";
+    const regGuid = "b8888888-8888-4888-8888-888888888888";
     const clientGuid = "f6666666-6666-4666-8666-666666666666";
     await linkUserToEmployee({
       databaseUrl: url,
@@ -121,14 +125,14 @@ describe("ORK LK access scope", { concurrency: false }, () => {
     await linkUserToEmployee({
       databaseUrl: url,
       userId: users.reg!.id,
-      employeeId: managerGuid,
+      employeeId: regGuid,
       confirmedByUserId: users.admin!.id,
     });
     await db.query(
       `INSERT INTO onec_v3_legal_entities (guid_client, name_client, managers)
        VALUES ($1::uuid, 'Клиент зоны', $2::jsonb)
        ON CONFLICT (guid_client) DO UPDATE SET managers = EXCLUDED.managers`,
-      [clientGuid, JSON.stringify({ guidManager: managerGuid })],
+      [clientGuid, JSON.stringify({ guidManager: managerGuid, guidRegionalManager: regGuid })],
     );
 
     await agent("put", "/claims/1088001").send(
@@ -153,7 +157,7 @@ describe("ORK LK access scope", { concurrency: false }, () => {
     const claimId = (await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1088001")).rows[0]!.id;
     for (const who of ["mgr", "reg", "ropPlain"] as const) {
       assert.equal((await lk("get", "/claims", who)).status, 403, who);
-      assert.equal((await lk("get", `/claims/${claimId}`, who)).status, 404, who);
+      assert.equal((await lk("get", `/claims/${claimId}`, who)).status, 403, who);
       const me = await lk("get", "/me", who);
       assert.equal(me.status, 403, `${who} /me`);
     }
@@ -174,8 +178,29 @@ describe("ORK LK access scope", { concurrency: false }, () => {
     assert.equal(me.body.menu.agents, false);
     assert.equal(me.body.menu.settings, false);
     assert.equal((await lk("get", `/claims/${claimId}`, "mgr")).status, 200);
+    assert.equal(
+      (await lk("post", `/claims/${claimId}/comments`, "mgr").send({ text: "Комментарий согласующего" })).status,
+      200,
+    );
     await lk("post", `/approvals/${aprId}/decision`, "mgr").send({ decision: "ok" });
-    assert.equal((await lk("get", `/claims/${claimId}`, "mgr")).status, 404);
+    assert.equal((await lk("get", `/claims/${claimId}`, "mgr")).status, 403);
+    assert.equal(
+      (await lk("post", `/claims/${claimId}/comments`, "mgr").send({ text: "После решения" })).status,
+      403,
+    );
+  });
+
+  it("ORK client_manager opens claim card after they already decided", async () => {
+    await agent("put", "/claims/1088002").send(claimBody(1088002));
+    const claimId = (await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1088002")).rows[0]!.id;
+    const apr = await agent("post", "/approvals").send(approvalBody(1088002));
+    const aprId = apr.body.approval_id as string;
+    await db.query(
+      `UPDATE ork_approval_approvers SET user_id = $2::uuid WHERE approval_id = $1 AND approver_slot = 1`,
+      [aprId, users.cmOrk!.id],
+    );
+    await lk("post", `/approvals/${aprId}/decision`, "cmOrk").send({ decision: "ok" });
+    assert.equal((await lk("get", `/claims/${claimId}`, "cmOrk")).status, 200);
   });
 
   it("former approver without pending requests loses access", async () => {

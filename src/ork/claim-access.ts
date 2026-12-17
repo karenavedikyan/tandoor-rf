@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import type { OrkActor } from "./access";
-import { buildClaimVisibilitySql } from "./client-zone";
+import { buildClaimVisibilitySql, userCanAccessClientGuid } from "./client-zone";
 import { userHasOpenApprovalOnClaimSql } from "./pending-approval-sql";
 import { actorIncludesFactoryClaims, claimCategoryVisibleToExpert, expertClaimVisibilitySql } from "./expert-scope";
 
@@ -81,11 +81,43 @@ export async function canViewClaim(
     );
     return (fr.rowCount ?? 0) > 0;
   }
+  if (!actor.isOrkParticipant) {
+    const open = await db.query(
+      `SELECT 1 FROM ork_claims c WHERE c.id = $1::uuid AND ${userHasOpenApprovalOnClaimSql("c.id", 2)}`,
+      [claim.id, actor.userId],
+    );
+    return (open.rowCount ?? 0) > 0;
+  }
   const appr = await db.query(
+    `SELECT 1 FROM ork_approval_approvers aa JOIN ork_approvals a ON a.id = aa.approval_id
+      WHERE a.claim_id = $1::uuid AND (
+        aa.user_id = $2::uuid OR EXISTS (
+          SELECT 1 FROM user_work_settings ws
+          WHERE ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $2::uuid
+        )
+      )`,
+    [claim.id, actor.userId],
+  );
+  if ((appr.rowCount ?? 0) > 0) return true;
+  if (claim.lk_client_guid) {
+    return userCanAccessClientGuid(db, actor.userId, actor.lkRole as never, claim.lk_client_guid);
+  }
+  return false;
+}
+
+export async function canCommentOnClaim(
+  db: Db,
+  actor: OrkActor,
+  claim: { id: string; lk_client_guid: string | null; manager_b24_id: string | null },
+): Promise<boolean> {
+  if (actor.isOrkParticipant) {
+    return canViewClaim(db, actor, claim);
+  }
+  const open = await db.query(
     `SELECT 1 FROM ork_claims c WHERE c.id = $1::uuid AND ${userHasOpenApprovalOnClaimSql("c.id", 2)}`,
     [claim.id, actor.userId],
   );
-  return (appr.rowCount ?? 0) > 0;
+  return (open.rowCount ?? 0) > 0;
 }
 
 export { buildClaimVisibilitySql };
