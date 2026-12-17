@@ -1436,11 +1436,14 @@
 
   function managerViewCard(mv, data) {
     mv = mv || {};
+    var lc = data && (data.lifecycle_mode || "active");
+    var viewOnly = lc !== "active";
     var ml = data && data.manual_lead;
     var draft = data && data.manager_summary_draft ? String(data.manager_summary_draft) : "";
     var published = data && data.manager_summary_published ? String(data.manager_summary_published) : "";
     var text = published || mv.text || "";
-    var editor = ml && ml.can_edit_fields
+    var badge = viewOnly ? "только просмотр" : (mv.badge || "На рассмотрении");
+    var editor = !viewOnly && ml && ml.can_edit_fields
       ? '<label class="ork-field ork-field--stack">Текст для менеджера<textarea class="ork-textarea" id="ork-manager-summary-draft" rows="3">' +
         esc(draft || text) + '</textarea></label>' +
         '<div class="ork-manual-lead__btns">' +
@@ -1449,7 +1452,7 @@
         '<span class="ork-status" id="ork-manager-summary-status"></span>'
       : "";
     return '<section class="ork-claim-card ork-claim-card--manager"><h2 class="ork-h2 ork-h2--eye">Видит менеджер</h2>' +
-      '<span class="ork-status ork-status--progress ork-manager-badge">' + esc(mv.badge || "На рассмотрении") + "</span>" +
+      '<span class="ork-status ork-status--progress ork-manager-badge">' + esc(badge) + "</span>" +
       '<p class="ork-pre ork-manager-summary">' + esc(text) + "</p>" +
       editor +
       '<p class="ork-muted">Действие продаж: ' + esc(mv.sales_action || "Действий не требуется") + "</p></section>";
@@ -1461,7 +1464,7 @@
     var lc = data.lifecycle_mode || "active";
     var hideDue = lc === "archived" || lc === "deleted";
     var closed = Boolean(c.closed_at);
-    var failure = ml.failure_agent_lead
+    var failure = lc === "active" && ml.failure_agent_lead
       ? '<div class="ork-manual-failure-banner" role="status"><p class="ork-manual-failure-banner__text">' +
         esc((c.agent_title || "Агент") + " остановился на этапе «" + (ml.agent_stopped_stage || c.stage_name || c.stage || "—") +
         "». Возьмите рекламацию в работу, чтобы продолжить вручную.") +
@@ -2290,7 +2293,10 @@
       moreBtn.setAttribute("hidden", "");
     }
   document.addEventListener("keydown", function escMenu(ev) {
-      if (ev.key === "Escape") { closeMoreMenu(); closeClaimActionPanel(); renderClaim(data); }
+      if (ev.key === "Escape") {
+        if (claimLifecycleModal) { claimLifecycleModal = null; renderClaim(data); return; }
+        closeMoreMenu(); closeClaimActionPanel(); renderClaim(data);
+      }
     }, { once: true });
     root.querySelectorAll("[data-claim-action]").forEach(function (btn) {
       btn.addEventListener("click", function () {
@@ -2830,9 +2836,6 @@
       ? window.OrkClaimLifecycleUi.renderModalHtml(esc, claimLifecycleModal, meCache)
       : "";
     root.innerHTML = renderClaimFlash() + testBanner + titleBlock + shell + actionCard + needYou + body + lcModal;
-    if (data.lifecycle_mode === "deleted" && typeof console !== "undefined" && console.error) {
-      console.error("[ORK] Карточка удалённой рекламации №" + c.claim_no + " — только просмотр.");
-    }
     bindClaimInteractions(root, data);
     scrollStageScaleToCurrent(root);
   }
