@@ -683,6 +683,7 @@ export async function listApprovalsForAgent(
   pool: Pool,
   status: "pending" | "decided" | "cancelled" | null,
   since: string | null,
+  includeArchived = false,
 ): Promise<unknown[]> {
   const catalog = await loadOrkAgentTitleCatalog(pool);
   const r = await pool.query<{
@@ -708,8 +709,9 @@ export async function listApprovalsForAgent(
                WHERE aa.approval_id=a.id), '[]'::json) AS approvers
        FROM ork_approvals a JOIN ork_claims c ON c.id=a.claim_id
       WHERE ($1::text IS NULL OR a.status=$1) AND ($2::timestamptz IS NULL OR a.updated_at >= $2::timestamptz)
+        AND ($3::boolean OR (c.archived_at IS NULL AND c.deleted_at IS NULL))
       ORDER BY a.updated_at DESC LIMIT 500`,
-    [status, since],
+    [status, since, includeArchived],
   );
   return r.rows.map((row) => {
     const labels = formatOrkStageAgentLine({

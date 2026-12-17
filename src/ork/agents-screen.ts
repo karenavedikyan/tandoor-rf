@@ -59,7 +59,7 @@ export async function loadOrkAgentsList(pool: Pool, actorUserId: string): Promis
   if (settings.executor === "cowork") {
     const openClaims = await pool.query<{ claim_id: string; claim_no: string; stage: string | null; category: string | null }>(
       `SELECT id::text AS claim_id, claim_no, stage, category
-         FROM ork_claims WHERE closed_at IS NULL ORDER BY updated_at DESC`,
+         FROM ork_claims WHERE closed_at IS NULL AND archived_at IS NULL AND deleted_at IS NULL ORDER BY updated_at DESC`,
     );
     const coworkCatalog = await loadOrkAgentTitleCatalog(pool);
   const coworkClaims: OrkAgentClaimRef[] = openClaims.rows.map((c) => ({
@@ -96,7 +96,8 @@ export async function loadOrkAgentsList(pool: Pool, actorUserId: string): Promis
   }>(
     `SELECT current_agent_code AS code, id::text AS claim_id, claim_no, stage, category,
             agent_status_label, closed_at, sla
-       FROM ork_claims WHERE closed_at IS NULL AND current_agent_code IS NOT NULL`,
+       FROM ork_claims
+      WHERE closed_at IS NULL AND archived_at IS NULL AND deleted_at IS NULL AND current_agent_code IS NOT NULL`,
   );
 
   const claimIds = claims.rows.map((row) => row.claim_id);
@@ -205,7 +206,7 @@ export async function loadOrkAgentsList(pool: Pool, actorUserId: string): Promis
 
   const manualSelf = await pool.query<{ claim_id: string; claim_no: string }>(
     `SELECT id::text AS claim_id, claim_no FROM ork_claims
-      WHERE manual_by = $1::uuid AND closed_at IS NULL
+      WHERE manual_by = $1::uuid AND closed_at IS NULL AND archived_at IS NULL AND deleted_at IS NULL
       ORDER BY updated_at DESC LIMIT 20`,
     [actorUserId],
   );

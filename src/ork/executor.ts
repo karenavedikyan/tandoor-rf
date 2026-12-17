@@ -45,7 +45,8 @@ export async function loadOrkExecutorMeta(db: Db): Promise<OrkExecutorMeta> {
 
 export async function countOpenOrkClaims(db: Db): Promise<number> {
   const r = await db.query<{ n: string }>(
-    `SELECT COUNT(*)::text AS n FROM ork_claims WHERE closed_at IS NULL`,
+    `SELECT COUNT(*)::text AS n FROM ork_claims
+      WHERE closed_at IS NULL AND archived_at IS NULL AND deleted_at IS NULL`,
   );
   return Number(r.rows[0]?.n ?? 0);
 }

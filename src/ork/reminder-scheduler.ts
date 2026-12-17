@@ -209,6 +209,7 @@ export async function runOrkApprovalRemindersOnce(pool: Pool): Promise<ReminderR
        FROM ork_approvals a
        JOIN ork_claims c ON c.id = a.claim_id
       WHERE a.status = 'pending' AND a.due_at IS NOT NULL
+        AND c.archived_at IS NULL AND c.deleted_at IS NULL
         AND (
           (a.due_at > $1::timestamptz AND a.due_at <= $1::timestamptz + ($2::bigint * interval '1 millisecond') AND a.pre_due_reminded_at IS NULL)
           OR a.due_at <= $1::timestamptz
@@ -228,7 +229,9 @@ export async function runOrkApprovalRemindersOnce(pool: Pool): Promise<ReminderR
                 a.requested_roles
            FROM ork_approvals a
            JOIN ork_claims c ON c.id = a.claim_id
-          WHERE a.id = $1 AND a.status = 'pending' FOR UPDATE`,
+          WHERE a.id = $1 AND a.status = 'pending'
+            AND c.archived_at IS NULL AND c.deleted_at IS NULL
+          FOR UPDATE`,
         [approval.id],
       );
       const row = locked.rows[0];
