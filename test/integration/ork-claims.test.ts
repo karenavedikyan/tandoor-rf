@@ -618,6 +618,52 @@ describe("ORK claims MVP", () => {
     );
   });
 
+  it("stage 1b: webhook delivery journal includes claim_no without payload", async () => {
+    const claim = await db.query<{ claim_no: string; b24: string }>(
+      "SELECT claim_no, b24_task_id::text AS b24 FROM ork_claims WHERE b24_task_id = 1056275 LIMIT 1",
+    );
+    assert.ok(claim.rowCount, "fixture claim");
+    const claimNo = claim.rows[0]!.claim_no;
+    const b24 = claim.rows[0]!.b24;
+    await db.query(
+      `INSERT INTO ork_agent_webhook_outbox (delivery_id, event_type, payload, status, delivered_at)
+       VALUES ('journal-claim-no-payload', 'claim.taken', $1::jsonb, 'delivered', NOW()),
+              ('journal-claim-no-lookup', 'approval.decided', $2::jsonb, 'delivered', NOW()),
+              ('journal-ping-no-claim', 'ping', '{"event":"ping","test_mode":true}'::jsonb, 'delivered', NOW())`,
+      [
+        JSON.stringify({ event: "claim.taken", claim_b24_task_id: Number(b24), claim_no: claimNo }),
+        JSON.stringify({ event: "approval.decided", claim_b24_task_id: Number(b24) }),
+      ],
+    );
+    try {
+      const journal = await lk("get", "/settings/webhook-deliveries", "admin");
+      assert.equal(journal.status, 200);
+      const fromPayload = journal.body.items.find((r: { delivery_id: string }) => r.delivery_id === "journal-claim-no-payload");
+      assert.ok(fromPayload);
+      assert.equal(fromPayload.claim_no, claimNo);
+      assert.equal("payload" in fromPayload, false);
+      const fromLookup = journal.body.items.find((r: { delivery_id: string }) => r.delivery_id === "journal-claim-no-lookup");
+      assert.ok(fromLookup);
+      assert.equal(fromLookup.claim_no, claimNo);
+      const claimEvent = journal.body.items.find(
+        (r: { event_type: string; claim_no: string | null }) => r.event_type === "approval.decided" && r.claim_no === claimNo,
+      );
+      assert.ok(claimEvent, "real approval.decided row has claim_no");
+      for (const row of journal.body.items as Record<string, unknown>[]) {
+        assert.equal("payload" in row, false);
+      }
+      const pingJournal = await lk("get", "/settings/webhook-deliveries?event=ping", "admin");
+      assert.equal(pingJournal.status, 200);
+      const pingRow = pingJournal.body.items.find((r: { delivery_id: string }) => r.delivery_id === "journal-ping-no-claim");
+      assert.ok(pingRow, "ping row");
+      assert.equal(pingRow.claim_no, null);
+    } finally {
+      await db.query(
+        "DELETE FROM ork_agent_webhook_outbox WHERE delivery_id IN ('journal-claim-no-payload', 'journal-claim-no-lookup', 'journal-ping-no-claim')",
+      );
+    }
+  });
+
   it("stage 1b: admin webhook ping has test_mode true", async () => {
     const before = hookCalls.length;
     hookStatus = 200;

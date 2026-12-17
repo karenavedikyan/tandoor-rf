@@ -375,6 +375,69 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
     await page.close();
   });
 
+  it("connection: webhook delivery labels, claim number, event filter", async () => {
+    const pool = new Pool({ connectionString: fx.databaseUrl, max: 2 });
+    const claimNo = "770042";
+    const deliveryTaken = "browser-settings-webhook-taken";
+    const deliveryArchived = "browser-settings-webhook-archived";
+    await pool.query(
+      `DELETE FROM ork_agent_webhook_outbox WHERE delivery_id IN ($1, $2)`,
+      [deliveryTaken, deliveryArchived],
+    );
+    await pool.query(
+      `INSERT INTO ork_agent_webhook_outbox (delivery_id, event_type, payload, status, delivered_at)
+       VALUES ($1, 'claim.taken', $3::jsonb, 'delivered', NOW()),
+              ($2, 'claim.archived', $4::jsonb, 'delivered', NOW())`,
+      [
+        deliveryTaken,
+        deliveryArchived,
+        JSON.stringify({ claim_no: claimNo, claim_b24_task_id: 770042 }),
+        JSON.stringify({ claim_no: claimNo, claim_b24_task_id: 770042 }),
+      ],
+    );
+    const page = await fx.browser.newPage({
+      viewport: { width: 375, height: 740 },
+      extraHTTPHeaders: { Cookie: adminCookie },
+    });
+    const errors: string[] = [];
+    const httpFails: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error" && !allowConsoleError(msg.text())) errors.push(msg.text());
+    });
+    page.on("response", (res) => {
+      const u = res.url();
+      const st = res.status();
+      if (st >= 400 && !allowHttpFail(u, st)) httpFails.push(`${st} ${u}`);
+    });
+    await page.goto(`${fx.baseUrl}/ork/settings?tab=connection`, { waitUntil: "networkidle" });
+    await page.waitForSelector("#ork-webhook-log", { timeout: 15_000 });
+    const logText = await page.locator("#ork-webhook-log").innerText();
+    assert.doesNotMatch(logText, /№—/);
+    assert.doesNotMatch(logText, /\bclaim\./);
+    assert.doesNotMatch(logText, /\bapproval\./);
+    assert.match(logText, new RegExp(`№${claimNo}`));
+    const filter = page.locator("#ork-webhook-event-filter");
+    assert.equal(await filter.evaluate((el) => el.tagName), "SELECT");
+    const firstOpt = await filter.locator("option").first().innerText();
+    assert.match(firstOpt, /Все события/);
+    await filter.selectOption("claim.archived");
+    await page.waitForFunction(
+      (no) => {
+        const t = document.querySelector("#ork-webhook-log")?.textContent || "";
+        return t.includes("в архиве") && t.includes(`№${no}`) && !t.includes("взята в работу");
+      },
+      claimNo,
+      { timeout: 10_000 },
+    );
+    const scrollW = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.ok(scrollW <= 1, `horizontal overflow ${scrollW}px`);
+    assert.equal(errors.length, 0, errors.join("; "));
+    assert.equal(httpFails.length, 0, httpFails.join("; "));
+    await page.close();
+    await pool.query(`DELETE FROM ork_agent_webhook_outbox WHERE delivery_id IN ($1, $2)`, [deliveryTaken, deliveryArchived]);
+    await pool.end();
+  });
+
   it("ROP: settings screen loads", async () => {
     const page = await fx.browser.newPage({
       viewport: { width: 1160, height: 900 },
