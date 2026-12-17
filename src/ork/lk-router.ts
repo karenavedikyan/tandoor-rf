@@ -9,13 +9,25 @@ import { requireDatabaseReady } from "../middleware/database";
 import { apiError } from "../shared/errors";
 import {
   canCreateOrkClaim,
+  canEditClaimApprovalRoute,
   canEditOrkClaimSettings,
   canSeeClientContacts,
   canSeeOrkDashboard,
+  canViewClaimApprovalRoute,
   hasOrkClaimTeamView,
   loadOrkActor,
   type OrkActor,
 } from "./access";
+import type { OrkApprovalCategory } from "./approval-resolve";
+import {
+  deleteCategoryApprovalRule,
+  deleteCategoryRulesForAction,
+  deleteClaimApprovalRouteAll,
+  deleteClaimApprovalRouteStep,
+  getClaimApprovalRoute,
+  putClaimApprovalRouteStep,
+  upsertCategoryApprovalRule,
+} from "./approval-route";
 import { loadOrkDashboard } from "./dashboard";
 import { loadBitrix24Config } from "../bitrix24/config";
 import { findActiveSummaryPublicationMeta } from "../bitrix24/tasks/work-repository";
@@ -245,6 +257,7 @@ export function createOrkLkRouter(): express.Router {
         isAdmin: actor.isAdmin, canConfigure: actor.canConfigure,
         canManageExpertProfiles: actor.canManageExpertProfiles,
         canEditApprovalSettings: actor.canEditApprovalSettings,
+        canEditClaimApprovalRoute: canEditClaimApprovalRoute(actor),
         canEditStageSettings: actor.canEditStageSettings,
         canEditTechnicalSettings: actor.canEditTechnicalSettings,
         canCreateClaim: canCreateOrkClaim(actor),
@@ -349,6 +362,23 @@ export function createOrkLkRouter(): express.Router {
   router.get("/settings/approvals", handle(async ({ pool }) => listApprovalSettings(pool), { approvals: true }));
 
   router.get("/settings/approver-options", handle(async ({ pool }) => listApproverOptions(pool), { approvals: true }));
+
+  router.put("/settings/approvals/:actionCode/category/:category", handle(async ({ pool, actor, req }) => {
+    const cat = String(req.params.category).toUpperCase();
+    await upsertCategoryApprovalRule(pool, actor.userId, String(req.params.actionCode), cat as OrkApprovalCategory, (req.body ?? {}) as Record<string, unknown>);
+    return { ok: true };
+  }, { approvals: true }));
+
+  router.delete("/settings/approvals/:actionCode/category/:category", handle(async ({ pool, actor, req }) => {
+    const cat = String(req.params.category).toUpperCase();
+    await deleteCategoryApprovalRule(pool, actor.userId, String(req.params.actionCode), cat as OrkApprovalCategory);
+    return { ok: true };
+  }, { approvals: true }));
+
+  router.delete("/settings/approvals/:actionCode/categories", handle(async ({ pool, actor, req }) => {
+    await deleteCategoryRulesForAction(pool, actor.userId, String(req.params.actionCode));
+    return { ok: true };
+  }, { approvals: true }));
 
   router.put("/settings/approvals/:actionCode", handle(async ({ pool, actor, req }) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -837,6 +867,8 @@ export function createOrkLkRouter(): express.Router {
         : [],
       canEditSrv: canEditOrkClaimSettings(actor),
       canEditClaimActions: canEditActions,
+      can_view_approval_route: canViewClaimApprovalRoute(actor) && !isExpertViewer,
+      can_edit_approval_route: canEditClaimApprovalRoute(actor) && !claim.closed_at,
       isExpertViewer,
       agent_link: agentLink,
       manual_lead: enrichTeam
@@ -947,6 +979,35 @@ export function createOrkLkRouter(): express.Router {
     const r = await assignClaimResponsible(pool, id, actor.userId, actor.fullName, userId);
     await writeOrkAudit(pool, { channel: "lk", action: "claim.assign", actorUserId: actor.userId, target: id });
     return { ok: true, message: r.message, outbox_id: r.outboxId };
+  }));
+
+  router.get("/claims/:id/approval-route", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    if (!canViewClaimApprovalRoute(actor) || actorIsProjectExpert(actor.orkRoles)) {
+      throw new OrkError(403, "FORBIDDEN", "Путь согласования недоступен.");
+    }
+    return getClaimApprovalRoute(pool, id, actor);
+  }));
+
+  router.put("/claims/:id/approval-route/:actionCode", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    return putClaimApprovalRouteStep(pool, id, String(req.params.actionCode), actor, (req.body ?? {}) as Record<string, unknown>);
+  }));
+
+  router.delete("/claims/:id/approval-route/:actionCode", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const slotRaw = req.query.slot;
+    const slot = slotRaw === "1" || slotRaw === "2" ? (Number(slotRaw) as 1 | 2) : undefined;
+    return deleteClaimApprovalRouteStep(pool, id, String(req.params.actionCode), actor, slot);
+  }));
+
+  router.delete("/claims/:id/approval-route", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    return deleteClaimApprovalRouteAll(pool, id, actor);
   }));
 
   router.post("/claims/:id/approval-requests", handle(async ({ pool, actor, req }) => {

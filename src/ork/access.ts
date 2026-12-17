@@ -144,6 +144,16 @@ export function canEditOrkClaimSettings(actor: OrkActor): boolean {
   return actor.scope === "all" || actor.canConfigure;
 }
 
+/** Путь согласования в карточке рекламации: администратор, директор, руководитель ОРК. */
+export function canEditClaimApprovalRoute(actor: OrkActor): boolean {
+  if (actor.lkRole === "admin" || actor.lkRole === "director") return true;
+  return actor.orkRoles.includes("ork_head");
+}
+
+export function canViewClaimApprovalRoute(actor: OrkActor): boolean {
+  return hasOrkClaimTeamView(actor);
+}
+
 /** Создание рекламации вручную в ЛК. */
 export function canCreateOrkClaim(actor: OrkActor): boolean {
   if (actor.lkRole === "admin") return true;

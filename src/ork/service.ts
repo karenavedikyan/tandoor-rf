@@ -304,6 +304,8 @@ export async function createApproval(pool: Pool, input: ApprovalInput): Promise<
       actionCode = input.stage === "P4" ? "SRV_P4" : "SRV_DECISION";
     }
     const resolved = await resolveApprovers(db, {
+      claimId: claim.id,
+      category: claim.category,
       actionCode,
       stage: input.stage,
       clientGuid: claim.lk_client_guid,

@@ -18,6 +18,27 @@ export async function listApprovalSettings(pool: Pool) {
       WHERE a.section = 'ork'
       ORDER BY a.sort_order, a.code`,
   );
+  const categoryRows = await pool.query<{
+    action_code: string;
+    category: string;
+    approver_kind: string;
+    approver_user_id: string | null;
+    approver_role: string | null;
+    broken: boolean;
+  }>(
+    `SELECT action_code, category, approver_kind, approver_user_id::text, approver_role, broken
+       FROM ork_approval_category_rules`,
+  );
+  const byAction = new Map<string, Record<string, { approver_kind: string; approver_role: string | null; broken: boolean }>>();
+  for (const row of categoryRows.rows) {
+    const map = byAction.get(row.action_code) ?? {};
+    map[row.category] = {
+      approver_kind: row.approver_kind,
+      approver_role: row.approver_role,
+      broken: row.broken,
+    };
+    byAction.set(row.action_code, map);
+  }
   const second = await pool.query(
     `SELECT approver_kind, approver_user_id::text, approver_role, on_threshold, on_top_or_key, on_repeat
        FROM ork_approval_second_rule WHERE id = 1`,
@@ -32,7 +53,10 @@ export async function listApprovalSettings(pool: Pool) {
     : { rows: [] as Array<{ id: string; full_name: string }> };
   const openClaimsCount = await countOpenOrkClaims(pool);
   return {
-    actions: actions.rows,
+    actions: actions.rows.map((a: { code: string }) => ({
+      ...a,
+      by_category: byAction.get(a.code) ?? {},
+    })),
     second: second.rows[0] ?? null,
     thresholdRub: settings.thresholdRub,
     adminNotifyCopy: admin.enabled,
@@ -116,6 +140,9 @@ export async function updateApprovalRule(
     `UPDATE ork_approval_actions SET requires_approval=$2 WHERE code=$1 AND section='ork'`,
     [actionCode, requiresApproval],
   );
+  if (body.approverKind === "none") {
+    await pool.query(`DELETE FROM ork_approval_category_rules WHERE action_code=$1`, [actionCode]);
+  }
   await pool.query(
     `INSERT INTO ork_approval_rule_audit (actor_user_id, target, before, after)
      VALUES ($1::uuid, $2, $3::jsonb, $4::jsonb)`,
@@ -222,5 +249,17 @@ export async function listApprovalRulesForAgent(pool: Pool) {
       WHERE a.section = 'ork'
       ORDER BY a.sort_order`,
   );
-  return r.rows;
+  const cats = await pool.query<{ action_code: string; category: string; approver_kind: string; approver_role: string | null }>(
+    `SELECT action_code, category, approver_kind, approver_role FROM ork_approval_category_rules`,
+  );
+  const byAction = new Map<string, Record<string, { approver_kind: string; approver_role: string | null }>>();
+  for (const row of cats.rows) {
+    const m = byAction.get(row.action_code) ?? {};
+    m[row.category] = { approver_kind: row.approver_kind, approver_role: row.approver_role };
+    byAction.set(row.action_code, m);
+  }
+  return r.rows.map((row) => ({
+    ...row,
+    by_category: byAction.get(row.action_code) ?? {},
+  }));
 }

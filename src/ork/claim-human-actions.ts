@@ -4,7 +4,7 @@ import { buildDeliveryId, deliverSoon, enqueueAgentEvent } from "./agent-webhook
 import { enqueueApprovalMessengerDeliveries } from "./messenger/delivery";
 import { maybeSendAdminCopy } from "./admin-copy";
 import { maybeNotifyProjectExperts, listActiveProjectExperts, expertWantsClaim } from "./expert-inform";
-import { mapStageToActionCode, pickHumanApprovalInserts, resolveApprovers, uniqueApproversForPicker } from "./approval-resolve";
+import { actionCodeForClaim, mapStageToActionCode, pickHumanApprovalInserts, resolveApprovers, uniqueApproversForPicker } from "./approval-resolve";
 import { toMskIso } from "./format";
 import { orkStageTitle } from "./stage-catalog";
 import { OrkError } from "./errors";
@@ -262,9 +262,12 @@ function humanApprovalActionCode(
   row: Pick<ClaimApprovalContext, "category" | "client_is_top" | "client_is_key">,
   stage: string,
 ): string {
-  let actionCode = mapStageToActionCode(stage, row.client_is_top, row.client_is_key);
-  if (row.category === "SRV") actionCode = stage === "P4" ? "SRV_P4" : "SRV_DECISION";
-  return actionCode;
+  return actionCodeForClaim({
+    category: row.category,
+    clientIsTop: row.client_is_top,
+    clientIsKey: row.client_is_key,
+    stage,
+  });
 }
 
 async function resolveClaimStageApprovers(
@@ -277,6 +280,8 @@ async function resolveClaimStageApprovers(
   const repeatHints = await secondApproverReasons(db, row, stage, amount, settings);
   const actionCode = humanApprovalActionCode(row, stage);
   return resolveApprovers(db, {
+    claimId: row.id,
+    category: row.category,
     actionCode,
     stage,
     clientGuid: row.lk_client_guid ?? null,
