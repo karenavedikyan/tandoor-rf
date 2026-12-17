@@ -29,11 +29,12 @@ export async function listApprovalSettings(pool: Pool) {
     `SELECT action_code, category, approver_kind, approver_user_id::text, approver_role, broken
        FROM ork_approval_category_rules`,
   );
-  const byAction = new Map<string, Record<string, { approver_kind: string; approver_role: string | null; broken: boolean }>>();
+  const byAction = new Map<string, Record<string, { approver_kind: string; approver_user_id: string | null; approver_role: string | null; broken: boolean }>>();
   for (const row of categoryRows.rows) {
     const map = byAction.get(row.action_code) ?? {};
     map[row.category] = {
       approver_kind: row.approver_kind,
+      approver_user_id: row.approver_user_id,
       approver_role: row.approver_role,
       broken: row.broken,
     };
@@ -141,7 +142,18 @@ export async function updateApprovalRule(
     [actionCode, requiresApproval],
   );
   if (body.approverKind === "none") {
+    const cats = await pool.query<{ category: string }>(
+      `SELECT category FROM ork_approval_category_rules WHERE action_code=$1`,
+      [actionCode],
+    );
     await pool.query(`DELETE FROM ork_approval_category_rules WHERE action_code=$1`, [actionCode]);
+    for (const row of cats.rows) {
+      await pool.query(
+        `INSERT INTO ork_approval_rule_audit (actor_user_id, target, category, before, after)
+         VALUES ($1::uuid, $2, $3, '{"removed":"general_none"}'::jsonb, '{}'::jsonb)`,
+        [actorUserId, actionCode, row.category],
+      );
+    }
   }
   await pool.query(
     `INSERT INTO ork_approval_rule_audit (actor_user_id, target, before, after)

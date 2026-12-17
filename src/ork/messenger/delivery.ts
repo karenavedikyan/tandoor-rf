@@ -96,7 +96,11 @@ async function scheduleOutbox(
   );
 }
 
-export async function enqueueApprovalMessengerDeliveries(pool: Pool, approvalId: string): Promise<void> {
+export async function enqueueApprovalMessengerDeliveries(
+  pool: Pool,
+  approvalId: string,
+  onlyApproverUserIds?: Set<string>,
+): Promise<void> {
   const config = loadOrkConfig();
   if (!config.messengerDeliveryEnabled) {
     await pool.query(
@@ -117,6 +121,7 @@ export async function enqueueApprovalMessengerDeliveries(pool: Pool, approvalId:
   );
 
   for (const ap of approvers.rows) {
+    if (onlyApproverUserIds && !onlyApproverUserIds.has(ap.user_id)) continue;
     await withDeliveryClient(pool, async (client) => {
       const notifyUserId = await effectiveNotifyUserId(client, ap.user_id);
       const settings = await loadUserWorkSettings(client, notifyUserId);

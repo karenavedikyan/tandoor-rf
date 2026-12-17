@@ -690,6 +690,16 @@ export function createOrkLkRouter(): express.Router {
       };
     }
 
+    const canViewRoute = canViewClaimApprovalRoute(actor) && !actorIsProjectExpert(actor.orkRoles);
+    let approvalRouteOverrideCount = 0;
+    if (canViewRoute) {
+      const oc = await pool.query<{ n: number }>(
+        `SELECT COUNT(*)::int AS n FROM ork_claim_approval_route WHERE claim_id = $1::uuid`,
+        [id],
+      );
+      approvalRouteOverrideCount = oc.rows[0]?.n ?? 0;
+    }
+
     const paymentHint = srvPaymentHint({
       category: claim.category as string | null,
       closed_at: claim.closed_at as Date | null,
@@ -867,8 +877,9 @@ export function createOrkLkRouter(): express.Router {
         : [],
       canEditSrv: canEditOrkClaimSettings(actor),
       canEditClaimActions: canEditActions,
-      can_view_approval_route: canViewClaimApprovalRoute(actor) && !isExpertViewer,
+      can_view_approval_route: canViewRoute,
       can_edit_approval_route: canEditClaimApprovalRoute(actor) && !claim.closed_at,
+      approval_route_override_count: canViewRoute ? approvalRouteOverrideCount : 0,
       isExpertViewer,
       agent_link: agentLink,
       manual_lead: enrichTeam

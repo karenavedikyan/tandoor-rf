@@ -3,25 +3,31 @@ import { OrkError } from "./errors";
 import { OrkValidationError } from "./validate";
 import type { OrkActor } from "./access";
 import { canEditClaimApprovalRoute } from "./access";
-import { assertApprovalApproverBody } from "./approval-settings";
+import { assertApprovalApproverBody, listApproverOptions } from "./approval-settings";
 import {
-  actionCodeForClaim,
   evaluateStoredRuleBroken,
-  loadCategoryApprovalRule,
   loadClaimRouteSlot,
+  loadSecondRule,
   ORK_APPROVAL_CATEGORIES,
   resolveApprovers,
+  approverReasonForDb,
+  type ResolvedApprover,
   type StoredApproverSpec,
+  type SecondRuleRow,
 } from "./approval-resolve";
 import type { OrkApprovalCategory } from "./approval-resolve";
 import { buildClaimStageHistory, buildClaimStageScale } from "./claim-stage-scale";
 import { orkStageScaleShortTitle } from "./stage-catalog";
 import { getOrkBranchFCodes, getOrkBranchMCodes } from "./stage-registry";
-import { secondApproverReasons, loadOrkSettings } from "./service";
+import { secondApproverReasons, withTx, loadOrkSettings, type OrkSettings } from "./service";
 import { LK_POSITION_OPTIONS } from "./approval-settings";
 import { enqueueApprovalMessengerDeliveries } from "./messenger/delivery";
 import { editApprovalMessengerDeliveries } from "./messenger/edit-deliveries";
+import { maybeSendAdminCopy } from "./admin-copy";
 import { EFFECTIVE_USER_B24_SQL } from "../shared/b24-user-id";
+import { formatRub } from "./format";
+import { enqueueAgentEvent, buildDeliveryId } from "./agent-webhook";
+import { toMskIso } from "./format";
 
 type Db = Pool | PoolClient;
 
@@ -49,12 +55,14 @@ export type RouteStepView = {
   action_code: string;
   stage_code: string;
   stage_short: string;
+  action_title: string;
   branch_hint: "mechanical" | "factory" | null;
   state: "done" | "current" | "ahead";
   state_label: string;
   slots: RouteSlotView[];
   decided_summary: string | null;
   can_edit: boolean;
+  has_slot2: boolean;
 };
 
 type ClaimRow = {
@@ -72,14 +80,48 @@ type ClaimRow = {
   test_mode: boolean;
 };
 
-async function loadClaim(db: Db, claimId: string): Promise<ClaimRow | null> {
+type ActionRow = {
+  code: string;
+  stage_code: string | null;
+  title: string;
+  requires_approval: boolean;
+  approver_kind: string;
+};
+
+type PreloadedRules = {
+  claimRoutes: Map<string, Map<1 | 2, StoredApproverSpec>>;
+  categoryRules: Map<string, StoredApproverSpec>;
+  generalRules: Map<string, StoredApproverSpec>;
+  secondRule: SecondRuleRow;
+  secondFlags: Map<string, { on_threshold: boolean; on_top_or_key: boolean; on_repeat: boolean }>;
+};
+
+export function formatRouteStepLabel(actionCode: string, stageCode: string): string {
+  const short = orkStageScaleShortTitle(stageCode);
+  return `${stageCode} ${short}`.trim();
+}
+
+async function loadClaim(db: Db, claimId: string, lock = false): Promise<ClaimRow | null> {
   const r = await db.query<ClaimRow>(
     `SELECT id::text, claim_no, category, claim_type, stage, client_is_top, client_is_key,
             amount_estimate::text, repeat_of::text[], lk_client_guid::text, closed_at, test_mode
-       FROM ork_claims WHERE id = $1::uuid`,
+       FROM ork_claims WHERE id = $1::uuid ${lock ? "FOR UPDATE" : ""}`,
     [claimId],
   );
   return r.rows[0] ?? null;
+}
+
+async function assertOrkActionExists(db: Db, actionCode: string): Promise<ActionRow> {
+  const r = await db.query<ActionRow>(
+    `SELECT a.code, a.stage_code, a.title, a.requires_approval, COALESCE(r.approver_kind, 'role') AS approver_kind
+       FROM ork_approval_actions a
+       LEFT JOIN ork_approval_rules r ON r.action_code = a.code
+      WHERE a.code = $1 AND a.section = 'ork'`,
+    [actionCode],
+  );
+  const row = r.rows[0];
+  if (!row) throw new OrkError(404, "NOT_FOUND", "Действие согласования не найдено.");
+  return row;
 }
 
 function displayForSpec(spec: StoredApproverSpec, users: Map<string, string>): string {
@@ -93,115 +135,176 @@ function displayForSpec(spec: StoredApproverSpec, users: Map<string, string>): s
   return "—";
 }
 
-function sourceLabel(source: RouteSlotSource, category: string | null, conditionKey?: string | null): string {
+function sourceLabel(
+  source: RouteSlotSource,
+  category: string | null,
+  conditionKey: string | null | undefined,
+  thresholdRub: number,
+): string {
   if (source === "general") return "общее правило";
   if (source === "category" && category) {
-    const labels: Record<string, string> = { VH: "ВХ", MK: "МК", NP: "НП", HW: "Фурнитура", SRV: "Доставка и установка" };
+    const labels: Record<string, string> = {
+      VH: "ВХ",
+      MK: "МК",
+      NP: "НП",
+      HW: "Фурнитура",
+      SRV: "Доставка и установка",
+    };
     return `правило: ${labels[category] ?? category}`;
   }
   if (source === "claim") return "только в этой рекламации";
-  if (source === "condition" && conditionKey === "threshold") return "второй: сумма выше порога";
+  if (source === "condition" && conditionKey === "threshold") {
+    return `второй: сумма выше ${formatRub(thresholdRub)}`;
+  }
   if (source === "condition" && conditionKey === "top_key") return "второй: ТОП-клиент";
   if (source === "condition" && conditionKey === "repeat") return "второй: повтор";
   if (source === "none") return "";
   return "";
 }
 
-async function effectiveSlotSpec(
+async function effectiveSlot1(
   db: Db,
   claim: ClaimRow,
   actionCode: string,
-  slot: 1 | 2,
-  settings: Awaited<ReturnType<typeof loadOrkSettings>>,
-): Promise<{ spec: StoredApproverSpec; source: RouteSlotSource; condition_key: string | null; claim_override: boolean }> {
-  const claimSlot = await loadClaimRouteSlot(db, claim.id, actionCode, slot);
+  pre: PreloadedRules,
+  clientGuid: string | null,
+): Promise<{ spec: StoredApproverSpec; source: RouteSlotSource; condition_key: null; claim_override: boolean }> {
+  const claimSlot = pre.claimRoutes.get(actionCode)?.get(1);
   if (claimSlot) {
     return { spec: claimSlot, source: "claim", condition_key: null, claim_override: true };
   }
-  if (slot === 1) {
-    if (claim.category) {
-      const cat = await loadCategoryApprovalRule(db, actionCode, claim.category);
-      if (cat && !(await evaluateStoredRuleBroken(db, cat, claim.lk_client_guid))) {
+  if (claim.category) {
+    const cat = pre.categoryRules.get(actionCode);
+    if (cat) {
+      const broken = await evaluateStoredRuleBroken(db, cat, clientGuid);
+      if (!broken) {
         return { spec: cat, source: "category", condition_key: null, claim_override: false };
       }
     }
-    const resolved = await resolveApprovers(db, {
-      claimId: null,
-      category: claim.category,
-      actionCode,
-      stage: "",
-      clientGuid: claim.lk_client_guid,
-      amount: claim.amount_estimate !== null ? Number(claim.amount_estimate) : null,
-      thresholdRub: settings.thresholdRub,
-      clientIsTop: claim.client_is_top,
-      clientIsKey: claim.client_is_key,
-      repeatReasons: [],
-    });
-    const slot1 = resolved.find((r) => r.slot === 1);
-    if (!slot1 && resolved.length === 0) {
-      return { spec: { approver_kind: "none", approver_user_id: null, approver_role: null, broken: false }, source: "general", condition_key: null, claim_override: false };
+  }
+  const general = pre.generalRules.get(actionCode) ?? {
+    approver_kind: "none" as const,
+    approver_user_id: null,
+    approver_role: null,
+    broken: false,
+  };
+  return { spec: general, source: "general", condition_key: null, claim_override: false };
+}
+
+async function effectiveSlot2(
+  db: Db,
+  claim: ClaimRow,
+  actionCode: string,
+  pre: PreloadedRules,
+  settings: OrkSettings,
+): Promise<{ spec: StoredApproverSpec; source: RouteSlotSource; condition_key: string | null; claim_override: boolean }> {
+  const claimSecond = pre.claimRoutes.get(actionCode)?.get(2);
+  if (claimSecond) {
+    if (claimSecond.approver_kind === "none") {
+      return { spec: claimSecond, source: "claim", condition_key: null, claim_override: true };
     }
-    const fromRule = await db.query<StoredApproverSpec>(
-      `SELECT approver_kind, approver_user_id::text, approver_role, broken FROM ork_approval_rules WHERE action_code=$1`,
-      [actionCode],
-    );
-    const spec = fromRule.rows[0] ?? { approver_kind: "role" as const, approver_user_id: null, approver_role: "ork_specialist", broken: false };
-    return { spec, source: "general", condition_key: null, claim_override: false };
+    const broken = await evaluateStoredRuleBroken(db, claimSecond, claim.lk_client_guid);
+    if (!broken) {
+      return { spec: claimSecond, source: "claim", condition_key: null, claim_override: true };
+    }
   }
   const amount = claim.amount_estimate !== null ? Number(claim.amount_estimate) : null;
   const repeatHints = await secondApproverReasons(db, claim as never, "", amount, settings);
-  const resolved = await resolveApprovers(db, {
-    claimId: claim.id,
-    category: claim.category,
-    actionCode,
-    stage: "",
-    clientGuid: claim.lk_client_guid,
-    amount,
-    thresholdRub: settings.thresholdRub,
-    clientIsTop: claim.client_is_top,
-    clientIsKey: claim.client_is_key,
-    repeatReasons: repeatHints,
-  });
-  const second = resolved.find((r) => r.slot === 2);
-  if (!second) {
-    return { spec: { approver_kind: "none", approver_user_id: null, approver_role: null, broken: false }, source: "none", condition_key: null, claim_override: false };
+  const flags = pre.secondFlags.get(actionCode);
+  const secondRule = pre.secondRule;
+  const secondReasons: string[] = [];
+  const allowSecond = flags && (flags.on_threshold || flags.on_top_or_key || flags.on_repeat);
+  if (allowSecond && flags.on_threshold && amount !== null && amount >= settings.thresholdRub) {
+    secondReasons.push("threshold");
   }
-  const condition_key = ["threshold", "top_key", "repeat"].includes(second.reason) ? second.reason : null;
-  const secondRule = await db.query<StoredApproverSpec>(
-    `SELECT approver_kind, approver_user_id::text, approver_role, FALSE AS broken FROM ork_approval_second_rule WHERE id=1`,
-  );
-  const spec = secondRule.rows[0] ?? { approver_kind: "role", approver_user_id: null, approver_role: "rop", broken: false };
-  if (condition_key) {
-    return { spec, source: "condition", condition_key, claim_override: false };
+  if (allowSecond && flags.on_top_or_key && (claim.client_is_top || claim.client_is_key)) {
+    secondReasons.push("top_key");
   }
-  return { spec, source: "general", condition_key: null, claim_override: false };
+  if (allowSecond && flags.on_repeat && (repeatHints.length > 0 || claim.repeat_of.length > 0)) {
+    secondReasons.push("repeat");
+  }
+  if (!secondReasons.length) {
+    return {
+      spec: { approver_kind: "none", approver_user_id: null, approver_role: null, broken: false },
+      source: "none",
+      condition_key: null,
+      claim_override: false,
+    };
+  }
+  const spec: StoredApproverSpec = {
+    approver_kind: secondRule.approver_kind as StoredApproverSpec["approver_kind"],
+    approver_user_id: secondRule.approver_user_id,
+    approver_role: secondRule.approver_role,
+    broken: false,
+  };
+  const condition_key = secondReasons[0] ?? null;
+  return { spec, source: "condition", condition_key, claim_override: false };
 }
 
-function listStagesForPath(claim: ClaimRow, historyStages: string[]): Array<{ stage: string; branch_hint: "mechanical" | "factory" | null }> {
+function actionCodesForStage(
+  claim: ClaimRow,
+  stage: string,
+  actionsByStage: Map<string, ActionRow[]>,
+): string[] {
+  if (stage === "M5") {
+    const code = claim.client_is_top || claim.client_is_key ? "M5_KEY" : "M5_REGULAR";
+    const rows = actionsByStage.get("M5") ?? [];
+    return rows.some((a) => a.code === code) ? [code] : [];
+  }
+  const rows = actionsByStage.get(stage) ?? [];
+  const out: string[] = [];
+  for (const a of rows) {
+    if (a.code === "DECISION") continue;
+    if (a.code.startsWith("SRV_")) {
+      if (claim.category === "SRV" && stage === "P4" && a.code === "SRV_P4") out.push(a.code);
+      continue;
+    }
+    if (claim.category === "SRV" && stage === "P4") continue;
+    out.push(a.code);
+  }
+  return out;
+}
+
+function listStagesForPath(
+  claim: ClaimRow,
+  historyStages: string[],
+): Array<{ stage: string; branch_hint: "mechanical" | "factory" | null }> {
+  const historyEntries = historyStages.map((s) => ({
+    stage: s,
+    reached_at: "",
+    agent_code: null,
+    agent_title: null,
+  }));
   const scale = buildClaimStageScale({
     currentStage: claim.stage,
     claimType: claim.claim_type,
     category: claim.category,
-    history: historyStages.map((s) => ({ stage: s, reached_at: "", agent_code: null, agent_title: null })),
+    history: historyEntries,
     catalog: [],
   });
-  const out: Array<{ stage: string; branch_hint: "mechanical" | "factory" | null }> = [];
   const mList = getOrkBranchMCodes().length ? getOrkBranchMCodes() : ["M1", "M2", "M3", "M4", "M5"];
   const fList = getOrkBranchFCodes().length ? getOrkBranchFCodes() : ["F1", "F2", "F3", "F4", "F5"];
+  const out: Array<{ stage: string; branch_hint: "mechanical" | "factory" | null }> = [];
+  const seen = new Set<string>();
+  const pushStage = (stage: string, branch_hint: "mechanical" | "factory" | null) => {
+    if (seen.has(stage)) return;
+    seen.add(stage);
+    out.push({ stage, branch_hint });
+  };
   for (const step of scale) {
-    if (step.kind === "main" && step.code !== "BRANCH" && !step.code.includes("/")) {
-      out.push({ stage: step.code, branch_hint: null });
+    if (step.kind === "main" && step.code !== "BRANCH" && !step.code.includes("–")) {
+      pushStage(step.code, null);
       continue;
     }
     if (step.kind !== "branch" || !step.branch) continue;
     const v = step.branch.variant;
     if (v === "M") {
-      for (const s of step.branch.sub_codes) out.push({ stage: s, branch_hint: null });
+      for (const s of step.branch.sub_codes) pushStage(s, null);
     } else if (v === "F") {
-      for (const s of step.branch.sub_codes) out.push({ stage: s, branch_hint: null });
+      for (const s of step.branch.sub_codes) pushStage(s, null);
     } else {
-      for (const s of mList) out.push({ stage: s, branch_hint: "mechanical" });
-      for (const s of fList) out.push({ stage: s, branch_hint: "factory" });
+      for (const s of mList) pushStage(s, "mechanical");
+      for (const s of fList) pushStage(s, "factory");
     }
   }
   return out;
@@ -214,87 +317,145 @@ function stageState(claim: ClaimRow, stage: string, history: Set<string>): "done
   return "ahead";
 }
 
-function actionCodesForClaimStage(claim: ClaimRow, stage: string): string[] {
-  if (stage === "M5") {
-    return [claim.client_is_top || claim.client_is_key ? "M5_KEY" : "M5_REGULAR"];
+async function preloadRules(db: Db, claim: ClaimRow): Promise<PreloadedRules> {
+  const [claimRoutesRes, catRes, generalRes, secondRule, flagsRes] = await Promise.all([
+    db.query<{ action_code: string; slot: number; approver_kind: string; approver_user_id: string | null; approver_role: string | null }>(
+      `SELECT action_code, slot, approver_kind, approver_user_id::text, approver_role
+         FROM ork_claim_approval_route WHERE claim_id = $1::uuid`,
+      [claim.id],
+    ),
+    claim.category
+      ? db.query<StoredApproverSpec & { action_code: string }>(
+          `SELECT action_code, approver_kind, approver_user_id::text, approver_role, broken
+             FROM ork_approval_category_rules WHERE category = $1`,
+          [claim.category],
+        )
+      : Promise.resolve({ rows: [] as Array<StoredApproverSpec & { action_code: string }> }),
+    db.query<StoredApproverSpec & { action_code: string }>(
+      `SELECT action_code, approver_kind, approver_user_id::text, approver_role, broken FROM ork_approval_rules`,
+    ),
+    loadSecondRule(db),
+    db.query<{ action_code: string; on_threshold: boolean; on_top_or_key: boolean; on_repeat: boolean }>(
+      `SELECT action_code, on_threshold, on_top_or_key, on_repeat FROM ork_approval_second_flags`,
+    ),
+  ]);
+  const claimRoutes = new Map<string, Map<1 | 2, StoredApproverSpec>>();
+  for (const row of claimRoutesRes.rows) {
+    const slot = row.slot as 1 | 2;
+    const map = claimRoutes.get(row.action_code) ?? new Map();
+    map.set(slot, {
+      approver_kind: row.approver_kind as StoredApproverSpec["approver_kind"],
+      approver_user_id: row.approver_user_id,
+      approver_role: row.approver_role,
+      broken: false,
+    });
+    claimRoutes.set(row.action_code, map);
   }
-  const code = actionCodeForClaim({
-    category: claim.category,
-    clientIsTop: claim.client_is_top,
-    clientIsKey: claim.client_is_key,
-    stage,
-  });
-  return [code];
-}
-
-async function loadActionRequiresApproval(db: Db, actionCode: string): Promise<boolean> {
-  const r = await db.query<{ requires_approval: boolean; approver_kind: string }>(
-    `SELECT a.requires_approval, COALESCE(r.approver_kind, 'role') AS approver_kind
-       FROM ork_approval_actions a
-       LEFT JOIN ork_approval_rules r ON r.action_code = a.code
-      WHERE a.code = $1`,
-    [actionCode],
-  );
-  const row = r.rows[0];
-  if (!row) return false;
-  return row.requires_approval !== false && row.approver_kind !== "none";
+  const categoryRules = new Map<string, StoredApproverSpec>();
+  for (const row of catRes.rows) {
+    categoryRules.set(row.action_code, {
+      approver_kind: row.approver_kind,
+      approver_user_id: row.approver_user_id,
+      approver_role: row.approver_role,
+      broken: row.broken,
+    });
+  }
+  const generalRules = new Map<string, StoredApproverSpec>();
+  for (const row of generalRes.rows) {
+    generalRules.set(row.action_code, {
+      approver_kind: row.approver_kind as StoredApproverSpec["approver_kind"],
+      approver_user_id: row.approver_user_id,
+      approver_role: row.approver_role,
+      broken: row.broken,
+    });
+  }
+  const secondFlags = new Map<string, { on_threshold: boolean; on_top_or_key: boolean; on_repeat: boolean }>();
+  for (const row of flagsRes.rows) {
+    secondFlags.set(row.action_code, row);
+  }
+  return { claimRoutes, categoryRules, generalRules, secondRule, secondFlags };
 }
 
 export async function getClaimApprovalRoute(pool: Pool, claimId: string, actor: OrkActor) {
   const claim = await loadClaim(pool, claimId);
   if (!claim) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
   const settings = await loadOrkSettings(pool);
-  const events = await pool.query<{ kind: string; payload: unknown; agent_code: string | null; created_at: Date }>(
-    `SELECT kind, payload, agent_code, created_at FROM ork_claim_events WHERE claim_id=$1::uuid ORDER BY created_at ASC`,
-    [claimId],
-  );
-  const history = buildClaimStageHistory(events.rows, [], claim.category);
+  const [eventsRes, actionsRes, usersRes, approvalsRes, pre] = await Promise.all([
+    pool.query<{ kind: string; payload: unknown; agent_code: string | null; created_at: Date }>(
+      `SELECT kind, payload, agent_code, created_at FROM ork_claim_events WHERE claim_id=$1::uuid ORDER BY created_at ASC`,
+      [claimId],
+    ),
+    pool.query<ActionRow>(
+      `SELECT a.code, a.stage_code, a.title, a.requires_approval, COALESCE(r.approver_kind, 'role') AS approver_kind
+         FROM ork_approval_actions a
+         LEFT JOIN ork_approval_rules r ON r.action_code = a.code
+        WHERE a.section = 'ork'`,
+    ),
+    pool.query<{ id: string; full_name: string }>(
+      `SELECT id::text, full_name FROM users WHERE status='active' ORDER BY full_name LIMIT 800`,
+    ),
+    pool.query<{
+      action_code: string | null;
+      stage: string;
+      status: string;
+      approvers: Array<{ name: string; decision: string | null }>;
+    }>(
+      `SELECT a.action_code, a.stage, a.status,
+              COALESCE((SELECT json_agg(json_build_object('name', u.full_name, 'decision', aa.decision))
+                 FROM ork_approval_approvers aa JOIN users u ON u.id=aa.user_id WHERE aa.approval_id=a.id), '[]'::json) AS approvers
+         FROM ork_approvals a WHERE a.claim_id=$1::uuid AND a.status IN ('decided', 'pending') ORDER BY a.created_at`,
+      [claimId],
+    ),
+    preloadRules(pool, claim),
+  ]);
+  const history = buildClaimStageHistory(eventsRes.rows, [], claim.category);
   const historySet = new Set(history.map((h) => h.stage));
-  const users = await pool.query<{ id: string; full_name: string }>(
-    `SELECT id::text, full_name FROM users WHERE status='active' ORDER BY full_name LIMIT 800`,
-  );
-  const userMap = new Map(users.rows.map((u) => [u.id, u.full_name]));
-  const overrides = await pool.query<{ action_code: string; slot: number }>(
-    `SELECT action_code, slot FROM ork_claim_approval_route WHERE claim_id=$1::uuid`,
-    [claimId],
-  );
-  const overrideCount = overrides.rowCount ?? 0;
+  const historyStages = history.map((h) => h.stage);
+  const userMap = new Map(usersRes.rows.map((u) => [u.id, u.full_name]));
+  const overrideCount = [...pre.claimRoutes.values()].reduce((n, m) => n + m.size, 0);
   const canEdit = canEditClaimApprovalRoute(actor) && !claim.closed_at;
   const readOnly = !canEdit;
-  const stages = listStagesForPath(claim, history.map((h) => h.stage));
-  const decided = await pool.query<{
-    action_code: string | null;
-    stage: string;
-    status: string;
-    approvers: Array<{ name: string; decision: string | null }>;
-  }>(
-    `SELECT a.action_code, a.stage, a.status,
-            COALESCE((SELECT json_agg(json_build_object('name', u.full_name, 'decision', aa.decision))
-               FROM ork_approval_approvers aa JOIN users u ON u.id=aa.user_id WHERE aa.approval_id=a.id), '[]'::json) AS approvers
-       FROM ork_approvals a WHERE a.claim_id=$1::uuid AND a.status IN ('decided', 'pending') ORDER BY a.created_at`,
-    [claimId],
-  );
+
+  const actionsByStage = new Map<string, ActionRow[]>();
+  const actionMeta = new Map<string, ActionRow>();
+  for (const a of actionsRes.rows) {
+    actionMeta.set(a.code, a);
+    if (a.stage_code) {
+      const list = actionsByStage.get(a.stage_code) ?? [];
+      list.push(a);
+      actionsByStage.set(a.stage_code, list);
+    }
+  }
+
+  const pathStages = listStagesForPath(claim, historyStages);
   const steps: RouteStepView[] = [];
-  for (const st of stages) {
-    for (const actionCode of actionCodesForClaimStage(claim, st.stage)) {
-      const needs = await loadActionRequiresApproval(pool, actionCode);
-      const slot1Eff = await effectiveSlotSpec(pool, claim, actionCode, 1, settings);
-      const slot2Eff = await effectiveSlotSpec(pool, claim, actionCode, 2, settings);
+
+  for (const st of pathStages) {
+    const actionCodes = actionCodesForStage(claim, st.stage, actionsByStage);
+    for (const actionCode of actionCodes) {
+      const meta = actionMeta.get(actionCode);
+      if (!meta) continue;
+      const slot1Eff = await effectiveSlot1(pool, claim, actionCode, pre, claim.lk_client_guid);
+      const slot2Eff = await effectiveSlot2(pool, claim, actionCode, pre, settings);
+      const needs = meta.requires_approval !== false && meta.approver_kind !== "none";
       if (!needs && slot1Eff.spec.approver_kind === "none" && slot2Eff.spec.approver_kind === "none") continue;
       const state = stageState(claim, st.stage, historySet);
-      const pendingApproval = decided.rows.find((a) => a.action_code === actionCode && a.status === "pending");
-      const doneApproval = decided.rows.find((a) => a.action_code === actionCode && a.status === "decided");
+      const pendingApproval = approvalsRes.rows.find((a) => a.action_code === actionCode && a.status === "pending");
+      const doneApproval = approvalsRes.rows.find((a) => a.action_code === actionCode && a.status === "decided");
       let decided_summary: string | null = null;
       if (state === "done" && doneApproval) {
         const parts = (doneApproval.approvers as Array<{ name: string; decision: string | null }>)
           .filter((x) => x.decision)
-          .map((x) => `${x.name.split(" ")[0]} ${x.name.split(" ")[1]?.[0] ?? ""}. · ${x.decision === "ok" ? "ок" : x.decision}`);
+          .map((x) => {
+            const nm = x.name.split(" ");
+            return `${nm[0]} ${nm[1]?.[0] ?? ""}. · ${x.decision === "ok" ? "ок" : x.decision}`;
+          });
         if (parts.length) decided_summary = parts.join(", ");
       }
       const slots: RouteSlotView[] = [];
       for (const slot of [1, 2] as const) {
         const eff = slot === 1 ? slot1Eff : slot2Eff;
-        if (slot === 2 && eff.spec.approver_kind === "none") continue;
+        if (slot === 2 && eff.spec.approver_kind === "none" && eff.source === "none") continue;
         const broken = await evaluateStoredRuleBroken(pool, eff.spec, claim.lk_client_guid);
         slots.push({
           slot,
@@ -303,7 +464,7 @@ export async function getClaimApprovalRoute(pool: Pool, claimId: string, actor: 
           approver_role: eff.spec.approver_role,
           display_name: displayForSpec(eff.spec, userMap),
           source: eff.source,
-          source_label: sourceLabel(eff.source, claim.category, eff.condition_key),
+          source_label: sourceLabel(eff.source, claim.category, eff.condition_key, settings.thresholdRub),
           claim_override: eff.claim_override,
           broken,
           condition_key: eff.condition_key,
@@ -321,21 +482,38 @@ export async function getClaimApprovalRoute(pool: Pool, claimId: string, actor: 
         action_code: actionCode,
         stage_code: st.stage,
         stage_short: orkStageScaleShortTitle(st.stage),
+        action_title: meta.title,
         branch_hint: st.branch_hint,
         state,
         state_label,
         slots,
-        decided_summary: state === "done" && readOnly ? decided_summary : state === "done" ? decided_summary : null,
+        decided_summary: state === "done" ? decided_summary : null,
         can_edit: canEdit && state !== "done",
+        has_slot2: slots.some((s) => s.slot === 2),
       });
     }
   }
-  const pendingCount = (await pool.query<{ n: string }>(
-    `SELECT COUNT(*)::text AS n FROM ork_approvals a
-      JOIN ork_approval_approvers aa ON aa.approval_id=a.id
-     WHERE a.claim_id=$1::uuid AND a.status='pending' AND aa.decision IS NULL AND NOT aa.closed_without_decision`,
-    [claimId],
-  )).rows[0]?.n ?? "0";
+
+  const onPath = new Set(steps.map((s) => s.action_code));
+  const addable_actions = actionsRes.rows
+    .filter((a) => {
+      if (a.code === "DECISION" || a.code.startsWith("SRV_DECISION")) return false;
+      if (onPath.has(a.code)) return false;
+      return a.requires_approval !== false && a.approver_kind !== "none";
+    })
+    .map((a) => ({ code: a.code, title: a.title, stage_code: a.stage_code }));
+
+  const pendingCount = (
+    await pool.query<{ n: string }>(
+      `SELECT COUNT(*)::text AS n FROM ork_approvals a
+        JOIN ork_approval_approvers aa ON aa.approval_id=a.id
+       WHERE a.claim_id=$1::uuid AND a.status='pending' AND aa.decision IS NULL AND NOT aa.closed_without_decision`,
+      [claimId],
+    )
+  ).rows[0]?.n ?? "0";
+
+  const approver_options = canEdit ? await listApproverOptions(pool) : null;
+
   return {
     steps,
     override_count: overrideCount,
@@ -343,6 +521,9 @@ export async function getClaimApprovalRoute(pool: Pool, claimId: string, actor: 
     can_edit: canEdit,
     read_only: readOnly || !canEditClaimApprovalRoute(actor),
     closed: Boolean(claim.closed_at),
+    threshold_rub: settings.thresholdRub,
+    addable_actions,
+    approver_options,
   };
 }
 
@@ -372,6 +553,11 @@ function specFromBody(body: Record<string, unknown>): StoredApproverSpec {
   };
 }
 
+function displayNameForEvent(spec: StoredApproverSpec | null, users: Map<string, string>): string {
+  if (!spec) return "—";
+  return displayForSpec(spec, users);
+}
+
 async function writeRouteEvent(
   db: Db,
   claimId: string,
@@ -386,48 +572,231 @@ async function writeRouteEvent(
   );
 }
 
-async function reassignOpenApproval(
-  pool: Pool,
+async function finalizePendingApprovalAutoOk(
+  db: Db,
+  approval: { id: string; stage: string; question: string; claim_id: string },
+  claim: ClaimRow,
+): Promise<void> {
+  const now = new Date();
+  await db.query(
+    `UPDATE ork_approvals SET status='decided', decision='ok', decided_at=$2, awaiting_second=FALSE, updated_at=NOW() WHERE id=$1`,
+    [approval.id, now],
+  );
+  await db.query(
+    `INSERT INTO ork_claim_events (claim_id, kind, text, approval_id, actor_label, payload)
+     VALUES ($1::uuid, 'approval_decision', $2, $3, 'Система', $4::jsonb)`,
+    [
+      claim.id,
+      "Без подтверждения: путь согласования изменён",
+      approval.id,
+      JSON.stringify({ decision: "ok", auto: true, final: true }),
+    ],
+  );
+  const task = await db.query<{ b24_task_id: string }>(`SELECT b24_task_id::text FROM ork_claims WHERE id=$1::uuid`, [claim.id]);
+  await enqueueAgentEvent(db, buildDeliveryId(approval.id, "route_auto_ok"), "approval.decided", {
+    event: "approval.decided",
+    approval_id: approval.id,
+    claim_b24_task_id: Number(task.rows[0]?.b24_task_id ?? 0),
+    claim_no: claim.claim_no,
+    test_mode: claim.test_mode,
+    stage: approval.stage,
+    decision: "ok",
+    decided_at: toMskIso(now),
+    auto_approval: true,
+    question: approval.question,
+  });
+}
+
+type SyncMessenger = {
+  approvalId: string;
+  removedUserIds: string[];
+  newUserIds: string[];
+  reassigned: boolean;
+};
+
+async function syncOpenApprovalForSlot(
+  db: Db,
   claim: ClaimRow,
   actionCode: string,
-  slot: 1 | 2,
-  newUserIds: string[],
-): Promise<boolean> {
-  const pending = await pool.query<{ id: string; question: string; due_at: Date | null; stage: string }>(
-    `SELECT id, question, due_at, stage FROM ork_approvals
-      WHERE claim_id=$1::uuid AND action_code=$2 AND status='pending' ORDER BY created_at DESC LIMIT 1`,
+  stageCode: string,
+  settings: OrkSettings,
+): Promise<SyncMessenger | null> {
+  const ar = await db.query<{ id: string; stage: string; question: string; claim_id: string }>(
+    `SELECT id, stage, question, claim_id::text FROM ork_approvals
+      WHERE claim_id=$1::uuid AND action_code=$2 AND status='pending'
+      ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
     [claim.id, actionCode],
   );
-  const approval = pending.rows[0];
-  if (!approval) return false;
-  const oldRows = await pool.query<{ user_id: string }>(
-    `SELECT user_id::text FROM ork_approval_approvers
-      WHERE approval_id=$1 AND approver_slot=$2 AND decision IS NULL AND NOT closed_without_decision`,
-    [approval.id, slot],
+  const approval = ar.rows[0];
+  if (!approval) return null;
+
+  const amount = claim.amount_estimate !== null ? Number(claim.amount_estimate) : null;
+  const repeatHints = await secondApproverReasons(db, claim as never, stageCode, amount, settings);
+  const resolved = await resolveApprovers(db, {
+    claimId: claim.id,
+    category: claim.category,
+    actionCode,
+    stage: stageCode,
+    clientGuid: claim.lk_client_guid,
+    amount,
+    thresholdRub: settings.thresholdRub,
+    clientIsTop: claim.client_is_top,
+    clientIsKey: claim.client_is_key,
+    repeatReasons: repeatHints,
+  });
+
+  const targetBySlot = new Map<1 | 2, ResolvedApprover[]>();
+  for (const r of resolved) {
+    const list = targetBySlot.get(r.slot) ?? [];
+    list.push(r);
+    targetBySlot.set(r.slot, list);
+  }
+
+  const targetUserIds = new Set(resolved.map((r) => r.userId));
+  for (const uid of targetUserIds) {
+    const prof = await db.query<{ effective_b24_user_id: string | null }>(
+      `SELECT ${EFFECTIVE_USER_B24_SQL}::text AS effective_b24_user_id FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id AND p.active WHERE u.id=$1::uuid`,
+      [uid],
+    );
+    if (!prof.rows[0]?.effective_b24_user_id) {
+      throw new OrkError(422, "APPROVER_NOT_FOUND", "У согласующего нет ID Б24.");
+    }
+  }
+
+  const removedUserIds: string[] = [];
+  const newUserIds: string[] = [];
+  let changed = false;
+
+  for (const slot of [1, 2] as const) {
+    const targets = targetBySlot.get(slot) ?? [];
+    const openRows = await db.query<{ user_id: string }>(
+      `SELECT user_id::text FROM ork_approval_approvers
+        WHERE approval_id=$1 AND approver_slot=$2 AND decision IS NULL AND NOT closed_without_decision`,
+      [approval.id, slot],
+    );
+    const openSet = new Set(openRows.rows.map((r) => r.user_id));
+    const targetIds = new Set(targets.map((t) => t.userId));
+
+    if (!targets.length) {
+      if (openSet.size) {
+        await db.query(
+          `UPDATE ork_approval_approvers SET closed_without_decision=TRUE, closed_note='Маршрут изменён'
+            WHERE approval_id=$1 AND approver_slot=$2 AND decision IS NULL`,
+          [approval.id, slot],
+        );
+        for (const uid of openSet) removedUserIds.push(uid);
+        changed = true;
+      }
+      continue;
+    }
+
+    for (const uid of openSet) {
+      if (!targetIds.has(uid)) {
+        await db.query(
+          `UPDATE ork_approval_approvers SET closed_without_decision=TRUE, closed_note='Переназначено'
+            WHERE approval_id=$1 AND user_id=$2::uuid AND decision IS NULL`,
+          [approval.id, uid],
+        );
+        removedUserIds.push(uid);
+        changed = true;
+      }
+    }
+
+    for (const t of targets) {
+      if (openSet.has(t.userId)) continue;
+      const prof = await db.query<{ ork_role: string | null }>(
+        `SELECT p.ork_role FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id AND p.active WHERE u.id=$1::uuid`,
+        [t.userId],
+      );
+      await db.query(
+        `INSERT INTO ork_approval_approvers (approval_id, user_id, ork_role, reason, approver_slot)
+         VALUES ($1, $2::uuid, $3, $4, $5)
+         ON CONFLICT (approval_id, user_id) DO UPDATE SET
+           approver_slot=EXCLUDED.approver_slot, reason=EXCLUDED.reason,
+           closed_without_decision=FALSE, closed_note=NULL`,
+        [approval.id, t.userId, prof.rows[0]?.ork_role ?? null, approverReasonForDb(t.reason), t.slot],
+      );
+      newUserIds.push(t.userId);
+      changed = true;
+    }
+  }
+
+  const pendingLeft = await db.query<{ n: string }>(
+    `SELECT COUNT(*)::text AS n FROM ork_approval_approvers
+      WHERE approval_id=$1 AND decision IS NULL AND NOT closed_without_decision`,
+    [approval.id],
   );
-  const newId = newUserIds[0];
-  if (!newId) return false;
-  if (oldRows.rows.some((r) => r.user_id === newId)) return false;
-  await pool.query(
-    `UPDATE ork_approval_approvers SET closed_without_decision=TRUE, closed_note='Переназначено'
-      WHERE approval_id=$1 AND approver_slot=$2 AND decision IS NULL`,
-    [approval.id, slot],
+  if (Number(pendingLeft.rows[0]?.n ?? 0) === 0) {
+    await finalizePendingApprovalAutoOk(db, approval, claim);
+    return { approvalId: approval.id, removedUserIds, newUserIds: [], reassigned: changed };
+  }
+
+  return {
+    approvalId: approval.id,
+    removedUserIds,
+    newUserIds,
+    reassigned: changed && (removedUserIds.length > 0 || newUserIds.length > 0),
+  };
+}
+
+async function assertStepNotDone(
+  pool: Pool,
+  claim: ClaimRow,
+  actionMeta: ActionRow,
+): Promise<void> {
+  const stage = (actionMeta.stage_code ?? "").trim();
+  if (!stage) return;
+  const events = await pool.query<{ kind: string; payload: unknown; agent_code: string | null; created_at: Date }>(
+    `SELECT kind, payload, agent_code, created_at FROM ork_claim_events WHERE claim_id=$1::uuid ORDER BY created_at ASC`,
+    [claim.id],
   );
-  const prof = await pool.query<{ ork_role: string | null; effective_b24_user_id: string | null }>(
-    `SELECT p.ork_role, ${EFFECTIVE_USER_B24_SQL}::text AS effective_b24_user_id
-       FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id AND p.active WHERE u.id=$1::uuid`,
-    [newId],
+  const history = buildClaimStageHistory(events.rows, [], claim.category);
+  const historySet = new Set(history.map((h) => h.stage));
+  if (stageState(claim, stage, historySet) === "done") {
+    throw new OrkError(409, "STEP_DONE", "Этап уже пройден, путь нельзя менять.");
+  }
+}
+
+async function applyMessengerAfterSync(
+  pool: Pool,
+  sync: SyncMessenger | null,
+  claim: ClaimRow,
+  stageCode: string,
+  actionTitle: string,
+): Promise<boolean> {
+  if (!sync || !sync.reassigned) return false;
+  const removed = new Set(sync.removedUserIds);
+  await editApprovalMessengerDeliveries(
+    pool,
+    sync.approvalId,
+    (uid) => (removed.has(uid) ? "Запрос переназначен другому согласующему." : null),
+    new Set(),
   );
-  if (!prof.rows[0]?.effective_b24_user_id) throw new OrkError(422, "APPROVER_NOT_FOUND", "У согласующего нет ID Б24.");
-  await pool.query(
-    `INSERT INTO ork_approval_approvers (approval_id, user_id, ork_role, reason, approver_slot)
-     VALUES ($1, $2::uuid, $3, 'rule', $4)
-     ON CONFLICT (approval_id, user_id) DO UPDATE SET approver_slot=EXCLUDED.approver_slot, closed_without_decision=FALSE, closed_note=NULL`,
-    [approval.id, newId, prof.rows[0].ork_role, slot],
-  );
-  await editApprovalMessengerDeliveries(pool, approval.id, () => "Запрос переназначен другому согласующему.", new Set());
-  await enqueueApprovalMessengerDeliveries(pool, approval.id);
+  if (sync.newUserIds.length) {
+    await enqueueApprovalMessengerDeliveries(pool, sync.approvalId, new Set(sync.newUserIds));
+    await maybeSendAdminCopy(pool, {
+      kind: "approval_created",
+      approvalId: sync.approvalId,
+      claimId: claim.id,
+      testMode: claim.test_mode,
+      text: `Переназначение согласования · ${stageCode} ${actionTitle} · №${claim.claim_no}`,
+    });
+  }
   return true;
+}
+
+function routeUserMessage(
+  claim: ClaimRow,
+  stageCode: string,
+  actionTitle: string,
+  displayNames: string[],
+  reassigned: boolean,
+): string {
+  const who = displayNames.length ? displayNames.join(", ") : "—";
+  const head = `№${claim.claim_no}, ${stageCode} ${actionTitle}: ${who}.`;
+  return reassigned
+    ? `${head} Открытый запрос переназначен.`
+    : `${head} Действует только в этой рекламации.`;
 }
 
 export async function putClaimApprovalRouteStep(
@@ -437,83 +806,93 @@ export async function putClaimApprovalRouteStep(
   actor: OrkActor,
   body: Record<string, unknown>,
 ): Promise<{ message: string; reassigned: boolean }> {
-  const claim = await assertClaimRouteEditable(pool, claimId, actor);
+  await assertClaimRouteEditable(pool, claimId, actor);
+  const actionMeta = await assertOrkActionExists(pool, actionCode);
+  const claim = (await loadClaim(pool, claimId))!;
+  await assertStepNotDone(pool, claim, actionMeta);
+
   const slot1 = body.slot1 as Record<string, unknown> | undefined;
   const slot2 = body.slot2 as Record<string, unknown> | undefined;
   if (!slot1 && !slot2) throw new OrkValidationError("Укажите slot1 и/или slot2.");
-  let reassigned = false;
-  if (slot1) {
-    const spec = specFromBody(slot1);
-    const prior = await loadClaimRouteSlot(pool, claimId, actionCode, 1);
-    await pool.query(
-      `INSERT INTO ork_claim_approval_route (claim_id, action_code, slot, approver_kind, approver_user_id, approver_role, updated_at, updated_by)
-       VALUES ($1::uuid, $2, 1, $3, $4::uuid, $5, NOW(), $6::uuid)
-       ON CONFLICT (claim_id, action_code, slot) DO UPDATE SET
-         approver_kind=EXCLUDED.approver_kind, approver_user_id=EXCLUDED.approver_user_id,
-         approver_role=EXCLUDED.approver_role, updated_at=NOW(), updated_by=EXCLUDED.updated_by`,
-      [claimId, actionCode, spec.approver_kind, spec.approver_user_id, spec.approver_role, actor.userId],
-    );
-    const settings = await loadOrkSettings(pool);
-    const resolved = await resolveApprovers(pool, {
-      claimId,
-      category: claim.category,
-      actionCode,
-      stage: "",
-      clientGuid: claim.lk_client_guid,
-      amount: claim.amount_estimate !== null ? Number(claim.amount_estimate) : null,
-      thresholdRub: settings.thresholdRub,
-      clientIsTop: claim.client_is_top,
-      clientIsKey: claim.client_is_key,
-      repeatReasons: [],
-    });
-    const ids = resolved.filter((r) => r.slot === 1).map((r) => r.userId);
-    reassigned = await reassignOpenApproval(pool, claim, actionCode, 1, ids) || reassigned;
-    await writeRouteEvent(pool, claimId, actor, `Путь: ${actionCode}, слот 1`, {
-      action_code: actionCode,
-      slot: 1,
-      before: prior,
-      after: spec,
-    });
-  }
-  if (slot2) {
-    const spec = specFromBody(slot2);
-    const prior = await loadClaimRouteSlot(pool, claimId, actionCode, 2);
-    await pool.query(
-      `INSERT INTO ork_claim_approval_route (claim_id, action_code, slot, approver_kind, approver_user_id, approver_role, updated_at, updated_by)
-       VALUES ($1::uuid, $2, 2, $3, $4::uuid, $5, NOW(), $6::uuid)
-       ON CONFLICT (claim_id, action_code, slot) DO UPDATE SET
-         approver_kind=EXCLUDED.approver_kind, approver_user_id=EXCLUDED.approver_user_id,
-         approver_role=EXCLUDED.approver_role, updated_at=NOW(), updated_by=EXCLUDED.updated_by`,
-      [claimId, actionCode, spec.approver_kind, spec.approver_user_id, spec.approver_role, actor.userId],
-    );
-    const settings = await loadOrkSettings(pool);
-    const amount = claim.amount_estimate !== null ? Number(claim.amount_estimate) : null;
-    const repeatHints = await secondApproverReasons(pool, claim as never, "", amount, settings);
-    const resolved = await resolveApprovers(pool, {
-      claimId,
-      category: claim.category,
-      actionCode,
-      stage: "",
-      clientGuid: claim.lk_client_guid,
-      amount,
-      thresholdRub: settings.thresholdRub,
-      clientIsTop: claim.client_is_top,
-      clientIsKey: claim.client_is_key,
-      repeatReasons: repeatHints,
-    });
-    const ids = resolved.filter((r) => r.slot === 2).map((r) => r.userId);
-    reassigned = await reassignOpenApproval(pool, claim, actionCode, 2, ids) || reassigned;
-    await writeRouteEvent(pool, claimId, actor, `Путь: ${actionCode}, слот 2`, {
-      action_code: actionCode,
-      slot: 2,
-      before: prior,
-      after: spec,
-    });
-  }
-  const msg = reassigned
-    ? `№${claim.claim_no}, ${actionCode}: открытый запрос переназначен.`
-    : `№${claim.claim_no}, ${actionCode}: действует только в этой рекламации.`;
-  return { message: msg, reassigned };
+
+  const usersRes = await pool.query<{ id: string; full_name: string }>(
+    `SELECT id::text, full_name FROM users WHERE status='active' LIMIT 800`,
+  );
+  const userMap = new Map(usersRes.rows.map((u) => [u.id, u.full_name]));
+  const stageCode = (actionMeta.stage_code ?? "").trim();
+
+  const result = await withTx(pool, async (db) => {
+    const lockedClaim = await loadClaim(db, claimId, true);
+    if (!lockedClaim) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    if (lockedClaim.closed_at) throw new OrkError(409, "CLAIM_CLOSED", "Рекламация закрыта.");
+    const settings = await loadOrkSettings(db);
+    let syncResult: SyncMessenger | null = null;
+    const afterNames: string[] = [];
+
+    if (slot1) {
+      const spec = specFromBody(slot1);
+      const prior = await loadClaimRouteSlot(db, claimId, actionCode, 1);
+      await db.query(
+        `INSERT INTO ork_claim_approval_route (claim_id, action_code, slot, approver_kind, approver_user_id, approver_role, updated_at, updated_by)
+         VALUES ($1::uuid, $2, 1, $3, $4::uuid, $5, NOW(), $6::uuid)
+         ON CONFLICT (claim_id, action_code, slot) DO UPDATE SET
+           approver_kind=EXCLUDED.approver_kind, approver_user_id=EXCLUDED.approver_user_id,
+           approver_role=EXCLUDED.approver_role, updated_at=NOW(), updated_by=EXCLUDED.updated_by`,
+        [claimId, actionCode, spec.approver_kind, spec.approver_user_id, spec.approver_role, actor.userId],
+      );
+      afterNames.push(displayNameForEvent(spec, userMap));
+      const label = formatRouteStepLabel(actionCode, stageCode);
+      await writeRouteEvent(db, claimId, actor, `${label}: ${displayNameForEvent(prior, userMap)} → ${displayNameForEvent(spec, userMap)}`, {
+        action_code: actionCode,
+        slot: 1,
+        before_display: displayNameForEvent(prior, userMap),
+        after_display: displayNameForEvent(spec, userMap),
+        before: prior,
+        after: spec,
+      });
+    }
+    if (slot2) {
+      const spec = specFromBody(slot2);
+      const prior = await loadClaimRouteSlot(db, claimId, actionCode, 2);
+      await db.query(
+        `INSERT INTO ork_claim_approval_route (claim_id, action_code, slot, approver_kind, approver_user_id, approver_role, updated_at, updated_by)
+         VALUES ($1::uuid, $2, 2, $3, $4::uuid, $5, NOW(), $6::uuid)
+         ON CONFLICT (claim_id, action_code, slot) DO UPDATE SET
+           approver_kind=EXCLUDED.approver_kind, approver_user_id=EXCLUDED.approver_user_id,
+           approver_role=EXCLUDED.approver_role, updated_at=NOW(), updated_by=EXCLUDED.updated_by`,
+        [claimId, actionCode, spec.approver_kind, spec.approver_user_id, spec.approver_role, actor.userId],
+      );
+      if (!slot1) afterNames.push(displayNameForEvent(spec, userMap));
+      const label = formatRouteStepLabel(actionCode, stageCode);
+      await writeRouteEvent(db, claimId, actor, `${label} (второй): ${displayNameForEvent(prior, userMap)} → ${displayNameForEvent(spec, userMap)}`, {
+        action_code: actionCode,
+        slot: 2,
+        before_display: displayNameForEvent(prior, userMap),
+        after_display: displayNameForEvent(spec, userMap),
+        before: prior,
+        after: spec,
+      });
+    }
+
+    syncResult = await syncOpenApprovalForSlot(db, lockedClaim, actionCode, stageCode, settings);
+    return { claim: lockedClaim, syncResult, afterNames };
+  });
+
+  const reassigned = await applyMessengerAfterSync(
+    pool,
+    result.syncResult,
+    result.claim,
+    stageCode,
+    actionMeta.title,
+  );
+  const msg = routeUserMessage(
+    result.claim,
+    stageCode,
+    actionMeta.title,
+    result.afterNames,
+    reassigned || Boolean(result.syncResult?.reassigned),
+  );
+  return { message: msg, reassigned: reassigned || Boolean(result.syncResult?.reassigned) };
 }
 
 export async function deleteClaimApprovalRouteStep(
@@ -524,20 +903,64 @@ export async function deleteClaimApprovalRouteStep(
   slot?: 1 | 2,
 ): Promise<{ message: string }> {
   await assertClaimRouteEditable(pool, claimId, actor);
-  if (slot) {
-    await pool.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid AND action_code=$2 AND slot=$3`, [claimId, actionCode, slot]);
-  } else {
-    await pool.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid AND action_code=$2`, [claimId, actionCode]);
-  }
-  await writeRouteEvent(pool, claimId, actor, `Сброс пути: ${actionCode}${slot ? ` слот ${slot}` : ""}`, { action_code: actionCode, slot: slot ?? null });
-  const claim = await loadClaim(pool, claimId);
-  return { message: `№${claim?.claim_no ?? ""}: шаг возвращён по правилам.` };
+  const actionMeta = await assertOrkActionExists(pool, actionCode);
+  const stageCode = (actionMeta.stage_code ?? "").trim();
+
+  const result = await withTx(pool, async (db) => {
+    const claim = await loadClaim(db, claimId, true);
+    if (!claim) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const settings = await loadOrkSettings(db);
+    if (slot) {
+      await db.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid AND action_code=$2 AND slot=$3`, [
+        claimId,
+        actionCode,
+        slot,
+      ]);
+    } else {
+      await db.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid AND action_code=$2`, [claimId, actionCode]);
+    }
+    const label = formatRouteStepLabel(actionCode, stageCode);
+    await writeRouteEvent(
+      db,
+      claimId,
+      actor,
+      slot ? `${label}: слот ${slot} возвращено по правилам` : `${label}: возвращено по правилам`,
+      { action_code: actionCode, slot: slot ?? null },
+    );
+    const syncResult = await syncOpenApprovalForSlot(db, claim, actionCode, stageCode, settings);
+    return { claim, syncResult };
+  });
+
+  await applyMessengerAfterSync(pool, result.syncResult, result.claim, stageCode, actionMeta.title);
+  return { message: `№${result.claim.claim_no}: шаг возвращён по правилам.` };
 }
 
 export async function deleteClaimApprovalRouteAll(pool: Pool, claimId: string, actor: OrkActor): Promise<{ message: string }> {
   const claim = await assertClaimRouteEditable(pool, claimId, actor);
-  await pool.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [claimId]);
-  await writeRouteEvent(pool, claimId, actor, "Сброшен весь путь согласования", {});
+  const affected = await pool.query<{ action_code: string }>(
+    `SELECT DISTINCT action_code FROM ork_claim_approval_route WHERE claim_id=$1::uuid`,
+    [claimId],
+  );
+
+  const syncResults: Array<{ sync: SyncMessenger | null; stageCode: string; title: string }> = [];
+  await withTx(pool, async (db) => {
+    const locked = await loadClaim(db, claimId, true);
+    if (!locked) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const settings = await loadOrkSettings(db);
+    await db.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [claimId]);
+    await writeRouteEvent(db, claimId, actor, "Сброшен весь путь согласования", {});
+    for (const row of affected.rows) {
+      const meta = await assertOrkActionExists(db, row.action_code);
+      const stageCode = (meta.stage_code ?? "").trim();
+      const sync = await syncOpenApprovalForSlot(db, locked, row.action_code, stageCode, settings);
+      syncResults.push({ sync, stageCode, title: meta.title });
+    }
+  });
+
+  for (const item of syncResults) {
+    await applyMessengerAfterSync(pool, item.sync, claim, item.stageCode, item.title);
+  }
+
   return { message: `№${claim.claim_no}: путь согласования возвращён по общим правилам.` };
 }
 
@@ -570,22 +993,28 @@ export async function upsertCategoryApprovalRule(
   if (!ORK_APPROVAL_CATEGORIES.includes(category)) {
     throw new OrkValidationError("category: VH | MK | NP | HW | SRV.");
   }
-  const prior = await pool.query(`SELECT * FROM ork_approval_category_rules WHERE action_code=$1 AND category=$2`, [actionCode, category]);
-  const spec = specFromBody(body);
-  const broken = await evaluateStoredRuleBroken(pool, spec, null);
-  await pool.query(
-    `INSERT INTO ork_approval_category_rules (action_code, category, approver_kind, approver_user_id, approver_role, broken, updated_at, updated_by)
-     VALUES ($1, $2, $3, $4::uuid, $5, $6, NOW(), $7::uuid)
-     ON CONFLICT (action_code, category) DO UPDATE SET
-       approver_kind=EXCLUDED.approver_kind, approver_user_id=EXCLUDED.approver_user_id,
-       approver_role=EXCLUDED.approver_role, broken=EXCLUDED.broken, updated_at=NOW(), updated_by=EXCLUDED.updated_by`,
-    [actionCode, category, spec.approver_kind, spec.approver_user_id, spec.approver_role, broken, actorUserId],
-  );
-  await pool.query(
-    `INSERT INTO ork_approval_rule_audit (actor_user_id, target, category, before, after)
-     VALUES ($1::uuid, $2, $3, $4::jsonb, $5::jsonb)`,
-    [actorUserId, actionCode, category, JSON.stringify(prior.rows[0] ?? {}), JSON.stringify(spec)],
-  );
+  await assertOrkActionExists(pool, actionCode);
+  await withTx(pool, async (db) => {
+    const prior = await db.query(`SELECT * FROM ork_approval_category_rules WHERE action_code=$1 AND category=$2`, [
+      actionCode,
+      category,
+    ]);
+    const spec = specFromBody(body);
+    const broken = await evaluateStoredRuleBroken(db, spec, null);
+    await db.query(
+      `INSERT INTO ork_approval_category_rules (action_code, category, approver_kind, approver_user_id, approver_role, broken, updated_at, updated_by)
+       VALUES ($1, $2, $3, $4::uuid, $5, $6, NOW(), $7::uuid)
+       ON CONFLICT (action_code, category) DO UPDATE SET
+         approver_kind=EXCLUDED.approver_kind, approver_user_id=EXCLUDED.approver_user_id,
+         approver_role=EXCLUDED.approver_role, broken=EXCLUDED.broken, updated_at=NOW(), updated_by=EXCLUDED.updated_by`,
+      [actionCode, category, spec.approver_kind, spec.approver_user_id, spec.approver_role, broken, actorUserId],
+    );
+    await db.query(
+      `INSERT INTO ork_approval_rule_audit (actor_user_id, target, category, before, after)
+       VALUES ($1::uuid, $2, $3, $4::jsonb, $5::jsonb)`,
+      [actorUserId, actionCode, category, JSON.stringify(prior.rows[0] ?? {}), JSON.stringify(spec)],
+    );
+  });
 }
 
 export async function deleteCategoryApprovalRule(
@@ -594,25 +1023,34 @@ export async function deleteCategoryApprovalRule(
   actionCode: string,
   category: OrkApprovalCategory,
 ): Promise<void> {
-  const prior = await pool.query(`SELECT * FROM ork_approval_category_rules WHERE action_code=$1 AND category=$2`, [actionCode, category]);
-  await pool.query(`DELETE FROM ork_approval_category_rules WHERE action_code=$1 AND category=$2`, [actionCode, category]);
-  if (prior.rowCount) {
-    await pool.query(
-      `INSERT INTO ork_approval_rule_audit (actor_user_id, target, category, before, after)
-       VALUES ($1::uuid, $2, $3, $4::jsonb, '{}'::jsonb)`,
-      [actorUserId, actionCode, category, JSON.stringify(prior.rows[0])],
-    );
-  }
+  await assertOrkActionExists(pool, actionCode);
+  await withTx(pool, async (db) => {
+    const prior = await db.query(`SELECT * FROM ork_approval_category_rules WHERE action_code=$1 AND category=$2`, [
+      actionCode,
+      category,
+    ]);
+    await db.query(`DELETE FROM ork_approval_category_rules WHERE action_code=$1 AND category=$2`, [actionCode, category]);
+    if (prior.rowCount) {
+      await db.query(
+        `INSERT INTO ork_approval_rule_audit (actor_user_id, target, category, before, after)
+         VALUES ($1::uuid, $2, $3, $4::jsonb, '{}'::jsonb)`,
+        [actorUserId, actionCode, category, JSON.stringify(prior.rows[0])],
+      );
+    }
+  });
 }
 
 export async function deleteCategoryRulesForAction(pool: Pool, actorUserId: string, actionCode: string): Promise<void> {
-  const prior = await pool.query(`SELECT * FROM ork_approval_category_rules WHERE action_code=$1`, [actionCode]);
-  await pool.query(`DELETE FROM ork_approval_category_rules WHERE action_code=$1`, [actionCode]);
-  for (const row of prior.rows) {
-    await pool.query(
-      `INSERT INTO ork_approval_rule_audit (actor_user_id, target, category, before, after)
-       VALUES ($1::uuid, $2, $3, $4::jsonb, '{}'::jsonb)`,
-      [actorUserId, actionCode, row.category, JSON.stringify(row)],
-    );
-  }
+  await assertOrkActionExists(pool, actionCode);
+  await withTx(pool, async (db) => {
+    const prior = await db.query(`SELECT * FROM ork_approval_category_rules WHERE action_code=$1`, [actionCode]);
+    await db.query(`DELETE FROM ork_approval_category_rules WHERE action_code=$1`, [actionCode]);
+    for (const row of prior.rows) {
+      await db.query(
+        `INSERT INTO ork_approval_rule_audit (actor_user_id, target, category, before, after)
+         VALUES ($1::uuid, $2, $3, $4::jsonb, '{}'::jsonb)`,
+        [actorUserId, actionCode, row.category, JSON.stringify(row)],
+      );
+    }
+  });
 }
