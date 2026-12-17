@@ -114,7 +114,7 @@
       '<h2 class="ork-h2">Разделы</h2><ul class="kb-types" id="kb-types"></ul>' +
       '<p class="kb-side-note">Список отделов правит администратор.</p></aside>' +
       '<section class="ork-panel"><div class="kb-list-toolbar">' +
-      '<label class="ork-cl-search"><span class="ork-cl-search__ico" aria-hidden="true"></span>' +
+      '<label class="ork-cl-search kb-list-search"><span class="ork-cl-search__ico" aria-hidden="true"></span>' +
       '<input id="kb-search" type="search" class="field__input" placeholder="Поиск по базе знаний" autocomplete="off" /></label>' +
       '<div class="kb-filter-row" id="kb-filters"></div></div>' +
       '<ul class="kb-entry-list" id="kb-list"></ul>' +
@@ -227,19 +227,19 @@
     }
 
     document.getElementById("kb-filters").innerHTML =
-      '<label>Раздел<select id="kb-f-type" class="field__input"><option value="">Все</option>' +
+      '<select id="kb-f-type" class="field__input kb-filter-ctl" aria-label="Раздел"><option value="">Раздел</option>' +
       Object.keys(TYPE_LABELS)
         .map(function (k) {
           return '<option value="' + esc(k) + '">' + esc(TYPE_LABELS[k]) + "</option>";
         })
         .join("") +
-      '</select></label><label>Тег<input id="kb-f-tag" class="field__input" type="text" placeholder="#тег" /></label>' +
-      '<label>Статус<select id="kb-f-status" class="field__input"><option value="no_archive">Без архива</option>' +
+      '</select><input id="kb-f-tag" class="field__input kb-filter-ctl kb-filter-tag" type="text" placeholder="Тег" aria-label="Тег" />' +
+      '<select id="kb-f-status" class="field__input kb-filter-ctl" aria-label="Статус"><option value="no_archive">Статус</option>' +
       '<option value="approved">Утверждено</option><option value="draft">Черновик</option>' +
-      '<option value="review">На проверке</option><option value="archive">Архив</option></select></label>' +
-      '<label>Источник<select id="kb-f-source" class="field__input"><option value="">Любой</option>' +
-      '<option value="file">Файл</option><option value="link">Ссылка</option><option value="web">Интернет</option><option value="note">Заметка</option></select></label>' +
-      '<button type="button" class="workspace-button workspace-button--secondary" id="kb-f-reset">Сбросить</button>';
+      '<option value="review">На проверке</option><option value="archive">Архив</option></select>' +
+      '<select id="kb-f-source" class="field__input kb-filter-ctl" aria-label="Источник"><option value="">Источник</option>' +
+      '<option value="file">Файл</option><option value="link">Ссылка</option><option value="web">Интернет</option><option value="note">Заметка</option></select>' +
+      '<button type="button" class="workspace-button workspace-button--secondary kb-filter-reset" id="kb-f-reset">Сбросить</button>';
 
     ["kb-search", "kb-f-type", "kb-f-tag", "kb-f-status", "kb-f-source"].forEach(function (id) {
       document.getElementById(id).addEventListener("change", loadEntries);
