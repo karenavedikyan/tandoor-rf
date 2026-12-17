@@ -71,7 +71,7 @@ for (const [theme, suffix] of [
   await page.click("#kb-depts button[data-dept='ork']");
   await page.waitForSelector("#kb-list li", { timeout: 15_000 });
   await page.waitForSelector("#kb-types li button[data-type='defects']", { timeout: 10_000 });
-  await shot(page, `${OUT}/kb-browse-desktop-ork-${suffix}.png`, theme);
+  await shot(page, `${OUT}/kb-list-desktop-${suffix}.png`, theme);
   await page.close();
 }
 {
@@ -79,16 +79,24 @@ for (const [theme, suffix] of [
   await page.waitForSelector("#kb-app:not(.clients-hidden) #kb-list li", { timeout: 15_000 });
   await page.click("#kb-depts button[data-dept='ork']");
   await page.waitForTimeout(500);
-  await shot(page, `${OUT}/kb-browse-mobile-light.png`, "light");
+  await shot(page, `${OUT}/kb-list-mobile-light.png`, "light");
   await page.close();
 }
 
 // /kb/:id
 for (const suffix of ["light", "dark"]) {
   const page = await openAuthed(`/kb/${entryId}`, adminCookie, 1280, 900);
-  await page.waitForSelector("#kb-entry-app:not(.clients-hidden) .kb-source", { timeout: 15_000 });
+  await page.waitForSelector("#kb-entry-app:not(.clients-hidden) .kb-sources-block .kb-source", { timeout: 15_000 });
   await page.waitForSelector("#kb-entry-app ol li", { timeout: 10_000 });
-  await shot(page, `${OUT}/kb-entry-desktop-${suffix}.png`, suffix);
+  await shot(page, `${OUT}/kb-entry-desktop-view-${suffix}.png`, suffix);
+  await page.close();
+}
+for (const suffix of ["light", "dark"]) {
+  const page = await openAuthed(`/kb/${entryId}`, adminCookie, 1280, 900);
+  await page.waitForSelector("#kb-edit-open", { timeout: 15_000 });
+  await page.click("#kb-edit-open");
+  await page.waitForSelector("#kb-edit-panel:not(.clients-hidden)", { timeout: 10_000 });
+  await shot(page, `${OUT}/kb-entry-desktop-edit-${suffix}.png`, suffix);
   await page.close();
 }
 
@@ -110,7 +118,7 @@ for (const suffix of ["light", "dark"]) {
 // /kb/review — админ
 for (const suffix of ["light", "dark"]) {
   const page = await openAuthed("/kb/review", adminCookie, 1280, 900);
-  await page.waitForSelector(".kb-question-card [data-dec='accepted']", { timeout: 15_000 });
+  await page.waitForSelector(".kb-question-card [data-review-dec='accepted']", { timeout: 15_000 });
   await page.waitForSelector(".kb-variant", { timeout: 10_000 });
   await shot(page, `${OUT}/kb-review-desktop-${suffix}.png`, suffix);
   await page.close();

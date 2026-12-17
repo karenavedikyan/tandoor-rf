@@ -28,29 +28,55 @@
 .kb-chip-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .kb-chip-soon { font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--rf-border); color: var(--rf-text-muted); }
 .kb-upload-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
-.kb-upload-row input[type="url"], .kb-upload-row input[type="text"], .kb-filters input, .kb-filters select {
-  flex: 1 1 160px; min-width: 0; padding: 8px 10px; border: 1px solid var(--rf-border); border-radius: var(--rf-radius);
-  background: var(--rf-surface); color: var(--rf-text);
+.kb-list-toolbar {
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 14px;
 }
-.kb-filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; align-items: flex-end; }
+.kb-list-toolbar .ork-cl-search { flex: 1 1 200px; max-width: 320px; }
+.kb-filter-row {
+  display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; flex: 2 1 400px;
+}
+.kb-filter-row label { font-size: 13px; color: var(--rf-text-muted); margin: 0; }
+.kb-filter-row select,
+.kb-filter-row .field__input { min-width: 120px; margin-top: 4px; }
 .kb-entry-list { list-style: none; margin: 0; padding: 0; }
 .kb-entry-list li {
   border: 1px solid var(--rf-border); border-radius: var(--rf-radius); padding: 12px 14px; margin-bottom: 8px;
   background: var(--rf-surface);
 }
-.kb-entry-list a { color: inherit; text-decoration: none; font-weight: 600; }
-.kb-entry-list a:hover { color: var(--rf-primary-hover); }
+.kb-entry-list a.kb-entry-link { color: inherit; text-decoration: none; font-weight: 700; }
+.kb-entry-list a.kb-entry-link:hover { color: var(--rf-primary-hover); }
 .kb-entry-meta { font-size: 13px; color: var(--rf-text-muted); margin-top: 4px; }
 .kb-entry-grid { display: grid; grid-template-columns: 1fr 280px; gap: 16px; }
 @media (max-width: 900px) { .kb-entry-grid { grid-template-columns: 1fr; } }
-.kb-fields dt { font-weight: 600; font-size: 13px; margin-top: 8px; }
-.kb-fields dd { margin: 2px 0 0; font-size: 14px; }
-.kb-source { border-top: 1px solid var(--rf-border); padding: 8px 0; font-size: 13px; }
+.kb-body-text { white-space: pre-wrap; line-height: 1.5; font-size: 15px; }
+.kb-sources-block { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--rf-border); }
+.kb-source {
+  border: 1px solid var(--rf-border); border-radius: var(--rf-radius); padding: 10px 12px; margin-bottom: 8px;
+  font-size: 13px; background: var(--rf-surface-muted);
+}
 .kb-review-tabs { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
 .kb-question-card { border: 1px solid var(--rf-border); border-radius: var(--rf-radius); padding: 14px; margin-bottom: 12px; }
 .kb-variant { background: var(--rf-surface-muted); padding: 10px; border-radius: var(--rf-radius); margin: 8px 0; font-size: 14px; }
+.kb-comment-panel { margin-top: 12px; }
+.kb-comment-panel.clients-hidden { display: none !important; }
 .kb-back { margin: 0 0 12px; }
 .kb-profile-link { margin-top: 8px; font-size: 14px; }
-.kb-profile-link a { color: var(--rf-primary-hover); }
+.kb-profile-link a { color: var(--rf-primary-hover); text-decoration: none; font-weight: 600; }
 .kb-muted-note { font-size: 13px; color: var(--rf-text-muted); max-width: 52rem; margin: 0 0 14px; }
 .kb-status-msg { margin: 8px 0; font-size: 14px; color: var(--rf-primary-hover); }
+.kb-page a.kb-text-link,
+.kb-page a.ork-claim-link-strong {
+  color: var(--rf-primary-hover); font-weight: 600; text-decoration: none;
+}
+.kb-page a.kb-text-link:hover,
+.kb-page a.ork-claim-link-strong:hover { opacity: 0.9; }
+.kb-field-pair { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; align-items: flex-end; }
+.kb-field-pair label { flex: 1 1 140px; min-width: 0; }
+.kb-dept-checks { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 12px; }
+.kb-dept-checks label.ork-cp-check { font-size: 14px; color: var(--rf-text); }
+.kb-edit-panel.clients-hidden { display: none !important; }
+.kb-view-panel.clients-hidden { display: none !important; }
+@media (min-width: 1280px) {
+  .kb-filter-row { flex-wrap: nowrap; }
+  .kb-filter-row label { flex: 0 0 auto; }
+}

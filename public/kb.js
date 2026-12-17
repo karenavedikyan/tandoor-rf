@@ -10,6 +10,7 @@
   var subtitleEl = document.getElementById("kb-page-subtitle");
   var meCache = null;
   var TYPE_LABELS = {};
+  var DEPT_LABELS = {};
 
   var UPLOAD_STATE_LABELS = {
     queue: "В очереди",
@@ -17,6 +18,38 @@
     ask: "Нужен ответ",
     conf: "Ждёт админа",
   };
+
+  function deptLabel(code) {
+    return DEPT_LABELS[code] || code;
+  }
+
+  function deptList(codes) {
+    return (codes || []).map(deptLabel).join(", ");
+  }
+
+  function pluralSources(count) {
+    var n = Number(count) || 0;
+    var m10 = n % 10;
+    var m100 = n % 100;
+    if (m10 === 1 && m100 !== 11) return n + " источник";
+    if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return n + " источника";
+    return n + " источников";
+  }
+
+  function fmtKbDate(iso) {
+    if (!iso) return "";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    var pad = function (x) {
+      return String(x).padStart(2, "0");
+    };
+    var time = pad(d.getHours()) + ":" + pad(d.getMinutes());
+    var now = new Date();
+    if (d.getFullYear() === now.getFullYear()) {
+      return pad(d.getDate()) + "." + pad(d.getMonth() + 1) + " " + time;
+    }
+    return pad(d.getDate()) + "." + pad(d.getMonth() + 1) + "." + d.getFullYear() + " " + time;
+  }
 
   function esc(s) {
     return String(s || "")
@@ -80,9 +113,10 @@
       '<aside class="ork-panel"><h2 class="ork-h2">Отделы</h2><ul class="kb-depts" id="kb-depts"></ul>' +
       '<h2 class="ork-h2">Разделы</h2><ul class="kb-types" id="kb-types"></ul>' +
       '<p class="kb-side-note">Список отделов правит администратор.</p></aside>' +
-      '<section class="ork-panel"><label class="sr-only" for="kb-search">Поиск</label>' +
-      '<input id="kb-search" type="search" placeholder="Поиск по базе знаний" class="kb-filters" style="width:100%;margin-bottom:12px" />' +
-      '<div class="kb-filters" id="kb-filters"></div>' +
+      '<section class="ork-panel"><div class="kb-list-toolbar">' +
+      '<label class="ork-cl-search"><span class="ork-cl-search__ico" aria-hidden="true"></span>' +
+      '<input id="kb-search" type="search" class="field__input" placeholder="Поиск по базе знаний" autocomplete="off" /></label>' +
+      '<div class="kb-filter-row" id="kb-filters"></div></div>' +
       '<ul class="kb-entry-list" id="kb-list"></ul>' +
       '<p id="kb-empty" class="ork-muted clients-hidden">Ничего не найдено. Измените запрос или сбросьте фильтры.</p></section></div>';
 
@@ -118,9 +152,8 @@
         empty.classList.add("clients-hidden");
         list.innerHTML = items
           .map(function (e) {
-            var depts = (e.departments || []).join(", ");
             return (
-              "<li><a href=\"/kb/" +
+              '<li><a class="kb-entry-link" href="/kb/' +
               esc(e.id) +
               '">' +
               esc(e.title) +
@@ -128,14 +161,14 @@
               '<div class="kb-entry-meta">' +
               esc(TYPE_LABELS[e.type] || e.type) +
               " · " +
-              esc(depts) +
+              esc(deptList(e.departments)) +
               " · " +
               tagChips(e.tags) +
               " " +
               statusChip(e) +
               '<span class="ork-tag">' +
-              esc(e.sources_count || 0) +
-              " источников</span></div></li>"
+              esc(pluralSources(e.sources_count)) +
+              "</span></div></li>"
             );
           })
           .join("");
@@ -194,17 +227,17 @@
     }
 
     document.getElementById("kb-filters").innerHTML =
-      '<label>Раздел<select id="kb-f-type"><option value="">Все</option>' +
+      '<label>Раздел<select id="kb-f-type" class="field__input"><option value="">Все</option>' +
       Object.keys(TYPE_LABELS)
         .map(function (k) {
           return '<option value="' + esc(k) + '">' + esc(TYPE_LABELS[k]) + "</option>";
         })
         .join("") +
-      '</select></label><label>Тег<input id="kb-f-tag" type="text" placeholder="#тег" /></label>' +
-      '<label>Статус<select id="kb-f-status"><option value="no_archive">Без архива</option>' +
+      '</select></label><label>Тег<input id="kb-f-tag" class="field__input" type="text" placeholder="#тег" /></label>' +
+      '<label>Статус<select id="kb-f-status" class="field__input"><option value="no_archive">Без архива</option>' +
       '<option value="approved">Утверждено</option><option value="draft">Черновик</option>' +
       '<option value="review">На проверке</option><option value="archive">Архив</option></select></label>' +
-      '<label>Источник<select id="kb-f-source"><option value="">Любой</option>' +
+      '<label>Источник<select id="kb-f-source" class="field__input"><option value="">Любой</option>' +
       '<option value="file">Файл</option><option value="link">Ссылка</option><option value="web">Интернет</option><option value="note">Заметка</option></select></label>' +
       '<button type="button" class="workspace-button workspace-button--secondary" id="kb-f-reset">Сбросить</button>';
 
@@ -242,8 +275,8 @@
         '<button type="button" class="workspace-button workspace-button--secondary" id="kb-pick-file">Выбрать файл</button>' +
         '<input type="file" id="kb-file-input" hidden accept=".doc,.docx,.xls,.xlsx,.pdf,.jpg,.jpeg,.png" /></div>' +
         '<div class="kb-chip-row"><span class="kb-chip-soon">Аудио: скоро</span><span class="kb-chip-soon">Видео: скоро</span></div>' +
-        '<div class="kb-upload-row"><input type="url" id="kb-link-url" placeholder="Ссылка" /><button type="button" class="workspace-button workspace-button--secondary" id="kb-link-add">Добавить</button></div>' +
-        '<div class="kb-upload-row"><input type="text" id="kb-note-text" placeholder="Короткая заметка" /><button type="button" class="workspace-button workspace-button--secondary" id="kb-note-add">Добавить заметку</button></div>' +
+        '<div class="kb-upload-row"><input type="url" class="field__input" id="kb-link-url" placeholder="Ссылка" /><button type="button" class="workspace-button workspace-button--secondary" id="kb-link-add">Добавить</button></div>' +
+        '<div class="kb-upload-row"><input type="text" class="field__input" id="kb-note-text" placeholder="Короткая заметка" /><button type="button" class="workspace-button workspace-button--secondary" id="kb-note-add">Добавить заметку</button></div>' +
         '<p id="kb-upload-msg" class="kb-status-msg clients-hidden" role="status"></p></section>' +
         '<section class="ork-panel"><h2 class="ork-h2">Мои загрузки</h2><ul class="kb-entry-list" id="kb-uploads"></ul></section>';
 
@@ -258,7 +291,7 @@
           document.getElementById("kb-uploads").innerHTML = (data.items || [])
             .map(function (u) {
               var kindLabel = u.kind === "file" ? "Файл" : u.kind === "link" ? "Ссылка" : "Заметка";
-              var dt = new Date(u.created_at).toLocaleDateString("ru-RU");
+              var dt = fmtKbDate(u.created_at);
               return (
                 "<li><strong>" +
                 esc(u.name) +
@@ -372,18 +405,23 @@
             : "";
         var btns = resolved
           ? "<p class=\"ork-muted\">Итог: " + esc(q.result || q.state) + (q.comment_text ? " — " + esc(q.comment_text) : "") + "</p>"
-          : '<div class="ork-actions"><button type="button" class="workspace-button workspace-button--primary" data-dec="accepted">Принять</button>' +
-            '<button type="button" class="workspace-button workspace-button--secondary" data-dec="rejected">Отклонить</button></div>' +
-            '<label class="ork-muted">Ответить комментарием<textarea rows="3" class="kb-comment" style="width:100%"></textarea>' +
-            '<button type="button" class="workspace-button workspace-button--secondary" data-dec="answered">Отправить</button>';
+          : '<div class="ork-actions kb-review-actions">' +
+            '<button type="button" class="workspace-button workspace-button--primary" data-review-dec="accepted">Принять</button>' +
+            '<button type="button" class="workspace-button workspace-button--secondary" data-review-dec="rejected">Отклонить</button>' +
+            '<button type="button" class="workspace-button workspace-button--secondary" data-review-comment-open>Ответить комментарием</button></div>' +
+            '<div class="kb-comment-panel clients-hidden">' +
+            '<label class="ork-muted">Комментарий<textarea rows="3" class="ork-textarea kb-comment"></textarea></label>' +
+            '<div class="ork-action-form__btns">' +
+            '<button type="button" class="workspace-button workspace-button--primary" data-review-dec="answered">Отправить</button>' +
+            '<button type="button" class="workspace-button workspace-button--secondary" data-review-comment-cancel>Отмена</button></div></div>';
         return (
           '<article class="kb-question-card" data-qid="' +
           esc(q.id) +
           '"><h3 class="ork-h2">' +
           esc(q.title) +
           '</h3><p class="ork-muted">' +
-          new Date(q.created_at).toLocaleString("ru-RU") +
-          (q.entry_id ? ' · <a href="/kb/' + esc(q.entry_id) + '">Запись</a>' : "") +
+          esc(fmtKbDate(q.created_at)) +
+          (q.entry_id ? ' · <a class="kb-text-link" href="/kb/' + esc(q.entry_id) + '">Запись</a>' : "") +
           ' <span class="ork-tag">' +
           esc(Q_KIND[q.kind] || q.kind) +
           "</span></p>" +
@@ -393,7 +431,7 @@
           esc((q.variant_a && q.variant_a.text) || "") +
           "</p></div>" +
           vb +
-          (q.url ? '<p><a href="' + esc(q.url) + '" target="_blank" rel="noopener">Ссылка</a></p>' : "") +
+          (q.url ? '<p><a class="kb-text-link" href="' + esc(q.url) + '" target="_blank" rel="noopener noreferrer">Ссылка</a></p>' : "") +
           (q.hint_text ? '<p class="ork-muted">' + esc(q.hint_text) + "</p>" : "") +
           btns +
           "</article>"
@@ -407,14 +445,37 @@
         return card(q, true);
       }).join("");
 
-      appEl.querySelectorAll("[data-dec]").forEach(function (btn) {
+      appEl.querySelectorAll("[data-review-comment-open]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var cardEl = btn.closest(".kb-question-card");
+          var panel = cardEl.querySelector(".kb-comment-panel");
+          if (panel) panel.classList.remove("clients-hidden");
+        });
+      });
+      appEl.querySelectorAll("[data-review-comment-cancel]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var panel = btn.closest(".kb-comment-panel");
+          if (panel) {
+            panel.classList.add("clients-hidden");
+            var ta = panel.querySelector(".kb-comment");
+            if (ta) ta.value = "";
+          }
+        });
+      });
+      appEl.querySelectorAll("[data-review-dec]").forEach(function (btn) {
         btn.addEventListener("click", function () {
           var cardEl = btn.closest(".kb-question-card");
           var id = cardEl.getAttribute("data-qid");
-          var comment = cardEl.querySelector(".kb-comment");
+          var decision = btn.getAttribute("data-review-dec");
+          var commentEl = cardEl.querySelector(".kb-comment");
+          var comment = decision === "answered" && commentEl ? commentEl.value.trim() : null;
+          if (decision === "answered" && !comment) {
+            window.alert("Введите комментарий.");
+            return;
+          }
           request("/api/kb/review/questions/" + id + "/decide", {
             method: "POST",
-            body: { decision: btn.getAttribute("data-dec"), comment: comment ? comment.value : null },
+            body: { decision: decision, comment: comment },
           }).then(function () {
             renderReview();
             if (shell.syncKbNav) shell.syncKbNav();
@@ -425,9 +486,16 @@
   }
 
   function boot() {
-    request("/api/kb/me").then(function (me) {
+    Promise.all([request("/api/kb/me"), request("/api/kb/departments")])
+      .then(function (parts) {
+      var me = parts[0];
+      var depts = parts[1];
       meCache = me;
       TYPE_LABELS = me.typeLabels || {};
+      DEPT_LABELS = {};
+      (depts.items || []).forEach(function (d) {
+        DEPT_LABELS[d.code] = d.title;
+      });
       stateEl.classList.add("clients-hidden");
       appEl.classList.remove("clients-hidden");
       var v = viewFromPath();
