@@ -21,12 +21,17 @@ function claimBody(taskId: number) {
 
 describe("ORK approval route (browser)", { concurrency: false }, () => {
   let fx: BrowserHttpFixture;
+  let pool: Pool;
   let adminCookie: string;
   let headCookie: string;
   let specCookie: string;
+  let directorCookie: string;
+  let directorUserId: string;
   let claimUrl: string;
   let claimId: string;
+  let taskId: number;
   let adminUserId: string;
+  let brokenTargetUserId: string;
 
   before(async () => {
     fx = await startBrowserHttpFixture({
@@ -39,7 +44,7 @@ describe("ORK approval route (browser)", { concurrency: false }, () => {
         TANBOT_TELEGRAM_ENABLED: "false",
       },
     });
-    const pool = new Pool({ connectionString: fx.databaseUrl, max: 3 });
+    pool = new Pool({ connectionString: fx.databaseUrl, max: 5 });
     const admin = await createTestUser({
       databaseUrl: fx.databaseUrl,
       email: "ork-route-admin@test.local",
@@ -54,6 +59,13 @@ describe("ORK approval route (browser)", { concurrency: false }, () => {
       fullName: "Облучкова Ксения",
       role: "manager",
     });
+    const director = await createTestUser({
+      databaseUrl: fx.databaseUrl,
+      email: "ork-route-director@test.local",
+      password: fx.password,
+      fullName: "Директор Тестов",
+      role: "director",
+    });
     const spec = await createTestUser({
       databaseUrl: fx.databaseUrl,
       email: "ork-route-spec@test.local",
@@ -62,8 +74,17 @@ describe("ORK approval route (browser)", { concurrency: false }, () => {
       role: "manager",
     });
     adminUserId = admin.id;
+    directorUserId = director.id;
+    const brokenTarget = await createTestUser({
+      databaseUrl: fx.databaseUrl,
+      email: "ork-route-broken-ui@test.local",
+      password: fx.password,
+      fullName: "Сломанный Согласующий",
+      role: "manager",
+    });
+    brokenTargetUserId = brokenTarget.id;
     let b24 = 881300;
-    for (const u of [admin, head, spec]) {
+    for (const u of [admin, head, director, spec]) {
       b24 += 1;
       const role = u.id === head.id ? "ork_head" : "ork_executor";
       await pool.query(
@@ -73,7 +94,7 @@ describe("ORK approval route (browser)", { concurrency: false }, () => {
       );
       await pool.query(`UPDATE users SET b24_user_id=$2 WHERE id=$1::uuid`, [u.id, b24]);
     }
-  const taskId = 1100777;
+    taskId = 1100777;
     const put = await fetch(`${fx.baseUrl}/api/ork/v1/claims/${taskId}`, {
       method: "PUT",
       headers: { Authorization: `Bearer ${AGENT_KEY}`, "Content-Type": "application/json" },
@@ -83,7 +104,6 @@ describe("ORK approval route (browser)", { concurrency: false }, () => {
     const row = await pool.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=$1", [taskId]);
     claimId = row.rows[0]!.id;
     claimUrl = `${fx.baseUrl}/ork/claims/${claimId}`;
-    await pool.end();
 
     async function login(email: string) {
       const res = await fetch(`${fx.baseUrl}/api/auth/login`, {
@@ -97,9 +117,18 @@ describe("ORK approval route (browser)", { concurrency: false }, () => {
     adminCookie = await login("ork-route-admin@test.local");
     headCookie = await login("ork-route-head@test.local");
     specCookie = await login("ork-route-spec@test.local");
+    directorCookie = await login("ork-route-director@test.local");
+
+    await pool.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [claimId]);
+    await fetch(`${fx.baseUrl}/api/ork/settings/approvals/P4`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Cookie: adminCookie, Origin: fx.baseUrl },
+      body: JSON.stringify({ approver_kind: "role", approver_role: "director" }),
+    });
   });
 
   after(async () => {
+    await pool.end();
     await stopBrowserHttpFixture(fx);
   });
 
@@ -114,44 +143,6 @@ describe("ORK approval route (browser)", { concurrency: false }, () => {
     return page;
   }
 
-  it("settings: expand categories, pick VH rule, inherit and collapse", async () => {
-    const page = await openSettings(adminCookie, "light", 1280, "/opt/cursor/artifacts/ork-approval-settings-1280-light.png");
-    const p4Toggle = page.locator('[data-toggle-categories="P4"]');
-    await p4Toggle.click();
-    await page.waitForSelector('[data-category-action="P4"][data-category="VH"]', { timeout: 10_000 });
-    await page.locator('[data-category-action="P4"][data-category="VH"]').click();
-    await page.waitForSelector("#ork-settings-pick[open]", { timeout: 5000 });
-    await page.locator(`#ork-settings-pick .ork-picker-item[data-kind="user"][data-user="${adminUserId}"]`).click();
-    await page.waitForFunction(
-      () => {
-        const btn = document.querySelector('[data-category-action="P4"][data-category="VH"] .ork-picker__label');
-        return btn && !btn.classList.contains("ork-picker__label--muted") && btn.textContent?.includes("Админ");
-      },
-      { timeout: 15_000 },
-    );
-    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
-    await page.screenshot({ path: "/opt/cursor/artifacts/ork-approval-settings-1280-dark.png", fullPage: true });
-    await page.locator('[data-category-action="P4"][data-category="MK"]').click();
-    await page.waitForSelector("#ork-settings-pick[open]");
-    await page.locator('#ork-settings-pick .ork-picker-item[data-kind="inherit"]').click();
-    await p4Toggle.click();
-    page.once("dialog", (d) => d.accept());
-    await page.waitForSelector('[data-category-action="P4"][data-category="VH"]', { state: "hidden", timeout: 15_000 }).catch(() => {});
-    await page.close();
-  });
-
-  it("settings phone 375 with categories expanded", async () => {
-    const page = await openSettings(adminCookie, "light", 375);
-    const toggle = page.locator('[data-toggle-categories="P4"]');
-    const label = await toggle.innerText();
-    if (label.includes("По направлениям")) await toggle.click();
-    await page.waitForSelector(".ork-settings-category-row", { timeout: 20_000 });
-    await page.screenshot({ path: "/opt/cursor/artifacts/ork-approval-settings-375-light.png", fullPage: true });
-    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
-    await page.screenshot({ path: "/opt/cursor/artifacts/ork-approval-settings-375-dark.png", fullPage: true });
-    await page.close();
-  });
-
   async function openClaimPath(cookie: string, theme: "light" | "dark", width: number, screenshot?: string) {
     const page = await fx.browser.newPage({ viewport: { width, height: 900 }, extraHTTPHeaders: ORIGIN_HEADERS(cookie) });
     await page.goto(claimUrl, { waitUntil: "networkidle" });
@@ -165,23 +156,254 @@ describe("ORK approval route (browser)", { concurrency: false }, () => {
     return page;
   }
 
-  it("claim path: picker, override, screenshots", async () => {
+  async function pathTabCount(page: Awaited<ReturnType<typeof openClaimPath>>) {
+    const el = page.locator('[data-approvals-tab="path"] .ork-count');
+    if ((await el.count()) === 0) return 0;
+    return Number((await el.innerText()).trim());
+  }
+
+  async function pickInDialog(page: Awaited<ReturnType<typeof openSettings>>, selector: string) {
+    await page.locator(selector).click();
+    await page.waitForSelector("#ork-settings-pick[open]", { timeout: 5000 });
+  }
+
+  it("settings: inherit, none, broken rule, collapse with confirm", async () => {
+    await pool.query(`DELETE FROM ork_approval_category_rules WHERE action_code='P4'`);
+    await fetch(`${fx.baseUrl}/api/ork/settings/approvals/P4`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Cookie: adminCookie, Origin: fx.baseUrl },
+      body: JSON.stringify({ approver_kind: "role", approver_role: "director" }),
+    });
+
+    const page = await openSettings(adminCookie, "light", 1280);
+    await page.locator('[data-toggle-categories="P4"]').click();
+    await page.waitForSelector('[data-category-action="P4"][data-category="VH"]', { timeout: 10_000 });
+
+    await pickInDialog(page, '[data-category-action="P4"][data-category="VH"]');
+    await page.locator('#ork-settings-pick .ork-picker-item[data-kind="inherit"]').click();
+    await page.waitForFunction(() => {
+      const btn = document.querySelector('[data-category-action="P4"][data-category="VH"] .ork-picker__label');
+      return btn && btn.classList.contains("ork-picker__label--muted") && btn.textContent?.includes("Как общий");
+    }, { timeout: 15_000 });
+    const vhHint = await page.locator('[data-category-action="P4"][data-category="VH"]').locator("xpath=..").locator(".ork-settings-category-row__hint").innerText();
+    assert.match(vhHint, /подтверждает/);
+
+    await pickInDialog(page, '[data-category-action="P4"][data-category="MK"]');
+    await page.locator('#ork-settings-pick .ork-picker-item[data-kind="none"]').click();
+    await page.waitForFunction(() => {
+      const lbl = document.querySelector('[data-category-action="P4"][data-category="MK"] .ork-picker__label');
+      return lbl && /Без подтверждения/.test(lbl.textContent || "");
+    }, { timeout: 15_000 });
+    const mkHint = await page.locator('[data-category-action="P4"][data-category="MK"]').locator("xpath=..").locator(".ork-settings-category-row__hint").innerText();
+    assert.match(mkHint, /без подтверждения/i);
+
+    await fetch(`${fx.baseUrl}/api/ork/settings/approvals/P4/category/VH`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Cookie: adminCookie, Origin: fx.baseUrl },
+      body: JSON.stringify({ approver_kind: "user", approver_user_id: brokenTargetUserId }),
+    });
+    await page.reload({ waitUntil: "networkidle" });
+    await page.waitForSelector(".ork-settings-table", { timeout: 15_000 });
+    await page.locator('[data-toggle-categories="P4"]').click();
+    await page.waitForSelector('[data-category-action="P4"][data-category="VH"]', { timeout: 10_000 });
+    await pool.query(`UPDATE users SET status='disabled' WHERE id=$1::uuid`, [brokenTargetUserId]);
+    await page.reload({ waitUntil: "networkidle" });
+    await page.waitForSelector(".ork-settings-table", { timeout: 15_000 });
+    await page.locator('[data-toggle-categories="P4"]').click();
+    await page.waitForSelector('[data-category-action="P4"][data-category="VH"].ork-picker--broken', { timeout: 15_000 });
+    assert.ok((await page.locator('[data-category-action="P4"][data-category="VH"].ork-picker--broken').count()) >= 1);
+    assert.match(await page.locator(".ork-settings-category-row__hint--err").innerText(), /недоступен/i);
+    await pool.query(`UPDATE users SET status='active' WHERE id=$1::uuid`, [brokenTargetUserId]);
+
+    page.once("dialog", (d) => d.accept());
+    await page.locator('[data-toggle-categories="P4"]').click();
+    await page.waitForSelector('[data-category-action="P4"][data-category="VH"]', { state: "hidden", timeout: 15_000 });
+    await fetch(`${fx.baseUrl}/api/ork/settings/approvals/P4`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Cookie: adminCookie, Origin: fx.baseUrl },
+      body: JSON.stringify({ approver_kind: "role", approver_role: "director" }),
+    });
+    await page.close();
+  });
+
+  it("settings responsive 1280 and 375 themes", async () => {
+    const page = await openSettings(adminCookie, "light", 1280, "/opt/cursor/artifacts/ork-approval-settings-1280-light.png");
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await page.screenshot({ path: "/opt/cursor/artifacts/ork-approval-settings-1280-dark.png", fullPage: true });
+    await page.setViewportSize({ width: 375, height: 900 });
+    const toggle = page.locator('[data-toggle-categories="P4"]');
+    if ((await toggle.innerText()).includes("По направлениям")) await toggle.click();
+    await page.waitForSelector(".ork-settings-category-row", { timeout: 20_000 });
+    await page.screenshot({ path: "/opt/cursor/artifacts/ork-approval-settings-375-light.png", fullPage: true });
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await page.screenshot({ path: "/opt/cursor/artifacts/ork-approval-settings-375-dark.png", fullPage: true });
+    await page.close();
+  });
+
+  it("claim path: edits, counter, branch, done, errors, specialist, geometry", async () => {
+    await pool.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [claimId]);
+    await fetch(`${fx.baseUrl}/api/ork/settings/approvals/P4`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Cookie: adminCookie, Origin: fx.baseUrl },
+      body: JSON.stringify({ approver_kind: "role", approver_role: "director" }),
+    });
+
     let page = await openClaimPath(headCookie, "light", 1280, "/opt/cursor/artifacts/ork-approval-path-1280-light-original.png");
-    await page.locator('.ork-route-step[data-route-step="P4"] .ork-route-slot[data-route-action="P4"]').click();
-    await page.waitForSelector('.ork-route-inline-picker[data-route-picker-for="P4"] .ork-route-picker-search', { timeout: 5000 });
+    assert.equal(await pathTabCount(page), 0);
+    assert.ok((await page.locator(".ork-route-step").allTextContents()).every((t) => !t.includes("M1")));
+
+    const p4Step = page.locator('.ork-route-step[data-route-step="P4"]');
+    await p4Step.locator('.ork-route-slot[data-route-slot="1"]').click();
+    await page.waitForSelector('.ork-route-inline-picker[data-route-picker-for="P4"]', { timeout: 5000 });
     await page.screenshot({ path: "/opt/cursor/artifacts/ork-approval-path-1280-light-picker.png", fullPage: true });
-    await page.locator('.ork-route-inline-picker[data-route-picker-for="P4"] .ork-picker-item[data-route-pick="user"]').first().click();
-    await page.waitForSelector(".ork-chip--only-here", { timeout: 15_000 });
+  await page.locator('.ork-route-inline-picker[data-route-picker-for="P4"] .ork-picker-item[data-route-pick="user"]').first().click();
+    await page.waitForSelector('.ork-route-step[data-route-step="P4"] .ork-chip--only-here', { timeout: 15_000 });
+    assert.equal(await pathTabCount(page), 1);
+    let p4Label = await p4Step.locator('.ork-route-slot[data-route-slot="1"] .ork-picker__label').innerText();
+    assert.match(p4Label, /Админ|Директор|Облучкова|Исполнитель/);
+
+    await p4Step.locator("[data-route-add-second]").click();
+    await page.waitForSelector('.ork-route-inline-picker[data-route-picker-for="P4"]', { timeout: 5000 });
+    await page.locator('.ork-route-inline-picker[data-route-picker-for="P4"] .ork-picker-item[data-route-pick="user"]').nth(1).click();
+    await page.waitForSelector('.ork-route-step[data-route-step="P4"] .ork-route-slot[data-route-slot="2"]', { timeout: 15_000 });
+    const slotBoxes = await p4Step.locator(".ork-route-slot").evaluateAll((nodes) =>
+      nodes.slice(0, 2).map((n) => n.getBoundingClientRect()),
+    );
+    assert.ok(slotBoxes.length >= 2);
+    assert.ok(Math.abs(slotBoxes[0]!.top - slotBoxes[1]!.top) < 6);
+    const rowBox = await p4Step.locator(".ork-route-step__row").boundingBox();
+    assert.ok(rowBox && rowBox.height <= 60);
+
+    await p4Step.locator('.ork-route-slot[data-route-slot="2"]').click();
+    await page.waitForSelector('.ork-route-inline-picker[data-route-picker-for="P4"]', { timeout: 5000 });
+    await page.locator('.ork-route-inline-picker[data-route-picker-for="P4"] .ork-picker-item[data-route-pick="none"]').click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.ork-route-step[data-route-step="P4"] .ork-route-slot[data-route-slot="2"] .ork-picker__label');
+      return el && el.textContent?.includes("Без второго");
+    }, { timeout: 15_000 });
+    assert.match(await p4Step.innerText(), /Без второго/);
+    assert.doesNotMatch(await p4Step.locator('.ork-route-slot[data-route-slot="2"] .ork-picker__label').innerText(), /Без подтверждения/);
+
     await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
     await page.screenshot({ path: "/opt/cursor/artifacts/ork-approval-path-1280-dark-changed.png", fullPage: true });
-    const p4text = await page.locator('.ork-route-step[data-route-step="P4"]').innerText();
-    assert.match(p4text, /P4/);
-    assert.ok(await page.locator('.ork-route-step[data-route-step="P4"] .ork-chip--only-here').count() >= 1);
+    const chipColor = await page.locator(".ork-chip--only-here").evaluate((el) => getComputedStyle(el).color);
+    assert.ok(chipColor, chipColor);
+
+    await page.route(`**/api/ork/claims/${claimId}/approval-route/P4`, async (route) => {
+      await route.fulfill({
+        status: 422,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Тестовая ошибка под строкой" }),
+      });
+    });
+    await p4Step.locator('.ork-route-slot[data-route-slot="1"]').click();
+    await page.waitForSelector('.ork-route-inline-picker[data-route-picker-for="P4"]', { timeout: 5000 });
+    await page.locator('.ork-route-inline-picker[data-route-picker-for="P4"] .ork-picker-item[data-route-pick="user"]').first().click();
+    await page.waitForSelector('.ork-route-step[data-route-step="P4"] .ork-route-step__error:not(.clients-hidden)', { timeout: 10_000 });
+    assert.match(await p4Step.locator("[data-route-error-for]").innerText(), /Тестовая ошибка под строкой/);
+    await page.unrouteAll();
+
+    await p4Step.locator("[data-route-reset-step]").click();
+    await page.waitForFunction(() => !document.querySelector('.ork-route-step[data-route-step="P4"] .ork-chip--only-here'), { timeout: 15_000 });
+    assert.equal(await pathTabCount(page), 0);
+    const resetNote = await p4Step.locator("[data-route-note-for]").innerText();
+    assert.match(resetNote, /возвращён|правилам/i);
+
+    const addSel = page.locator("#ork-route-addable");
+    if ((await addSel.locator("option").count()) > 1) {
+      const val = await addSel.locator("option").nth(1).getAttribute("value");
+      if (val) {
+        await addSel.selectOption(val);
+        await page.waitForSelector('.ork-route-inline-picker[data-route-picker-for="' + val + '"]', { timeout: 5000 });
+        await page.locator('.ork-route-inline-picker[data-route-picker-for="' + val + '"] .ork-picker-item[data-route-pick="user"]').first().click();
+        await page.waitForSelector('.ork-route-step[data-route-step="' + val + '"] .ork-chip--only-here', { timeout: 15_000 });
+        assert.ok(await pathTabCount(page) >= 1);
+        await page.locator("[data-route-reset-all]").click();
+        await page.waitForFunction(() => document.querySelector("[data-route-reset-all]")?.hasAttribute("hidden"), { timeout: 15_000 });
+      }
+    }
+
+    await page.close();
+
+    const appr = await fetch(`${fx.baseUrl}/api/ork/v1/approvals`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${AGENT_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        claim_b24_task_id: taskId,
+        stage: "P4",
+        section: "ork",
+        object_type: "claim",
+        agent_code: "coordinator",
+        question: "Пройденный P4",
+        options: ["ok"],
+        due_at: new Date(Date.now() + 86400000).toISOString(),
+        priority: "normal",
+      }),
+    });
+    assert.equal(appr.status, 201);
+    const approvalId = (await appr.json()).approval_id as string;
+    const dec = await fetch(`${fx.baseUrl}/api/ork/approvals/${approvalId}/decision`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: directorCookie, Origin: fx.baseUrl },
+      body: JSON.stringify({ decision: "ok" }),
+    });
+    assert.equal(dec.status, 200);
+    const stageMove = await fetch(`${fx.baseUrl}/api/ork/claims/${claimId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Cookie: headCookie, Origin: fx.baseUrl },
+      body: JSON.stringify({ stage: "P5" }),
+    });
+    assert.equal(stageMove.status, 200);
+
+    page = await openClaimPath(headCookie, "light", 1280);
+    const doneStep = page.locator('.ork-route-step[data-route-step="P4"]');
+    assert.match(await doneStep.innerText(), /пройден/i);
+    assert.equal(await doneStep.locator("[data-route-action]").count(), 0);
+    assert.ok(await doneStep.locator(".ork-route-done-text").count() >= 1);
     await page.close();
 
     page = await openClaimPath(specCookie, "light", 1280, "/opt/cursor/artifacts/ork-approval-path-specialist-1280-light.png");
     assert.equal(await page.locator(".ork-route-slot").count(), 0);
     assert.ok((await page.locator(".ork-route-step").first().innerText()).length > 3);
+    await page.close();
+
+    page = await openClaimPath(headCookie, "light", 375);
+    await page.screenshot({ path: "/opt/cursor/artifacts/ork-approval-path-375-light.png", fullPage: true });
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await page.screenshot({ path: "/opt/cursor/artifacts/ork-approval-path-375-dark.png", fullPage: true });
+    await page.close();
+  });
+
+  it("claim path: override chip with open pending request", async () => {
+    await pool.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [claimId]);
+    await pool.query(`UPDATE ork_claims SET stage='P4' WHERE id=$1::uuid`, [claimId]);
+    const appr = await fetch(`${fx.baseUrl}/api/ork/v1/approvals`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${AGENT_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        claim_b24_task_id: taskId,
+        stage: "P4",
+        section: "ork",
+        object_type: "claim",
+        agent_code: "coordinator",
+        question: "Открытый P4",
+        options: ["ok"],
+        due_at: new Date(Date.now() + 86400000).toISOString(),
+        priority: "normal",
+      }),
+    });
+    assert.equal(appr.status, 201);
+    const routePut = await fetch(`${fx.baseUrl}/api/ork/claims/${claimId}/approval-route/P4`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Cookie: headCookie, Origin: fx.baseUrl },
+      body: JSON.stringify({ slot1: { approver_kind: "user", approver_user_id: adminUserId } }),
+    });
+    assert.equal(routePut.status, 200);
+
+    const page = await openClaimPath(headCookie, "light", 1280);
+    const p4 = page.locator('.ork-route-step[data-route-step="P4"]');
+    assert.ok(await p4.locator(".ork-chip--only-here").count() >= 1);
+    assert.ok(await p4.locator("[data-route-reset-step]").count() >= 1);
     await page.close();
   });
 });
