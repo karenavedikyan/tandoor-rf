@@ -164,7 +164,7 @@ describe("ORK claim archive and delete", { concurrency: false }, () => {
     assert.equal(restore.status, 200);
     const back = await lk("get", `/claims/${claimB}`, "ork");
     assert.equal(back.status, 200);
-    assert.equal(back.body.lifecycle_mode, "active");
+    assert.equal(back.body.lifecycle_mode, "archived");
   });
 
   it("expert cannot archive", async () => {
@@ -264,6 +264,7 @@ describe("ORK claim archive and delete", { concurrency: false }, () => {
     const apr2 = ap2.body.approval_id as string;
     await lk("post", "/claims/delete", "ork").send({ ids: [idD] });
     await lk("post", "/claims/restore", "admin").send({ ids: [idD] });
+    await lk("post", "/claims/unarchive", "ork").send({ ids: [idD] });
     const ok2 = await lk("post", `/approvals/${apr2}/decision`, "ork").send({ decision: "ok" });
     assert.equal(ok2.status, 200);
   });
@@ -313,8 +314,9 @@ describe("ORK claim archive and delete", { concurrency: false }, () => {
     assert.ok(row?.deleted_at);
     await lk("post", "/claims/restore", "admin").send({ ids: [idG] });
     const list2 = await lk("get", "/claims", "ork");
-    const active = (list2.body.items as Array<{ id: string; list_bucket: string }>).find((x) => x.id === idG);
-    assert.equal(active?.list_bucket, "active");
+    const archRow = (list2.body.items as Array<{ id: string; list_bucket: string; archived_at?: string }>).find((x) => x.id === idG);
+    assert.equal(archRow?.list_bucket, "archive");
+    assert.ok(archRow?.archived_at);
   });
 
   it("rejects more than 200 ids and rolls back partial bulk on bad id", async () => {
@@ -434,6 +436,71 @@ describe("ORK claim archive and delete", { concurrency: false }, () => {
     assert.equal(hit!.relation, "repeat");
     assert.equal(hit!.is_deleted, true);
     await lk("post", "/claims/restore", "admin").send({ ids: [idOrig] });
+  });
+
+  it("blocks srv, manual, take, compensation and expert on archived and deleted", async () => {
+    const taskL = 1101021;
+    const idL = await seedClaim(taskL, { category: "SRV" });
+    await lk("post", "/claims/archive", "ork").send({ ids: [idL] });
+    const srvArch = await lk("patch", `/claims/${idL}/srv`, "ork").send({ srv_contractor_name: "X" });
+    assert.equal(srvArch.status, 409);
+    await lk("post", "/claims/unarchive", "ork").send({ ids: [idL] });
+    await lk("post", `/claims/${idL}/take-manual`, "ork");
+    await lk("post", "/claims/delete", "ork").send({ ids: [idL], reason: "t" });
+    const srvDel = await lk("patch", `/claims/${idL}/srv`, "ork").send({ srv_contractor_name: "Y" });
+    assert.equal(srvDel.status, 404);
+    const manualDel = await lk("patch", `/claims/${idL}/manual`, "ork").send({ status_label: "x" });
+    assert.equal(manualDel.status, 404);
+    assert.notEqual(manualDel.body.error?.code, "NOT_MANUAL");
+    const takeDel = await lk("post", `/claims/${idL}/take-manual`, "ork");
+    assert.equal(takeDel.status, 404);
+    await lk("post", "/claims/restore", "admin").send({ ids: [idL] });
+    await lk("post", "/claims/unarchive", "ork").send({ ids: [idL] });
+  });
+
+  it("unarchive deleted id as specialist returns 404", async () => {
+    const taskM = 1101022;
+    const idM = await seedClaim(taskM);
+    await lk("post", "/claims/delete", "ork").send({ ids: [idM] });
+    const un = await lk("post", "/claims/unarchive", "ork").send({ ids: [idM] });
+    assert.equal(un.status, 404);
+    await lk("post", "/claims/restore", "admin").send({ ids: [idM] });
+    await lk("post", "/claims/unarchive", "ork").send({ ids: [idM] });
+  });
+
+  it("omits deleted repeat_of for non-admin GET claim", async () => {
+    const taskO = 1101023;
+    const taskR = 1101024;
+    const idO = await seedClaim(taskO);
+    const idRep = await seedClaim(taskR, { repeat_of: [taskO] });
+    await lk("post", "/claims/delete", "ork").send({ ids: [idO] });
+    const card = await lk("get", `/claims/${idRep}`, "ork");
+    assert.equal(card.status, 200);
+    const rep = card.body.claim.repeat_of as string[];
+    assert.ok(!rep.includes(String(taskO)));
+    const adminCard = await lk("get", `/claims/${idRep}`, "admin");
+    assert.ok((adminCard.body.claim.repeat_of as string[]).includes(String(taskO)));
+    await lk("post", "/claims/restore", "admin").send({ ids: [idO] });
+    await lk("post", "/claims/unarchive", "ork").send({ ids: [idO] });
+  });
+
+  it("approval inbox reminders omit archived claims", async () => {
+    const taskN = 1101025;
+    const idN = await seedClaim(taskN);
+    const ap = await agent("post", "/approvals").send(approvalBody(taskN));
+    const aprId = ap.body.approval_id as string;
+    await db.query(
+      `INSERT INTO ork_approver_reminder_inbox (user_id, approval_id, claim_id, reminder_type, summary)
+       VALUES ($1::uuid, $2, $3::uuid, 'pre_due', 'test')
+       ON CONFLICT DO NOTHING`,
+      [users.ork!.id, aprId, idN],
+    );
+    const before = await lk("get", "/approvals?tab=inbox", "ork");
+    assert.ok((before.body.reminders as Array<{ claim_id: string }>).some((r) => r.claim_id === idN));
+    await lk("post", "/claims/archive", "ork").send({ ids: [idN] });
+    const after = await lk("get", "/approvals?tab=inbox", "ork");
+    assert.ok(!(after.body.reminders as Array<{ claim_id: string }>).some((r) => r.claim_id === idN));
+    await lk("post", "/claims/unarchive", "ork").send({ ids: [idN] });
   });
 
   it("purge worker exposes stop handle", async () => {
