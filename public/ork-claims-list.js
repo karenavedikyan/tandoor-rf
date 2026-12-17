@@ -886,8 +886,8 @@
         var archFilterLink = "";
         if (state.tab === "arch" && deletedInArch > 0) {
           archFilterLink = state.archdel
-            ? ' <button type="button" class="pc-link" data-cl-arch-all>Показать весь архив</button>'
-            : ' <button type="button" class="pc-link" data-cl-arch-del>Только удалённые: ' + deletedInArch + "</button>";
+            ? ' · <button type="button" class="pc-link" data-cl-arch-all>Показать весь архив</button>'
+            : ' · <button type="button" class="pc-link" data-cl-arch-del>Только удалённые: ' + deletedInArch + "</button>";
         }
         var visibleM = resetN > 0 ? rows.length : poolN;
         var iconArch = '<span class="ork-cl-iconbtn__ico ork-ico-archive" aria-hidden="true"></span>';
@@ -907,9 +907,7 @@
             : "";
           var selLabel = "";
           if (selN === 1 && selRows.length === 1) {
-            selLabel = "Выбрана рекламация №" + String(selRows[0].num || selRows[0].claim_no || "");
-          } else if (window.OrkClaimLifecycleUi && window.OrkClaimLifecycleUi.pluralClaimsRu) {
-            selLabel = "Выбрано " + window.OrkClaimLifecycleUi.pluralClaimsRu(selN);
+            selLabel = "Выбрана №" + String(selRows[0].num || selRows[0].claim_no || "");
           } else {
             selLabel = "Выбрано " + selN;
           }
