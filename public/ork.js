@@ -1259,12 +1259,15 @@
     var catBlock = showCats
       ? '<div class="ork-emp-form__row"><span class="ork-field__label">Направления</span><div class="ork-emp-form__tags">' + catTags + "</div></div>"
       : "";
+    var factoryBlock = showCats
+      ? '<label class="ork-check"><input type="checkbox" data-emp-factory' + (factory ? " checked" : "") +
+        '> Координатор фабрики (стадии «Ф»)</label>'
+      : "";
     var menuPreview = orkMenuPreviewForRoles(selectedRoles, factory);
     return '<div class="ork-emp-form" data-emp-form="1">' +
       '<div class="ork-emp-form__row"><span class="ork-field__label">Роли</span><div class="ork-emp-form__tags">' + roleTags + "</div></div>" +
       catBlock +
-      '<label class="ork-check"><input type="checkbox" data-emp-factory' + (factory ? " checked" : "") +
-      '> Координатор фабрики (стадии «Ф»)</label>' +
+      factoryBlock +
       '<label class="ork-field ork-field--compact"><span class="ork-field__label">ID в Битрикс24</span>' +
       '<input class="field__input" data-emp-b24 inputmode="numeric" pattern="[0-9]*" value="' + esc(b24) + '"></label>' +
       '<p class="ork-muted ork-emp-menu-preview">Увидит в меню «ОРК»: <span data-emp-menu-preview>' + esc(menuPreview) + "</span></p>" +
@@ -1305,7 +1308,8 @@
           : "") +
         "</section>";
     }
-    var listBody = buildEmployeeRowsHtml(filtered, meta, opts, canManage) || '<p class="ork-muted">В ОРК пока никого нет.</p>';
+    var listBody = buildEmployeeRowsHtml(filtered, meta, opts, canManage) ||
+      employeesListEmptyMessage(staff.length, filtered.length, settingsEmployeesQuery);
     var addBtn = canManage
       ? '<button type="button" class="workspace-button workspace-button--secondary" id="ork-emp-add-btn">Добавить сотрудника</button>'
       : "";
@@ -1331,6 +1335,12 @@
   }
 
   var settingsEmployeeDraft = null;
+
+  function employeesListEmptyMessage(staffCount, filteredCount, query) {
+    if (filteredCount > 0) return "";
+    if (String(query || "").trim()) return '<p class="ork-muted">Ничего не найдено.</p>';
+    return '<p class="ork-muted">В ОРК пока никого нет.</p>';
+  }
 
   function buildEmployeeRowsHtml(filtered, meta, opts, canManage) {
     return (filtered || []).map(function (row) {
@@ -1363,7 +1373,8 @@
     var filtered = staff.filter(function (row) { return employeeMatchesQuery(row, meta, settingsEmployeesQuery, opts); });
     var listEl = el.querySelector("#ork-emp-list");
     if (!listEl) return;
-    listEl.innerHTML = buildEmployeeRowsHtml(filtered, meta, opts, canManage) || '<p class="ork-muted">В ОРК пока никого нет.</p>';
+    listEl.innerHTML = buildEmployeeRowsHtml(filtered, meta, opts, canManage) ||
+      employeesListEmptyMessage(staff.length, filtered.length, settingsEmployeesQuery);
     bindEmployeeRowActions(el, meta, opts, canManage);
   }
 
@@ -1454,9 +1465,14 @@
           readRoles();
           var showCats = selectedRoles.indexOf("project_expert") >= 0;
           var catRow = formRoot.querySelector("[data-emp-cat]");
+          var factoryInput = formRoot.querySelector("[data-emp-factory]");
           settingsEmployeeFormDraft = readEmployeeFormFromDom(formRoot, userId);
-          if ((showCats && !catRow) || (!showCats && catRow)) renderSettingsEditor();
-          else refreshMenuPreview();
+          if (!showCats) settingsEmployeeFormDraft.factory_coordinator = false;
+          if ((showCats && !catRow) || (!showCats && catRow) || (showCats && !factoryInput) || (!showCats && factoryInput)) {
+            renderSettingsEditor();
+          } else {
+            refreshMenuPreview();
+          }
         });
       });
       formRoot.querySelectorAll("[data-emp-cat]").forEach(function (tag) {
