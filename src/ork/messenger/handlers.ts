@@ -46,6 +46,19 @@ function inactiveOrReply(result: DecisionOrInactive, decision: string): string {
   return decisionReply(result, decision);
 }
 
+async function approvalInactiveMessengerReply(pool: Pool, approvalId: string): Promise<string | null> {
+  const r = await pool.query<{ archived_at: Date | null; deleted_at: Date | null }>(
+    `SELECT c.archived_at, c.deleted_at FROM ork_approvals a
+       JOIN ork_claims c ON c.id = a.claim_id WHERE a.id = $1`,
+    [approvalId],
+  );
+  const row = r.rows[0];
+  if (!row) return "Запрос не найден.";
+  if (row.deleted_at) return "Рекламация удалена, запрос неактивен.";
+  if (row.archived_at) return "Рекламация в архиве, запрос неактивен.";
+  return null;
+}
+
 function decisionReply(result: DecisionResult, decision: string): string {
   if (result.kind === "final") {
     return decision === "ok" ? "Решение сохранено: согласовано." : decision === "no" ? "Решение сохранено: отказ." : "Правка отправлена агенту.";
@@ -149,6 +162,11 @@ export async function handleOrkMaxCallback(
     await api.answerCallback({ callbackId: input.callbackId, notification: "Решение по этому запросу уже принято." });
     return;
   }
+  const inactiveMsg = await approvalInactiveMessengerReply(pool, approvalId);
+  if (inactiveMsg) {
+    await api.answerCallback({ callbackId: input.callbackId, notification: inactiveMsg });
+    return;
+  }
   await pool.query(
     `INSERT INTO ork_approval_pending_replies (channel, messenger_user_id, approval_id, lk_user_id, approver_user_id, decision, expires_at)
      VALUES ('max', $1, $2, $3::uuid, $4::uuid, $5, NOW() + make_interval(mins => $6::int))
@@ -178,6 +196,11 @@ export async function handleOrkMaxPendingText(
   const text = input.text.trim().slice(0, MAX_COMMENT_LENGTH);
   if (!text) {
     await api.sendMessage({ userId: input.maxUserId, text: "Текст не может быть пустым." });
+    return true;
+  }
+  const inactiveMsg = await approvalInactiveMessengerReply(pool, p.approval_id);
+  if (inactiveMsg) {
+    await api.sendMessage({ userId: input.maxUserId, text: inactiveMsg });
     return true;
   }
   const actor = await resolveActorForApproval(pool, p.approval_id, input.lkUserId);
@@ -235,6 +258,8 @@ export async function handleOrkTelegramCallback(
     });
     return { text: inactiveOrReply(result, "no") };
   }
+  const inactiveMsg = await approvalInactiveMessengerReply(pool, approvalId);
+  if (inactiveMsg) return { text: inactiveMsg };
   await pool.query(
     `INSERT INTO ork_approval_pending_replies (channel, messenger_user_id, approval_id, lk_user_id, approver_user_id, decision, expires_at)
      VALUES ('telegram', $1, $2, $3::uuid, $4::uuid, $5, NOW() + make_interval(mins => $6::int))
@@ -265,6 +290,8 @@ export async function handleOrkTelegramPendingText(
   if (!p) return null;
   const text = input.text.trim().slice(0, MAX_COMMENT_LENGTH);
   if (!text) return "Текст не может быть пустым.";
+  const inactiveMsg = await approvalInactiveMessengerReply(pool, p.approval_id);
+  if (inactiveMsg) return inactiveMsg;
   const actor = await resolveActorForApproval(pool, p.approval_id, input.lkUserId);
   const result = await recordDecisionSafe(pool, {
     approvalId: p.approval_id,
@@ -276,6 +303,8 @@ export async function handleOrkTelegramPendingText(
     actingUserId: actor?.actorUserId ?? input.lkUserId,
     actorLabel: actor?.actorLabel,
   });
-  await writeOrkAudit(pool, { channel: "telegram_in", action: "approval.text_reply", actorUserId: input.lkUserId, target: p.approval_id });
+  if (!("lifecycleMessage" in result)) {
+    await writeOrkAudit(pool, { channel: "telegram_in", action: "approval.text_reply", actorUserId: input.lkUserId, target: p.approval_id });
+  }
   return inactiveOrReply(result, p.decision);
 }
