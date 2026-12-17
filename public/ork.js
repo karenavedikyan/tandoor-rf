@@ -246,9 +246,11 @@
         ? "Названия этапов и агенты по умолчанию. Меняет администратор раздела."
         : "Когда агент спрашивает человека. Настраивают администратор и директор.",
     };
-    document.title = (titles[name] || "Согласования") + " | Тандор";
+    var pageTitle = titles[name] || "Согласования";
+    if (name === "settings" && settingsTab === "stages") pageTitle = "Настройка этапов";
+    document.title = pageTitle + " | Тандор";
     var titleEl = document.getElementById("ork-page-title");
-    if (titleEl && titleEl.firstChild) titleEl.firstChild.textContent = (titles[name] || "Согласования") + " ";
+    if (titleEl && titleEl.firstChild) titleEl.firstChild.textContent = pageTitle + " ";
     var subEl = document.getElementById("ork-page-subtitle");
     if (subEl) {
       var sub = subs[name] || "";
@@ -551,28 +553,91 @@
 
   var STAGE_GROUP_LABELS = { P: "Процесс (P)", M: "Механика (M)", F: "Фабрика (F)", action: "Действия согласования" };
 
-  function defaultAgentOptions(agents, selected) {
-    var opts = '<option value="category_expert"' + (selected === "category_expert" ? " selected" : "") + ">Эксперт по группе товара</option>";
-    (agents || []).forEach(function (a) {
-      opts += '<option value="' + esc(a.code) + '"' + (selected === a.code ? " selected" : "") + ">" + esc(a.title || a.code) + "</option>";
-    });
-    return opts;
-  }
+  var ORK_AGENT_FALLBACK_TITLES = {
+    coordinator: "Координатор",
+    expert_mk: "Эксперт по межкомнатным дверям",
+    expert_vh: "Эксперт по входным дверям",
+    expert_hw: "Эксперт по фурнитуре",
+    expert_floor: "Эксперт по полам",
+    mechanics: "Механик: повреждения и вина",
+    client_analyst: "Аналитик клиента",
+    deadline_control: "Контроль сроков",
+  };
 
-  function agentTitleForStagePreview(agentCode, agents) {
+  function resolveOrkAgentTitle(agentCode, agents) {
     if (agentCode === "category_expert") return "Эксперт по группе товара";
-    var row = (agents || []).find(function (a) { return a.code === agentCode; });
-    return row ? row.title : agentCode || "—";
+    var code = String(agentCode || "").trim();
+    if (!code) return "—";
+    var row = (agents || []).find(function (a) { return a.code === code; });
+    var fromDb = row && row.title ? String(row.title).trim() : "";
+    if (fromDb && fromDb !== code) return fromDb;
+    return ORK_AGENT_FALLBACK_TITLES[code] || fromDb || code;
   }
 
-  function renderStagesPreview(title, scaleShort, agentCode, agents) {
-    var agentTitle = agentTitleForStagePreview(agentCode, agents);
+  function defaultAgentOptions(agents, selected) {
+    var seen = {};
+    var codes = ["category_expert"];
+    (agents || []).forEach(function (a) {
+      if (a && a.code && !seen[a.code]) { seen[a.code] = true; codes.push(a.code); }
+    });
+    Object.keys(ORK_AGENT_FALLBACK_TITLES).forEach(function (c) {
+      if (!seen[c]) codes.push(c);
+    });
+    return codes.map(function (code) {
+      return '<option value="' + esc(code) + '"' + (selected === code ? " selected" : "") + ">" +
+        esc(resolveOrkAgentTitle(code, agents)) + "</option>";
+    }).join("");
+  }
+
+  function stageScaleShort(stage, title, scaleShort) {
+    if (scaleShort && String(scaleShort).trim()) return String(scaleShort).trim();
+    if (title && String(title).trim()) return String(title).trim();
+    return stage && stage.code ? stage.code : "…";
+  }
+
+  function orderedStagesInGroup(pack, group) {
+    return (pack.items || []).filter(function (s) { return s.group === group; })
+      .sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
+  }
+
+  function renderStagesPreviewMiniScale(pack, ctx) {
+    var group = ctx.group || "P";
+    var chain = orderedStagesInGroup(pack, group);
+    var left = null;
+    var currentShort = stageScaleShort(null, ctx.title, ctx.scale_short);
+    var right = null;
+    if (ctx.mode === "edit" && ctx.code) {
+      var idx = chain.findIndex(function (s) { return s.code === ctx.code; });
+      if (idx >= 0) {
+        left = idx > 0 ? chain[idx - 1] : null;
+        currentShort = stageScaleShort(chain[idx], ctx.title, ctx.scale_short);
+        right = idx < chain.length - 1 ? chain[idx + 1] : null;
+      }
+    } else if (ctx.after_code) {
+      var afterIdx = chain.findIndex(function (s) { return s.code === ctx.after_code; });
+      if (afterIdx >= 0) {
+        left = chain[afterIdx];
+        right = afterIdx < chain.length - 1 ? chain[afterIdx + 1] : null;
+      }
+    }
+    function step(cls, short) {
+      var label = short ? esc(short) : "…";
+      return '<div class="ork-stages-preview__step ' + cls + '"><span class="ork-stages-preview__dot" aria-hidden="true"></span>' +
+        '<span class="ork-stages-preview__step-label">' + label + "</span></div>";
+    }
+    return '<div class="ork-stages-preview__track">' +
+      step("ork-stages-preview__step--done", left ? stageScaleShort(left, left.title, left.scale_short) : "…") +
+      step("ork-stages-preview__step--current", currentShort) +
+      step("ork-stages-preview__step--next", right ? stageScaleShort(right, right.title, right.scale_short) : "…") +
+      "</div>";
+  }
+
+  function renderStagesPreview(title, scaleShort, agentCode, agents, pack, ctx) {
+    var agentTitle = resolveOrkAgentTitle(agentCode, agents);
     var line = esc(title || "Название этапа") + " — " + esc(agentTitle);
-  return '<div class="ork-stages-preview"><p class="ork-muted ork-stages-preview__label">Так увидят в карточке и в MAX</p>' +
-      '<div class="ork-stages-preview__scale"><span class="ork-stages-preview__dot ork-stages-preview__dot--done"></span>' +
-      '<span class="ork-stages-preview__dot ork-stages-preview__dot--current"></span>' +
-      '<span class="ork-stages-preview__dot"></span></div>' +
-      '<p class="ork-stages-preview__short">' + esc(scaleShort || "Короткое") + "</p>" +
+    var scale = renderStagesPreviewMiniScale(pack, ctx || {});
+    return '<div class="ork-stages-preview"><p class="ork-muted ork-stages-preview__label">Так увидят в карточке и в MAX</p>' +
+      scale +
       '<p class="ork-stages-preview__line">' + line + "</p></div>";
   }
 
@@ -621,10 +686,21 @@
         after_code: (form.querySelector('[name="after_code"]') || {}).value || null,
       };
     }
+    function previewCtx(data) {
+      var editing = stagesEditorState.editing || {};
+      return {
+        mode: stagesEditorState.creating ? "create" : "edit",
+        code: editing.code || null,
+        group: data.group || editing.group || "P",
+        after_code: data.after_code || editing.after_code || null,
+        title: data.title,
+        scale_short: data.scale_short,
+      };
+    }
     function updatePreview() {
       var data = readForm();
       var box = root.querySelector(".ork-stages-preview-host");
-      if (box) box.innerHTML = renderStagesPreview(data.title, data.scale_short, data.default_agent, agents);
+      if (box) box.innerHTML = renderStagesPreview(data.title, data.scale_short, data.default_agent, agents, pack, previewCtx(data));
     }
     form.querySelectorAll("input,select").forEach(function (el) { el.addEventListener("input", updatePreview); el.addEventListener("change", updatePreview); });
     updatePreview();
@@ -732,7 +808,14 @@
         '<button type="submit" class="workspace-button workspace-button--primary">' + (stagesEditorState.creating ? "Создать" : "Сохранить") + "</button>" +
         '<button type="button" class="workspace-button workspace-button--secondary" data-stage-cancel>Отмена</button>' +
         deleteBtn + "</div></form>" +
-        '<div class="ork-stages-preview-host">' + renderStagesPreview(e.title, e.scale_short, e.default_agent, agents) + "</div></div>";
+        '<div class="ork-stages-preview-host">' + renderStagesPreview(e.title, e.scale_short, e.default_agent, agents, pack, {
+          mode: stagesEditorState.creating ? "create" : "edit",
+          code: e.code || null,
+          group: e.group || "P",
+          after_code: e.after_code || null,
+          title: e.title,
+          scale_short: e.scale_short,
+        }) + "</div></div>";
     }
     var groups = ["P", "M", "F", "action"];
     var listHtml = groups.map(function (g) {
@@ -746,7 +829,7 @@
           return '<tr class="ork-settings-row ork-stages-row' + rowCls + '" data-stage-row="1" data-stage-code="' + esc(s.code) + '">' +
             '<td><strong>' + esc(s.title) + '</strong><span class="ork-muted">' + esc(s.code) + "</span></td>" +
             "<td>" + esc(s.scale_short || "—") + "</td>" +
-            "<td>" + esc(agentTitleForStagePreview(s.default_agent, pack.agents)) + "</td>" +
+            "<td>" + esc(resolveOrkAgentTitle(s.default_agent, pack.agents)) + "</td>" +
             '<td class="ork-stages-row__meta">' + meta + "</td></tr>";
         }).join("") + "</tbody></table></section>";
     }).join("");
@@ -943,9 +1026,8 @@
     var approvalsBlock = settingsTab === "approvals" ? mainHtml : stagesHtml;
     el.innerHTML =
       '<p id="ork-settings-error" class="ork-settings-error clients-hidden" role="alert"></p>' +
-      profilesHtml +
       (canAppr ? settingsTabsHtml() : "") +
-      approvalsBlock +
+      (settingsTab === "approvals" ? profilesHtml + approvalsBlock : approvalsBlock) +
       '<dialog id="' + pickId + '" class="ork-picker-dialog"><form method="dialog"><h3 class="ork-picker-dialog__title">Кто подтверждает</h3>' +
       '<p class="ork-picker-dialog__error clients-hidden" data-picker-error role="alert"></p>' +
       '<div class="ork-picker-search-wrap"><input type="search" class="field__input ork-picker-search" placeholder="Сотрудник или должность" data-picker-search></div>' +
@@ -955,6 +1037,7 @@
       btn.addEventListener("click", function () {
         settingsTab = btn.getAttribute("data-settings-tab") || "approvals";
         if (settingsTab === "stages") stagesEditorState = { mode: "list", editing: null, creating: false };
+        showPanel(currentSection);
         renderSettingsEditor();
       });
     });
