@@ -127,8 +127,8 @@ async function assertOrkActionExists(db: Db, actionCode: string): Promise<Action
   return row;
 }
 
-function displayForSpec(spec: StoredApproverSpec, users: Map<string, string>): string {
-  if (spec.approver_kind === "none") return "Без подтверждения";
+function displayForSpec(spec: StoredApproverSpec, users: Map<string, string>, slot?: 1 | 2): string {
+  if (spec.approver_kind === "none") return slot === 2 ? "Без второго" : "Без подтверждения";
   if (spec.approver_kind === "user" && spec.approver_user_id) {
     return users.get(spec.approver_user_id) ?? "Сотрудник";
   }
@@ -565,7 +565,7 @@ export async function getClaimApprovalRoute(pool: Pool, claimId: string, actor: 
             approver_kind: eff.spec.approver_kind,
             approver_user_id: eff.spec.approver_user_id,
             approver_role: eff.spec.approver_role,
-            display_name: displayForSpec(eff.spec, userMap),
+            display_name: displayForSpec(eff.spec, userMap, slot),
             source: eff.source,
             source_label: sourceLabel(eff.source, claim.category, eff.condition_key, settings.thresholdRub),
             claim_override: eff.claim_override,
@@ -658,9 +658,9 @@ function specFromBody(body: Record<string, unknown>): StoredApproverSpec {
   };
 }
 
-function displayNameForEvent(spec: StoredApproverSpec | null, users: Map<string, string>): string {
+function displayNameForEvent(spec: StoredApproverSpec | null, users: Map<string, string>, slot?: 1 | 2): string {
   if (!spec) return "—";
-  return displayForSpec(spec, users);
+  return displayForSpec(spec, users, slot);
 }
 
 async function writeRouteEvent(
@@ -966,23 +966,43 @@ async function assertActiveApproverSpec(db: Db, spec: StoredApproverSpec): Promi
   }
 }
 
-async function routeActorLabels(
+function personLabelForMessage(spec: StoredApproverSpec, users: Map<string, string>): string {
+  if (spec.approver_kind === "none") return "без подтверждения";
+  if (spec.approver_kind === "user" && spec.approver_user_id) {
+    const full = users.get(spec.approver_user_id) ?? "";
+    const parts = full.trim().split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) return `${parts[0]} ${parts[1]}`;
+    return full.trim() || "сотрудник";
+  }
+  if (spec.approver_kind === "role" && spec.approver_role) {
+    return LK_POSITION_OPTIONS.find((p) => p.code === spec.approver_role)?.label ?? spec.approver_role;
+  }
+  return "—";
+}
+
+type RouteWhoLine = { first: string; second: string | null };
+
+async function routeWhoLine(
   db: Db,
   claim: ClaimRow,
   actionCode: string,
   pre: PreloadedRules,
   settings: OrkSettings,
   userMap: Map<string, string>,
-): Promise<string[]> {
+): Promise<RouteWhoLine> {
   const s1 = await effectiveSlot1(db, claim, actionCode, pre, claim.lk_client_guid);
   const s2 = await effectiveSlot2(db, claim, actionCode, pre, settings);
-  const labels: string[] = [];
-  if (s1.spec.approver_kind === "none") labels.push("без подтверждения");
-  else labels.push(displayForSpec(s1.spec, userMap));
-  if (!(s2.spec.approver_kind === "none" && s2.source === "none")) {
-    labels.push(s2.spec.approver_kind === "none" ? "без второго" : displayForSpec(s2.spec, userMap));
-  }
-  return labels.filter((x) => x && x !== "—");
+  const first = personLabelForMessage(s1.spec, userMap);
+  const hasSecond = !(s2.spec.approver_kind === "none" && s2.source === "none");
+  if (!hasSecond) return { first, second: null };
+  const second =
+    s2.spec.approver_kind === "none" ? "без второго" : personLabelForMessage(s2.spec, userMap);
+  return { first, second };
+}
+
+function formatRouteWhoText(line: RouteWhoLine): string {
+  if (line.second) return `первый: ${line.first}, второй: ${line.second}`;
+  return line.first;
 }
 
 async function applyMessengerAfterSync(
@@ -1022,11 +1042,11 @@ function routeUserMessage(
   claim: ClaimRow,
   stageCode: string,
   actionTitle: string,
-  displayNames: string[],
+  whoLine: RouteWhoLine,
   reassigned: boolean,
   autoClosed?: boolean,
 ): string {
-  const who = displayNames.length ? displayNames.join(" и ") : "без подтверждения";
+  const who = formatRouteWhoText(whoLine);
   if (autoClosed) {
     return `№${claim.claim_no}, ${stageCode} ${actionTitle}: ${who}. Открытый запрос подтверждён автоматически.`;
   }
@@ -1091,8 +1111,8 @@ export async function putClaimApprovalRouteStep(
       await assertActiveApproverSpec(db, spec);
       const priorSlot = await loadClaimRouteSlot(db, claimId, actionCode, 1);
       const priorDisplay = priorSlot
-        ? displayNameForEvent(priorSlot, userMap)
-        : displayForSpec((await effectiveSlot1(db, lockedClaim, actionCode, pre, lockedClaim.lk_client_guid)).spec, userMap);
+        ? displayNameForEvent(priorSlot, userMap, 1)
+        : displayForSpec((await effectiveSlot1(db, lockedClaim, actionCode, pre, lockedClaim.lk_client_guid)).spec, userMap, 1);
       await db.query(
         `INSERT INTO ork_claim_approval_route (claim_id, action_code, slot, approver_kind, approver_user_id, approver_role, updated_at, updated_by)
          VALUES ($1::uuid, $2, 1, $3, $4::uuid, $5, NOW(), $6::uuid)
@@ -1102,11 +1122,11 @@ export async function putClaimApprovalRouteStep(
         [claimId, actionCode, spec.approver_kind, spec.approver_user_id, spec.approver_role, actor.userId],
       );
       const label = formatRouteStepLabel(actionCode, stageCode);
-      await writeRouteEvent(db, claimId, actor, `${label}: ${priorDisplay} → ${displayNameForEvent(spec, userMap)}`, {
+      await writeRouteEvent(db, claimId, actor, `${label}: ${priorDisplay} → ${displayNameForEvent(spec, userMap, 1)}`, {
         action_code: actionCode,
         slot: 1,
         before_display: priorDisplay,
-        after_display: displayNameForEvent(spec, userMap),
+        after_display: displayNameForEvent(spec, userMap, 1),
         before: priorSlot,
         after: spec,
       });
@@ -1116,8 +1136,8 @@ export async function putClaimApprovalRouteStep(
       await assertActiveApproverSpec(db, spec);
       const priorSlot = await loadClaimRouteSlot(db, claimId, actionCode, 2);
       const priorDisplay = priorSlot
-        ? displayNameForEvent(priorSlot, userMap)
-        : displayForSpec((await effectiveSlot2(db, lockedClaim, actionCode, pre, settings)).spec, userMap);
+        ? displayNameForEvent(priorSlot, userMap, 2)
+        : displayForSpec((await effectiveSlot2(db, lockedClaim, actionCode, pre, settings)).spec, userMap, 2);
       await db.query(
         `INSERT INTO ork_claim_approval_route (claim_id, action_code, slot, approver_kind, approver_user_id, approver_role, updated_at, updated_by)
          VALUES ($1::uuid, $2, 2, $3, $4::uuid, $5, NOW(), $6::uuid)
@@ -1127,19 +1147,19 @@ export async function putClaimApprovalRouteStep(
         [claimId, actionCode, spec.approver_kind, spec.approver_user_id, spec.approver_role, actor.userId],
       );
       const label = formatRouteStepLabel(actionCode, stageCode);
-      await writeRouteEvent(db, claimId, actor, `${label} (второй): ${priorDisplay} → ${displayNameForEvent(spec, userMap)}`, {
+      await writeRouteEvent(db, claimId, actor, `${label} (второй): ${priorDisplay} → ${displayNameForEvent(spec, userMap, 2)}`, {
         action_code: actionCode,
         slot: 2,
         before_display: priorDisplay,
-        after_display: displayNameForEvent(spec, userMap),
+        after_display: displayNameForEvent(spec, userMap, 2),
         before: priorSlot,
         after: spec,
       });
     }
 
     syncResult = await syncOpenApprovalForSlot(db, lockedClaim, actionCode, stageCode, settings);
-    const whoNames = await routeActorLabels(db, lockedClaim, actionCode, pre, settings, userMap);
-    return { claim: lockedClaim, syncResult, whoNames };
+    const whoLine = await routeWhoLine(db, lockedClaim, actionCode, pre, settings, userMap);
+    return { claim: lockedClaim, syncResult, whoLine };
   });
 
   const reassigned = await applyMessengerAfterSync(
@@ -1153,7 +1173,7 @@ export async function putClaimApprovalRouteStep(
     result.claim,
     stageCode,
     actionMeta.title,
-    result.whoNames,
+    result.whoLine,
     reassigned || Boolean(result.syncResult?.reassigned),
     result.syncResult?.autoClosed,
   );

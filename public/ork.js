@@ -62,7 +62,7 @@
 
   function request(path, options) {
     options = options || {};
-    if (options.body === undefined && options.method && options.method !== "GET") {
+    if (options.body === undefined && options.method && /^(POST|PUT|PATCH)$/i.test(options.method)) {
       options.body = {};
     }
     return api.apiRequest(path, options).then(function (r) {
@@ -1216,7 +1216,43 @@
       var searchEl = dlg.querySelector("[data-picker-search]");
       if (searchEl) searchEl.value = "";
       var q = "";
+      function pickerCurrentSelection() {
+        var data = settingsBundle.data || {};
+        if (isSecond) {
+          var s = data.second || {};
+          return {
+            kind: s.approver_kind || "role",
+            userId: s.approver_user_id || null,
+            role: s.approver_role || null,
+          };
+        }
+        var act = (data.actions || []).find(function (x) { return x.code === currentAction; });
+        if (!act) return { kind: "inherit", userId: null, role: null };
+        if (isCategory) {
+          var rule = (act.by_category || {})[currentCategoryCode];
+          if (!rule) return { kind: "inherit", userId: null, role: null };
+          return {
+            kind: rule.approver_kind,
+            userId: rule.approver_user_id || null,
+            role: rule.approver_role || null,
+          };
+        }
+        return {
+          kind: act.approver_kind,
+          userId: act.approver_user_id || null,
+          role: act.approver_role || null,
+        };
+      }
+      function pickerItemCurrent(btn, cur) {
+        var kind = btn.getAttribute("data-kind");
+        if (kind === "inherit") return cur.kind === "inherit";
+        if (kind === "none") return cur.kind === "none";
+        if (kind === "user") return cur.kind === "user" && btn.getAttribute("data-user") === cur.userId;
+        if (kind === "role") return cur.kind === "role" && btn.getAttribute("data-role") === cur.role;
+        return false;
+      }
       function renderList() {
+        var cur = pickerCurrentSelection();
         var needle = q.toLowerCase();
         var users = (opts.users || []).filter(function (u) { return !needle || u.full_name.toLowerCase().indexOf(needle) >= 0; });
         var pos = (opts.positions || []).filter(function (p) {
@@ -1226,22 +1262,26 @@
           ? (settingsBundle.data.actions || []).find(function (x) { return x.code === currentAction; })
           : null;
         var generalInherit = actForInherit ? approverDisplay(actForInherit, opts) : "—";
+        var inheritCls = cur.kind === "inherit" ? " ork-picker-item--current" : "";
         var inheritBlock = isCategory
-          ? '<button type="button" class="ork-picker-item" data-kind="inherit"><span class="ork-picker-item__main"><strong>Как общий: ' +
+          ? '<button type="button" class="ork-picker-item' + inheritCls + '" data-kind="inherit"><span class="ork-picker-item__main"><strong>Как общий: ' +
             esc(generalInherit) + "</strong></span></button>"
           : "";
+        var noneCls = cur.kind === "none" ? " ork-picker-item--current" : "";
         var noneBlock = isSecond ? "" :
-          '<button type="button" class="ork-picker-item ork-picker-item--none" data-kind="none">' +
+          '<button type="button" class="ork-picker-item ork-picker-item--none' + noneCls + '" data-kind="none">' +
           '<span class="ork-picker-item__main"><strong>Без подтверждения</strong>' +
           '<span class="ork-muted">Агент не спрашивает</span></span></button>';
         list.innerHTML = inheritBlock + noneBlock +
           (pos.length ? '<p class="ork-picker-section">Должность</p>' + pos.map(function (p) {
           var hint = p.hint ? '<span class="ork-muted">' + esc(p.hint) + "</span>" : "";
-          return '<button type="button" class="ork-picker-item" data-kind="role" data-role="' + esc(p.code) + '">' +
+          var cls = cur.kind === "role" && cur.role === p.code ? " ork-picker-item--current" : "";
+          return '<button type="button" class="ork-picker-item' + cls + '" data-kind="role" data-role="' + esc(p.code) + '">' +
             '<span class="ork-picker-item__main"><strong>' + esc(p.label) + "</strong>" + hint + "</span></button>";
         }).join("") : "") +
           (users.length ? '<p class="ork-picker-section">Сотрудник</p>' + users.map(function (u) {
-          return '<button type="button" class="ork-picker-item" data-kind="user" data-user="' + esc(u.id) + '">' +
+          var cls = cur.kind === "user" && cur.userId === u.id ? " ork-picker-item--current" : "";
+          return '<button type="button" class="ork-picker-item' + cls + '" data-kind="user" data-user="' + esc(u.id) + '">' +
             '<span class="ork-picker-item__main"><strong>' + esc(u.full_name) + "</strong></span></button>";
         }).join("") : "");
         var errEl = dlg.querySelector("[data-picker-error]");
@@ -2162,9 +2202,10 @@
       }
       return '<div class="ork-route-step" data-route-step="' + esc(st.action_code) + '">' +
         '<span class="ork-route-dot' + dotCls + '" aria-hidden="true"></span>' +
-        '<div class="ork-route-step__head"><span class="ork-route-step__code"><strong>' + esc(st.stage_code) + "</strong> " +
-        esc(st.stage_short) + branch + stateMark + mark + '</span>' + stepReset + "</div>" +
-        '<span class="ork-route-step__slots">' + slotsHtml + "</span>" +
+        '<div class="ork-route-step__main">' +
+        '<div class="ork-route-step__title"><span class="ork-route-step__code"><strong>' + esc(st.stage_code) + "</strong> " +
+        esc(st.stage_short) + branch + stateMark + mark + "</span></div>" +
+        '<div class="ork-route-step__slots">' + slotsHtml + "</div>" + stepReset + "</div>" +
         '<span class="ork-route-step__error clients-hidden" data-route-error-for="' + esc(st.action_code) + '"></span></div>';
     }
     var steps = (route.steps || []).map(renderRouteStepRow).join("");
