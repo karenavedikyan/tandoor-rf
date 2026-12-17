@@ -375,7 +375,17 @@ export async function ensureEscalationApprovers(db: Db, approvalId: string, slot
   return added;
 }
 
+export type ResolvedApproversResult = {
+  approvers: ResolvedApprover[];
+  /** Второй слот задан правилом/путём до отсечения кандидатов, уже попавших в первый. */
+  secondHadCandidates: boolean;
+};
+
 export async function resolveApprovers(db: Db, input: ResolveInput): Promise<ResolvedApprover[]> {
+  return (await resolveApproversWithMeta(db, input)).approvers;
+}
+
+export async function resolveApproversWithMeta(db: Db, input: ResolveInput): Promise<ResolvedApproversResult> {
   const claimId = input.claimId ?? null;
   const category = input.category ?? null;
   const primaryRule = await resolvePrimaryRule(db, {
@@ -459,10 +469,11 @@ export async function resolveApprovers(db: Db, input: ResolveInput): Promise<Res
     }
   }
 
+  const secondHadCandidates = secondIds.length > 0;
   if (secondIds.length) {
     const uniqueSecond = secondIds.filter((id) => !primarySet.has(id));
     if (!uniqueSecond.length && secondIds.length) {
-      return out;
+      return { approvers: out, secondHadCandidates: true };
     }
     for (const userId of uniqueSecond.length ? uniqueSecond : secondIds.slice(0, 1)) {
       if (out.some((a) => a.userId === userId)) continue;
@@ -480,7 +491,7 @@ export async function resolveApprovers(db: Db, input: ResolveInput): Promise<Res
     }
   }
 
-  return out;
+  return { approvers: out, secondHadCandidates };
 }
 
 /** Все кандидаты каждого слота; на втором — без повтора user_id с первого. */

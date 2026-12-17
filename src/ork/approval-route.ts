@@ -9,7 +9,7 @@ import {
   loadClaimRouteSlot,
   loadSecondRule,
   ORK_APPROVAL_CATEGORIES,
-  resolveApprovers,
+  resolveApproversWithMeta,
   resolvePrimaryRule,
   approversTargetsBySlot,
   ensureEscalationApprovers,
@@ -876,7 +876,7 @@ async function syncOneOpenApproval(
 
   const amount = claim.amount_estimate !== null ? Number(claim.amount_estimate) : null;
   const repeatHints = await secondApproverReasons(db, claim as never, stageCode, amount, settings);
-  const resolved = await resolveApprovers(db, {
+  const { approvers: resolved, secondHadCandidates: slot2HadCandidates } = await resolveApproversWithMeta(db, {
     claimId: claim.id,
     category: claim.category,
     actionCode,
@@ -890,7 +890,6 @@ async function syncOneOpenApproval(
   });
 
   const targetBySlot = approversTargetsBySlot(resolved);
-  const slot2HadCandidates = resolved.some((r) => r.slot === 2);
   const slot2Targets = targetBySlot.get(2) ?? [];
 
   const answeredRows = await db.query<{ user_id: string }>(
@@ -1116,6 +1115,12 @@ async function syncOneOpenApproval(
       };
     }
     throw new OrkValidationError("Некому согласовать: выберите сотрудника.");
+  }
+
+  if (!changed && removedUserIds.length === 0 && newUserIds.length === 0) {
+    secondMergedIntoFirst = false;
+    promotedFromSecond = false;
+    secondOverlapDropped = false;
   }
 
   return {
