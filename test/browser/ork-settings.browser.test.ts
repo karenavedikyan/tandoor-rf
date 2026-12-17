@@ -331,7 +331,8 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
     });
     await page.locator("[data-emp-remove]").click();
     await page.waitForFunction(
-      () => !document.querySelector(`[data-emp-row="${disposableOrkUserId}"]`),
+      (id) => !document.querySelector(`[data-emp-row="${id}"]`),
+      disposableOrkUserId,
       { timeout: 15_000 },
     );
     assert.equal(putUrls.length, 1, `expected single PUT, got: ${putUrls.join("; ")}`);
