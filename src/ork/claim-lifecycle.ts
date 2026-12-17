@@ -76,6 +76,54 @@ export async function assertClaimWritableByAgent(db: Db, claimId: string): Promi
   return row;
 }
 
+const NIL_CLAIM_UUID = "00000000-0000-0000-0000-000000000000";
+
+export function isValidClaimUuid(s: string): boolean {
+  return (
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(s) && s !== NIL_CLAIM_UUID
+  );
+}
+
+/** Blocks human/agent-side mutations on archived or soft-deleted claims (lifecycle endpoints exempt). */
+export async function assertClaimHumanMutationAllowed(
+  db: Db,
+  claimId: string,
+  opts: { actor?: OrkActor | null; lock?: boolean } = {},
+): Promise<ClaimLifecycleState> {
+  const row = await loadClaimLifecycleState(db, claimId, opts.lock ?? false);
+  if (!row) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+  if (claimIsSoftDeleted(row)) {
+    if (opts.actor && canManageDeletedClaims(opts.actor)) {
+      throw new OrkError(409, "claim_deleted", "Рекламация удалена.");
+    }
+    throw new OrkError(404, "claim_deleted", "Рекламация не найдена.");
+  }
+  if (claimIsArchived(row)) {
+    throw new OrkError(409, "claim_archived", "Рекламация в архиве.");
+  }
+  return row;
+}
+
+export async function assertClaimAllowsApprovalMutation(db: Db, claimId: string): Promise<void> {
+  const row = await loadClaimLifecycleState(db, claimId, true);
+  if (!row) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+  if (claimIsSoftDeleted(row)) {
+    throw new OrkError(409, "claim_deleted", "Рекламация удалена.");
+  }
+  if (claimIsArchived(row)) {
+    throw new OrkError(409, "claim_archived", "Рекламация в архиве.");
+  }
+}
+
+export function pluralClaimsRu(n: number): string {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 14) return `${n} рекламаций`;
+  if (mod10 === 1) return `${n} рекламация`;
+  if (mod10 >= 2 && mod10 <= 4) return `${n} рекламации`;
+  return `${n} рекламаций`;
+}
+
 function parseReason(raw: unknown, field: string): string | null {
   if (raw === undefined || raw === null || raw === "") return null;
   return parseText(raw, field, 120, false);
@@ -87,13 +135,13 @@ function parseIds(body: Record<string, unknown>): string[] {
   if (raw.length > ORK_CLAIM_BULK_MAX) throw new OrkValidationError(`Не больше ${ORK_CLAIM_BULK_MAX} рекламаций за раз.`);
   const ids = raw.map((v, i) => {
     const s = String(v ?? "").trim();
-    if (!/^[0-9a-f-]{36}$/i.test(s)) throw new OrkValidationError(`ids[${i}]: UUID.`);
+    if (!isValidClaimUuid(s)) throw new OrkValidationError(`ids[${i}]: UUID.`);
     return s;
   });
   return [...new Set(ids)];
 }
 
-async function assertActorMayTouchClaims(
+async function lockClaimsForLifecycle(
   db: Db,
   actor: OrkActor,
   claimIds: string[],
@@ -110,7 +158,8 @@ async function assertActorMayTouchClaims(
     `SELECT c.id::text, c.claim_no, c.b24_task_id::text, c.client_name, c.archived_at, c.deleted_at, c.manual_by::text
        FROM ork_claims c
       WHERE c.id = ANY($1::uuid[]) AND (${scope.sql})
-      ORDER BY c.claim_no`,
+      ORDER BY c.claim_no
+      FOR UPDATE`,
     [claimIds, ...scope.params],
   );
   if (r.rows.length !== claimIds.length) {
@@ -118,25 +167,31 @@ async function assertActorMayTouchClaims(
   }
   for (const row of r.rows) {
     if (claimIsSoftDeleted(row) && !opts.allowDeleted) {
+      if (!canManageDeletedClaims(actor)) {
+        throw new OrkError(404, "NOT_FOUND", "Одна или несколько рекламаций не найдены или недоступны.");
+      }
       throw new OrkError(409, "claim_deleted", `№${row.claim_no} уже удалена.`);
     }
     if (claimIsArchived(row) && opts.allowArchived === false) {
-      throw new OrkError(409, "CLAIM_ARCHIVED", `№${row.claim_no} уже в архиве.`);
+      throw new OrkError(409, "claim_archived", `№${row.claim_no} уже в архиве.`);
     }
   }
   return r.rows;
 }
 
+const LIFECYCLE_OUTBOX_EVENT_TYPES = ["claim.archived", "claim.unarchived", "claim.deleted", "claim.restored"] as const;
+
 async function cancelPendingAgentEventsForClaim(db: Db, b24TaskId: string, claimId: string): Promise<void> {
   await db.query(
     `DELETE FROM ork_agent_webhook_outbox
       WHERE status = 'pending'
+        AND event_type <> ALL($4::text[])
         AND (
           payload->>'claim_b24_task_id' = $1
           OR delivery_id LIKE $2
           OR delivery_id LIKE $3
         )`,
-    [b24TaskId, `claim:${claimId}%`, `${claimId}%`],
+    [b24TaskId, `claim:${claimId}%`, `${claimId}%`, LIFECYCLE_OUTBOX_EVENT_TYPES],
   );
 }
 
@@ -200,15 +255,13 @@ export async function archiveOrkClaims(
 ): Promise<{ processed: number; message: string }> {
   const ids = parseIds(body);
   const reason = parseReason(body.reason, "reason");
-  const rows = await assertActorMayTouchClaims(pool, actor, ids, { allowArchived: false });
   return withTx(pool, async (db) => {
+    const rows = await lockClaimsForLifecycle(db, actor, ids, { allowArchived: false });
     const now = await dbNow(db);
     for (const row of rows) {
-      if (claimIsSoftDeleted(row)) continue;
-      if (claimIsArchived(row)) continue;
       await db.query(
         `UPDATE ork_claims SET archived_at = $2, archived_by = $3::uuid, archive_reason = $4, updated_at = NOW()
-          WHERE id = $1::uuid`,
+          WHERE id = $1::uuid AND archived_at IS NULL AND deleted_at IS NULL`,
         [row.id, now, actor.userId, reason],
       );
       await clearClaimSideQueues(db, row.id);
@@ -218,11 +271,10 @@ export async function archiveOrkClaims(
       await enqueueLifecycleAgentEvent(db, row, "claim.archived", { userId: actor.userId, name: actor.fullName }, { reason });
     }
     const n = rows.length;
-    const num = rows.length === 1 ? `№${rows[0]!.claim_no}` : "";
     const message =
       n === 1
-        ? `${num} в архиве.`
-        : pluralMessage("", `В архиве: ${n} рекламации.`, n);
+        ? `№${rows[0]!.claim_no} в архиве.`
+        : `В архиве: ${pluralClaimsRu(n)}.`;
     return { processed: n, message };
   });
 }
@@ -233,23 +285,46 @@ export async function unarchiveOrkClaims(
   body: Record<string, unknown>,
 ): Promise<{ processed: number; message: string }> {
   const ids = parseIds(body);
-  const rows = await assertActorMayTouchClaims(pool, actor, ids, { allowDeleted: true });
-  const targets = rows.filter((r) => claimIsArchived(r) && !claimIsSoftDeleted(r));
-  if (!targets.length) throw new OrkValidationError("Нет архивных рекламаций для возврата.");
   return withTx(pool, async (db) => {
-    for (const row of targets) {
+    const rows = await lockClaimsForLifecycle(db, actor, ids, { allowDeleted: true, allowArchived: true });
+    const toUnarchive = rows.filter((r) => claimIsArchived(r) && !claimIsSoftDeleted(r));
+    const toRestore = rows.filter((r) => claimIsSoftDeleted(r));
+    if (!toUnarchive.length && !toRestore.length) {
+      throw new OrkValidationError("Нет архивных или удалённых рекламаций для возврата.");
+    }
+    for (const row of toUnarchive) {
       await db.query(
         `UPDATE ork_claims SET archived_at = NULL, archived_by = NULL, archive_reason = NULL, updated_at = NOW()
-          WHERE id = $1::uuid`,
+          WHERE id = $1::uuid AND archived_at IS NOT NULL AND deleted_at IS NULL`,
         [row.id],
       );
       await insertLifecycleEvent(db, row.id, "claim_unarchived", "Возвращена из архива", actor.userId, actor.fullName, {});
       await enqueueLifecycleAgentEvent(db, row, "claim.unarchived", { userId: actor.userId, name: actor.fullName });
     }
-    const n = targets.length;
-    const message =
-      n === 1 ? `№${targets[0]!.claim_no} возвращена из архива.` : `Возвращено из архива: ${n} рекламации.`;
-    return { processed: n, message };
+    for (const row of toRestore) {
+      if (!canManageDeletedClaims(actor)) {
+        throw new OrkError(403, "FORBIDDEN", "Восстанавливать удалённые может только администратор раздела.");
+      }
+      await db.query(
+        `UPDATE ork_claims SET deleted_at = NULL, deleted_by = NULL, delete_reason = NULL, updated_at = NOW()
+          WHERE id = $1::uuid AND deleted_at IS NOT NULL`,
+        [row.id],
+      );
+      await insertLifecycleEvent(db, row.id, "claim_restored", "Восстановлена после удаления", actor.userId, actor.fullName, {});
+      await enqueueLifecycleAgentEvent(db, row, "claim.restored", { userId: actor.userId, name: actor.fullName });
+    }
+    const n = toUnarchive.length + toRestore.length;
+    if (n === 1) {
+      const one = toUnarchive[0] ?? toRestore[0]!;
+      const message = toRestore.length
+        ? `№${one.claim_no} восстановлена.`
+        : `№${one.claim_no} возвращена из архива.`;
+      return { processed: 1, message };
+    }
+    const parts: string[] = [];
+    if (toUnarchive.length) parts.push(`из архива: ${pluralClaimsRu(toUnarchive.length)}`);
+    if (toRestore.length) parts.push(`после удаления: ${pluralClaimsRu(toRestore.length)}`);
+    return { processed: n, message: `Возвращено (${parts.join("; ")}).` };
   });
 }
 
@@ -260,9 +335,8 @@ export async function softDeleteOrkClaims(
 ): Promise<{ processed: number; message: string }> {
   const ids = parseIds(body);
   const reason = parseReason(body.reason, "reason");
-  const rows = await assertActorMayTouchClaims(pool, actor, ids, { allowDeleted: false });
-  const toDelete = rows.filter((r) => !claimIsSoftDeleted(r));
   return withTx(pool, async (db) => {
+    const toDelete = await lockClaimsForLifecycle(db, actor, ids, { allowDeleted: false });
     const now = await dbNow(db);
     for (const row of toDelete) {
       await db.query(
@@ -282,7 +356,7 @@ export async function softDeleteOrkClaims(
     const message =
       n === 1
         ? `№${toDelete[0]!.claim_no} удалена.${suffix}`
-        : `Удалено: ${n} рекламации.${suffix}`;
+        : `Удалено: ${pluralClaimsRu(n)}.${suffix}`;
     return { processed: n, message };
   });
 }
@@ -296,10 +370,10 @@ export async function restoreDeletedOrkClaims(
     throw new OrkError(403, "FORBIDDEN", "Восстанавливать удалённые может только администратор раздела.");
   }
   const ids = parseIds(body);
-  const rows = await assertActorMayTouchClaims(pool, actor, ids, { allowDeleted: true });
-  const toRestore = rows.filter((r) => claimIsSoftDeleted(r));
-  if (!toRestore.length) throw new OrkValidationError("Нет удалённых рекламаций в выборе.");
   return withTx(pool, async (db) => {
+    const rows = await lockClaimsForLifecycle(db, actor, ids, { allowDeleted: true, allowArchived: true });
+    const toRestore = rows.filter((r) => claimIsSoftDeleted(r));
+    if (!toRestore.length) throw new OrkValidationError("Нет удалённых рекламаций в выборе.");
     for (const row of toRestore) {
       await db.query(
         `UPDATE ork_claims SET deleted_at = NULL, deleted_by = NULL, delete_reason = NULL, updated_at = NOW()
@@ -310,7 +384,7 @@ export async function restoreDeletedOrkClaims(
       await enqueueLifecycleAgentEvent(db, row, "claim.restored", { userId: actor.userId, name: actor.fullName });
     }
     const n = toRestore.length;
-    const message = n === 1 ? `№${toRestore[0]!.claim_no} восстановлена.` : `Восстановлено: ${n} рекламации.`;
+    const message = n === 1 ? `№${toRestore[0]!.claim_no} восстановлена.` : `Восстановлено: ${pluralClaimsRu(n)}.`;
     return { processed: n, message };
   });
 }
@@ -336,41 +410,42 @@ export async function purgeOrkClaimsPermanently(
   }
   const ids = parseIds(body);
   const confirm = body.confirm;
-  const rows = await assertActorMayTouchClaims(pool, actor, ids, { allowDeleted: true });
-  const targets = rows.filter((r) => claimIsSoftDeleted(r));
-  if (!targets.length) throw new OrkValidationError("Окончательно можно удалить только уже удалённые рекламации.");
-  if (targets.length === 1) {
-    const expect = targets[0]!.claim_no;
-    if (String(confirm ?? "").trim() !== expect) {
-      throw new OrkValidationError("Введите номер рекламации для подтверждения.");
-    }
-  } else if (String(confirm ?? "").trim() !== String(targets.length)) {
-    throw new OrkValidationError("Введите число выбранных рекламаций для подтверждения.");
-  }
   return withTx(pool, async (db) => {
+    const rows = await lockClaimsForLifecycle(db, actor, ids, { allowDeleted: true, allowArchived: true });
+    const targets = rows.filter((r) => claimIsSoftDeleted(r));
+    if (!targets.length) throw new OrkValidationError("Окончательно можно удалить только уже удалённые рекламации.");
+    if (targets.length === 1) {
+      const expect = targets[0]!.claim_no;
+      if (String(confirm ?? "").trim() !== expect) {
+        throw new OrkValidationError("Введите номер рекламации для подтверждения.");
+      }
+    } else if (String(confirm ?? "").trim() !== String(targets.length)) {
+      throw new OrkValidationError("Введите число выбранных рекламаций для подтверждения.");
+    }
     const now = await dbNow(db);
     for (const row of targets) {
+      const fresh = await loadClaimLifecycleState(db, row.id, true);
+      if (!fresh || !claimIsSoftDeleted(fresh)) {
+        throw new OrkError(409, "claim_deleted", "Рекламация уже изменена или восстановлена.");
+      }
       const delMeta = await db.query<{
         deleted_at: Date | null;
         deleted_by: string | null;
         delete_reason: string | null;
-        full_name: string | null;
       }>(
-        `SELECT c.deleted_at, c.deleted_by::text, c.delete_reason, u.full_name
-           FROM ork_claims c LEFT JOIN users u ON u.id = c.deleted_by
-          WHERE c.id = $1::uuid`,
+        `SELECT deleted_at, deleted_by::text, delete_reason FROM ork_claims WHERE id = $1::uuid`,
         [row.id],
       );
       const meta = delMeta.rows[0];
-      await purgeClaimCascade(db, row);
+      await purgeClaimCascade(db, fresh);
       await db.query(
         `INSERT INTO ork_claim_purge_journal (
            claim_no, client_name, purged_at, purged_by_user_id, purged_by_label,
            deleted_at, deleted_by_user_id, delete_reason
          ) VALUES ($1, $2, $3, $4::uuid, $5, $6, $7::uuid, $8)`,
         [
-          row.claim_no,
-          row.client_name,
+          fresh.claim_no,
+          fresh.client_name,
           now,
           actor.userId,
           shortPersonName(actor.fullName),
@@ -379,13 +454,13 @@ export async function purgeOrkClaimsPermanently(
           meta?.delete_reason ?? null,
         ],
       );
-      await writeOrkAuditPurge(db, actor.userId, row.id, row.claim_no);
+      await writeOrkAuditPurge(db, actor.userId, fresh.id, fresh.claim_no);
     }
     const n = targets.length;
     const message =
       n === 1
         ? `№${targets[0]!.claim_no} удалена навсегда. Запись в журнале.`
-        : `Удалено навсегда: ${n} рекламации. Запись в журнале.`;
+        : `Удалено навсегда: ${pluralClaimsRu(n)}. Запись в журнале.`;
     return { processed: n, message };
   });
 }
@@ -400,9 +475,7 @@ async function writeOrkAuditPurge(db: Db, actorUserId: string, claimId: string, 
 
 export type PurgeRunStats = { purged: number };
 
-export async function runOrkClaimAutoPurgeOnce(pool: Pool): Promise<PurgeRunStats> {
-  const now = await dbNow(pool);
-  const cutoff = new Date(now.getTime() - ORK_CLAIM_SOFT_DELETE_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+async function purgeExpiredClaimsBatch(pool: Pool, cutoff: Date, now: Date): Promise<number> {
   const r = await pool.query<ClaimLifecycleState>(
     `SELECT id::text, claim_no, b24_task_id::text, client_name, archived_at, deleted_at, manual_by::text
        FROM ork_claims
@@ -414,25 +487,40 @@ export async function runOrkClaimAutoPurgeOnce(pool: Pool): Promise<PurgeRunStat
   let purged = 0;
   for (const row of r.rows) {
     await withTx(pool, async (db) => {
-      const meta = await db.query<{
-        deleted_at: Date | null;
-        deleted_by: string | null;
-        delete_reason: string | null;
-      }>(
-        `SELECT deleted_at, deleted_by::text, delete_reason FROM ork_claims WHERE id = $1::uuid FOR UPDATE`,
-        [row.id],
-      );
-      const m = meta.rows[0];
-      if (!m?.deleted_at || m.deleted_at >= cutoff) return;
-      await purgeClaimCascade(db, row);
+      const locked = await loadClaimLifecycleState(db, row.id, true);
+      if (!locked?.deleted_at || locked.deleted_at >= cutoff) return;
+      const m = {
+        deleted_at: locked.deleted_at,
+        deleted_by: await db.query<{ deleted_by: string | null }>(
+          `SELECT deleted_by::text FROM ork_claims WHERE id = $1::uuid`,
+          [row.id],
+        ).then((x) => x.rows[0]?.deleted_by ?? null),
+        delete_reason: await db.query<{ delete_reason: string | null }>(
+          `SELECT delete_reason FROM ork_claims WHERE id = $1::uuid`,
+          [row.id],
+        ).then((x) => x.rows[0]?.delete_reason ?? null),
+      };
+      await purgeClaimCascade(db, locked);
       await db.query(
         `INSERT INTO ork_claim_purge_journal (
            claim_no, client_name, purged_at, purged_by_label, deleted_at, deleted_by_user_id, delete_reason
          ) VALUES ($1, $2, $3, 'автоматически', $4, $5::uuid, $6)`,
-        [row.claim_no, row.client_name, now, m.deleted_at, m.deleted_by, m.delete_reason],
+        [locked.claim_no, locked.client_name, now, m.deleted_at, m.deleted_by, m.delete_reason],
       );
       purged += 1;
     });
+  }
+  return purged;
+}
+
+export async function runOrkClaimAutoPurgeOnce(pool: Pool): Promise<PurgeRunStats> {
+  const now = await dbNow(pool);
+  const cutoff = new Date(now.getTime() - ORK_CLAIM_SOFT_DELETE_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+  let purged = 0;
+  for (;;) {
+    const batch = await purgeExpiredClaimsBatch(pool, cutoff, now);
+    purged += batch;
+    if (batch === 0) break;
   }
   return { purged };
 }

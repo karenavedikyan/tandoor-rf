@@ -4,6 +4,8 @@ import { draftKindLabel, draftKindPhrase, toMskIso } from "./format";
 import { OrkError } from "./errors";
 import { OrkValidationError } from "./validate";
 import { withTx } from "./service";
+import type { OrkActor } from "./access";
+import { assertClaimHumanMutationAllowed } from "./claim-lifecycle";
 
 export type DraftUiStatus =
   | "draft"
@@ -150,12 +152,14 @@ export async function decideUnlinkedDraft(
   pool: Pool,
   claimId: string,
   kind: string,
-  actorUserId: string,
-  actorName: string,
+  actor: OrkActor,
   decision: "agreed" | "edited",
   editedText: string | null,
 ): Promise<{ message: string; outboxId: number | null }> {
+  const actorUserId = actor.userId;
+  const actorName = actor.fullName;
   return withTx(pool, async (db) => {
+    await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
     const claim = await db.query<{
       b24_task_id: string;
       claim_no: string;
