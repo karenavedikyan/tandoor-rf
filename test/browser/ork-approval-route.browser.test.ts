@@ -443,6 +443,27 @@ describe("ORK approval route (browser)", { concurrency: false }, () => {
     await page.close();
   });
 
+  it("settings: no horizontal overflow at 390 with categories expanded", async () => {
+    const page = await openSettings(adminCookie, "light", 390);
+    const toggle = page.locator('[data-toggle-categories="P4"]');
+    if ((await toggle.innerText()).includes("По направлениям")) await toggle.click();
+    await page.waitForSelector('[data-category-action="P4"][data-category="VH"]', { timeout: 15_000 });
+    const fit = await page.evaluate(() => {
+      const vw = document.documentElement.clientWidth;
+      const layout = document.querySelector(".ork-settings-layout");
+      return {
+        doc: document.documentElement.scrollWidth <= vw + 1,
+        layout: !layout || (layout as HTMLElement).scrollWidth <= (layout as HTMLElement).clientWidth + 1,
+      };
+    });
+    assert.ok(fit.doc && fit.layout);
+    await page.setViewportSize({ width: 360, height: 900 });
+    await page.waitForTimeout(200);
+    const fit360 = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
+    assert.ok(fit360);
+    await page.close();
+  });
+
   it("claim path: override chip with open pending request", async () => {
     await pool.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [claimId]);
     await pool.query(`UPDATE ork_claims SET stage='P4' WHERE id=$1::uuid`, [claimId]);
