@@ -205,9 +205,17 @@ export async function loadClaimRouteSlot(
   return r.rows[0] ?? null;
 }
 
-async function resolvePrimaryRule(
+export function approverReasonForDb(reason: string): string {
+  const allowed = new Set([
+    "requested", "threshold", "top_key", "repeat", "stage", "rule", "second", "fallback", "escalation", "superseded",
+    "category", "claim",
+  ]);
+  return allowed.has(reason) ? reason : "rule";
+}
+
+export async function resolvePrimaryRule(
   db: Db,
-  input: { claimId: string | null; category: string | null; actionCode: string; clientGuid: string | null },
+  input: { claimId: string | null; category: string | null; actionCode: string; stage: string; clientGuid: string | null },
 ): Promise<{ spec: StoredApproverSpec; layer: ApproverRuleLayer } | null> {
   const tryLayers: Array<{ layer: ApproverRuleLayer; load: () => Promise<StoredApproverSpec | null> }> = [
     {
@@ -223,7 +231,8 @@ async function resolvePrimaryRule(
       load: async () => {
         let rule = await loadApprovalRule(db, input.actionCode);
         if (!rule) {
-          await ensureActionRegistered(db, input.actionCode, input.actionCode, input.actionCode);
+          const stage = input.stage?.trim() || input.actionCode;
+          await ensureActionRegistered(db, input.actionCode, stage, stage);
           rule = await loadApprovalRule(db, "P4");
         }
         return rule
@@ -342,6 +351,7 @@ export async function resolveApprovers(db: Db, input: ResolveInput): Promise<Res
     claimId,
     category,
     actionCode: input.actionCode,
+    stage: input.stage,
     clientGuid: input.clientGuid,
   });
   if (!primaryRule) throw new OrkError(503, "RULES_MISSING", "Правила согласования не настроены.");
@@ -351,9 +361,17 @@ export async function resolveApprovers(db: Db, input: ResolveInput): Promise<Res
 
   let primaryIds = await userIdsFromSpec(db, primaryRule.spec, input.clientGuid);
   if (!primaryIds.length) primaryIds = await activeDirectors(db);
-  const primaryReason = primaryRule.layer === "general" ? "rule" : primaryRule.layer;
+  const primaryReason = approverReasonForDb(primaryRule.layer === "general" ? "rule" : primaryRule.layer);
 
   const claimSecond = claimId ? await loadClaimRouteSlot(db, claimId, input.actionCode, 2) : null;
+  let useDefaultSecond = true;
+  if (claimSecond) {
+    if (claimSecond.approver_kind === "none") useDefaultSecond = false;
+    else {
+      const broken = await evaluateStoredRuleBroken(db, claimSecond, input.clientGuid);
+      if (!broken) useDefaultSecond = false;
+    }
+  }
   const out: ResolvedApprover[] = [];
   const primarySet = new Set(primaryIds);
   for (const userId of primaryIds) {
@@ -372,15 +390,12 @@ export async function resolveApprovers(db: Db, input: ResolveInput): Promise<Res
 
   let secondIds: string[] = [];
   let secondReason = "";
-  if (claimSecond) {
+  if (claimSecond && !useDefaultSecond) {
     if (claimSecond.approver_kind !== "none") {
-      const broken = await evaluateStoredRuleBroken(db, claimSecond, input.clientGuid);
-      if (!broken) {
-        secondIds = await userIdsFromSpec(db, claimSecond, input.clientGuid);
-        secondReason = "claim";
-      }
+      secondIds = await userIdsFromSpec(db, claimSecond, input.clientGuid);
+      secondReason = approverReasonForDb("claim");
     }
-  } else {
+  } else if (useDefaultSecond) {
     const secondRule = await loadSecondRule(db);
     const secondReasons: string[] = [];
     const flags = await db.query<{ on_threshold: boolean; on_top_or_key: boolean; on_repeat: boolean }>(
@@ -402,7 +417,7 @@ export async function resolveApprovers(db: Db, input: ResolveInput): Promise<Res
         input.clientGuid,
         secondRule.approver_kind === "user" ? secondRule.approver_user_id : null,
       );
-      secondReason = secondReasons[0] ?? "second";
+      secondReason = approverReasonForDb(secondReasons[0] ?? "second");
     }
   }
 

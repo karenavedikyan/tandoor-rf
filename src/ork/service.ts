@@ -9,7 +9,8 @@ import { loadTanbotMaxStage2Config } from "../tanbot-max/stage2-config";
 import { listMessengerAccounts } from "../tanbot/messenger-accounts";
 import { apiApproverRole } from "./approver-role";
 import { maybeSendAdminCopy } from "./admin-copy";
-import { aggregateDualDecision, mapStageToActionCode, resolveApprovers } from "./approval-resolve";
+import { detectAutoApprovalNone, insertAutoDecidedApproval } from "./approval-auto";
+import { aggregateDualDecision, approverReasonForDb, mapStageToActionCode, resolveApprovers } from "./approval-resolve";
 import { enqueueApprovalMessengerDeliveries } from "./messenger/delivery";
 import { editApprovalMessengerDeliveries } from "./messenger/edit-deliveries";
 import { attachClaimClientGuid } from "./claim-client";
@@ -287,7 +288,7 @@ export async function secondApproverReasons(
   return reasons;
 }
 
-export async function createApproval(pool: Pool, input: ApprovalInput): Promise<{ approvalId: string; status: "pending" }> {
+export async function createApproval(pool: Pool, input: ApprovalInput): Promise<{ approvalId: string; status: "pending" | "decided" }> {
   if (input.section !== "ork" || input.objectType !== "claim") {
     throw new OrkError(422, "SECTION_UNSUPPORTED", "В релизе 1 поддерживаются только раздел ork и объект claim.");
   }
@@ -303,7 +304,16 @@ export async function createApproval(pool: Pool, input: ApprovalInput): Promise<
     if (claim.category === "SRV") {
       actionCode = input.stage === "P4" ? "SRV_P4" : "SRV_DECISION";
     }
-    const resolved = await resolveApprovers(db, {
+    const autoNone = await detectAutoApprovalNone(db, {
+      claimId: claim.id,
+      category: claim.category,
+      actionCode,
+      stage: input.stage,
+      clientGuid: claim.lk_client_guid,
+    });
+  const resolved = autoNone
+    ? []
+    : await resolveApprovers(db, {
       claimId: claim.id,
       category: claim.category,
       actionCode,
@@ -315,7 +325,18 @@ export async function createApproval(pool: Pool, input: ApprovalInput): Promise<
       clientIsKey: claim.client_is_key,
       repeatReasons: repeatHints,
     });
-    if (!resolved.length) throw new OrkError(422, "APPROVER_NOT_FOUND", "Не найден согласующий по правилам.");
+    if (!resolved.length && !autoNone) throw new OrkError(422, "APPROVER_NOT_FOUND", "Не найден согласующий по правилам.");
+    if (autoNone) {
+      const { approvalId } = await insertAutoDecidedApproval(db, {
+        ...input,
+        claimId: claim.id,
+        claimNo: claim.claim_no,
+        actionCode,
+        testMode: claim.test_mode || settings.globalTestMode,
+        amount,
+      }, autoNone);
+      return { approvalId, claimId: claim.id, testMode: claim.test_mode || settings.globalTestMode, question: input.question, stage: input.stage, claimNo: claim.claim_no, auto: true as const };
+    }
     const slotRoles = new Map<number, string>();
     for (const c of resolved) {
       const apiRole = apiApproverRole(c.orkRole, c.lkRole);
@@ -347,7 +368,7 @@ export async function createApproval(pool: Pool, input: ApprovalInput): Promise<
       await db.query(
         `INSERT INTO ork_approval_approvers (approval_id, user_id, ork_role, reason, approver_slot)
          VALUES ($1, $2::uuid, $3, $4, $5)`,
-        [approvalId, c.userId, prof.rows[0].ork_role, c.reason, c.slot],
+        [approvalId, c.userId, prof.rows[0].ork_role, approverReasonForDb(c.reason), c.slot],
       );
     }
     await db.query(
@@ -355,8 +376,12 @@ export async function createApproval(pool: Pool, input: ApprovalInput): Promise<
        VALUES ($1::uuid, 'approval_created', $2, $3, 'ИИ-агент ОРК', $4::jsonb)`,
       [claim.id, input.question, approvalId, JSON.stringify({ stage: input.stage, actionCode, rules, approvers: resolved.length })],
     );
-    return { approvalId, claimId: claim.id, testMode, question: input.question, stage: input.stage, claimNo: claim.claim_no };
+    return { approvalId, claimId: claim.id, testMode, question: input.question, stage: input.stage, claimNo: claim.claim_no, auto: false as const };
   });
+  if ((result as { auto?: boolean }).auto) {
+    deliverSoon(pool, null);
+    return { approvalId: result.approvalId, status: "decided" };
+  }
   await enqueueApprovalMessengerDeliveries(pool, result.approvalId);
   await maybeSendAdminCopy(pool, {
     kind: "approval_created",
