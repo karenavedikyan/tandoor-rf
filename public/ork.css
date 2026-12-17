@@ -1538,26 +1538,47 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
   display: grid;
   grid-template-columns: 16px 1fr;
   gap: 4px 10px;
-  align-items: center;
+  align-items: start;
   margin-bottom: 6px;
-  padding: 6px 0;
-  min-height: 45px;
+  padding: 4px 0;
 }
-.ork-route-step__head {
+.ork-route-step__row {
   grid-column: 2;
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 8px 12px;
+  min-height: 45px;
   min-width: 0;
 }
-.ork-route-step__error {
+.ork-route-step__title {
+  flex: 0 1 auto;
+  min-width: 7.5rem;
+  max-width: 34%;
+  line-height: 1.25;
+}
+.ork-route-step__tail {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.ork-route-step__error,
+.ork-route-step__note {
   grid-column: 2;
   font-size: 12px;
-  color: #e25252;
-  margin-top: 2px;
+  margin: 2px 0 0;
 }
-.ork-route-slot--compact { min-width: 0; max-width: 150px; }
+.ork-route-step__error { color: #e25252; }
+.ork-route-step__note--ok { color: var(--rf-primary-hover, #507f22); }
+.ork-route-slot--compact {
+  width: auto;
+  min-width: 140px;
+  max-width: 220px;
+  flex: 0 1 auto;
+}
+.ork-route-slot--compact .ork-picker__label { flex: 1 1 auto; }
 .ork-picker--broken { border-color: #e25252; box-shadow: 0 0 0 1px color-mix(in srgb, #e25252 35%, transparent); }
 .ork-picker__label--broken { color: #e25252; }
 .ork-settings-category-row__hint--err { color: #e25252; }
@@ -1569,9 +1590,21 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
   height: 38px; align-self: center;
 }
 .ork-route-add-second:hover { color: var(--rf-primary-hover, #507f22); }
-.ork-settings-category-row__hint { display: block; font-size: 12px; margin-top: 4px; grid-column: 1 / -1; }
+.ork-settings-category-row__hint,
+.ork-settings-row__hint { display: block; font-size: 12px; margin-top: 4px; grid-column: 1 / -1; }
+.ork-settings-row__hint { margin-top: 6px; }
 .ork-route-slot--broken .ork-picker__label { color: #e25252; text-decoration: line-through; text-decoration-color: color-mix(in srgb, #e25252 55%, transparent); }
-.ork-chip--only-here { background: color-mix(in srgb, #e8b923 22%, var(--rf-surface)); color: #7a5d00; border: 1px solid color-mix(in srgb, #e8b923 45%, transparent); }
+.ork-chip--only-here {
+  background: color-mix(in srgb, #e8b923 22%, var(--rf-surface));
+  color: #7a5d00;
+  border: 1px solid color-mix(in srgb, #e8b923 45%, transparent);
+  white-space: nowrap;
+}
+[data-theme="dark"] .ork-chip--only-here {
+  color: #f0d878;
+  background: color-mix(in srgb, #e8b923 16%, var(--rf-surface));
+  border-color: color-mix(in srgb, #e8b923 52%, transparent);
+}
 .ork-route-inline-picker { width: 100%; margin-top: 8px; padding: 10px; border: 1px solid var(--rf-border); border-radius: var(--rf-radius); background: var(--rf-surface); }
 .ork-route-reset-step {
   width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; cursor: pointer; background: transparent;
@@ -1588,15 +1621,24 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
 .ork-route-dot--done { background: var(--rf-primary-hover, #507f22); border-color: var(--rf-primary-hover, #507f22); }
 .ork-route-dot--current { border-color: var(--rf-primary-hover, #507f22); box-shadow: 0 0 0 2px color-mix(in srgb, var(--rf-primary-hover, #507f22) 25%, transparent); }
 .ork-route-step__slots {
-  grid-column: 2;
   display: flex;
   flex-wrap: nowrap;
   gap: 8px;
   align-items: center;
   min-width: 0;
+  flex: 1 1 auto;
 }
-.ork-route-inline-picker { grid-column: 2; }
+.ork-route-inline-picker { grid-column: 2; width: 100%; }
 .ork-route-footer { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; margin-top: 12px; }
 @media (max-width: 800px) {
-  .ork-route-step__slots { flex-wrap: wrap; }
+  .ork-route-step__row { flex-wrap: wrap; min-height: 0; }
+  .ork-route-step__title { max-width: 100%; }
+  .ork-route-step__slots { flex-wrap: wrap; flex-basis: 100%; order: 2; }
+  .ork-route-step__tail { order: 3; margin-left: 0; width: 100%; justify-content: flex-end; }
+}
+@media (max-width: 520px) {
+  .ork-route-step__row { flex-direction: column; align-items: stretch; gap: 6px; }
+  .ork-route-step__title { max-width: none; order: 1; }
+  .ork-route-step__slots { order: 2; }
+  .ork-route-step__tail { order: 3; justify-content: flex-start; width: auto; }
 }
