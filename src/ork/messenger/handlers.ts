@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { writeOrkAudit } from "../audit";
 import { shortPersonName } from "../format";
+import { OrkError } from "../errors";
 import { recordDecision, type DecisionResult } from "../service";
 import type { TanbotMaxMessageApi } from "./tanbot-message-api";
 import { ORK_CALLBACK_PAYLOAD } from "./update-parse";
@@ -15,6 +16,34 @@ export async function firstOrkMessengerDedup(pool: Pool, key: string): Promise<b
     [key.slice(0, 600)],
   );
   return (r.rowCount ?? 0) > 0;
+}
+
+function lifecycleInactiveReply(err: unknown): string | null {
+  if (err instanceof OrkError) {
+    if (err.code === "claim_archived") return "Рекламация в архиве, запрос неактивен.";
+    if (err.code === "claim_deleted") return "Рекламация удалена, запрос неактивен.";
+  }
+  return null;
+}
+
+type DecisionOrInactive = DecisionResult | { lifecycleMessage: string };
+
+async function recordDecisionSafe(
+  pool: Pool,
+  input: Parameters<typeof recordDecision>[1],
+): Promise<DecisionOrInactive> {
+  try {
+    return await recordDecision(pool, input);
+  } catch (err) {
+    const msg = lifecycleInactiveReply(err);
+    if (msg) return { lifecycleMessage: msg };
+    throw err;
+  }
+}
+
+function inactiveOrReply(result: DecisionOrInactive, decision: string): string {
+  if ("lifecycleMessage" in result) return result.lifecycleMessage;
+  return decisionReply(result, decision);
 }
 
 function decisionReply(result: DecisionResult, decision: string): string {
@@ -75,7 +104,7 @@ export async function handleOrkMaxCallback(
   }
   const channel = "max" as const;
   if (action === "ok") {
-    const result = await recordDecision(pool, {
+    const result = await recordDecisionSafe(pool, {
       approvalId,
       userId: actor.approverUserId,
       decision: "ok",
@@ -85,7 +114,7 @@ export async function handleOrkMaxCallback(
       actingUserId: actor.actorUserId,
       actorLabel: actor.actorLabel,
     });
-    await api.answerCallback({ callbackId: input.callbackId, notification: decisionReply(result, "ok") });
+    await api.answerCallback({ callbackId: input.callbackId, notification: inactiveOrReply(result, "ok") });
     return;
   }
   if (action === "skip") {
@@ -97,7 +126,7 @@ export async function handleOrkMaxCallback(
       await api.answerCallback({ callbackId: input.callbackId, notification: "Нажмите «Нет» ещё раз." });
       return;
     }
-    const result = await recordDecision(pool, {
+    const result = await recordDecisionSafe(pool, {
       approvalId,
       userId: actor.approverUserId,
       decision: "no",
@@ -107,7 +136,7 @@ export async function handleOrkMaxCallback(
       actingUserId: actor.actorUserId,
       actorLabel: actor.actorLabel,
     });
-    await api.answerCallback({ callbackId: input.callbackId, notification: decisionReply(result, "no") });
+    await api.answerCallback({ callbackId: input.callbackId, notification: inactiveOrReply(result, "no") });
     return;
   }
   const state = await pool.query<{ status: string; decision: string | null; options: string[] }>(
@@ -152,7 +181,7 @@ export async function handleOrkMaxPendingText(
     return true;
   }
   const actor = await resolveActorForApproval(pool, p.approval_id, input.lkUserId);
-  const result = await recordDecision(pool, {
+  const result = await recordDecisionSafe(pool, {
     approvalId: p.approval_id,
     userId: p.approver_user_id,
     decision: p.decision,
@@ -162,7 +191,7 @@ export async function handleOrkMaxPendingText(
     actingUserId: actor?.actorUserId ?? input.lkUserId,
     actorLabel: actor?.actorLabel,
   });
-  await api.sendMessage({ userId: input.maxUserId, text: decisionReply(result, p.decision) });
+  await api.sendMessage({ userId: input.maxUserId, text: inactiveOrReply(result, p.decision) });
   return true;
 }
 
@@ -177,7 +206,7 @@ export async function handleOrkTelegramCallback(
   const actor = await resolveActorForApproval(pool, approvalId, input.lkUserId);
   if (!actor) return { text: "Этот запрос адресован другому согласующему." };
   if (action === "ok") {
-    const result = await recordDecision(pool, {
+    const result = await recordDecisionSafe(pool, {
       approvalId,
       userId: actor.approverUserId,
       decision: "ok",
@@ -187,14 +216,14 @@ export async function handleOrkTelegramCallback(
       actingUserId: actor.actorUserId,
       actorLabel: actor.actorLabel,
     });
-    return { text: decisionReply(result, "ok") };
+    return { text: inactiveOrReply(result, "ok") };
   }
   if (action === "skip") {
     await pool.query(
       `DELETE FROM ork_approval_pending_replies WHERE channel='telegram' AND messenger_user_id=$1 AND approval_id=$2 AND decision='no'`,
       [input.telegramUserId, approvalId],
     );
-    const result = await recordDecision(pool, {
+    const result = await recordDecisionSafe(pool, {
       approvalId,
       userId: actor.approverUserId,
       decision: "no",
@@ -204,7 +233,7 @@ export async function handleOrkTelegramCallback(
       actingUserId: actor.actorUserId,
       actorLabel: actor.actorLabel,
     });
-    return { text: decisionReply(result, "no") };
+    return { text: inactiveOrReply(result, "no") };
   }
   await pool.query(
     `INSERT INTO ork_approval_pending_replies (channel, messenger_user_id, approval_id, lk_user_id, approver_user_id, decision, expires_at)
@@ -237,7 +266,7 @@ export async function handleOrkTelegramPendingText(
   const text = input.text.trim().slice(0, MAX_COMMENT_LENGTH);
   if (!text) return "Текст не может быть пустым.";
   const actor = await resolveActorForApproval(pool, p.approval_id, input.lkUserId);
-  const result = await recordDecision(pool, {
+  const result = await recordDecisionSafe(pool, {
     approvalId: p.approval_id,
     userId: p.approver_user_id,
     decision: p.decision,
@@ -248,5 +277,5 @@ export async function handleOrkTelegramPendingText(
     actorLabel: actor?.actorLabel,
   });
   await writeOrkAudit(pool, { channel: "telegram_in", action: "approval.text_reply", actorUserId: input.lkUserId, target: p.approval_id });
-  return decisionReply(result, p.decision);
+  return inactiveOrReply(result, p.decision);
 }

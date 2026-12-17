@@ -352,6 +352,9 @@ export async function patchClaimManualLeadFields(
 ): Promise<{ message: string | null; outbox_id: number | null }> {
   const actorUserId = actor.userId;
   const actorName = actor.fullName;
+  await withTx(pool, async (db) => {
+    await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
+  });
   const row = await loadClaimLeadRow(pool, claimId);
   if (!row.manual_by) throw new OrkError(409, "NOT_MANUAL", "Изменения доступны только в ручном ведении.");
   if (row.manual_by !== actorUserId) {
