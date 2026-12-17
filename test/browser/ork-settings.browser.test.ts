@@ -246,7 +246,7 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
     await page.waitForSelector("#ork-state:not(.clients-hidden)", { timeout: 15_000 });
     const stateText = await page.locator("#ork-state").innerText();
     assert.match(stateText, /Нет доступа/);
-    assert.match(stateText, /Настройка согласований/);
+    assert.match(stateText, /Настройки ОРК доступны координатору, администратору и директору/);
     assert.equal(await page.locator(".ork-approval-card").count(), 0);
     await page.close();
   });
@@ -313,8 +313,8 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
 
     await page.locator(`[data-emp-edit="${specialistUserId}"]`).click();
     await page.waitForSelector("[data-emp-save]", { timeout: 5000 });
-    for (const roleBtn of await page.locator("[data-emp-role].ork-role-tag--on").all()) {
-      await roleBtn.click();
+    while ((await page.locator("[data-emp-role].ork-role-tag--on").count()) > 0) {
+      await page.locator("[data-emp-role].ork-role-tag--on").first().click();
     }
     await page.locator("[data-emp-save]").click();
     assert.match(await page.locator("[data-emp-form-err]").innerText(), /Выберите хотя бы одну роль/);
@@ -331,7 +331,8 @@ describe("ORK approval settings screen (browser)", { concurrency: false }, () =>
     });
     await page.locator("[data-emp-remove]").click();
     await page.waitForFunction(
-      () => !document.querySelector(`[data-emp-row="${disposableOrkUserId}"]`),
+      (id) => !document.querySelector(`[data-emp-row="${id}"]`),
+      disposableOrkUserId,
       { timeout: 15_000 },
     );
     assert.equal(putUrls.length, 1, `expected single PUT, got: ${putUrls.join("; ")}`);
