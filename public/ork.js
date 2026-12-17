@@ -242,11 +242,15 @@
     };
     var subs = {
       agents: "Зона ответственности и рекламации каждого агента",
-      settings: "Когда агент спрашивает человека. Настраивают администратор и директор.",
+      settings: settingsTab === "stages"
+        ? "Названия этапов и агенты по умолчанию. Меняет администратор раздела."
+        : "Когда агент спрашивает человека. Настраивают администратор и директор.",
     };
-    document.title = (titles[name] || "Согласования") + " | Тандор";
+    var pageTitle = titles[name] || "Согласования";
+    if (name === "settings" && settingsTab === "stages") pageTitle = "Настройка этапов";
+    document.title = pageTitle + " | Тандор";
     var titleEl = document.getElementById("ork-page-title");
-    if (titleEl && titleEl.firstChild) titleEl.firstChild.textContent = (titles[name] || "Согласования") + " ";
+    if (titleEl && titleEl.firstChild) titleEl.firstChild.textContent = pageTitle + " ";
     var subEl = document.getElementById("ork-page-subtitle");
     if (subEl) {
       var sub = subs[name] || "";
@@ -595,7 +599,303 @@
       '<p class="ork-muted ork-agents-foot">Состав команды приходит от агентов: новый агент появится здесь сам.</p>';
   }
 
-  var settingsBundle = { data: null, options: null, audit: [] };
+  var settingsBundle = { data: null, options: null, audit: [], stages: null };
+  var settingsTab = "approvals";
+  var stagesEditorState = { mode: "list", editing: null, creating: false };
+
+  var STAGE_GROUP_LABELS = { P: "Процесс (P)", M: "Механика (M)", F: "Фабрика (F)", action: "Действия согласования" };
+
+  var ORK_AGENT_FALLBACK_TITLES = {
+    coordinator: "Координатор",
+    expert_mk: "Эксперт по межкомнатным дверям",
+    expert_vh: "Эксперт по входным дверям",
+    expert_hw: "Эксперт по фурнитуре",
+    expert_floor: "Эксперт по полам",
+    mechanics: "Механик: повреждения и вина",
+    client_analyst: "Аналитик клиента",
+    deadline_control: "Контроль сроков",
+  };
+
+  function resolveOrkAgentTitle(agentCode, agents) {
+    if (agentCode === "category_expert") return "Эксперт по группе товара";
+    var code = String(agentCode || "").trim();
+    if (!code) return "—";
+    var row = (agents || []).find(function (a) { return a.code === code; });
+    var fromDb = row && row.title ? String(row.title).trim() : "";
+    if (fromDb && fromDb !== code) return fromDb;
+    return ORK_AGENT_FALLBACK_TITLES[code] || fromDb || code;
+  }
+
+  function defaultAgentOptions(agents, selected) {
+    var seen = {};
+    var codes = ["category_expert"];
+    (agents || []).forEach(function (a) {
+      if (a && a.code && !seen[a.code]) { seen[a.code] = true; codes.push(a.code); }
+    });
+    Object.keys(ORK_AGENT_FALLBACK_TITLES).forEach(function (c) {
+      if (!seen[c]) codes.push(c);
+    });
+    return codes.map(function (code) {
+      return '<option value="' + esc(code) + '"' + (selected === code ? " selected" : "") + ">" +
+        esc(resolveOrkAgentTitle(code, agents)) + "</option>";
+    }).join("");
+  }
+
+  function stageScaleShort(stage, title, scaleShort) {
+    if (scaleShort && String(scaleShort).trim()) return String(scaleShort).trim();
+    if (title && String(title).trim()) return String(title).trim();
+    return stage && stage.code ? stage.code : "…";
+  }
+
+  function orderedStagesInGroup(pack, group) {
+    return (pack.items || []).filter(function (s) { return s.group === group; })
+      .sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
+  }
+
+  function renderStagesPreviewMiniScale(pack, ctx) {
+    var group = ctx.group || "P";
+    var chain = orderedStagesInGroup(pack, group);
+    var left = null;
+    var currentShort = stageScaleShort(null, ctx.title, ctx.scale_short);
+    var right = null;
+    if (ctx.mode === "edit" && ctx.code) {
+      var idx = chain.findIndex(function (s) { return s.code === ctx.code; });
+      if (idx >= 0) {
+        left = idx > 0 ? chain[idx - 1] : null;
+        currentShort = stageScaleShort(chain[idx], ctx.title, ctx.scale_short);
+        right = idx < chain.length - 1 ? chain[idx + 1] : null;
+      }
+    } else if (ctx.after_code) {
+      var afterIdx = chain.findIndex(function (s) { return s.code === ctx.after_code; });
+      if (afterIdx >= 0) {
+        left = chain[afterIdx];
+        right = afterIdx < chain.length - 1 ? chain[afterIdx + 1] : null;
+      }
+    }
+    function step(cls, short) {
+      var label = short ? esc(short) : "…";
+      return '<div class="ork-stages-preview__step ' + cls + '"><span class="ork-stages-preview__dot" aria-hidden="true"></span>' +
+        '<span class="ork-stages-preview__step-label">' + label + "</span></div>";
+    }
+    return '<div class="ork-stages-preview__track">' +
+      step("ork-stages-preview__step--done", left ? stageScaleShort(left, left.title, left.scale_short) : "…") +
+      step("ork-stages-preview__step--current", currentShort) +
+      step("ork-stages-preview__step--next", right ? stageScaleShort(right, right.title, right.scale_short) : "…") +
+      "</div>";
+  }
+
+  function renderStagesPreview(title, scaleShort, agentCode, agents, pack, ctx) {
+    var agentTitle = resolveOrkAgentTitle(agentCode, agents);
+    var line = esc(title || "Название этапа") + " — " + esc(agentTitle);
+    var scale = renderStagesPreviewMiniScale(pack, ctx || {});
+    return '<div class="ork-stages-preview"><p class="ork-muted ork-stages-preview__label">Так увидят в карточке и в MAX</p>' +
+      scale +
+      '<p class="ork-stages-preview__line">' + line + "</p></div>";
+  }
+
+  function stagesHowItWorksHtml() {
+    return '<section class="ork-settings-card ork-stages-help"><h3 class="ork-h2">Как это работает</h3>' +
+      "<ul class=\"ork-stages-help__list\">" +
+      "<li>Новое название сразу видно в карточках, списке, согласованиях и в MAX.</li>" +
+      "<li>Агенты получают список этапов сами, коды не меняются.</li>" +
+      "<li>Скрытый этап не предлагается при смене этапа, но рекламации на нём его показывают.</li>" +
+      "<li>Базовые этапы можно скрыть, но не удалить.</li>" +
+      "<li>Каждое изменение пишется в журнал.</li></ul></section>";
+  }
+
+  function bindStagesEditor(root, pack) {
+    var canEdit = meCache && meCache.user && meCache.user.canEditStageSettings;
+    root.querySelectorAll("[data-stage-row]").forEach(function (row) {
+      row.addEventListener("click", function () {
+        if (!canEdit) return;
+        var code = row.getAttribute("data-stage-code");
+        var item = (pack.items || []).find(function (s) { return s.code === code; });
+        if (!item) return;
+        stagesEditorState = { mode: "edit", editing: item, creating: false };
+        renderSettingsEditor();
+      });
+    });
+    var newBtn = root.querySelector("#ork-stages-new");
+    if (newBtn) newBtn.addEventListener("click", function () {
+      if (!canEdit) return;
+      stagesEditorState = {
+        mode: "create",
+        editing: { title: "", scale_short: "", group: "P", after_code: "P7", default_agent: "coordinator" },
+        creating: true,
+      };
+      renderSettingsEditor();
+    });
+    var form = root.querySelector("#ork-stages-form");
+    if (!form || !canEdit) return;
+    var agents = pack.agents || [];
+    function readForm() {
+      return {
+        title: (form.querySelector('[name="title"]') || {}).value || "",
+        scale_short: (form.querySelector('[name="scale_short"]') || {}).value || "",
+        default_agent: (form.querySelector('[name="default_agent"]') || {}).value || "coordinator",
+        hidden: form.querySelector('[name="hidden"]') ? form.querySelector('[name="hidden"]').checked : false,
+        group: (form.querySelector('[name="group"]') || {}).value || "P",
+        after_code: (form.querySelector('[name="after_code"]') || {}).value || null,
+      };
+    }
+    function previewCtx(data) {
+      var editing = stagesEditorState.editing || {};
+      return {
+        mode: stagesEditorState.creating ? "create" : "edit",
+        code: editing.code || null,
+        group: data.group || editing.group || "P",
+        after_code: data.after_code || editing.after_code || null,
+        title: data.title,
+        scale_short: data.scale_short,
+      };
+    }
+    function updatePreview() {
+      var data = readForm();
+      var box = root.querySelector(".ork-stages-preview-host");
+      if (box) box.innerHTML = renderStagesPreview(data.title, data.scale_short, data.default_agent, agents, pack, previewCtx(data));
+    }
+    form.querySelectorAll("input,select").forEach(function (el) { el.addEventListener("input", updatePreview); el.addEventListener("change", updatePreview); });
+    updatePreview();
+    var groupSel = form.querySelector('[name="group"]');
+    var hintEl = form.querySelector(".ork-stages-code-hint");
+    function refreshAfterStageOptions() {
+      var afterSel = form.querySelector('[name="after_code"]');
+      if (!afterSel || !groupSel) return;
+      var group = groupSel.value || "P";
+      var prior = afterSel.value;
+      afterSel.innerHTML = (pack.items || []).filter(function (s) { return s.group === group; }).map(function (s) {
+        return '<option value="' + esc(s.code) + '">' + esc(s.title) + "</option>";
+      }).join("");
+      if (prior && afterSel.querySelector('option[value="' + esc(prior) + '"]')) afterSel.value = prior;
+      else if (afterSel.options.length) afterSel.selectedIndex = afterSel.options.length - 1;
+    }
+    if (groupSel && hintEl && pack.next_code_hints) {
+      groupSel.addEventListener("change", function () {
+        hintEl.textContent = "Код присвоится сам: " + (pack.next_code_hints[groupSel.value] || "");
+        refreshAfterStageOptions();
+      });
+    }
+    var cancel = form.querySelector("[data-stage-cancel]");
+    if (cancel) cancel.addEventListener("click", function () {
+      stagesEditorState = { mode: "list", editing: null, creating: false };
+      renderSettingsEditor();
+    });
+    var del = form.querySelector("[data-stage-delete]");
+    if (del) del.addEventListener("click", function () {
+      var item = stagesEditorState.editing;
+      if (!item || item.is_base) return;
+      var ok = window.confirm("Удалить «" + item.title + "»? Агенты перестанут его использовать. Рекламации на этом этапе останутся, их нужно перевести вручную.");
+      if (!ok) return;
+      request("/api/ork/settings/stages/" + encodeURIComponent(item.code), { method: "DELETE" })
+        .then(function () { stagesEditorState = { mode: "list", editing: null, creating: false }; return loadSettings(); })
+        .catch(function (err) { settingsShowError((err && err.message) || "Не удалось удалить этап."); });
+    });
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var data = readForm();
+      if (stagesEditorState.creating) {
+        request("/api/ork/settings/stages", {
+          method: "POST",
+          body: {
+            title: data.title,
+            scale_short: data.scale_short,
+            group: data.group,
+            after_code: data.after_code || null,
+            default_agent: data.default_agent,
+          },
+        }).then(function () {
+          stagesEditorState = { mode: "list", editing: null, creating: false };
+          return loadSettings();
+        }).catch(function (err) { settingsShowError((err && err.message) || "Не удалось создать этап."); });
+      } else if (stagesEditorState.editing) {
+        request("/api/ork/settings/stages/" + encodeURIComponent(stagesEditorState.editing.code), {
+          method: "PATCH",
+          body: {
+            title: data.title,
+            scale_short: data.scale_short,
+            default_agent: data.default_agent,
+            hidden: data.hidden,
+          },
+        }).then(function () {
+          stagesEditorState = { mode: "list", editing: null, creating: false };
+          return loadSettings();
+        }).catch(function (err) { settingsShowError((err && err.message) || "Не удалось сохранить этап."); });
+      }
+    });
+  }
+
+  function renderStagesSettingsPanel(pack) {
+    var canEdit = meCache && meCache.user && meCache.user.canEditStageSettings;
+    var readOnlyNote = canEdit ? "" : '<p class="ork-muted">Меняет администратор.</p>';
+    if (stagesEditorState.mode !== "list" && stagesEditorState.editing) {
+      var e = stagesEditorState.editing;
+      var agents = pack.agents || [];
+      var hint = stagesEditorState.creating
+        ? '<p class="ork-muted ork-stages-code-hint">Код присвоится сам: ' + esc((pack.next_code_hints && pack.next_code_hints[e.group || "P"]) || "P8") + "</p>"
+        : (e.is_base
+          ? '<p class="ork-muted">Базовый этап: можно переименовать и скрыть, удалить нельзя. Код ' + esc(e.code) + ".</p>"
+          : '<p class="ork-muted">Свой этап, код ' + esc(e.code) + ".</p>");
+      var createExtras = stagesEditorState.creating
+        ? '<label class="ork-field"><span class="ork-field__label">Группа</span><select class="field__input" name="group">' +
+          ["P", "M", "F"].map(function (g) {
+            return '<option value="' + g + '"' + ((e.group || "P") === g ? " selected" : "") + ">" + esc(STAGE_GROUP_LABELS[g]) + "</option>";
+          }).join("") + '</select></label>' +
+          '<label class="ork-field"><span class="ork-field__label">После этапа</span><select class="field__input" name="after_code">' +
+          (pack.items || []).filter(function (s) { return s.group === (e.group || "P"); }).map(function (s) {
+            return '<option value="' + esc(s.code) + '"' + (e.after_code === s.code ? " selected" : "") + ">" + esc(s.title) + "</option>";
+          }).join("") + "</select></label>"
+        : '<label class="ork-check"><input type="checkbox" name="hidden"' + (e.hidden ? " checked" : "") + "> Скрыть этап</label>";
+      var deleteBtn = !stagesEditorState.creating && !e.is_base
+        ? '<button type="button" class="workspace-button workspace-button--secondary" data-stage-delete>Удалить</button>'
+        : "";
+      return '<div class="ork-stages-layout">' +
+        '<form class="ork-stages-form" id="ork-stages-form">' +
+        '<h3 class="ork-h2">' + (stagesEditorState.creating ? "Новый этап" : "Изменить этап") + "</h3>" + readOnlyNote + hint +
+        '<label class="ork-field"><span class="ork-field__label">Название</span><input class="field__input" name="title" required value="' + esc(e.title || "") + '"></label>' +
+        '<label class="ork-field"><span class="ork-field__label">Короткое (для шкалы)</span><input class="field__input" name="scale_short" value="' + esc(e.scale_short || "") + '"></label>' +
+        '<label class="ork-field"><span class="ork-field__label">Агент по умолчанию</span><select class="field__input" name="default_agent">' +
+        defaultAgentOptions(agents, e.default_agent || "coordinator") + "</select></label>" +
+        createExtras +
+        '<div class="ork-stages-form__btns">' +
+        '<button type="submit" class="workspace-button workspace-button--primary">' + (stagesEditorState.creating ? "Создать" : "Сохранить") + "</button>" +
+        '<button type="button" class="workspace-button workspace-button--secondary" data-stage-cancel>Отмена</button>' +
+        deleteBtn + "</div></form>" +
+        '<div class="ork-stages-preview-host">' + renderStagesPreview(e.title, e.scale_short, e.default_agent, agents, pack, {
+          mode: stagesEditorState.creating ? "create" : "edit",
+          code: e.code || null,
+          group: e.group || "P",
+          after_code: e.after_code || null,
+          title: e.title,
+          scale_short: e.scale_short,
+        }) + "</div></div>";
+    }
+    var groups = ["P", "M", "F", "action"];
+    var listHtml = groups.map(function (g) {
+      var rows = (pack.items || []).filter(function (s) { return s.group === g; });
+      if (!rows.length) return "";
+      return '<section class="ork-stages-group"><h3 class="ork-h2">' + esc(STAGE_GROUP_LABELS[g] || g) + "</h3>" +
+        '<table class="ork-settings-table ork-stages-table"><thead><tr><th>Этап</th><th>Короткое</th><th>Агент</th><th></th></tr></thead><tbody>' +
+        rows.map(function (s) {
+          var meta = s.hidden ? '<span class="ork-stages-hidden-tag">скрыт</span>' : "";
+          var rowCls = canEdit ? " ork-stages-row--clickable" : "";
+          return '<tr class="ork-settings-row ork-stages-row' + rowCls + '" data-stage-row="1" data-stage-code="' + esc(s.code) + '">' +
+            '<td><strong>' + esc(s.title) + '</strong><span class="ork-muted">' + esc(s.code) + "</span></td>" +
+            "<td>" + esc(s.scale_short || "—") + "</td>" +
+            "<td>" + esc(resolveOrkAgentTitle(s.default_agent, pack.agents)) + "</td>" +
+            '<td class="ork-stages-row__meta">' + meta + "</td></tr>";
+        }).join("") + "</tbody></table></section>";
+    }).join("");
+    var newBtn = canEdit ? '<button type="button" class="workspace-button workspace-button--primary" id="ork-stages-new">Новый этап</button>' : "";
+    return '<div class="ork-stages-panel">' + readOnlyNote + newBtn +
+      '<div class="ork-stages-layout ork-stages-layout--list"><div class="ork-stages-list">' + listHtml + "</div>" +
+      '<aside class="ork-settings-aside">' + stagesHowItWorksHtml() +
+      '<section class="ork-settings-card"><h3 class="ork-h2">Журнал изменений</h3><ul class="ork-audit">' +
+      ((settingsBundle.audit || []).filter(function (row) { return String(row.target || "").indexOf("stage:") === 0; }).slice(0, 12).map(function (row) {
+        return "<li><span class=\"ork-muted\">" + fmtDate(row.created_at) + "</span> " + esc(row.actor_name) +
+          " — " + esc(auditActionLabel(row.target, null, pack.items)) + "</li>";
+      }).join("") || '<li class="ork-audit-empty">Изменений этапов пока нет</li>') +
+      "</ul></section></aside></div></div>";
+  }
 
   function approverDisplay(a, options) {
     if (!a || a.approver_kind === "none" || a.requires_approval === false) return "Без подтверждения";
@@ -678,10 +978,21 @@
     });
   }
 
-  function auditActionLabel(target, actions) {
+  function auditActionLabel(target, actions, stages) {
+    if (String(target || "").indexOf("stage:") === 0) {
+      var code = String(target).slice(6);
+      var st = (stages || []).find(function (s) { return s.code === code; });
+      return st ? "этап «" + st.title + "»" : "этап " + code;
+    }
     if (target === "second_rule") return "второй ответ на «Решении»";
     var row = (actions || []).find(function (a) { return a.code === target; });
     return row ? row.title : target;
+  }
+
+  function settingsTabsHtml() {
+    return '<nav class="ork-settings-tabs" aria-label="Разделы настроек">' +
+      '<button type="button" class="workspace-button workspace-button--' + (settingsTab === "approvals" ? "primary" : "secondary") + '" data-settings-tab="approvals">Настройка согласований</button>' +
+      '<button type="button" class="workspace-button workspace-button--' + (settingsTab === "stages" ? "primary" : "secondary") + '" data-settings-tab="stages">Настройка этапов</button></nav>';
   }
 
   function renderSettingsEditor() {
@@ -761,18 +1072,33 @@
         : '<li class="ork-audit-empty">Изменений пока нет</li>') +
       "</ul></section></aside></div>"
       : "";
+    var stagesHtml = settingsTab === "stages" && settingsBundle.stages
+      ? renderStagesSettingsPanel(settingsBundle.stages)
+      : "";
+    var approvalsBlock = settingsTab === "approvals" ? mainHtml : stagesHtml;
     el.innerHTML =
       '<p id="ork-settings-error" class="ork-settings-error clients-hidden" role="alert"></p>' +
-      profilesHtml +
-      mainHtml +
+      (canAppr ? settingsTabsHtml() : "") +
+      (settingsTab === "approvals" ? profilesHtml + approvalsBlock : approvalsBlock) +
       '<dialog id="' + pickId + '" class="ork-picker-dialog"><form method="dialog"><h3 class="ork-picker-dialog__title">Кто подтверждает</h3>' +
       '<p class="ork-picker-dialog__error clients-hidden" data-picker-error role="alert"></p>' +
       '<div class="ork-picker-search-wrap"><input type="search" class="field__input ork-picker-search" placeholder="Сотрудник или должность" data-picker-search></div>' +
       '<div data-picker-list class="ork-picker-list"></div><button type="submit" class="workspace-button workspace-button--secondary">Закрыть</button></form></dialog>';
     bindExpertProfiles(el);
-    if (canAppr) {
+    el.querySelectorAll("[data-settings-tab]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        settingsTab = btn.getAttribute("data-settings-tab") || "approvals";
+        if (settingsTab === "stages") stagesEditorState = { mode: "list", editing: null, creating: false };
+        showPanel(currentSection);
+        renderSettingsEditor();
+      });
+    });
+    if (canAppr && settingsTab === "approvals") {
       bindExecutorCard(el, data);
       bindSettingsUi(el, pickId, opts);
+    }
+    if (settingsTab === "stages" && settingsBundle.stages) {
+      bindStagesEditor(el, settingsBundle.stages);
     }
     var copyEn = el.querySelector("#ork-admin-copy-enabled");
     var copyUser = el.querySelector("#ork-admin-copy-user");
@@ -984,6 +1310,7 @@
         request("/api/ork/settings/approvals"),
         request("/api/ork/settings/approver-options"),
         request("/api/ork/settings/approvals-audit"),
+        request("/api/ork/settings/stages"),
       );
     }
     if (meCache && meCache.menu && meCache.menu.profiles) {
@@ -996,10 +1323,12 @@
         settingsBundle.data = parts[i++];
         settingsBundle.options = parts[i++];
         settingsBundle.audit = parts[i++].items || [];
+        settingsBundle.stages = parts[i++];
       } else {
         settingsBundle.data = null;
         settingsBundle.options = null;
         settingsBundle.audit = [];
+        settingsBundle.stages = null;
       }
       settingsBundle.profiles = meCache && meCache.menu && meCache.menu.profiles ? parts[i] || null : null;
       settingsShowError("");

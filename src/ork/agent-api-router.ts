@@ -32,6 +32,7 @@ import {
   parseIdempotencyKey,
   storeIdempotency,
 } from "./api-idempotency";
+import { ensureOrkStageCache, listOrkStagesForAgentApi } from "./stage-registry";
 
 type Handler = (pool: Pool, req: Request) => Promise<{ status: number; body: unknown }>;
 
@@ -130,6 +131,11 @@ export function createOrkAgentApiRouter(): express.Router {
   router.get("/executor", run("executor.get", async (pool) => {
     const executor = await loadOrkExecutor(pool);
     return { status: 200, body: { executor, active: executor === "agents" } };
+  }));
+
+  router.get("/stages", run("stages.list", async (pool) => {
+    await ensureOrkStageCache(pool);
+    return { status: 200, body: { items: listOrkStagesForAgentApi() } };
   }));
 
   router.use((_req, res, next) => {
