@@ -21,7 +21,15 @@ import { buildClaimStageHistory, buildClaimStageScale, detectBranchVariant } fro
 import { detectAutoApprovalNone } from "./approval-auto";
 import { orkStageScaleShortTitle, orkStageTitle } from "./stage-catalog";
 import { getOrkBranchFCodes, getOrkBranchMCodes } from "./stage-registry";
-import { secondApproverReasons, withTx, loadOrkSettings, type OrkSettings } from "./service";
+import {
+  secondApproverReasons,
+  withTx,
+  loadOrkSettings,
+  finalizePendingApprovalFromDecisions,
+  throwIfPgLockConflict,
+  type OrkSettings,
+} from "./service";
+import { attemptAgentDelivery } from "./agent-webhook";
 import { LK_POSITION_OPTIONS } from "./approval-settings";
 import { enqueueApprovalMessengerDeliveries } from "./messenger/delivery";
 import { editApprovalMessengerDeliveries } from "./messenger/edit-deliveries";
@@ -66,6 +74,8 @@ export type RouteStepView = {
   decided_summary: string | null;
   can_edit: boolean;
   has_slot2: boolean;
+  has_claim_override?: boolean;
+  has_open_request?: boolean;
 };
 
 type ClaimRow = {
@@ -127,8 +137,8 @@ async function assertOrkActionExists(db: Db, actionCode: string): Promise<Action
   return row;
 }
 
-function displayForSpec(spec: StoredApproverSpec, users: Map<string, string>): string {
-  if (spec.approver_kind === "none") return "Без подтверждения";
+function displayForSpec(spec: StoredApproverSpec, users: Map<string, string>, slot?: 1 | 2): string {
+  if (spec.approver_kind === "none") return slot === 2 ? "Без второго" : "Без подтверждения";
   if (spec.approver_kind === "user" && spec.approver_user_id) {
     return users.get(spec.approver_user_id) ?? "Сотрудник";
   }
@@ -565,7 +575,7 @@ export async function getClaimApprovalRoute(pool: Pool, claimId: string, actor: 
             approver_kind: eff.spec.approver_kind,
             approver_user_id: eff.spec.approver_user_id,
             approver_role: eff.spec.approver_role,
-            display_name: displayForSpec(eff.spec, userMap),
+            display_name: displayForSpec(eff.spec, userMap, slot),
             source: eff.source,
             source_label: sourceLabel(eff.source, claim.category, eff.condition_key, settings.thresholdRub),
             claim_override: eff.claim_override,
@@ -594,6 +604,8 @@ export async function getClaimApprovalRoute(pool: Pool, claimId: string, actor: 
         decided_summary: state === "done" ? decided_summary : null,
         can_edit: canEdit && state !== "done",
         has_slot2: slots.some((s) => s.slot === 2),
+        has_claim_override: pre.claimRoutes.has(actionCode),
+        has_open_request: Boolean(pendingApproval),
       });
     }
   }
@@ -658,9 +670,9 @@ function specFromBody(body: Record<string, unknown>): StoredApproverSpec {
   };
 }
 
-function displayNameForEvent(spec: StoredApproverSpec | null, users: Map<string, string>): string {
+function displayNameForEvent(spec: StoredApproverSpec | null, users: Map<string, string>, slot?: 1 | 2): string {
   if (!spec) return "—";
-  return displayForSpec(spec, users);
+  return displayForSpec(spec, users, slot);
 }
 
 async function writeRouteEvent(
@@ -708,7 +720,7 @@ async function finalizePendingApprovalAutoOk(
     stage_title: orkStageTitle(approval.stage),
     decision: "ok",
     comment: "",
-    edited_draft_text: approval.question,
+    edited_draft_text: null,
     decided_by: { name: "Система", b24_id: null, role: "system" },
     decided_at: toMskIso(now),
     channel: "lk",
@@ -724,7 +736,13 @@ type SyncMessenger = {
   newUserIds: string[];
   reassigned: boolean;
   autoClosed?: boolean;
+  routeFinalized?: boolean;
+  finalizeOutboxId?: string | null;
 };
+
+function routeApproverMayReopen(closedNote: string | null): boolean {
+  return closedNote === "Переназначено" || closedNote === "Маршрут изменён";
+}
 
 async function syncOneOpenApproval(
   db: Db,
@@ -773,6 +791,10 @@ async function syncOneOpenApproval(
   let changed = false;
 
   for (const slot of [1, 2] as const) {
+    const slotAnswered = await db.query<{ n: string }>(
+      `SELECT COUNT(*)::text AS n FROM ork_approval_approvers WHERE approval_id=$1 AND approver_slot=$2 AND decision IS NOT NULL`,
+      [approval.id, slot],
+    );
     const targets = targetBySlot.get(slot) ?? [];
     const openRows = await db.query<{ user_id: string }>(
       `SELECT user_id::text FROM ork_approval_approvers
@@ -807,8 +829,41 @@ async function syncOneOpenApproval(
       }
     }
 
+    if (Number(slotAnswered.rows[0]?.n ?? 0) > 0) {
+      continue;
+    }
+
     for (const t of targets) {
       if (openSet.has(t.userId)) continue;
+      const existing = await db.query<{
+        decision: string | null;
+        closed_without_decision: boolean;
+        closed_note: string | null;
+      }>(
+        `SELECT decision, closed_without_decision, closed_note FROM ork_approval_approvers
+          WHERE approval_id=$1 AND user_id=$2::uuid`,
+        [approval.id, t.userId],
+      );
+      const ex = existing.rows[0];
+      if (ex?.decision) continue;
+      if (ex?.closed_without_decision) {
+        const note = ex.closed_note ?? "";
+        if (note.startsWith("Ответил")) continue;
+        if (!routeApproverMayReopen(note)) continue;
+        const prof = await db.query<{ ork_role: string | null }>(
+          `SELECT p.ork_role FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id AND p.active WHERE u.id=$1::uuid`,
+          [t.userId],
+        );
+        await db.query(
+          `UPDATE ork_approval_approvers SET closed_without_decision=FALSE, closed_note=NULL,
+             approver_slot=$3, reason=$4, ork_role=$5
+           WHERE approval_id=$1 AND user_id=$2::uuid AND decision IS NULL`,
+          [approval.id, t.userId, t.slot, approverReasonForDb(t.reason), prof.rows[0]?.ork_role ?? null],
+        );
+        newUserIds.push(t.userId);
+        changed = true;
+        continue;
+      }
       const prof = await db.query<{ ork_role: string | null }>(
         `SELECT p.ork_role FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id AND p.active WHERE u.id=$1::uuid`,
         [t.userId],
@@ -816,9 +871,7 @@ async function syncOneOpenApproval(
       await db.query(
         `INSERT INTO ork_approval_approvers (approval_id, user_id, ork_role, reason, approver_slot)
          VALUES ($1, $2::uuid, $3, $4, $5)
-         ON CONFLICT (approval_id, user_id) DO UPDATE SET
-           approver_slot=EXCLUDED.approver_slot, reason=EXCLUDED.reason,
-           closed_without_decision=FALSE, closed_note=NULL`,
+         ON CONFLICT (approval_id, user_id) DO NOTHING`,
         [approval.id, t.userId, prof.rows[0]?.ork_role ?? null, approverReasonForDb(t.reason), t.slot],
       );
       newUserIds.push(t.userId);
@@ -832,6 +885,26 @@ async function syncOneOpenApproval(
     [approval.id],
   );
   if (Number(pendingLeft.rows[0]?.n ?? 0) === 0) {
+    const awaitingRes = await db.query<{ awaiting_second: boolean }>(
+      `SELECT awaiting_second FROM ork_approvals WHERE id=$1`,
+      [approval.id],
+    );
+    const slot2Required = (targetBySlot.get(2) ?? []).length > 0;
+    const mayFinalizeFromDecisions =
+      !awaitingRes.rows[0]?.awaiting_second || !slot2Required;
+    if (mayFinalizeFromDecisions) {
+      const finalized = await finalizePendingApprovalFromDecisions(db, approval.id);
+      if (finalized) {
+        return {
+          approvalId: approval.id,
+          removedUserIds,
+          newUserIds: [],
+          reassigned: changed,
+          autoClosed: false,
+          routeFinalized: true,
+        };
+      }
+    }
     const autoMeta = await detectAutoApprovalNone(db, {
       claimId: claim.id,
       category: claim.category,
@@ -864,6 +937,7 @@ async function syncOneOpenApproval(
         autoClosed: false,
       };
     }
+    throw new OrkValidationError("Некому согласовать: выберите сотрудника.");
   }
 
   return {
@@ -904,8 +978,11 @@ async function syncOpenApprovalForSlot(
     merged.newUserIds.push(...one.newUserIds);
     merged.reassigned = merged.reassigned || one.reassigned;
     merged.autoClosed = merged.autoClosed || Boolean(one.autoClosed);
+    merged.routeFinalized = merged.routeFinalized || Boolean(one.routeFinalized);
   }
-  return merged.reassigned || merged.autoClosed || merged.removedUserIds.length > 0 ? merged : null;
+  return merged.reassigned || merged.autoClosed || merged.routeFinalized || merged.removedUserIds.length > 0
+    ? merged
+    : null;
 }
 
 async function assertRouteActionApplicable(
@@ -966,23 +1043,43 @@ async function assertActiveApproverSpec(db: Db, spec: StoredApproverSpec): Promi
   }
 }
 
-async function routeActorLabels(
+function personLabelForMessage(spec: StoredApproverSpec, users: Map<string, string>): string {
+  if (spec.approver_kind === "none") return "без подтверждения";
+  if (spec.approver_kind === "user" && spec.approver_user_id) {
+    const full = users.get(spec.approver_user_id) ?? "";
+    const parts = full.trim().split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) return `${parts[0]} ${parts[1]}`;
+    return full.trim() || "сотрудник";
+  }
+  if (spec.approver_kind === "role" && spec.approver_role) {
+    return LK_POSITION_OPTIONS.find((p) => p.code === spec.approver_role)?.label ?? spec.approver_role;
+  }
+  return "—";
+}
+
+type RouteWhoLine = { first: string; second: string | null };
+
+async function routeWhoLine(
   db: Db,
   claim: ClaimRow,
   actionCode: string,
   pre: PreloadedRules,
   settings: OrkSettings,
   userMap: Map<string, string>,
-): Promise<string[]> {
+): Promise<RouteWhoLine> {
   const s1 = await effectiveSlot1(db, claim, actionCode, pre, claim.lk_client_guid);
   const s2 = await effectiveSlot2(db, claim, actionCode, pre, settings);
-  const labels: string[] = [];
-  if (s1.spec.approver_kind === "none") labels.push("без подтверждения");
-  else labels.push(displayForSpec(s1.spec, userMap));
-  if (!(s2.spec.approver_kind === "none" && s2.source === "none")) {
-    labels.push(s2.spec.approver_kind === "none" ? "без второго" : displayForSpec(s2.spec, userMap));
-  }
-  return labels.filter((x) => x && x !== "—");
+  const first = personLabelForMessage(s1.spec, userMap);
+  const hasSecond = !(s2.spec.approver_kind === "none" && s2.source === "none");
+  if (!hasSecond) return { first, second: null };
+  const second =
+    s2.spec.approver_kind === "none" ? "без второго" : personLabelForMessage(s2.spec, userMap);
+  return { first, second };
+}
+
+function formatRouteWhoText(line: RouteWhoLine): string {
+  if (line.second) return `первый: ${line.first}, второй: ${line.second}`;
+  return line.first;
 }
 
 async function applyMessengerAfterSync(
@@ -1022,11 +1119,11 @@ function routeUserMessage(
   claim: ClaimRow,
   stageCode: string,
   actionTitle: string,
-  displayNames: string[],
+  whoLine: RouteWhoLine,
   reassigned: boolean,
   autoClosed?: boolean,
 ): string {
-  const who = displayNames.length ? displayNames.join(" и ") : "без подтверждения";
+  const who = formatRouteWhoText(whoLine);
   if (autoClosed) {
     return `№${claim.claim_no}, ${stageCode} ${actionTitle}: ${who}. Открытый запрос подтверждён автоматически.`;
   }
@@ -1069,7 +1166,9 @@ export async function putClaimApprovalRouteStep(
   const userMap = new Map(usersRes.rows.map((u) => [u.id, u.full_name]));
   const stageCode = (actionMeta.stage_code ?? "").trim();
 
-  const result = await withTx(pool, async (db) => {
+  let result: { claim: ClaimRow; syncResult: SyncMessenger | null; whoLine: RouteWhoLine };
+  try {
+    result = await withTx(pool, async (db) => {
     const lockedClaim = await loadClaim(db, claimId, true);
     if (!lockedClaim) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
     if (lockedClaim.closed_at) throw new OrkError(409, "CLAIM_CLOSED", "Рекламация закрыта.");
@@ -1091,8 +1190,8 @@ export async function putClaimApprovalRouteStep(
       await assertActiveApproverSpec(db, spec);
       const priorSlot = await loadClaimRouteSlot(db, claimId, actionCode, 1);
       const priorDisplay = priorSlot
-        ? displayNameForEvent(priorSlot, userMap)
-        : displayForSpec((await effectiveSlot1(db, lockedClaim, actionCode, pre, lockedClaim.lk_client_guid)).spec, userMap);
+        ? displayNameForEvent(priorSlot, userMap, 1)
+        : displayForSpec((await effectiveSlot1(db, lockedClaim, actionCode, pre, lockedClaim.lk_client_guid)).spec, userMap, 1);
       await db.query(
         `INSERT INTO ork_claim_approval_route (claim_id, action_code, slot, approver_kind, approver_user_id, approver_role, updated_at, updated_by)
          VALUES ($1::uuid, $2, 1, $3, $4::uuid, $5, NOW(), $6::uuid)
@@ -1102,11 +1201,11 @@ export async function putClaimApprovalRouteStep(
         [claimId, actionCode, spec.approver_kind, spec.approver_user_id, spec.approver_role, actor.userId],
       );
       const label = formatRouteStepLabel(actionCode, stageCode);
-      await writeRouteEvent(db, claimId, actor, `${label}: ${priorDisplay} → ${displayNameForEvent(spec, userMap)}`, {
+      await writeRouteEvent(db, claimId, actor, `${label}: ${priorDisplay} → ${displayNameForEvent(spec, userMap, 1)}`, {
         action_code: actionCode,
         slot: 1,
         before_display: priorDisplay,
-        after_display: displayNameForEvent(spec, userMap),
+        after_display: displayNameForEvent(spec, userMap, 1),
         before: priorSlot,
         after: spec,
       });
@@ -1116,8 +1215,8 @@ export async function putClaimApprovalRouteStep(
       await assertActiveApproverSpec(db, spec);
       const priorSlot = await loadClaimRouteSlot(db, claimId, actionCode, 2);
       const priorDisplay = priorSlot
-        ? displayNameForEvent(priorSlot, userMap)
-        : displayForSpec((await effectiveSlot2(db, lockedClaim, actionCode, pre, settings)).spec, userMap);
+        ? displayNameForEvent(priorSlot, userMap, 2)
+        : displayForSpec((await effectiveSlot2(db, lockedClaim, actionCode, pre, settings)).spec, userMap, 2);
       await db.query(
         `INSERT INTO ork_claim_approval_route (claim_id, action_code, slot, approver_kind, approver_user_id, approver_role, updated_at, updated_by)
          VALUES ($1::uuid, $2, 2, $3, $4::uuid, $5, NOW(), $6::uuid)
@@ -1127,20 +1226,33 @@ export async function putClaimApprovalRouteStep(
         [claimId, actionCode, spec.approver_kind, spec.approver_user_id, spec.approver_role, actor.userId],
       );
       const label = formatRouteStepLabel(actionCode, stageCode);
-      await writeRouteEvent(db, claimId, actor, `${label} (второй): ${priorDisplay} → ${displayNameForEvent(spec, userMap)}`, {
+      await writeRouteEvent(db, claimId, actor, `${label} (второй): ${priorDisplay} → ${displayNameForEvent(spec, userMap, 2)}`, {
         action_code: actionCode,
         slot: 2,
         before_display: priorDisplay,
-        after_display: displayNameForEvent(spec, userMap),
+        after_display: displayNameForEvent(spec, userMap, 2),
         before: priorSlot,
         after: spec,
       });
     }
 
     syncResult = await syncOpenApprovalForSlot(db, lockedClaim, actionCode, stageCode, settings);
-    const whoNames = await routeActorLabels(db, lockedClaim, actionCode, pre, settings, userMap);
-    return { claim: lockedClaim, syncResult, whoNames };
+    const preAfter = await preloadRules(db, lockedClaim);
+    const whoLine = await routeWhoLine(db, lockedClaim, actionCode, preAfter, settings, userMap);
+    return { claim: lockedClaim, syncResult, whoLine };
   });
+  } catch (error) {
+    throwIfPgLockConflict(error);
+  }
+
+  if (result.syncResult?.routeFinalized) {
+    const outbox = await pool.query<{ id: number }>(
+      `SELECT id FROM ork_agent_webhook_outbox WHERE delivery_id=$1 LIMIT 1`,
+      [buildDeliveryId(result.syncResult.approvalId, "decided")],
+    );
+    const outboxId = outbox.rows[0]?.id;
+    if (outboxId) await attemptAgentDelivery(pool, outboxId);
+  }
 
   const reassigned = await applyMessengerAfterSync(
     pool,
@@ -1153,7 +1265,7 @@ export async function putClaimApprovalRouteStep(
     result.claim,
     stageCode,
     actionMeta.title,
-    result.whoNames,
+    result.whoLine,
     reassigned || Boolean(result.syncResult?.reassigned),
     result.syncResult?.autoClosed,
   );
@@ -1185,7 +1297,9 @@ export async function deleteClaimApprovalRouteStep(
     actionsByStage.set(a.stage_code, list);
   }
 
-  const result = await withTx(pool, async (db) => {
+  let result: { claim: ClaimRow; syncResult: SyncMessenger | null; noop?: true };
+  try {
+    result = await withTx(pool, async (db) => {
     const locked = await loadClaim(db, claimId, true);
     if (!locked) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
     if (locked.closed_at) throw new OrkError(409, "CLAIM_CLOSED", "Рекламация закрыта.");
@@ -1209,7 +1323,7 @@ export async function deleteClaimApprovalRouteStep(
           actionCode,
         ]);
     if (!del.rowCount) {
-      throw new OrkValidationError("Для этой рекламации нельзя настроить выбранный шаг согласования.");
+      return { claim: locked, syncResult: null, noop: true as const };
     }
     const label = formatRouteStepLabel(actionCode, stageCode);
     await writeRouteEvent(
@@ -1222,7 +1336,13 @@ export async function deleteClaimApprovalRouteStep(
     const syncResult = await syncOpenApprovalForSlot(db, locked, actionCode, stageCode, settings);
     return { claim: locked, syncResult };
   });
+  } catch (error) {
+    throwIfPgLockConflict(error);
+  }
 
+  if (result.noop) {
+    return { message: `№${result.claim.claim_no}: правок на этом шаге не было.` };
+  }
   const reassigned = await applyMessengerAfterSync(pool, result.syncResult, result.claim, stageCode, actionMeta.title);
   const autoNote = result.syncResult?.autoClosed ? " Открытый запрос подтверждён автоматически." : "";
   const reNote = reassigned && !result.syncResult?.autoClosed ? " Открытый запрос переназначен." : "";
@@ -1231,15 +1351,16 @@ export async function deleteClaimApprovalRouteStep(
 
 export async function deleteClaimApprovalRouteAll(pool: Pool, claimId: string, actor: OrkActor): Promise<{ message: string }> {
   const claim = await assertClaimRouteEditable(pool, claimId, actor);
-  const affected = await pool.query<{ action_code: string }>(
-    `SELECT DISTINCT action_code FROM ork_claim_approval_route WHERE claim_id=$1::uuid`,
-    [claimId],
-  );
 
   const syncResults: Array<{ sync: SyncMessenger | null; stageCode: string; title: string }> = [];
+  try {
   await withTx(pool, async (db) => {
     const locked = await loadClaim(db, claimId, true);
     if (!locked) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const affected = await db.query<{ action_code: string }>(
+      `SELECT DISTINCT action_code FROM ork_claim_approval_route WHERE claim_id=$1::uuid`,
+      [claimId],
+    );
     const settings = await loadOrkSettings(db);
     await db.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [claimId]);
     await writeRouteEvent(db, claimId, actor, "Сброшен весь путь согласования", {});
@@ -1250,6 +1371,9 @@ export async function deleteClaimApprovalRouteAll(pool: Pool, claimId: string, a
       syncResults.push({ sync, stageCode, title: meta.title });
     }
   });
+  } catch (error) {
+    throwIfPgLockConflict(error);
+  }
 
   for (const item of syncResults) {
     await applyMessengerAfterSync(pool, item.sync, claim, item.stageCode, item.title);

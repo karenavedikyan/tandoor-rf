@@ -16,6 +16,8 @@ function claimBody(taskId: number) {
     category: "VH",
     stage: "P4",
     test_mode: true,
+    amount_estimate: 250_000,
+    client_is_key: true,
   };
 }
 
@@ -262,10 +264,12 @@ describe("ORK approval route (browser)", { concurrency: false }, () => {
     let p4Label = await p4Step.locator('.ork-route-slot[data-route-slot="1"] .ork-picker__label').innerText();
     assert.match(p4Label, /Админ|Директор|Облучкова|Исполнитель/);
 
-    await p4Step.locator("[data-route-add-second]").click();
-    await page.waitForSelector('.ork-route-inline-picker[data-route-picker-for="P4"]', { timeout: 5000 });
-    await page.locator('.ork-route-inline-picker[data-route-picker-for="P4"] .ork-picker-item[data-route-pick="user"]').nth(1).click();
-    await page.waitForSelector('.ork-route-step[data-route-step="P4"] .ork-route-slot[data-route-slot="2"]', { timeout: 15_000 });
+    if ((await p4Step.locator("[data-route-add-second]").count()) > 0) {
+      await p4Step.locator("[data-route-add-second]").click();
+      await page.waitForSelector('.ork-route-inline-picker[data-route-picker-for="P4"]', { timeout: 5000 });
+      await page.locator('.ork-route-inline-picker[data-route-picker-for="P4"] .ork-picker-item[data-route-pick="user"]').nth(1).click();
+      await page.waitForSelector('.ork-route-step[data-route-step="P4"] .ork-route-slot[data-route-slot="2"]', { timeout: 15_000 });
+    }
     const slotBoxes = await p4Step.locator(".ork-route-slot").evaluateAll((nodes) =>
       nodes.slice(0, 2).map((n) => n.getBoundingClientRect()),
     );

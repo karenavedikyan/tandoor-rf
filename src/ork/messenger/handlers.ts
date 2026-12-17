@@ -18,6 +18,13 @@ export async function firstOrkMessengerDedup(pool: Pool, key: string): Promise<b
   return (r.rowCount ?? 0) > 0;
 }
 
+function messengerTextForResolveError(error: unknown): string | null {
+  if (!(error instanceof OrkError)) return null;
+  if (error.code === "ALREADY_DECIDED") return "Решение по этому запросу уже принято.";
+  if (error.code === "REASSIGNED") return "Запрос переназначен другому согласующему.";
+  return null;
+}
+
 function decisionReply(result: DecisionResult, decision: string): string {
   if (result.kind === "final") {
     return decision === "ok" ? "Решение сохранено: согласовано." : decision === "no" ? "Решение сохранено: отказ." : "Правка отправлена агенту.";
@@ -54,6 +61,20 @@ async function resolveActorForApproval(
   );
   const row = deputy.rows[0];
   if (!row) {
+    const deputyOfClosed = await client.query<{ closed_note: string | null }>(
+      `SELECT aa.closed_note FROM ork_approval_approvers aa
+       JOIN user_work_settings ws ON ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $2::uuid
+       WHERE aa.approval_id = $1 AND aa.closed_without_decision
+       LIMIT 1`,
+      [approvalId, lkUserId],
+    );
+    if (deputyOfClosed.rowCount) {
+      const note = deputyOfClosed.rows[0]?.closed_note ?? "";
+      if (note.startsWith("Ответил")) {
+        throw new OrkError(409, "ALREADY_DECIDED", "Решение по этому запросу уже принято.");
+      }
+      throw new OrkError(409, "REASSIGNED", "Запрос переназначен другому согласующему.");
+    }
     const removed = await client.query<{ closed_note: string | null }>(
       "SELECT closed_note FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid AND closed_without_decision",
       [approvalId, lkUserId],
@@ -86,7 +107,17 @@ export async function handleOrkMaxCallback(
   }
   const approvalId = m[1]!;
   const action = m[2] as "ok" | "no" | "edit" | "skip";
-  const actor = await resolveActorForApproval(pool, approvalId, input.lkUserId);
+  let actor: Awaited<ReturnType<typeof resolveActorForApproval>>;
+  try {
+    actor = await resolveActorForApproval(pool, approvalId, input.lkUserId);
+  } catch (error) {
+    const text = messengerTextForResolveError(error);
+    if (text) {
+      await api.answerCallback({ callbackId: input.callbackId, notification: text });
+      return;
+    }
+    throw error;
+  }
   if (!actor) {
     await api.answerCallback({ callbackId: input.callbackId, notification: "Этот запрос адресован другому согласующему." });
     return;
@@ -169,7 +200,17 @@ export async function handleOrkMaxPendingText(
     await api.sendMessage({ userId: input.maxUserId, text: "Текст не может быть пустым." });
     return true;
   }
-  const actor = await resolveActorForApproval(pool, p.approval_id, input.lkUserId);
+  let actor: Awaited<ReturnType<typeof resolveActorForApproval>>;
+  try {
+    actor = await resolveActorForApproval(pool, p.approval_id, input.lkUserId);
+  } catch (error) {
+    const msg = messengerTextForResolveError(error);
+    if (msg) {
+      await api.sendMessage({ userId: input.maxUserId, text: msg });
+      return true;
+    }
+    throw error;
+  }
   const result = await recordDecision(pool, {
     approvalId: p.approval_id,
     userId: p.approver_user_id,
@@ -192,7 +233,14 @@ export async function handleOrkTelegramCallback(
   if (!m) return null;
   const approvalId = m[1]!;
   const action = m[2] as "ok" | "no" | "edit" | "skip";
-  const actor = await resolveActorForApproval(pool, approvalId, input.lkUserId);
+  let actor: Awaited<ReturnType<typeof resolveActorForApproval>>;
+  try {
+    actor = await resolveActorForApproval(pool, approvalId, input.lkUserId);
+  } catch (error) {
+    const text = messengerTextForResolveError(error);
+    if (text) return { text };
+    throw error;
+  }
   if (!actor) return { text: "Этот запрос адресован другому согласующему." };
   if (action === "ok") {
     const result = await recordDecision(pool, {
@@ -254,7 +302,12 @@ export async function handleOrkTelegramPendingText(
   if (!p) return null;
   const text = input.text.trim().slice(0, MAX_COMMENT_LENGTH);
   if (!text) return "Текст не может быть пустым.";
-  const actor = await resolveActorForApproval(pool, p.approval_id, input.lkUserId);
+  let actor: Awaited<ReturnType<typeof resolveActorForApproval>>;
+  try {
+    actor = await resolveActorForApproval(pool, p.approval_id, input.lkUserId);
+  } catch (error) {
+    return messengerTextForResolveError(error) ?? null;
+  }
   const result = await recordDecision(pool, {
     approvalId: p.approval_id,
     userId: p.approver_user_id,

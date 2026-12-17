@@ -63,7 +63,7 @@
 
   function request(path, options) {
     options = options || {};
-    if (options.body === undefined && options.method && options.method !== "GET") {
+    if (options.body === undefined && options.method && /^(POST|PUT|PATCH)$/i.test(options.method)) {
       options.body = {};
     }
     return api.apiRequest(path, options).then(function (r) {
@@ -1243,7 +1243,38 @@
       var searchEl = dlg.querySelector("[data-picker-search]");
       if (searchEl) searchEl.value = "";
       var q = "";
+      function pickerCurrentSelection() {
+        var data = settingsBundle.data || {};
+        if (isSecond) {
+          var s = data.second || {};
+          return {
+            kind: s.approver_kind || "role",
+            userId: s.approver_user_id || null,
+            role: s.approver_role || null,
+          };
+        }
+        var act = (data.actions || []).find(function (x) { return x.code === currentAction; });
+        if (!act) return { kind: "inherit", userId: null, role: null };
+        if (isCategory) {
+          var rule = (act.by_category || {})[currentCategoryCode];
+          if (!rule) return { kind: "inherit", userId: null, role: null };
+          return {
+            kind: rule.approver_kind,
+            userId: rule.approver_user_id || null,
+            role: rule.approver_role || null,
+          };
+        }
+        if (act.requires_approval === false || act.approver_kind === "none") {
+          return { kind: "none", userId: null, role: null };
+        }
+        return {
+          kind: act.approver_kind,
+          userId: act.approver_user_id || null,
+          role: act.approver_role || null,
+        };
+      }
       function renderList() {
+        var cur = pickerCurrentSelection();
         var needle = q.toLowerCase();
         var users = (opts.users || []).filter(function (u) { return !needle || u.full_name.toLowerCase().indexOf(needle) >= 0; });
         var pos = (opts.positions || []).filter(function (p) {
@@ -1252,46 +1283,26 @@
         var actRow = (settingsBundle.data.actions || []).find(function (x) { return x.code === currentAction; });
         var actForInherit = isCategory ? actRow : null;
         var generalInherit = actForInherit ? approverDisplay(actForInherit, opts) : "—";
-        var curSpec = isSecond
-          ? ((settingsBundle.data && settingsBundle.data.second) || {})
-          : isCategory
-            ? (actRow && actRow.by_category && actRow.by_category[currentCategoryCode]) || null
-            : (actRow || null);
-        function currentCls(kind, roleCode, userId) {
-          if (isSecond) {
-            if (kind === "none") return curSpec.approver_kind === "none" ? " ork-picker-item--current" : "";
-            if (kind === "user") return curSpec.approver_kind === "user" && curSpec.approver_user_id === userId ? " ork-picker-item--current" : "";
-            if (kind === "role") return curSpec.approver_kind === "role" && curSpec.approver_role === roleCode ? " ork-picker-item--current" : "";
-            return "";
-          }
-          if (isCategory) {
-            if (kind === "inherit") return !curSpec ? " ork-picker-item--current" : "";
-            if (kind === "none") return curSpec && curSpec.approver_kind === "none" ? " ork-picker-item--current" : "";
-            if (kind === "user") return curSpec && curSpec.approver_kind === "user" && curSpec.approver_user_id === userId ? " ork-picker-item--current" : "";
-            if (kind === "role") return curSpec && curSpec.approver_kind === "role" && curSpec.approver_role === roleCode ? " ork-picker-item--current" : "";
-            return "";
-          }
-          if (kind === "none") return curSpec && (curSpec.approver_kind === "none" || curSpec.requires_approval === false) ? " ork-picker-item--current" : "";
-          if (kind === "user") return curSpec && curSpec.approver_kind === "user" && curSpec.approver_user_id === userId ? " ork-picker-item--current" : "";
-          if (kind === "role") return curSpec && curSpec.approver_kind === "role" && curSpec.approver_role === roleCode ? " ork-picker-item--current" : "";
-          return "";
-        }
+        var inheritCls = cur.kind === "inherit" ? " ork-picker-item--current" : "";
         var inheritBlock = isCategory
-          ? '<button type="button" class="ork-picker-item' + currentCls("inherit") + '" data-kind="inherit"><span class="ork-picker-item__main"><strong>Как общий: ' +
+          ? '<button type="button" class="ork-picker-item' + inheritCls + '" data-kind="inherit"><span class="ork-picker-item__main"><strong>Как общий: ' +
             esc(generalInherit) + "</strong></span></button>"
           : "";
+        var noneCls = cur.kind === "none" ? " ork-picker-item--current" : "";
         var noneBlock = isSecond ? "" :
-          '<button type="button" class="ork-picker-item ork-picker-item--none' + currentCls("none") + '" data-kind="none">' +
+          '<button type="button" class="ork-picker-item ork-picker-item--none' + noneCls + '" data-kind="none">' +
           '<span class="ork-picker-item__main"><strong>Без подтверждения</strong>' +
           '<span class="ork-muted">Агент не спрашивает</span></span></button>';
         list.innerHTML = inheritBlock + noneBlock +
           (pos.length ? '<p class="ork-picker-section">Должность</p>' + pos.map(function (p) {
           var hint = p.hint ? '<span class="ork-muted">' + esc(p.hint) + "</span>" : "";
-          return '<button type="button" class="ork-picker-item' + currentCls("role", p.code) + '" data-kind="role" data-role="' + esc(p.code) + '">' +
+          var cls = cur.kind === "role" && cur.role === p.code ? " ork-picker-item--current" : "";
+          return '<button type="button" class="ork-picker-item' + cls + '" data-kind="role" data-role="' + esc(p.code) + '">' +
             '<span class="ork-picker-item__main"><strong>' + esc(p.label) + "</strong>" + hint + "</span></button>";
         }).join("") : "") +
           (users.length ? '<p class="ork-picker-section">Сотрудник</p>' + users.map(function (u) {
-          return '<button type="button" class="ork-picker-item' + currentCls("user", null, u.id) + '" data-kind="user" data-user="' + esc(u.id) + '">' +
+          var cls = cur.kind === "user" && cur.userId === u.id ? " ork-picker-item--current" : "";
+          return '<button type="button" class="ork-picker-item' + cls + '" data-kind="user" data-user="' + esc(u.id) + '">' +
             '<span class="ork-picker-item__main"><strong>' + esc(u.full_name) + "</strong></span></button>";
         }).join("") : "");
         var errEl = dlg.querySelector("[data-picker-error]");
