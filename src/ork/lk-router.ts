@@ -16,6 +16,20 @@ import {
   loadOrkActor,
   type OrkActor,
 } from "./access";
+import {
+  archiveOrkClaims,
+  assertClaimHumanMutationAllowed,
+  canArchiveDeleteClaims,
+  canManageDeletedClaims,
+  claimIsArchived,
+  claimIsSoftDeleted,
+  isValidClaimUuid,
+  loadClaimLifecycleState,
+  purgeOrkClaimsPermanently,
+  restoreDeletedOrkClaims,
+  softDeleteOrkClaims,
+  unarchiveOrkClaims,
+} from "./claim-lifecycle";
 import { loadOrkDashboard } from "./dashboard";
 import { loadBitrix24Config } from "../bitrix24/config";
 import { findActiveSummaryPublicationMeta } from "../bitrix24/tasks/work-repository";
@@ -58,7 +72,7 @@ import {
 import { loadAgentLinkStatus } from "./agent-link-status";
 import { enqueueAgentEvent, buildDeliveryId } from "./agent-webhook";
 import { loadOrkAgentTitleCatalog } from "./agents-catalog";
-import { addClaimComment, loadOrkSettings, OrkError, patchClaimByHuman, recordDecision } from "./service";
+import { addClaimComment, loadOrkSettings, OrkError, patchClaimByHuman, recordDecision, withTx } from "./service";
 import { loadSimilarClaimCases } from "./claim-similar";
 import { isClaimProjectExpertEngaged } from "./claim-expert-engaged";
 import {
@@ -163,6 +177,11 @@ function isUuid(v: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 }
 
+function parseClaimRouteId(id: string): string {
+  if (!isValidClaimUuid(id)) throw new OrkValidationError("id: UUID рекламации.");
+  return id;
+}
+
 async function inboxFor(pool: Pool, actor: OrkActor) {
   const r = await pool.query(
     `SELECT a.id, a.stage, a.question, a.options, a.amount::float8 AS amount, a.due_at, a.created_at, a.priority,
@@ -179,6 +198,7 @@ async function inboxFor(pool: Pool, actor: OrkActor) {
        JOIN ork_approvals a ON a.id = aa.approval_id
        JOIN ork_claims c ON c.id = a.claim_id
       WHERE aa.decision IS NULL AND a.status = 'pending'
+        AND c.archived_at IS NULL AND c.deleted_at IS NULL
         AND (aa.user_id = $1::uuid OR EXISTS (
           SELECT 1 FROM user_work_settings ws
           WHERE ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $1::uuid
@@ -221,8 +241,11 @@ export function createOrkLkRouter(): express.Router {
     const settings = await loadOrkSettings(pool);
     const adminNotify = await loadAdminNotifySettings(pool);
     const count = await pool.query<{ n: number }>(
-      `SELECT COUNT(*)::int AS n FROM ork_approval_approvers aa JOIN ork_approvals a ON a.id=aa.approval_id
+      `SELECT COUNT(*)::int AS n FROM ork_approval_approvers aa
+        JOIN ork_approvals a ON a.id=aa.approval_id
+        JOIN ork_claims c ON c.id = a.claim_id
         WHERE aa.decision IS NULL AND a.status='pending'
+          AND c.archived_at IS NULL AND c.deleted_at IS NULL
           AND (aa.user_id=$1::uuid OR EXISTS (
             SELECT 1 FROM user_work_settings ws
             WHERE ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $1::uuid
@@ -248,6 +271,8 @@ export function createOrkLkRouter(): express.Router {
         canEditStageSettings: actor.canEditStageSettings,
         canEditTechnicalSettings: actor.canEditTechnicalSettings,
         canCreateClaim: canCreateOrkClaim(actor),
+        canArchiveClaims: canArchiveDeleteClaims(actor) && !actorIsProjectExpert(actor.orkRoles),
+        canManageDeletedClaims: canManageDeletedClaims(actor),
         b24UserId: actor.b24UserId, scope: actor.scope,
         receivesAdminCopies: adminNotify.userId === actor.userId,
       },
@@ -283,6 +308,7 @@ export function createOrkLkRouter(): express.Router {
            FROM ork_approvals a
            JOIN ork_claims c ON c.id = a.claim_id
           WHERE a.status = 'pending' AND a.awaiting_second
+            AND c.archived_at IS NULL AND c.deleted_at IS NULL
             AND EXISTS (
               SELECT 1 FROM ork_approval_approvers aa
               WHERE aa.approval_id = a.id AND aa.user_id = $1::uuid AND aa.decision IS NOT NULL
@@ -311,6 +337,7 @@ export function createOrkLkRouter(): express.Router {
            JOIN ork_approvals a ON a.id = aa.approval_id
            JOIN ork_claims c ON c.id = a.claim_id
           WHERE aa.user_id = $1::uuid AND a.status = 'decided'
+            AND c.archived_at IS NULL AND c.deleted_at IS NULL
             AND aa.decided_at >= date_trunc('day', NOW() AT TIME ZONE 'Europe/Moscow') AT TIME ZONE 'Europe/Moscow'
           ORDER BY a.decided_at DESC`,
         [actor.userId],
@@ -319,10 +346,11 @@ export function createOrkLkRouter(): express.Router {
     }
     const items = await inboxFor(pool, actor);
     const reminders = await pool.query(
-      `SELECT id::text, approval_id, claim_id::text, reminder_type, summary, created_at
-         FROM ork_approver_reminder_inbox
-        WHERE user_id = $1::uuid
-        ORDER BY created_at DESC LIMIT 40`,
+      `SELECT r.id::text, r.approval_id, r.claim_id::text, r.reminder_type, r.summary, r.created_at
+         FROM ork_approver_reminder_inbox r
+         JOIN ork_claims c ON c.id = r.claim_id AND c.archived_at IS NULL AND c.deleted_at IS NULL
+        WHERE r.user_id = $1::uuid
+        ORDER BY r.created_at DESC LIMIT 40`,
       [actor.userId],
     );
     return { items, reminders: reminders.rows };
@@ -476,9 +504,8 @@ export function createOrkLkRouter(): express.Router {
     if (!canEditOrkClaimSettings(actor)) {
       throw new OrkError(403, "FORBIDDEN", "Нет прав на ведение рекламации.");
     }
-    const id = String(req.params.id);
-    if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
-    const r = await takeClaimManualLead(pool, id, actor.userId, actor.fullName);
+    const id = parseClaimRouteId(String(req.params.id));
+    const r = await takeClaimManualLead(pool, id, actor);
     return { ok: true, message: r.message, outbox_id: r.outbox_id };
   }));
 
@@ -488,7 +515,7 @@ export function createOrkLkRouter(): express.Router {
     }
     const id = String(req.params.id);
     if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
-    const r = await releaseClaimManualLead(pool, id, actor.userId, actor.fullName);
+    const r = await releaseClaimManualLead(pool, id, actor);
     return { ok: true, message: r.message, outbox_id: r.outbox_id };
   }));
 
@@ -506,8 +533,38 @@ export function createOrkLkRouter(): express.Router {
       manager_summary: typeof body.manager_summary === "string" ? body.manager_summary : undefined,
       publish_manager_summary: body.publish_manager_summary === true,
     };
-    const r = await patchClaimManualLeadFields(pool, id, actor.userId, actor.fullName, patch);
+    const r = await patchClaimManualLeadFields(pool, id, actor, patch);
     return { ok: true, message: r.message, outbox_id: r.outbox_id };
+  }));
+
+  router.post("/claims/archive", handle(async ({ pool, actor, req }) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const r = await archiveOrkClaims(pool, actor, body);
+    return { ok: true, ...r };
+  }));
+
+  router.post("/claims/unarchive", handle(async ({ pool, actor, req }) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const r = await unarchiveOrkClaims(pool, actor, body);
+    return { ok: true, ...r };
+  }));
+
+  router.post("/claims/delete", handle(async ({ pool, actor, req }) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const r = await softDeleteOrkClaims(pool, actor, body);
+    return { ok: true, ...r };
+  }));
+
+  router.post("/claims/restore", handle(async ({ pool, actor, req }) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const r = await restoreDeletedOrkClaims(pool, actor, body);
+    return { ok: true, ...r };
+  }));
+
+  router.post("/claims/purge", handle(async ({ pool, actor, req }) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const r = await purgeOrkClaimsPermanently(pool, actor, body);
+    return { ok: true, ...r };
   }));
 
   router.post("/claims/:id/compensation", handle(async ({ pool, actor, req }) => {
@@ -525,7 +582,7 @@ export function createOrkLkRouter(): express.Router {
     }
     const comment =
       body.comment === undefined || body.comment === null ? null : parseText(body.comment, "comment", 2000, false);
-    const r = await markClaimCompensationReceived(pool, id, actor.userId, actor.fullName, amount, comment);
+    const r = await markClaimCompensationReceived(pool, id, actor, amount, comment);
     return { ok: true, message: r.message, outbox_id: r.outbox_id };
   }));
 
@@ -548,15 +605,32 @@ export function createOrkLkRouter(): express.Router {
               c.srv_contractor_id::text, c.srv_contractor_name, c.srv_act_reference, c.srv_act_status,
               c.srv_contractor_responsibility, c.srv_recommendation,
               c.responsible_user_id::text, ru.full_name AS responsible_full_name, c.draft_decisions,
-              c.manual_by::text, c.manual_at, c.lk_source, mu.full_name AS manual_by_name
+              c.manual_by::text, c.manual_at, c.lk_source, mu.full_name AS manual_by_name,
+              c.archived_at, c.archive_reason, c.deleted_at, c.delete_reason,
+              au.full_name AS archived_by_name, du.full_name AS deleted_by_name
          FROM ork_claims c
          LEFT JOIN users ru ON ru.id = c.responsible_user_id
          LEFT JOIN users mu ON mu.id = c.manual_by
+         LEFT JOIN users au ON au.id = c.archived_by
+         LEFT JOIN users du ON du.id = c.deleted_by
         WHERE c.id=$1::uuid`,
       [id],
     );
     const claim = r.rows[0];
   if (!claim || !(await canViewClaim(pool, actor, claim))) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const lifecycle = await loadClaimLifecycleState(pool, id);
+    if (lifecycle && claimIsSoftDeleted(lifecycle) && !canManageDeletedClaims(actor)) {
+      throw new OrkError(404, "claim_deleted", "Рекламация удалена.");
+    }
+    if (lifecycle && claimIsArchived(lifecycle) && actorIsProjectExpert(actor.orkRoles) && !canArchiveDeleteClaims(actor)) {
+      throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    }
+    const lifecycleMode: "active" | "archived" | "deleted" =
+      lifecycle && claimIsSoftDeleted(lifecycle)
+        ? "deleted"
+        : lifecycle && claimIsArchived(lifecycle)
+          ? "archived"
+          : "active";
     if (!canSeeClientContacts(actor)) {
       claim.client_inn = "";
       claim.client_phone = "";
@@ -678,7 +752,18 @@ export function createOrkLkRouter(): express.Router {
       history: stageHistory,
       catalog: catalogRes.rows,
     });
-    const repeatOf = Array.isArray(claim.repeat_of) ? (claim.repeat_of as string[]) : [];
+    let repeatOf = Array.isArray(claim.repeat_of) ? (claim.repeat_of as string[]) : [];
+    if (repeatOf.length && !canManageDeletedClaims(actor)) {
+      const repeatNums = repeatOf.map((v) => Number(String(v).trim())).filter((n) => Number.isFinite(n) && n > 0);
+      if (repeatNums.length) {
+        const alive = await pool.query<{ b24_task_id: string }>(
+          "SELECT b24_task_id::text FROM ork_claims WHERE b24_task_id = ANY($1::bigint[]) AND deleted_at IS NULL",
+          [repeatNums],
+        );
+        const ok = new Set(alive.rows.map((x) => x.b24_task_id));
+        repeatOf = repeatOf.filter((id) => ok.has(String(id)));
+      }
+    }
     const mediaCount = Array.isArray((claim.fields as { media?: unknown })?.media)
       ? ((claim.fields as { media: unknown[] }).media.length)
       : 0;
@@ -711,7 +796,8 @@ export function createOrkLkRouter(): express.Router {
       })),
     });
     const norms = slaNormsFromSettings(settings);
-    const canEditActions = canEditOrkClaimSettings(actor);
+    const canEditActions = canEditOrkClaimSettings(actor) && lifecycleMode === "active";
+    const canArchiveActions = canArchiveDeleteClaims(actor) && !actorIsProjectExpert(actor.orkRoles);
     const isExpertViewer = actorIsProjectExpert(actor.orkRoles);
     const enrichedDrafts = enrichTeam
       ? enrichClaimDrafts(
@@ -796,6 +882,7 @@ export function createOrkLkRouter(): express.Router {
       payment_hint_text: paymentHint ? "Не оплачивать подрядчику до решения по претензии" : null,
       claim: {
         ...claim,
+        repeat_of: repeatOf,
         sla_targets: claim.sla,
         sla: claimSla.sla,
         sla_due_at: claimSla.sla_due_at,
@@ -835,8 +922,24 @@ export function createOrkLkRouter(): express.Router {
       agents_catalog: enrichTeam
         ? catalogRes.rows.map((r) => ({ code: r.code, title: orkAgentDisplayTitle(r.code, r.title, catalogRes.rows) }))
         : [],
-      canEditSrv: canEditOrkClaimSettings(actor),
+      canEditSrv: canEditOrkClaimSettings(actor) && lifecycleMode === "active",
       canEditClaimActions: canEditActions,
+      canArchiveClaimActions: canArchiveActions,
+      canManageDeletedClaims: canManageDeletedClaims(actor),
+      lifecycle_mode: lifecycleMode,
+      lifecycle_banner: lifecycleMode === "archived"
+        ? {
+            at: claim.archived_at,
+            by: claim.archived_by_name ? shortPersonName(String(claim.archived_by_name)) : null,
+            reason: claim.archive_reason,
+          }
+        : lifecycleMode === "deleted"
+          ? {
+              at: claim.deleted_at,
+              by: claim.deleted_by_name ? shortPersonName(String(claim.deleted_by_name)) : null,
+              reason: claim.delete_reason,
+            }
+          : null,
       isExpertViewer,
       agent_link: agentLink,
       manual_lead: enrichTeam
@@ -846,12 +949,12 @@ export function createOrkLkRouter(): express.Router {
             executor_label: manualExecutor,
             manual_user_id: manualBy,
             manual_user_name: claim.manual_by_name ?? null,
-            can_take: canEditActions && !claim.closed_at && !manualBy,
-            can_release: Boolean(manualBy && manualBy === actor.userId && !claim.closed_at),
-            can_edit_fields: Boolean(manualBy && manualBy === actor.userId && !claim.closed_at),
+            can_take: canEditActions && lifecycleMode === "active" && !claim.closed_at && !manualBy,
+            can_release: Boolean(lifecycleMode === "active" && manualBy && manualBy === actor.userId && !claim.closed_at),
+            can_edit_fields: Boolean(lifecycleMode === "active" && manualBy && manualBy === actor.userId && !claim.closed_at),
             direction_label: bizLabel,
             status_label: claim.agent_status_label ?? null,
-            failure_agent_lead: failureAgentLead,
+            failure_agent_lead: failureAgentLead && lifecycleMode === "active",
             agent_stopped_stage: failureAgentLead ? claimStageLabels.stage_title : null,
           }
         : null,
@@ -927,7 +1030,7 @@ export function createOrkLkRouter(): express.Router {
     const workComment = body.work_comment === undefined || body.work_comment === null
       ? null
       : parseText(body.work_comment, "work_comment", 4000, false);
-    const r = await patchClaimByHuman(pool, id, actor.userId, actor.fullName, changes, workComment);
+    const r = await patchClaimByHuman(pool, id, actor, changes, workComment);
     if (r.unchangedStage) {
       return { ok: true, message: r.message ?? "Этап не изменился", outbox_id: null };
     }
@@ -944,7 +1047,7 @@ export function createOrkLkRouter(): express.Router {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const userId = typeof body.user_id === "string" ? body.user_id.trim() : "";
     if (!isUuid(userId)) throw new OrkValidationError("user_id: идентификатор сотрудника.");
-    const r = await assignClaimResponsible(pool, id, actor.userId, actor.fullName, userId);
+    const r = await assignClaimResponsible(pool, id, actor, userId);
     await writeOrkAudit(pool, { channel: "lk", action: "claim.assign", actorUserId: actor.userId, target: id });
     return { ok: true, message: r.message, outbox_id: r.outboxId };
   }));
@@ -964,7 +1067,7 @@ export function createOrkLkRouter(): express.Router {
     const question = body.question === undefined || body.question === null
       ? ""
       : parseText(body.question, "question", 2000, false);
-    const r = await requestApprovalByHuman(pool, id, actor.userId, actor.fullName, { stage, approverUserId, question });
+    const r = await requestApprovalByHuman(pool, id, actor, { stage, approverUserId, question });
     await writeOrkAudit(pool, { channel: "lk", action: "claim.approval_request", actorUserId: actor.userId, target: id });
     return { ok: true, message: r.message, approval_id: r.approvalId, outbox_id: r.outboxId };
   }));
@@ -981,7 +1084,7 @@ export function createOrkLkRouter(): express.Router {
     const question = body.question === undefined || body.question === null
       ? ""
       : parseText(body.question, "question", 4000, false);
-    const r = await requestClaimExpert(pool, id, actor.userId, actor.fullName, expertUserId, question);
+    const r = await requestClaimExpert(pool, id, actor, expertUserId, question);
     await writeOrkAudit(pool, { channel: "lk", action: "claim.expert_request", actorUserId: actor.userId, target: id });
     return { ok: true, message: r.message, outbox_id: r.outboxId };
   }));
@@ -997,7 +1100,7 @@ export function createOrkLkRouter(): express.Router {
     const decision = body.decision;
     if (decision !== "agreed" && decision !== "edited") throw new OrkValidationError("decision: agreed | edited.");
     const editedText = body.text === undefined || body.text === null ? null : parseText(body.text, "text", 20000, false);
-    const r = await decideUnlinkedDraft(pool, id, kind, actor.userId, actor.fullName, decision, editedText);
+    const r = await decideUnlinkedDraft(pool, id, kind, actor, decision, editedText);
     await writeOrkAudit(pool, { channel: "lk", action: "claim.draft_decision", actorUserId: actor.userId, target: id });
     return { ok: true, message: r.message, outbox_id: r.outboxId };
   }));
@@ -1016,7 +1119,7 @@ export function createOrkLkRouter(): express.Router {
     const text = parseText(body.text, "text", 4000);
     const category = typeof body.category === "string" ? body.category : null;
     const expertReply = body.expert_reply === true;
-    const r = await addClaimComment(pool, id, actor.userId, text, category, expertReply);
+    const r = await addClaimComment(pool, id, actor, text, category, expertReply);
     await writeOrkAudit(pool, { channel: "lk", action: "claim.comment", actorUserId: actor.userId, target: id });
     return { ok: true, message: r.message, eventId: r.eventId, open_timeline_comments: true };
   }));
@@ -1202,10 +1305,12 @@ export function createOrkLkRouter(): express.Router {
     const id = String(req.params.id);
     if (!isUuid(id)) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
     if (!canEditOrkClaimSettings(actor)) throw new OrkError(403, "FORBIDDEN", "Нет прав на изменение данных SRV.");
-    const claim = await pool.query<{ category: string | null }>("SELECT category FROM ork_claims WHERE id=$1::uuid", [id]);
-    if (claim.rows[0]?.category !== "SRV") throw new OrkError(422, "NOT_SRV", "Поля подрядчика только для категории SRV.");
     const body = (req.body ?? {}) as Record<string, unknown>;
-    await pool.query(
+    await withTx(pool, async (db) => {
+      await assertClaimHumanMutationAllowed(db, id, { actor, lock: true });
+      const claim = await db.query<{ category: string | null }>("SELECT category FROM ork_claims WHERE id=$1::uuid", [id]);
+      if (claim.rows[0]?.category !== "SRV") throw new OrkError(422, "NOT_SRV", "Поля подрядчика только для категории SRV.");
+      await db.query(
       `UPDATE ork_claims SET
          srv_contractor_id = CASE WHEN $2::text IS NULL THEN srv_contractor_id WHEN $2 = '' THEN NULL ELSE $2::uuid END,
          srv_contractor_name = COALESCE($3, srv_contractor_name),
@@ -1225,7 +1330,8 @@ export function createOrkLkRouter(): express.Router {
         typeof body.srv_recommendation === "string" ? body.srv_recommendation : null,
       ],
     );
-    await writeOrkAudit(pool, { channel: "lk", action: "claim.srv_patch", actorUserId: actor.userId, target: id });
+      await writeOrkAudit(db, { channel: "lk", action: "claim.srv_patch", actorUserId: actor.userId, target: id });
+    });
     return { ok: true };
   }));
 

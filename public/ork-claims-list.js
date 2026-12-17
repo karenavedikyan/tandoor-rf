@@ -36,7 +36,56 @@
     newClaimOpen: false, newClaimClientQ: "", newClaimClientPick: null, newClaimStatus: "",
   };
   var allRowsCache = [];
+  var listCapabilities = { archive_actions: false, manage_deleted: false };
+  var rowSelection = { ids: {}, tab: "" };
+  var lifecycleModal = null;
   var LIST_EMPTY_TOKEN = "__empty__";
+
+  function rowIsArchiveTab(row) {
+    return row.list_bucket === "archive";
+  }
+
+  function rowIsDeleted(row) {
+    return Boolean(row.deleted_at);
+  }
+
+  function formatMskDateShort(iso) {
+    if (!iso) return "";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    return d.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" });
+  }
+
+  function daysUntil(iso) {
+    if (!iso) return null;
+    var t = new Date(iso).getTime();
+    if (!Number.isFinite(t)) return null;
+    return Math.max(0, Math.ceil((t - Date.now()) / 86400000));
+  }
+
+  function shortPersonList(name) {
+    if (!name) return "";
+    var p = String(name).trim().split(/\s+/);
+    if (p.length < 2) return p[0] || "";
+    return p[0] + " " + (p[1] ? p[1].charAt(0) + "." : "") + (p[2] ? " " + p[2].charAt(0) + "." : "");
+  }
+
+  function selectedIds() {
+    return Object.keys(rowSelection.ids).filter(function (k) { return rowSelection.ids[k]; });
+  }
+
+  function resetSelectionForTab(tab) {
+    rowSelection.ids = {};
+    rowSelection.tab = tab;
+  }
+
+  function pruneSelection(visibleRows) {
+    var vis = {};
+    visibleRows.forEach(function (r) { vis[r.id] = true; });
+    Object.keys(rowSelection.ids).forEach(function (id) {
+      if (!vis[id]) delete rowSelection.ids[id];
+    });
+  }
 
   function buildFieldsContext(me) {
     var isExpert = me && me.user && (me.user.orkRoles || []).indexOf("project_expert") >= 0;
@@ -137,7 +186,7 @@
     var q = new URLSearchParams(window.location.search);
     var out = {
       cond: {}, cols: null, sort: "due", rev: false, view: "list", tab: "open", q: "", fs: false,
-      cut: "cat", cut2: "", pm: "n",
+      cut: "cat", cut2: "", pm: "n", archdel: false,
     };
     q.forEach(function (v, k) {
       if (k === "sort") out.sort = v;
@@ -150,6 +199,7 @@
       else if (k === "cut" && v) out.cut = v;
       else if (k === "cut2") out.cut2 = v;
       else if (k === "pm") out.pm = v;
+      else if (k === "archdel" && v === "1") out.archdel = true;
       else if (fields[k] && !fields[k].hidden) out.cond[k] = v;
     });
     return out;
@@ -158,6 +208,7 @@
   function syncQuery(state, fields) {
     var p = new URLSearchParams();
     if (state.tab && state.tab !== "open") p.set("tab", state.tab);
+    if (state.archdel) p.set("archdel", "1");
     if (state.q) p.set("q", state.q);
     if (state.sort && state.sort !== "due") p.set("sort", state.sort);
     if (state.rev) p.set("rev", "1");
@@ -281,6 +332,8 @@
   function isClosed(row) { return Boolean(row.closed); }
 
   function applyTab(row, tab) {
+    if (tab === "arch") return rowIsArchiveTab(row);
+    if (rowIsArchiveTab(row)) return false;
     if (tab === "closed") return isClosed(row);
     if (isClosed(row)) return false;
     if (tab === "waiting_me") return row.waiting_me;
@@ -659,12 +712,25 @@
     ui.colsDraft = state.cols.slice();
   }
 
+  function lifecycleListPreview(esc, rows, max) {
+    var show = rows.slice(0, max || 4);
+    var lines = show.map(function (r) { return "№" + r.num + " · " + (r.client || ""); });
+    if (rows.length > show.length) lines.push("и ещё " + (rows.length - show.length));
+    return lines.map(function (l) { return "<li>" + esc(l) + "</li>"; }).join("");
+  }
+
+  function renderLifecycleModalHtml(esc, me) {
+    if (!lifecycleModal || !window.OrkClaimLifecycleUi) return "";
+    return window.OrkClaimLifecycleUi.renderModalHtml(esc, lifecycleModal, me);
+  }
+
   function bindEsc(state, rerender) {
     if (ui.escBound) return;
     ui.escBound = true;
     document.addEventListener("keydown", function (e) {
       if (e.key !== "Escape") return;
       e.preventDefault();
+      if (lifecycleModal) { lifecycleModal = null; rerender(); return; }
       if (ui.colPop) { ui.colPop = null; ui.colPopAnchor = null; rerender(); return; }
       if (ui.panel === "cols") { ui.panel = null; ui.colsDraft = null; rerender(); return; }
       if (ui.panel === "filters") { ui.panel = null; ui.fpFieldPick = null; rerender(); return; }
@@ -677,6 +743,13 @@
       var root = document.getElementById("ork-claims");
       if (!root) return Promise.resolve();
       root.innerHTML = '<p class="ork-muted">Загрузка списка…</p>';
+      try {
+        var savedFlash = sessionStorage.getItem("orkListFlash");
+        if (savedFlash) {
+          ui.listFlash = savedFlash;
+          sessionStorage.removeItem("orkListFlash");
+        }
+      } catch (e) { /* ignore */ }
       return ctx.request("/api/ork/claims").then(function (data) {
         var store = readStore();
         window.OrkClaimsList.render(ctx, data);
@@ -696,14 +769,29 @@
       state.cols = cols;
       var store = readStore();
       allRowsCache = data.items || [];
+      listCapabilities = data.capabilities || listCapabilities;
       if (window.orkRenderManualLeadLinkBanner) window.orkRenderManualLeadLinkBanner(data.agent_link);
-      var tabs = data.tabs || { open: 0, waiting_me: 0, overdue: 0, closed: 0 };
+      var tabs = data.tabs || { open: 0, waiting_me: 0, overdue: 0, closed: 0, arch: 0 };
       var canCreate = me && me.user && me.user.canCreateClaim;
+      if (rowSelection.tab !== state.tab) resetSelectionForTab(state.tab);
+
+      function listPoolRows(tab, archdel) {
+        return allRowsCache.filter(function (row) {
+          if (tab === "arch") {
+            if (!rowIsArchiveTab(row)) return false;
+            if (archdel) return rowIsDeleted(row);
+            return true;
+          }
+          if (rowIsArchiveTab(row)) return false;
+          return true;
+        });
+      }
 
       function filtered() {
         var needle = (state.q || "").trim().toLowerCase();
-        return allRowsCache.filter(function (row) {
+        return listPoolRows(state.tab, state.archdel).filter(function (row) {
           if (!applyTab(row, state.tab)) return false;
+          if (state.tab === "arch" && state.archdel && !rowIsDeleted(row)) return false;
           if (needle && !(String(row.num).toLowerCase().indexOf(needle) >= 0 || String(row.client).toLowerCase().indexOf(needle) >= 0)) return false;
           return Object.keys(state.cond).every(function (k) { return matchCond(row, k, state.cond[k], fields); });
         });
@@ -719,12 +807,14 @@
         var expertNote = isExpert && fieldsCtx.expertCats ? " · только ваши категории" : "";
         document.body.classList.toggle("ork-claims-fs", Boolean(state.fs));
 
-        var tabSeg = ["open", "waiting_me", "overdue", "closed"].map(function (id) {
-          var labels = { open: "Открытые", waiting_me: "Ждут меня", overdue: "Просрочены", closed: "Закрытые" };
+        var tabIds = ["open", "waiting_me", "overdue", "closed"];
+        if (!isExpert && listCapabilities.archive_actions) tabIds.push("arch");
+        var tabSeg = tabIds.map(function (id) {
+          var labels = { open: "Открытые", waiting_me: "Ждут меня", overdue: "Просрочены", closed: "Закрытые", arch: "Архив" };
           var n = tabs[id] || 0;
           var act = state.tab === id ? " ork-cl-seg__btn--active" : "";
-          return '<button type="button" class="ork-cl-seg__btn' + act + '" data-cl-tab="' + id + '">' + esc(labels[id]) +
-            '<span class="ork-cl-seg__badge">' + n + "</span></button>";
+          var badge = id === "arch" && n <= 0 ? "" : '<span class="ork-cl-seg__badge">' + n + "</span>";
+          return '<button type="button" class="ork-cl-seg__btn' + act + '" data-cl-tab="' + id + '">' + esc(labels[id]) + badge + "</button>";
         }).join("");
 
         var quickHtml = QUICK.map(function (q) {
@@ -781,12 +871,62 @@
         }
 
         var colsBtn = state.view === "list"
-          ? '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn" data-cl-cols><span class="ork-cl-iconbtn__ico ork-ico-cols" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">Колонки</span></button>'
+          ? '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn ork-cl-toolbtn--sq" data-cl-cols title="Колонки" aria-label="Колонки"><span class="ork-cl-iconbtn__ico ork-ico-cols" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">Колонки</span></button>'
           : "";
         var colsBtnFs = state.view === "list"
           ? '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn ork-cl-toolbtn--sq" data-cl-cols title="Колонки" aria-label="Колонки"><span class="ork-cl-iconbtn__ico ork-ico-cols" aria-hidden="true"></span></button>'
           : "";
-        var statsLine = '<span class="ork-muted ork-cl-stats">Показано ' + rows.length + " из " + allRowsCache.length + " · на сумму " + fmtRub(sum) + expertNote + "</span>";
+        pruneSelection(rows);
+        var pool = listPoolRows(state.tab, state.archdel);
+        var poolN = pool.length;
+        var selN = selectedIds().length;
+        var deletedInArch = state.tab === "arch" && listCapabilities.manage_deleted
+          ? pool.filter(function (r) { return rowIsDeleted(r); }).length
+          : 0;
+        var archFilterLink = "";
+        if (state.tab === "arch" && deletedInArch > 0) {
+          archFilterLink = state.archdel
+            ? ' · <button type="button" class="pc-link" data-cl-arch-all>Показать весь архив</button>'
+            : ' · <button type="button" class="pc-link" data-cl-arch-del>Только удалённые: ' + deletedInArch + "</button>";
+        }
+        var visibleM = resetN > 0 ? rows.length : poolN;
+        var iconArch = '<span class="ork-cl-iconbtn__ico ork-ico-archive" aria-hidden="true"></span>';
+        var iconDel = '<span class="ork-cl-iconbtn__ico ork-ico-trash" aria-hidden="true"></span>';
+        var statsContent = "";
+        if (selN > 0 && listCapabilities.archive_actions && state.view === "list" && !isExpert) {
+          var bulkRestore = state.tab === "arch";
+          var selRows = rows.filter(function (r) { return rowSelection.ids[r.id]; });
+          var onlyDeleted = selRows.length > 0 && selRows.every(function (r) { return rowIsDeleted(r); });
+          var hasArchived = selRows.some(function (r) { return !rowIsDeleted(r); });
+          var delBtnLabel = onlyDeleted && listCapabilities.manage_deleted ? "Удалить навсегда" : "Удалить";
+          if (!onlyDeleted && hasArchived && selRows.some(function (r) { return rowIsDeleted(r); })) {
+            delBtnLabel = "Удалить";
+          }
+          var selAllLink = selN < visibleM
+            ? ' <button type="button" class="pc-link" data-cl-sel-all>Выбрать все ' + visibleM + "</button>"
+            : "";
+          var selLabel = "";
+          if (selN === 1 && selRows.length === 1) {
+            selLabel = "Выбрана №" + String(selRows[0].num || selRows[0].claim_no || "");
+          } else {
+            selLabel = "Выбрано " + selN;
+          }
+          var archBtnLabel = bulkRestore ? "Вернуть" : "В архив";
+          statsContent =
+            '<span class="ork-cl-bulk-bar">' +
+            '<span class="ork-cl-bulk-bar__label">' + esc(selLabel) + "</span>" +
+            '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn ork-cl-bulk-bar__btn" data-cl-bulk-archive title="' + esc(archBtnLabel) + '" aria-label="' + esc(archBtnLabel) + '">' +
+            iconArch + '<span class="ork-cl-iconbtn__txt">' + esc(archBtnLabel) + "</span></button>" +
+            '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn ork-cl-bulk-bar__btn ork-cl-bulk-bar__btn--danger" data-cl-bulk-delete title="' + esc(delBtnLabel) + '" aria-label="' + esc(delBtnLabel) + '">' +
+            iconDel + '<span class="ork-cl-iconbtn__txt">' + esc(delBtnLabel) + "</span></button>" +
+            selAllLink +
+            ' <button type="button" class="pc-link ork-cl-bulk-bar__link" data-cl-sel-none>Снять выбор</button></span>';
+        } else {
+          var sumPart = " · на сумму " + fmtRub(sum);
+          var shownOf = resetN > 0 ? rows.length + " из " + rows.length : rows.length + " из " + poolN;
+          statsContent = '<span class="ork-cl-stats-arch-line">Показано ' + shownOf + sumPart + expertNote + archFilterLink + "</span>";
+        }
+        var statsLine = '<span class="ork-muted ork-cl-stats">' + statsContent + "</span>";
         var newBtn = canCreate
           ? '<button type="button" class="workspace-button workspace-button--primary ork-cl-new" data-cl-new>+ Новая</button>'
           : "";
@@ -823,9 +963,9 @@
         var viewToggle = '<div class="ork-cl-toggle"><button type="button" data-cl-view="list"' + (state.view === "list" ? ' class="ork-cl-toggle__on"' : "") +
           '>Список</button><button type="button" data-cl-view="summary"' + (state.view === "summary" ? ' class="ork-cl-toggle__on"' : "") + ">Сводка</button></div>";
         var fsExitBtn = '<button type="button" class="ork-cl-exit" data-cl-fs-exit>Выйти <span class="ork-cl-exit__esc">Esc</span></button>';
-        var fsBtn = '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn ork-cl-toolbtn--sq" data-cl-fs title="На весь экран" aria-label="На весь экран"><span class="ork-cl-iconbtn__ico ork-ico-fs" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">На весь экран</span></button>';
+        var fsBtn = '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn" data-cl-fs title="На весь экран" aria-label="На весь экран"><span class="ork-cl-iconbtn__ico ork-ico-fs" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">На весь экран</span></button>';
         var resetDotBtn = hasFilterActivity(state)
-          ? '<button type="button" class="pc-link ork-cl-reset-n" data-cl-reset>Сбросить · ' + resetN + "</button>"
+          ? ' · <button type="button" class="pc-link ork-cl-reset-n" data-cl-reset>Сбросить · ' + resetN + "</button>"
           : "";
         var condsRow = "";
         if (!state.fs && (condChips || condCount)) {
@@ -851,7 +991,7 @@
             (data.truncated ? '<p class="ork-muted ork-cl-trunc">Показаны первые 3000</p>' : "") + "</div>";
         } else {
           var bar3Left = state.view === "summary" ? summaryCtrls : statsLine;
-          var bar3Cls = "ork-cl-bar3" + (state.view === "summary" ? " ork-cl-bar3--summary" : "");
+          var bar3Cls = "ork-cl-bar3" + (state.view === "summary" ? " ork-cl-bar3--summary" : "") + (state.tab === "arch" ? " ork-cl-bar3--arch" : "");
           toolbar =
             '<div class="ork-cl-shell">' +
             '<div class="ork-cl-bar1">' +
@@ -870,6 +1010,8 @@
           if (state.view === "summary") {
             body = '<div class="ork-cl-card ork-empty-block"><p>Нет рекламаций для свода. Измените условия или нажмите «Сбросить».</p>' +
               '<button type="button" class="workspace-button workspace-button--secondary" data-cl-reset>Сбросить</button></div>';
+          } else if (state.tab === "arch" && !state.q && !condCount) {
+            body = '<div class="ork-cl-card ork-empty-block"><p>Архив пуст. Сюда попадают рекламации, которые больше не актуальны. Их можно вернуть.</p></div>';
           } else {
             body = '<div class="ork-cl-card ork-empty-block"><p>Нет совпадений</p><button type="button" class="workspace-button workspace-button--secondary" data-cl-reset>Сбросить поиск и условия</button></div>';
           }
@@ -883,7 +1025,9 @@
 
         var overlays = window.OrkClaimsList.renderOverlays(ctx, state, fields, fieldsCtx, rows, store, rerender);
 
-        root.innerHTML = newForm + toolbar + body + overlays;
+        var flash = ui.listFlash ? '<p class="ork-claim-flash" role="status">' + esc(ui.listFlash) + "</p>" : "";
+        if (ui.listFlash) ui.listFlash = "";
+        root.innerHTML = newForm + flash + toolbar + body + overlays;
         removeColPopoverPortal();
         if (ui.colPop && ui.colPopAnchor === "header" && state.view === "list") {
           window.OrkClaimsList.mountColPopoverPortal(ctx, state, fields, fieldsCtx, root);
@@ -903,8 +1047,11 @@
     renderTable: function (ctx, rows, state, fields, fieldsCtx, store) {
       var esc = ctx.esc;
       var fmtRub = ctx.fmtRub;
-      var cols = state.cols;
+      var cols = state.cols.slice();
+      if (state.tab === "arch") cols = cols.filter(function (id) { return id !== "due"; });
       var q = window.location.search;
+      var showChecks = listCapabilities.archive_actions && !fieldsCtx.isExpert;
+      var allShownSelected = showChecks && rows.length > 0 && rows.every(function (r) { return rowSelection.ids[r.id]; });
       var head = cols.map(function (id, idx) {
         var f = fields[id];
         var hasCond = Boolean(state.cond[id]);
@@ -912,7 +1059,13 @@
         var cls = "ork-th ork-th-wrap" + (idx === 0 ? " ork-th--pin" : "") + (hasCond ? " ork-th--filt" : "") + (sorted ? " ork-th--sorted" : "");
         var arrow = sorted ? (state.rev ? " ↓" : " ↑") : "";
         var filt = '<button type="button" class="ork-col-filt" data-col-filt="' + esc(id) + '" title="Условие" aria-label="Условие"><span class="ork-cl-filtbtn__ico" aria-hidden="true"></span></button>';
-        return '<th class="' + cls + '" data-sort="' + esc(id) + '"><span class="ork-th__label">' + esc(f ? f.label : id) + arrow + "</span>" + filt + "</th>";
+        var labelInner = '<span class="ork-th__label">' + esc(f ? f.label : id) + arrow + "</span>";
+        var label = id === "claim" && showChecks
+          ? '<label class="ork-cl-rowchk ork-cl-rowchk--head"><input type="checkbox" data-cl-check-all' + (allShownSelected ? " checked" : "") + "></label>" +
+            filt + labelInner
+          : labelInner;
+        var filtTail = id === "claim" && showChecks ? "" : filt;
+        return '<th class="' + cls + '" data-sort="' + esc(id) + '">' + label + filtTail + "</th>";
       }).join("");
 
       var stdLayout = !state.fs && cols.length === 5 && cols[0] === "claim" && cols[1] === "client" && cols[2] === "stage" && cols[3] === "due" && cols[4] === "status";
@@ -923,20 +1076,28 @@
 
       var trs = rows.map(function (row) {
         var href = "/ork/claims/" + encodeURIComponent(row.id) + q;
+        var sel = Boolean(rowSelection.ids[row.id]);
+        var trCls = "ork-claim-row" + (sel ? " ork-claim-row--selected" : "");
         var cells = cols.map(function (id, idx) {
-          if (id === "claim") return "<td class=\"ork-td-pin\">" + window.OrkClaimsList.claimCell(esc, fmtRub, row) + "</td>";
+          if (id === "claim") {
+            var chk = showChecks
+              ? '<label class="ork-cl-rowchk"><input type="checkbox" data-cl-row-id="' + esc(row.id) + '"' + (sel ? " checked" : "") + "></label>"
+              : "";
+            return "<td class=\"ork-td-pin\"><div class=\"ork-cl-claim-pin\">" + chk +
+              '<div class="ork-cl-claim-pin__main">' + window.OrkClaimsList.claimCell(esc, fmtRub, row) + "</div></div></td>";
+          }
           if (id === "client") return "<td>" + window.OrkClaimsList.clientCell(esc, row) + "</td>";
           if (id === "stage") return "<td>" + window.OrkClaimsList.stageCell(esc, row) + "</td>";
           if (id === "due") return "<td class=\"ork-td-nowrap\">" + window.OrkClaimsList.slaHtml(row, fmtRub) + "</td>";
-          if (id === "status") return "<td class=\"ork-td-nowrap\">" + window.OrkClaimsList.statusCell(esc, row) + "</td>";
+          if (id === "status") return "<td class=\"ork-td-nowrap\">" + window.OrkClaimsList.statusCell(esc, row, state.tab) + "</td>";
           var val = fieldDisplayVal(row, fields[id] || { id: id });
           return "<td>" + esc(val) + "</td>";
         }).join("");
-        return '<tr class="ork-claim-row" tabindex="0" data-href="' + esc(href) + '">' + cells + "</tr>";
+        return '<tr class="' + trCls + '" tabindex="0" data-href="' + esc(href) + '">' + cells + "</tr>";
       }).join("");
 
       var mobile = rows.map(function (row) {
-        return window.OrkClaimsList.mobileCard(esc, fmtRub, row, cols, fields, q);
+        return window.OrkClaimsList.mobileCard(esc, fmtRub, row, cols, fields, q, showChecks, Boolean(rowSelection.ids[row.id]));
       }).join("");
 
       return '<div class="ork-cl-card ork-cl-desktop"><div class="ork-cl-table-wrap"><table class="' + tableCls + '">' + colgroup + "<thead><tr>" +
@@ -974,7 +1135,18 @@
       }
       return html;
     },
-    statusCell: function (esc, row) {
+    statusCell: function (esc, row, tab) {
+      if (tab === "arch" || row.list_bucket === "archive") {
+        if (rowIsDeleted(row)) {
+          var dleft = daysUntil(row.purge_due_at);
+          var who = shortPersonList(row.deleted_by_name || "");
+          var hint = row.delete_reason ? ' title="' + esc(row.delete_reason) + '"' : "";
+          var sub = who + (dleft != null ? " · ещё " + dleft + " дн" : "");
+          return '<span class="ork-chip ork-chip--danger"' + hint + '><span class="ork-chip-ico ork-chip-ico--del" aria-hidden="true"></span>Удалена</span><div class="ork-cl-meta">' + esc(sub) + "</div>";
+        }
+        var archSub = "с " + formatMskDateShort(row.archived_at);
+        return '<span class="ork-chip ork-chip--muted">Архив</span><div class="ork-cl-meta">' + esc(archSub) + "</div>";
+      }
       if (row.status === "Ждёт вас") {
         return '<span class="ork-cl-wait-you"><span class="ork-ico-bell" aria-hidden="true"></span>' + esc(row.status) + "</span>";
       }
@@ -1000,8 +1172,11 @@
       }
       return '<span class="ork-muted">—</span>';
     },
-    mobileCard: function (esc, fmtRub, row, cols, fields, q) {
+    mobileCard: function (esc, fmtRub, row, cols, fields, q, showChecks, selected) {
       var href = "/ork/claims/" + encodeURIComponent(row.id) + q;
+      var chk = showChecks
+        ? '<label class="ork-cl-rowchk ork-cl-rowchk--mcard"><input type="checkbox" data-cl-row-id="' + esc(row.id) + '"' + (selected ? " checked" : "") + "></label>"
+        : "";
       var prim = { claim: true, client: true, stage: true, due: true, status: true };
       var showClient = cols.indexOf("client") >= 0;
       var showStage = cols.indexOf("stage") >= 0;
@@ -1021,7 +1196,7 @@
           "</div>";
       }
       return '<article class="ork-mcard" data-href="' + esc(href) + '">' +
-        '<div class="ork-mcard__top"><span class="ork-cl-num">№' + esc(row.num) + "</span>" +
+        '<div class="ork-mcard__top">' + chk + '<span class="ork-cl-num">№' + esc(row.num) + "</span>" +
         (showDue ? window.OrkClaimsList.slaHtml(row, fmtRub) : "") + "</div>" +
         (cols.indexOf("claim") >= 0 ? claimMetaLineHtml(esc, fmtRub, row) : "") +
         (showClient ? '<div class="ork-mcard__client">' + window.OrkClaimsList.clientCell(esc, row) + "</div>" : "") +
@@ -1268,6 +1443,7 @@
       if (ui.panel === "cols") {
         html += window.OrkClaimsList.colsPanelHtml(ctx, state, fields);
       }
+      html += renderLifecycleModalHtml(ctx.esc, ctx.meCache);
       return html;
     },
 
@@ -1362,6 +1538,25 @@
       function clearSelectedView() {
         if (ui.selectedViewIdx !== "") ui.selectedViewIdx = "";
       }
+      function poolRowsLocal() {
+        return all.filter(function (row) {
+          if (state.tab === "arch") {
+            if (!rowIsArchiveTab(row)) return false;
+            if (state.archdel) return rowIsDeleted(row);
+            return true;
+          }
+          return !rowIsArchiveTab(row);
+        });
+      }
+      function filteredLocal() {
+        var needle = (state.q || "").trim().toLowerCase();
+        return poolRowsLocal().filter(function (row) {
+          if (!applyTab(row, state.tab)) return false;
+          if (state.tab === "arch" && state.archdel && !rowIsDeleted(row)) return false;
+          if (needle && !(String(row.num).toLowerCase().indexOf(needle) >= 0 || String(row.client).toLowerCase().indexOf(needle) >= 0)) return false;
+          return Object.keys(state.cond).every(function (k) { return matchCond(row, k, state.cond[k], fields); });
+        });
+      }
       ui._rerender = rerender;
       if (!ui.docClickBound) {
         ui.docClickBound = true;
@@ -1417,7 +1612,136 @@
       }
       bindColPopHandlers(colPortal);
       root.querySelectorAll("[data-cl-tab]").forEach(function (btn) {
-        btn.addEventListener("click", function () { clearSelectedView(); state.tab = btn.getAttribute("data-cl-tab"); rerender(); });
+        btn.addEventListener("click", function () {
+          clearSelectedView();
+          state.tab = btn.getAttribute("data-cl-tab");
+          state.archdel = false;
+          resetSelectionForTab(state.tab);
+          rerender();
+        });
+      });
+      root.querySelectorAll("[data-cl-arch-del]").forEach(function (btn) {
+        btn.addEventListener("click", function () { state.archdel = true; rerender(); });
+      });
+      root.querySelectorAll("[data-cl-arch-all]").forEach(function (btn) {
+        btn.addEventListener("click", function () { state.archdel = false; rerender(); });
+      });
+      function rowsByIds(ids) {
+        var map = {};
+        all.forEach(function (r) { map[r.id] = r; });
+        return ids.map(function (id) { return map[id]; }).filter(Boolean);
+      }
+      function openLcModal(kind, ids) {
+        lifecycleModal = { kind: kind, ids: ids, rows: rowsByIds(ids), reason: "", confirm: "" };
+        rerender();
+      }
+      function runLcRequest(path, body) {
+        return ctx.request("/api/ork/claims/" + path, { method: "POST", body: body }).then(function (res) {
+          lifecycleModal = null;
+          resetSelectionForTab(state.tab);
+          ui.listFlash = res.message || "Готово";
+          return window.OrkClaimsList.load(ctx);
+        });
+      }
+      root.querySelectorAll("[data-cl-row-id]").forEach(function (inp) {
+        inp.addEventListener("click", function (e) { e.stopPropagation(); });
+        inp.addEventListener("change", function (e) {
+          e.stopPropagation();
+          var id = inp.getAttribute("data-cl-row-id");
+          if (inp.checked) rowSelection.ids[id] = true;
+          else delete rowSelection.ids[id];
+          rerender();
+        });
+      });
+      var checkAll = root.querySelector("[data-cl-check-all]");
+      if (checkAll) {
+        checkAll.addEventListener("click", function (e) { e.stopPropagation(); });
+        checkAll.addEventListener("change", function () {
+          var vis = filteredLocal();
+          vis.forEach(function (r) {
+            if (checkAll.checked) rowSelection.ids[r.id] = true;
+            else delete rowSelection.ids[r.id];
+          });
+          rerender();
+        });
+      }
+      root.querySelectorAll("[data-cl-sel-all]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          filteredLocal().forEach(function (r) { rowSelection.ids[r.id] = true; });
+          rerender();
+        });
+      });
+      root.querySelectorAll("[data-cl-sel-none]").forEach(function (btn) {
+        btn.addEventListener("click", function () { resetSelectionForTab(state.tab); rerender(); });
+      });
+      root.querySelectorAll("[data-cl-bulk-archive]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var ids = selectedIds();
+          if (!ids.length) return;
+          if (state.tab === "arch") {
+            runLcRequest("unarchive", { ids: ids }).catch(function (err) {
+              if (window.orkShowToast) window.orkShowToast((err && err.message) || "Ошибка");
+            });
+            return;
+          }
+          openLcModal("archive", ids);
+        });
+      });
+      root.querySelectorAll("[data-cl-bulk-delete]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var ids = selectedIds();
+          if (!ids.length) return;
+          var sel = rowsByIds(ids);
+          var onlyDeleted = sel.every(function (r) { return rowIsDeleted(r); });
+          if (onlyDeleted && listCapabilities.manage_deleted) openLcModal("purge", ids);
+          else openLcModal("delete", sel.filter(function (r) { return !rowIsDeleted(r); }).map(function (r) { return r.id; }));
+        });
+      });
+      root.querySelectorAll("[data-lc-overlay]").forEach(function (ov) {
+        ov.addEventListener("click", function (e) { if (e.target === ov) { lifecycleModal = null; rerender(); } });
+      });
+      root.querySelectorAll("[data-lc-cancel]").forEach(function (btn) {
+        btn.addEventListener("click", function () { lifecycleModal = null; rerender(); });
+      });
+      var lcReason = root.querySelector("[data-lc-reason]");
+      if (lcReason) {
+        lcReason.addEventListener("input", function () { lifecycleModal.reason = lcReason.value; });
+        lcReason.focus();
+      }
+      var lcConfirm = root.querySelector("[data-lc-confirm]");
+      if (lcConfirm) {
+        lcConfirm.focus();
+        lcConfirm.addEventListener("input", function () {
+          lifecycleModal.confirm = lcConfirm.value;
+          var okBtn = root.querySelector("[data-lc-ok]");
+          if (okBtn && window.OrkClaimLifecycleUi) {
+            var bad = String(lcConfirm.value).trim() !== window.OrkClaimLifecycleUi.purgeExpect(lifecycleModal);
+            okBtn.disabled = bad;
+            okBtn.classList.toggle("ork-lc-ok--disabled", bad);
+          }
+        });
+        lcConfirm.addEventListener("keydown", function (e) {
+          if (e.key === "Enter") { var ok = root.querySelector("[data-lc-ok]"); if (ok) ok.click(); }
+        });
+      }
+      if (lcReason) {
+        lcReason.addEventListener("keydown", function (e) {
+          if (e.key === "Enter") { var ok2 = root.querySelector("[data-lc-ok]"); if (ok2) ok2.click(); }
+        });
+      }
+      root.querySelectorAll("[data-lc-ok]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          if (!lifecycleModal || btn.disabled) return;
+          var m = lifecycleModal;
+          var body = { ids: m.ids };
+          if (m.kind === "purge") body.confirm = String(m.confirm || "").trim();
+          else body.reason = String(m.reason || "").trim();
+          var path = m.kind === "archive" ? "archive" : m.kind === "purge" ? "purge" : "delete";
+          runLcRequest(path, body).catch(function (err) {
+            var st = root.querySelector("[data-lc-status]");
+            if (st) st.textContent = (err && err.message) || "Ошибка";
+          });
+        });
       });
       var search = root.querySelector("[data-cl-search]");
       if (search) {
@@ -1557,7 +1881,10 @@
         window.location.href = href;
       }
       root.querySelectorAll(".ork-claim-row, .ork-mcard").forEach(function (el) {
-        el.addEventListener("click", function () { go(el.getAttribute("data-href")); });
+        el.addEventListener("click", function (e) {
+          if (e.target.closest(".ork-cl-rowchk, [data-cl-row-id], [data-cl-check-all]")) return;
+          go(el.getAttribute("data-href"));
+        });
         el.addEventListener("keydown", function (e) { if (e.key === "Enter") go(el.getAttribute("data-href")); });
       });
       root.querySelectorAll("[data-cl-filters]").forEach(function (btn) {

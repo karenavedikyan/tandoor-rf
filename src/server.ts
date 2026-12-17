@@ -51,6 +51,7 @@ import { createKbAgentApiRouter } from "./kb/agent-api-router";
 import { createKbLkRouter, kbFileUploadHandler } from "./kb/lk-router";
 import { startOrkAgentWebhookWorker } from "./ork/agent-webhook";
 import { startOrkApprovalReminderWorker } from "./ork/reminder-scheduler";
+import { startOrkClaimPurgeWorker } from "./ork/claim-lifecycle";
 import { loadOrkConfig } from "./ork/config";
 import { stageAttachmentHandler } from "./tan-tracker/attachments";
 import { publicHolderStageAttachmentHandler } from "./tan-tracker/public-holder";
@@ -505,6 +506,7 @@ let stopTanbotMaxOutboxWorker: (() => void) | null = null;
 let stopAutomaticReceiptWorker: (() => void) | null = null;
 let stopOrkAgentWebhookWorker: (() => void) | null = null;
 let stopOrkApprovalReminderWorker: (() => void) | null = null;
+let stopOrkClaimPurgeWorker: (() => void) | null = null;
 
 /** 1C / Bitrix background chain (isolated from Tanbot workers). */
 export async function runOneCBackgroundIntegrationStartup(
@@ -573,6 +575,10 @@ export function startServer(): ReturnType<express.Application["listen"]> {
         stopOrkApprovalReminderWorker = startOrkApprovalReminderWorker(pool).stop;
         console.log("ORK approval reminder worker enabled");
       }
+      if (ork.enabled) {
+        stopOrkClaimPurgeWorker = startOrkClaimPurgeWorker(pool).stop;
+        console.log("ORK claim purge worker enabled");
+      }
       void ensureApprovedTechnicalWebhooks(pool).catch(() =>
         console.error("Technical bot webhook: startup verification failed"),
       );
@@ -586,6 +592,7 @@ export function startServer(): ReturnType<express.Application["listen"]> {
     stopAutomaticReceiptWorker?.();
     stopOrkAgentWebhookWorker?.();
     stopOrkApprovalReminderWorker?.();
+    stopOrkClaimPurgeWorker?.();
     server.close(() => {
       void closePool()
         .catch(() => undefined)

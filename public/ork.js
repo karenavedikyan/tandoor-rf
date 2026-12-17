@@ -60,6 +60,7 @@
       if (!r.response.ok) {
         var err = new Error(api.extractErrorMessage(r.data, "Ошибка запроса."));
         err.status = r.response.status;
+        if (r.data && r.data.error && typeof r.data.error === "object" && r.data.error.code) err.code = r.data.error.code;
         throw err;
       }
       return r.data;
@@ -1435,11 +1436,14 @@
 
   function managerViewCard(mv, data) {
     mv = mv || {};
+    var lc = data && (data.lifecycle_mode || "active");
+    var viewOnly = lc !== "active";
     var ml = data && data.manual_lead;
     var draft = data && data.manager_summary_draft ? String(data.manager_summary_draft) : "";
     var published = data && data.manager_summary_published ? String(data.manager_summary_published) : "";
     var text = published || mv.text || "";
-    var editor = ml && ml.can_edit_fields
+    var badge = viewOnly ? "только просмотр" : (mv.badge || "На рассмотрении");
+    var editor = !viewOnly && ml && ml.can_edit_fields
       ? '<label class="ork-field ork-field--stack">Текст для менеджера<textarea class="ork-textarea" id="ork-manager-summary-draft" rows="3">' +
         esc(draft || text) + '</textarea></label>' +
         '<div class="ork-manual-lead__btns">' +
@@ -1448,7 +1452,7 @@
         '<span class="ork-status" id="ork-manager-summary-status"></span>'
       : "";
     return '<section class="ork-claim-card ork-claim-card--manager"><h2 class="ork-h2 ork-h2--eye">Видит менеджер</h2>' +
-      '<span class="ork-status ork-status--progress ork-manager-badge">' + esc(mv.badge || "На рассмотрении") + "</span>" +
+      '<span class="ork-status ork-status--progress ork-manager-badge">' + esc(badge) + "</span>" +
       '<p class="ork-pre ork-manager-summary">' + esc(text) + "</p>" +
       editor +
       '<p class="ork-muted">Действие продаж: ' + esc(mv.sales_action || "Действий не требуется") + "</p></section>";
@@ -1457,8 +1461,10 @@
   function renderManualLeadSection(data, c) {
     var ml = data.manual_lead;
     if (!ml) return "";
+    var lc = data.lifecycle_mode || "active";
+    var hideDue = lc === "archived" || lc === "deleted";
     var closed = Boolean(c.closed_at);
-    var failure = ml.failure_agent_lead
+    var failure = lc === "active" && ml.failure_agent_lead
       ? '<div class="ork-manual-failure-banner" role="status"><p class="ork-manual-failure-banner__text">' +
         esc((c.agent_title || "Агент") + " остановился на этапе «" + (ml.agent_stopped_stage || c.stage_name || c.stage || "—") +
         "». Возьмите рекламацию в работу, чтобы продолжить вручную.") +
@@ -1506,7 +1512,7 @@
       fieldRow("Исполнитель", executor) +
       fieldRow("Направление", dir) +
       fieldRow("Статус", status) +
-      fieldRow("Срок", due) +
+      (hideDue ? "" : fieldRow("Срок", due)) +
       fieldRow("Ответственный", resp) +
       fieldRow("Менеджер", esc(c.manager_name || "—")) +
       fieldRow("Принята", esc(c.appeal_created_at ? fmtDayShort(c.appeal_created_at) : "—")) +
@@ -1579,6 +1585,7 @@
   var claimTimelineMode = "work";
   var claimTimelineExpanded = false;
   var claimActionPanel = null;
+  var claimLifecycleModal = null;
   var claimFlashMessage = "";
   var claimDraftEdit = null;
 
@@ -1641,7 +1648,11 @@
     return p === "analysis" || p === "docs" ? p : "work";
   }
 
-  function claimDueHeadHtml(due, slaState) {
+  function claimDueHeadHtml(due, slaState, lifecycleMode) {
+    if (lifecycleMode === "archived") return '<span class="ork-chip ork-chip--muted">Архив</span>';
+    if (lifecycleMode === "deleted") {
+      return '<span class="ork-chip ork-chip--danger-filled"><span class="ork-chip-ico ork-chip-ico--del" aria-hidden="true"></span>Удалена</span>';
+    }
     if (!due) return '<span class="ork-due-badge ork-due-badge--neutral"><span>Срок не задан</span></span>';
     var d = new Date(due);
     if (isNaN(d.getTime())) return '<span class="ork-due-badge ork-due-badge--neutral">' + esc(String(due)) + "</span>";
@@ -1930,7 +1941,9 @@
   function renderDraftsSection(data) {
     var list = data.enriched_drafts || [];
     if (!list.length) return '<p class="ork-muted">Черновиков нет.</p>';
-    var readonlyNote = data.isExpertViewer ? '<p class="ork-muted">только просмотр</p>' : "";
+    var lc = data.lifecycle_mode || "active";
+    var viewOnly = data.isExpertViewer || lc === "archived" || lc === "deleted";
+    var readonlyNote = viewOnly ? '<p class="ork-muted">только просмотр</p>' : "";
     return readonlyNote + list.map(function (d) {
       var chip = DRAFT_STATUS_CHIPS[d.status] || DRAFT_STATUS_CHIPS.draft;
       var text = d.final_text && (d.status === "agreed" || d.status === "edited") ? d.final_text : d.text;
@@ -1939,7 +1952,7 @@
         ? '<textarea class="ork-textarea" id="ork-draft-card-edit-' + esc(d.kind) + '" rows="4">' + esc(d.text || "") + "</textarea>"
         : '<div class="ork-pre">' + esc(text || "") + "</div>";
       var btns = "";
-      if (data.canEditClaimActions && !data.isExpertViewer && d.status === "draft" && !d.linked_approval_id) {
+      if (data.canEditClaimActions && lc === "active" && !data.isExpertViewer && d.status === "draft" && !d.linked_approval_id) {
         if (editing) {
           btns =
             '<div class="ork-action-form__btns"><button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' +
@@ -2154,10 +2167,13 @@
       slaBarHtml("Фабрика", "F1–F5", fD + " дн", fD * 86400000, targets.factory_due) +
       "</section>";
     var similar = (data.similar_cases || []).map(function (s) {
-      var rel = s.relation === "repeat" ? "повтор" : "тот же клиент";
+      var rel = s.relation === "repeat"
+        ? '<a class="pc-link" href="/ork/claims/' + esc(s.id) + '">Повтор</a>'
+        : esc("тот же клиент");
       var amt = s.amount_estimate > 0 ? fmtRub(s.amount_estimate) : "—";
+      var delMark = s.is_deleted ? ' <span class="ork-chip ork-chip--danger-filled ork-chip--xs">Удалена</span>' : "";
       return '<div class="ork-similar-item"><a class="ork-similar-chip" href="/ork/claims/' + esc(s.id) + '">№' + esc(s.claim_no) +
-        '</a><div><div>' + esc(rel) + (s.stage_name ? " · " + esc(s.stage_name) : "") +
+        '</a><div><div>' + rel + delMark + (s.stage_name ? " · " + esc(s.stage_name) : "") +
         '</div><div class="ork-muted">' + esc(s.client_name || "") + " · " + esc(amt) + "</div></div></div>";
     }).join("");
     var similarSec = similar ? '<section class="ork-claim-card"><h2 class="ork-h2">Похожие случаи</h2>' + similar + "</section>" : "";
@@ -2271,11 +2287,16 @@
         var open = moreMenu.classList.contains("clients-hidden");
         if (open) moreMenu.classList.remove("clients-hidden");
         else closeMoreMenu();
-        moreBtn.setAttribute("aria-expanded", open ? "true" : "false");
+        if (moreBtn) moreBtn.setAttribute("aria-expanded", open ? "true" : "false");
       });
+    } else if (moreBtn && !moreMenu) {
+      moreBtn.setAttribute("hidden", "");
     }
   document.addEventListener("keydown", function escMenu(ev) {
-      if (ev.key === "Escape") { closeMoreMenu(); closeClaimActionPanel(); renderClaim(data); }
+      if (ev.key === "Escape") {
+        if (claimLifecycleModal) { claimLifecycleModal = null; renderClaim(data); return; }
+        closeMoreMenu(); closeClaimActionPanel(); renderClaim(data);
+      }
     }, { once: true });
     root.querySelectorAll("[data-claim-action]").forEach(function (btn) {
       btn.addEventListener("click", function () {
@@ -2528,6 +2549,63 @@
           .catch(function (err) { document.getElementById("ork-srv-status").textContent = err.message; });
       });
     }
+    function lifecycleIds() { return { ids: [c.id] }; }
+    root.querySelectorAll("[data-claim-unarchive]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        request("/api/ork/claims/unarchive", { method: "POST", body: lifecycleIds() }).then(afterAction).catch(actionErr);
+      });
+    });
+    root.querySelectorAll("[data-claim-restore]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        request("/api/ork/claims/restore", { method: "POST", body: lifecycleIds() }).then(afterAction).catch(actionErr);
+      });
+    });
+    function openCardLifecycleModal(kind) {
+      closeMoreMenu();
+      claimLifecycleModal = {
+        kind: kind,
+        ids: [c.id],
+        rows: [{ num: c.claim_no, client: c.client_name }],
+        reason: "",
+        confirm: "",
+      };
+      renderClaim(data);
+    }
+    root.querySelectorAll("[data-claim-archive]").forEach(function (btn) {
+      btn.addEventListener("click", function () { openCardLifecycleModal("archive"); });
+    });
+    root.querySelectorAll("[data-claim-delete]").forEach(function (btn) {
+      btn.addEventListener("click", function () { openCardLifecycleModal("delete"); });
+    });
+    root.querySelectorAll("[data-claim-purge]").forEach(function (btn) {
+      btn.addEventListener("click", function () { openCardLifecycleModal("purge"); });
+    });
+    if (claimLifecycleModal && window.OrkClaimLifecycleUi) {
+      window.OrkClaimLifecycleUi.bindModal(
+        root,
+        function () { return claimLifecycleModal; },
+        function (m) {
+          claimLifecycleModal = m;
+          if (!m) renderClaim(data);
+        },
+        function (path, body, stEl) {
+          if (stEl) stEl.textContent = "Отправляем…";
+          request("/api/ork/claims/" + path, { method: "POST", body: body })
+            .then(function (res) {
+              claimLifecycleModal = null;
+              if (path === "delete" || path === "purge") {
+                try { sessionStorage.setItem("orkListFlash", res.message || ""); } catch (e) { /* ignore */ }
+                window.location.href = "/ork/claims";
+                return;
+              }
+              afterAction(res);
+            })
+            .catch(function (err) {
+              if (stEl) stEl.textContent = (err && err.message) || "Ошибка";
+            });
+        }
+      );
+    }
   }
 
   function renderClaimActionForm(data, c) {
@@ -2596,9 +2674,57 @@
     return '<div class="ork-action-form" id="ork-action-form">' + inner + '<span class="ork-status" id="ork-action-status"></span></div>';
   }
 
+  function formatLifecycleWhen(iso) {
+    if (!iso) return "";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    return d.toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  }
+
+  function formatLifecycleDay(iso) {
+    if (!iso) return "";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    return d.toLocaleDateString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit" });
+  }
+
+  function lifecycleBannerHtml(data) {
+    var mode = data.lifecycle_mode;
+    var b = data.lifecycle_banner;
+    if (!mode || mode === "active" || !b) return "";
+    var when = formatLifecycleWhen(b.at);
+    var who = b.by ? " · " + b.by : "";
+    var reason = b.reason ? " · " + b.reason : "";
+    if (mode === "archived") {
+      return '<section class="ork-claim-card ork-claim-card--accent"><p class="ork-lifecycle-note">' +
+        "<strong>Рекламация в архиве:</strong> с " + esc(when) + esc(who) + esc(reason) +
+        ".<br>Не участвует в сроках, дашборде и напоминаниях, агенты по ней не работают. Данные только для просмотра.</p></section>";
+    }
+    var purge = b.at ? new Date(b.at).getTime() + 30 * 86400000 : null;
+    var purgeTxt = purge ? formatLifecycleDay(new Date(purge).toISOString()) : "";
+    return '<section class="ork-claim-card ork-claim-card--accent ork-claim-card--danger"><p class="ork-lifecycle-note">' +
+      "<strong>Рекламация удалена:</strong> с " + esc(when) + esc(who) + esc(reason) +
+      ".<br>Сотрудники её не видят, агенты по ней не работают. Удалится окончательно " + esc(purgeTxt) +
+      ". До этой даты администратор может восстановить её на вкладке «Архив».</p></section>";
+  }
+
   function renderClaimActionBar(data, c, mine) {
     var canEdit = data.canEditClaimActions;
+    var canArchive = data.canArchiveClaimActions;
     var isExpert = data.isExpertViewer;
+    var lifecycle = data.lifecycle_mode || "active";
+    if (lifecycle === "deleted" && data.canManageDeletedClaims) {
+      return '<div class="ork-claim-actions"><button type="button" class="workspace-button workspace-button--primary" data-claim-restore>Восстановить</button>' +
+        '<div class="ork-menu-wrap"><button type="button" class="workspace-button workspace-button--secondary" id="ork-more-menu-btn" aria-expanded="false" aria-haspopup="true">Ещё ▾</button>' +
+        '<div class="ork-dropdown clients-hidden" id="ork-more-menu" role="menu">' +
+        '<button type="button" role="menuitem" class="ork-menu-danger" data-claim-purge>Удалить навсегда</button></div></div></div>';
+    }
+    if (lifecycle === "archived" && canArchive) {
+      return '<div class="ork-claim-actions"><button type="button" class="workspace-button workspace-button--primary" data-claim-unarchive>Вернуть из архива</button>' +
+        '<div class="ork-menu-wrap"><button type="button" class="workspace-button workspace-button--secondary" id="ork-more-menu-btn" aria-expanded="false" aria-haspopup="true">Ещё ▾</button>' +
+        '<div class="ork-dropdown clients-hidden" id="ork-more-menu" role="menu">' +
+        '<button type="button" role="menuitem" class="ork-menu-danger" data-claim-delete>Удалить</button></div></div></div>';
+    }
     if (!canEdit && !isExpert && !data.canComment) return "";
     var closed = Boolean(c.closed_at);
     var needs = needYouRequiresAction(data, mine);
@@ -2617,6 +2743,9 @@
         (data.compensation_action && data.compensation_action.available
           ? '<button type="button" role="menuitem" data-claim-action="compensation">Отметить возмещение</button>'
           : "") +
+        (canArchive ? '<span class="ork-menu-sep" role="separator"></span>' +
+          '<button type="button" role="menuitem" data-claim-archive>В архив</button>' +
+          '<button type="button" role="menuitem" class="ork-menu-danger" data-claim-delete>Удалить</button>' : "") +
         "</div></div>";
     } else if (isExpert || data.canComment) {
       actions += '<button type="button" class="workspace-button workspace-button--secondary" data-claim-action="comment">Комментарий</button>';
@@ -2636,7 +2765,7 @@
       '<div class="ork-claim-head__row ork-claim-head__row--top">' +
       '<div class="ork-claim-head__top-left">' +
       '<a class="ork-claim-back-link" href="/ork/claims' + esc(window.location.search || "") + '">← Все рекламации</a>' +
-      claimDueHeadHtml(c.sla_due_at, c.sla) + renderClaimFlags(badges) + "</div>" +
+      claimDueHeadHtml(c.sla_due_at, c.sla, data.lifecycle_mode) + renderClaimFlags(badges) + "</div>" +
       renderClaimActionBar(data, c, mine || []) +
       "</div>" +
       '<div class="ork-claim-head__row ork-claim-head__row--meta">' +
@@ -2682,7 +2811,7 @@
         renderClaimActionForm(data, c) +
         "</div>"
       : "";
-    var needYou = renderNeedYouBlock(data, c, mine);
+    var needYou = data.lifecycle_mode && data.lifecycle_mode !== "active" ? lifecycleBannerHtml(data) : renderNeedYouBlock(data, c, mine);
     var body = "";
     if (showFull) {
       var paneHtml = "";
@@ -2703,7 +2832,10 @@
     } else {
       body = '<div class="ork-claim-layout ork-claim-layout--manager">' + managerViewCard(mv, data) + "</div>";
     }
-    root.innerHTML = renderClaimFlash() + testBanner + titleBlock + shell + actionCard + needYou + body;
+    var lcModal = claimLifecycleModal && window.OrkClaimLifecycleUi
+      ? window.OrkClaimLifecycleUi.renderModalHtml(esc, claimLifecycleModal, meCache)
+      : "";
+    root.innerHTML = renderClaimFlash() + testBanner + titleBlock + shell + actionCard + needYou + body + lcModal;
     bindClaimInteractions(root, data);
     scrollStageScaleToCurrent(root);
   }
@@ -2722,6 +2854,7 @@
 
   function handleLoadError(err) {
     if (err && err.status === 403) return showState("Нет доступа", "Раздел «Рекламации» доступен участникам ОРК, РОП и менеджерам по своим клиентам.");
+    if (err && err.status === 404 && err.code === "claim_deleted") return showState("Рекламация удалена", "");
     if (err && err.status === 404) return showState("Не найдено", "Претензия не найдена или недоступна.");
     showState("Ошибка", (err && err.message) || "Повторите попытку позже.");
   }

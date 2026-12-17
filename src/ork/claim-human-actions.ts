@@ -11,6 +11,8 @@ import { OrkError } from "./errors";
 import { OrkValidationError } from "./validate";
 import { withTx, loadOrkSettings, secondApproverReasons } from "./service";
 import { EFFECTIVE_USER_B24_SQL } from "../shared/b24-user-id";
+import type { OrkActor } from "./access";
+import { assertClaimHumanMutationAllowed } from "./claim-lifecycle";
 
 export { syncDraftDecisionsAfterAgentDrafts } from "./claim-draft-state";
 
@@ -93,16 +95,18 @@ function parseCommentCategory(raw: unknown, fallback: string | null): string {
 export async function assignClaimResponsible(
   pool: Pool,
   claimId: string,
-  actorUserId: string,
-  actorName: string,
+  actor: OrkActor,
   assigneeUserId: string,
 ): Promise<{ message: string; outboxId: number | null }> {
+  const actorUserId = actor.userId;
+  const actorName = actor.fullName;
   if (!assigneeUserId) throw new OrkValidationError("user_id: обязательное поле.");
   const team = await listOrkTeamAssignees(pool);
   if (!team.some((t) => t.user_id === assigneeUserId)) {
     throw new OrkValidationError("Выберите активного сотрудника команды ОРК.");
   }
   const result = await withTx(pool, async (db) => {
+    await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
     const claim = await db.query<{
       b24_task_id: string;
       claim_no: string;
@@ -111,11 +115,10 @@ export async function assignClaimResponsible(
       manual_by: string | null;
     }>(
       `SELECT b24_task_id::text, claim_no, test_mode, responsible_user_id::text, manual_by::text
-         FROM ork_claims WHERE id = $1::uuid FOR UPDATE`,
+         FROM ork_claims WHERE id = $1::uuid`,
       [claimId],
     );
-    const row = claim.rows[0];
-    if (!row) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const row = claim.rows[0]!;
     if (row.manual_by && row.manual_by !== actorUserId) {
       throw new OrkError(403, "FORBIDDEN", "Рекламация ведётся вручную другим сотрудником.");
     }
@@ -162,19 +165,20 @@ export async function assignClaimResponsible(
 export async function patchClaimStageByHuman(
   pool: Pool,
   claimId: string,
-  actorUserId: string,
-  actorName: string,
+  actor: OrkActor,
   stage: string | null,
   workComment: string | null,
   otherChanges: Array<{ field: ClaimHumanField; before: unknown; after: unknown }>,
 ): Promise<{ message: string | null; outboxId: number | null; unchangedStage: boolean }> {
+  const actorUserId = actor.userId;
+  const actorName = actor.fullName;
   const result = await withTx(pool, async (db) => {
+    await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
     const claim = await db.query<{ b24_task_id: string; claim_no: string; test_mode: boolean; stage: string | null; manual_by: string | null }>(
-      `SELECT b24_task_id::text, claim_no, test_mode, stage, manual_by::text FROM ork_claims WHERE id = $1::uuid FOR UPDATE`,
+      `SELECT b24_task_id::text, claim_no, test_mode, stage, manual_by::text FROM ork_claims WHERE id = $1::uuid`,
       [claimId],
     );
-    const row = claim.rows[0];
-    if (!row) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const row = claim.rows[0]!;
     if (row.manual_by && row.manual_by !== actorUserId) {
       throw new OrkError(403, "FORBIDDEN", "Рекламация ведётся вручную другим сотрудником.");
     }
@@ -356,11 +360,13 @@ export async function buildHumanApprovalForm(
 export async function requestApprovalByHuman(
   pool: Pool,
   claimId: string,
-  actorUserId: string,
-  actorName: string,
+  actor: OrkActor,
   input: { stage: string; approverUserId: string | null; question: string },
 ): Promise<{ message: string; approvalId: string; outboxId: number | null }> {
+  const actorUserId = actor.userId;
+  const actorName = actor.fullName;
   const result = await withTx(pool, async (db) => {
+    await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
     const claim = await db.query<{
       id: string;
       b24_task_id: string;
@@ -383,8 +389,7 @@ export async function requestApprovalByHuman(
          FROM ork_claims WHERE id = $1::uuid FOR UPDATE`,
       [claimId],
     );
-    const row = claim.rows[0];
-    if (!row) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const row = claim.rows[0]!;
     if (row.closed_at) throw new OrkError(409, "CLAIM_CLOSED", "Претензия закрыта.");
     const settings = await loadOrkSettings(db);
     const amount = row.amount_estimate !== null ? Number(row.amount_estimate) : null;
@@ -508,11 +513,15 @@ export async function requestApprovalByHuman(
 export async function requestClaimExpert(
   pool: Pool,
   claimId: string,
-  actorUserId: string,
-  actorName: string,
+  actor: OrkActor,
   expertUserId: string,
   questionRaw: string,
 ): Promise<{ message: string; outboxId: number | null }> {
+  const actorUserId = actor.userId;
+  const actorName = actor.fullName;
+  await withTx(pool, async (db) => {
+    await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
+  });
   const experts = await listActiveProjectExperts(pool);
   const expert = experts.find((e) => e.user_id === expertUserId);
   if (!expert) throw new OrkValidationError("Выберите активного эксперта.");
@@ -526,14 +535,14 @@ export async function requestClaimExpert(
   }
   const question = questionRaw.trim() || "Нужно мнение эксперта по рекламации.";
   const result = await withTx(pool, async (db) => {
+    await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
     const open = await loadOpenExpertRequest(db, claimId);
     if (open) throw new OrkError(409, "EXPERT_REQUEST_OPEN", "Уже есть открытый запрос эксперту.");
     const claim = await db.query<{ b24_task_id: string; claim_no: string; test_mode: boolean }>(
       `SELECT b24_task_id::text, claim_no, test_mode FROM ork_claims WHERE id=$1::uuid`,
       [claimId],
     );
-    const row = claim.rows[0];
-    if (!row) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const row = claim.rows[0]!;
     const ins = await db.query<{ id: string; requested_at: Date }>(
       `INSERT INTO ork_claim_expert_requests (claim_id, expert_user_id, question_text, requested_by_user_id)
        VALUES ($1::uuid, $2::uuid, $3, $4::uuid)
@@ -583,12 +592,14 @@ export async function requestClaimExpert(
 export async function addClaimCommentWithCategory(
   pool: Pool,
   claimId: string,
-  userId: string,
+  actor: OrkActor,
   text: string,
   category: string | null,
   options: { expertReply?: boolean },
 ): Promise<{ eventId: number; expertClosed: boolean; outboxId: number | null; claimNo: string }> {
+  const userId = actor.userId;
   const r = await withTx(pool, async (db) => {
+    await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
     const claim = await db.query<{ b24_task_id: string; claim_no: string; test_mode: boolean; category: string | null; stage: string | null; manual_by: string | null }>(
       `SELECT b24_task_id::text, claim_no, test_mode, category, stage, manual_by::text FROM ork_claims WHERE id=$1::uuid`,
       [claimId],

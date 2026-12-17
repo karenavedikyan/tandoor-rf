@@ -19,6 +19,11 @@ import {
 import { formatOrkStageAgentLine, resolveOrkAgentTitle } from "./stage-catalog";
 import { loadOrkAgentTitleCatalog } from "./agents-catalog";
 import { actorIsProjectExpert } from "./profile-roles";
+import {
+  canArchiveDeleteClaims,
+  canManageDeletedClaims,
+  ORK_CLAIM_SOFT_DELETE_RETENTION_DAYS,
+} from "./claim-lifecycle";
 import { loadOrkSettings } from "./service";
 import { loadAgentLinkStatus } from "./agent-link-status";
 import { manualLeadExecutorLabel } from "./claim-manual-lead";
@@ -99,7 +104,8 @@ export type OrkClaimListItem = Record<string, unknown>;
 export type OrkClaimsListResponse = {
   items: OrkClaimListItem[];
   truncated: boolean;
-  tabs: { open: number; waiting_me: number; overdue: number; closed: number };
+  tabs: { open: number; waiting_me: number; overdue: number; closed: number; arch: number };
+  capabilities: { archive_actions: boolean; manage_deleted: boolean };
   agent_link: Awaited<ReturnType<typeof loadAgentLinkStatus>>;
 };
 
@@ -113,6 +119,13 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
   const slaNorms = slaNormsFromSettings(slaSettings);
   const isExpert = actorIsProjectExpert(actor.orkRoles);
   const hideContacts = !canSeeClientContacts(actor);
+  const manageDeleted = canManageDeletedClaims(actor);
+  const archiveActions = canArchiveDeleteClaims(actor) && !isExpert;
+  const lifecycleSql = isExpert
+    ? "c.archived_at IS NULL AND c.deleted_at IS NULL"
+  : manageDeleted
+      ? "(c.deleted_at IS NULL OR c.deleted_at IS NOT NULL)"
+      : "c.deleted_at IS NULL";
 
   const r = await pool.query(
     `SELECT c.id::text, c.claim_no, c.b24_task_id::text, c.client_name, c.client_inn, c.client_phone,
@@ -122,12 +135,16 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
             c.closed_at, c.sla, c.lk_client_guid::text,
             c.srv_contractor_name, c.responsible_user_id::text, ru.full_name AS responsible_full_name,
             c.manual_by::text, mu.full_name AS manual_by_name, c.lk_source,
+            c.archived_at, c.archive_reason, c.deleted_at, c.delete_reason,
+            au.full_name AS archived_by_name, du.full_name AS deleted_by_name,
             NULLIF(TRIM(ag.title), '') AS stage_agent_title
        FROM ork_claims c
        LEFT JOIN ork_agents ag ON ag.code = c.current_agent_code AND ag.section = 'ork'
        LEFT JOIN users ru ON ru.id = c.responsible_user_id
        LEFT JOIN users mu ON mu.id = c.manual_by
-      WHERE (${scope.sql})
+       LEFT JOIN users au ON au.id = c.archived_by
+       LEFT JOIN users du ON du.id = c.deleted_by
+      WHERE (${scope.sql}) AND (${lifecycleSql})
       ORDER BY c.updated_at DESC
       LIMIT $${limitParam}`,
     [...params, claimsListFetchLimit() + 1],
@@ -252,7 +269,8 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
     }
   }
 
-  let tabs = { open: 0, waiting_me: 0, overdue: 0, closed: 0 };
+  let tabs = { open: 0, waiting_me: 0, overdue: 0, closed: 0, arch: 0 };
+  const retentionMs = ORK_CLAIM_SOFT_DELETE_RETENTION_DAYS * 24 * 60 * 60 * 1000;
   const items: OrkClaimListItem[] = rows.map((row) => {
     const id = row.id as string;
     const fields = (row.fields ?? {}) as Record<string, unknown>;
@@ -260,6 +278,11 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
     const clientExt = (fields.client_ext ?? {}) as Record<string, unknown>;
     const guid = row.lk_client_guid as string | null;
     const enrich = guid ? mergeClientEnrichment(enrichMap.get(guid) ?? emptyClientEnrichment, clientExt, String(row.manager_name ?? "")) : mergeClientEnrichment(emptyClientEnrichment, clientExt, String(row.manager_name ?? ""));
+    const archivedAt = row.archived_at as Date | null;
+    const deletedAt = row.deleted_at as Date | null;
+    const isArchivedRow = archivedAt != null;
+    const isDeletedRow = deletedAt != null;
+    const isActiveRow = !isArchivedRow && !isDeletedRow;
     const closed = Boolean(row.closed_at);
     const slaComputed = computeClaimSla({
       stage: row.stage as string | null,
@@ -278,11 +301,16 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
     });
     const repeat = Array.isArray(row.repeat_of) && (row.repeat_of as string[]).length > 0;
     const slaKey = slaBucket(closed, slaComputed.sla);
-    if (closed) tabs.closed += 1;
-    else {
-      tabs.open += 1;
-      if (waitingMe) tabs.waiting_me += 1;
-      if (slaKey === "overdue") tabs.overdue += 1;
+    if (isActiveRow) {
+      if (closed) tabs.closed += 1;
+      else {
+        tabs.open += 1;
+        if (waitingMe) tabs.waiting_me += 1;
+        if (slaKey === "overdue") tabs.overdue += 1;
+      }
+    } else if (!isExpert) {
+      const inArchiveTab = isDeletedRow ? manageDeleted : isArchivedRow;
+      if (inArchiveTab) tabs.arch += 1;
     }
     const category = row.category as string | null;
     const catLabel = category ? ORK_CATEGORIES[category] ?? category : "";
@@ -377,6 +405,17 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
       waiting_me: waitingMe,
       client_is_top: row.client_is_top,
       client_is_key: row.client_is_key,
+      list_bucket: isActiveRow ? "active" : "archive",
+      archived_at: archivedAt,
+      archive_reason: row.archive_reason ?? null,
+      archived_by_name: row.archived_by_name ?? null,
+      deleted_at: isDeletedRow && manageDeleted ? deletedAt : null,
+      delete_reason: isDeletedRow && manageDeleted ? row.delete_reason ?? null : null,
+      deleted_by_name: isDeletedRow && manageDeleted ? row.deleted_by_name ?? null : null,
+      purge_due_at:
+        isDeletedRow && manageDeleted && deletedAt
+          ? new Date(deletedAt.getTime() + retentionMs)
+          : null,
     };
     if (isExpert && category) {
       item.cat = ORK_EXPERT_CATEGORY_LABELS[category as keyof typeof ORK_EXPERT_CATEGORY_LABELS] ?? catLabel;
@@ -384,5 +423,11 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
     return item;
   });
 
-  return { items, truncated, tabs, agent_link: agentLink };
+  return {
+    items,
+    truncated,
+    tabs,
+    capabilities: { archive_actions: archiveActions, manage_deleted: manageDeleted },
+    agent_link: agentLink,
+  };
 }
