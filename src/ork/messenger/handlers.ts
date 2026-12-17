@@ -24,6 +24,7 @@ function decisionReply(result: DecisionResult, decision: string): string {
   if (result.kind === "partial") return "Ваше «Ок» сохранено. Ждём второго согласующего.";
   if (result.kind === "already_decided" || result.kind === "closed") return "Решение по этому запросу уже принято.";
   if (result.kind === "not_approver") return "Этот запрос адресован другому согласующему.";
+  if (result.kind === "reassigned") return "Запрос переназначен другому согласующему.";
   return "Запрос не найден.";
 }
 
@@ -32,7 +33,15 @@ async function resolveActorForApproval(
   approvalId: string,
   lkUserId: string,
 ): Promise<{ approverUserId: string; actorUserId: string; actorLabel: string } | null> {
-  const direct = await client.query("SELECT 1 FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid", [approvalId, lkUserId]);
+  const removed = await client.query(
+    "SELECT 1 FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid AND closed_without_decision",
+    [approvalId, lkUserId],
+  );
+  if (removed.rowCount) return null;
+  const direct = await client.query(
+    "SELECT 1 FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid AND NOT closed_without_decision",
+    [approvalId, lkUserId],
+  );
   if (direct.rowCount) {
     const name = await client.query<{ full_name: string }>("SELECT full_name FROM users WHERE id=$1::uuid", [lkUserId]);
     return { approverUserId: lkUserId, actorUserId: lkUserId, actorLabel: name.rows[0]?.full_name ?? "" };
@@ -43,7 +52,7 @@ async function resolveActorForApproval(
        JOIN user_work_settings ws ON ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $2::uuid
        JOIN users u ON u.id = aa.user_id
        JOIN users d ON d.id = ws.deputy_user_id
-      WHERE aa.approval_id = $1 AND aa.decision IS NULL
+      WHERE aa.approval_id = $1 AND aa.decision IS NULL AND NOT aa.closed_without_decision
       LIMIT 1`,
     [approvalId, lkUserId],
   );

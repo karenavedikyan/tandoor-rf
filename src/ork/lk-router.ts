@@ -108,7 +108,17 @@ async function resolveApprovalActor(
   approvalId: string,
   lkUserId: string,
 ): Promise<{ approverUserId: string; actorUserId: string; actorLabel: string } | null> {
-  const direct = await pool.query("SELECT 1 FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid", [approvalId, lkUserId]);
+  const removed = await pool.query(
+    "SELECT 1 FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid AND closed_without_decision",
+    [approvalId, lkUserId],
+  );
+  if (removed.rowCount) {
+    throw new OrkError(409, "REASSIGNED", "Запрос переназначен другому согласующему.");
+  }
+  const direct = await pool.query(
+    "SELECT 1 FROM ork_approval_approvers WHERE approval_id=$1 AND user_id=$2::uuid AND NOT closed_without_decision",
+    [approvalId, lkUserId],
+  );
   if (direct.rowCount) {
     const name = await pool.query<{ full_name: string }>("SELECT full_name FROM users WHERE id=$1::uuid", [lkUserId]);
     return { approverUserId: lkUserId, actorUserId: lkUserId, actorLabel: name.rows[0]?.full_name ?? "" };
@@ -119,7 +129,7 @@ async function resolveApprovalActor(
        JOIN user_work_settings ws ON ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $2::uuid
        JOIN users u ON u.id = aa.user_id
        JOIN users d ON d.id = ws.deputy_user_id
-      WHERE aa.approval_id = $1 AND aa.decision IS NULL
+      WHERE aa.approval_id = $1 AND aa.decision IS NULL AND NOT aa.closed_without_decision
       LIMIT 1`,
     [approvalId, lkUserId],
   );
@@ -190,7 +200,7 @@ async function inboxFor(pool: Pool, actor: OrkActor) {
        FROM ork_approval_approvers aa
        JOIN ork_approvals a ON a.id = aa.approval_id
        JOIN ork_claims c ON c.id = a.claim_id
-      WHERE aa.decision IS NULL AND a.status = 'pending'
+      WHERE aa.decision IS NULL AND NOT aa.closed_without_decision AND a.status = 'pending'
         AND (aa.user_id = $1::uuid OR EXISTS (
           SELECT 1 FROM user_work_settings ws
           WHERE ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $1::uuid
@@ -234,7 +244,7 @@ export function createOrkLkRouter(): express.Router {
     const adminNotify = await loadAdminNotifySettings(pool);
     const count = await pool.query<{ n: number }>(
       `SELECT COUNT(*)::int AS n FROM ork_approval_approvers aa JOIN ork_approvals a ON a.id=aa.approval_id
-        WHERE aa.decision IS NULL AND a.status='pending'
+        WHERE aa.decision IS NULL AND NOT aa.closed_without_decision AND a.status='pending'
           AND (aa.user_id=$1::uuid OR EXISTS (
             SELECT 1 FROM user_work_settings ws
             WHERE ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $1::uuid
@@ -604,7 +614,8 @@ export function createOrkLkRouter(): express.Router {
               a.status, a.decision, a.decided_at, a.created_at, a.rules_applied,
               COALESCE((SELECT json_agg(json_build_object('userId', aa.user_id, 'name', u.full_name, 'role', aa.ork_role,
                   'reason', aa.reason, 'decision', aa.decision, 'comment', aa.comment, 'channel', aa.channel,
-                  'decidedAt', aa.decided_at, 'maxDelivery', aa.max_delivery_status, 'edited_draft_text', aa.edited_draft_text)
+                  'decidedAt', aa.decided_at, 'maxDelivery', aa.max_delivery_status, 'edited_draft_text', aa.edited_draft_text,
+                  'closed_without_decision', aa.closed_without_decision, 'closed_note', aa.closed_note)
                   ORDER BY aa.created_at)
                  FROM ork_approval_approvers aa JOIN users u ON u.id=aa.user_id WHERE aa.approval_id=a.id), '[]'::json) AS approvers
          FROM ork_approvals a WHERE a.claim_id=$1::uuid ORDER BY a.created_at DESC`,
@@ -1115,6 +1126,10 @@ export function createOrkLkRouter(): express.Router {
       channel: "lk",
     });
     if (result.kind === "not_found" || result.kind === "not_approver") throw new OrkError(404, "NOT_FOUND", "Запрос не найден.");
+    if (result.kind === "reassigned") {
+      fail(res, 409, "REASSIGNED", "Запрос переназначен другому согласующему.");
+      return null;
+    }
     if (result.kind === "already_decided" || result.kind === "closed") {
       fail(res, 409, "ALREADY_DECIDED", "Решение по этому запросу уже принято.");
       return null;

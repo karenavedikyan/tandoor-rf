@@ -3,7 +3,8 @@ import { OrkError } from "./errors";
 import { OrkValidationError } from "./validate";
 import { loadAdminNotifySettings } from "./admin-copy";
 import { countOpenOrkClaims } from "./executor";
-import { loadOrkSettings } from "./service";
+import { loadOrkSettings, withTx } from "./service";
+import { evaluateStoredRuleBroken } from "./approval-resolve";
 
 const LK_APPROVER_ROLE_CODES = new Set([
   "ork_specialist", "rop", "director", "regional_manager", "manager", "logistic",
@@ -31,12 +32,20 @@ export async function listApprovalSettings(pool: Pool) {
   );
   const byAction = new Map<string, Record<string, { approver_kind: string; approver_user_id: string | null; approver_role: string | null; broken: boolean }>>();
   for (const row of categoryRows.rows) {
+    const broken =
+      row.broken
+      || (await evaluateStoredRuleBroken(pool, {
+        approver_kind: row.approver_kind as "none" | "user" | "role",
+        approver_user_id: row.approver_user_id,
+        approver_role: row.approver_role,
+        broken: row.broken,
+      }, null));
     const map = byAction.get(row.action_code) ?? {};
     map[row.category] = {
       approver_kind: row.approver_kind,
       approver_user_id: row.approver_user_id,
       approver_role: row.approver_role,
-      broken: row.broken,
+      broken,
     };
     byAction.set(row.action_code, map);
   }
@@ -129,37 +138,39 @@ export async function updateApprovalRule(
   body: { approverKind: "none" | "user" | "role"; approverUserId?: string | null; approverRole?: string | null },
 ) {
   assertApprovalApproverBody(body);
-  const prior = await pool.query(`SELECT * FROM ork_approval_rules WHERE action_code = $1`, [actionCode]);
-  if (!prior.rowCount) throw new OrkError(404, "NOT_FOUND", "Действие не найдено.");
-  const requiresApproval = body.approverKind !== "none";
-  await pool.query(
-    `UPDATE ork_approval_rules SET approver_kind=$2, approver_user_id=$3::uuid, approver_role=$4,
-        broken=FALSE, updated_at=NOW(), updated_by=$5::uuid WHERE action_code=$1`,
-    [actionCode, body.approverKind, body.approverUserId ?? null, body.approverRole ?? null, actorUserId],
-  );
-  await pool.query(
-    `UPDATE ork_approval_actions SET requires_approval=$2 WHERE code=$1 AND section='ork'`,
-    [actionCode, requiresApproval],
-  );
-  if (body.approverKind === "none") {
-    const cats = await pool.query<{ category: string }>(
-      `SELECT category FROM ork_approval_category_rules WHERE action_code=$1`,
-      [actionCode],
+  await withTx(pool, async (db) => {
+    const prior = await db.query(`SELECT * FROM ork_approval_rules WHERE action_code = $1`, [actionCode]);
+    if (!prior.rowCount) throw new OrkError(404, "NOT_FOUND", "Действие не найдено.");
+    const requiresApproval = body.approverKind !== "none";
+    await db.query(
+      `UPDATE ork_approval_rules SET approver_kind=$2, approver_user_id=$3::uuid, approver_role=$4,
+          broken=FALSE, updated_at=NOW(), updated_by=$5::uuid WHERE action_code=$1`,
+      [actionCode, body.approverKind, body.approverUserId ?? null, body.approverRole ?? null, actorUserId],
     );
-    await pool.query(`DELETE FROM ork_approval_category_rules WHERE action_code=$1`, [actionCode]);
-    for (const row of cats.rows) {
-      await pool.query(
-        `INSERT INTO ork_approval_rule_audit (actor_user_id, target, category, before, after)
-         VALUES ($1::uuid, $2, $3, '{"removed":"general_none"}'::jsonb, '{}'::jsonb)`,
-        [actorUserId, actionCode, row.category],
+    await db.query(
+      `UPDATE ork_approval_actions SET requires_approval=$2 WHERE code=$1 AND section='ork'`,
+      [actionCode, requiresApproval],
+    );
+    if (body.approverKind === "none") {
+      const cats = await db.query<{ category: string; approver_kind: string; approver_user_id: string | null; approver_role: string | null; broken: boolean }>(
+        `SELECT category, approver_kind, approver_user_id::text, approver_role, broken FROM ork_approval_category_rules WHERE action_code=$1`,
+        [actionCode],
       );
+      await db.query(`DELETE FROM ork_approval_category_rules WHERE action_code=$1`, [actionCode]);
+      for (const row of cats.rows) {
+        await db.query(
+          `INSERT INTO ork_approval_rule_audit (actor_user_id, target, category, before, after)
+           VALUES ($1::uuid, $2, $3, $4::jsonb, '{}'::jsonb)`,
+          [actorUserId, actionCode, row.category, JSON.stringify(row)],
+        );
+      }
     }
-  }
-  await pool.query(
-    `INSERT INTO ork_approval_rule_audit (actor_user_id, target, before, after)
-     VALUES ($1::uuid, $2, $3::jsonb, $4::jsonb)`,
-    [actorUserId, actionCode, JSON.stringify(prior.rows[0]), JSON.stringify(body)],
-  );
+    await db.query(
+      `INSERT INTO ork_approval_rule_audit (actor_user_id, target, before, after)
+       VALUES ($1::uuid, $2, $3::jsonb, $4::jsonb)`,
+      [actorUserId, actionCode, JSON.stringify(prior.rows[0]), JSON.stringify(body)],
+    );
+  });
 }
 
 export async function updateSecondRule(pool: Pool, actorUserId: string, body: Record<string, unknown>) {
