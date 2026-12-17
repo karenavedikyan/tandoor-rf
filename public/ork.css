@@ -1645,3 +1645,4 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
 @media (min-width: 1000px) {
   .ork-route-step__row { min-height: 45px; max-height: 60px; }
 }
+.ork-route-footer .pc-link[hidden] { display: none !important; }

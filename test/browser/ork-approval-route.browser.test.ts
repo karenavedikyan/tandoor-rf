@@ -164,6 +164,22 @@ describe("ORK approval route (browser)", { concurrency: false }, () => {
     return Number((await el.innerText()).trim());
   }
 
+  async function isUiVisible(page: Awaited<ReturnType<typeof openClaimPath>>, selector: string) {
+    const loc = page.locator(selector);
+    if ((await loc.count()) === 0) return false;
+    return loc.first().evaluate((el) => {
+      const st = getComputedStyle(el);
+      const box = el.getBoundingClientRect();
+      return (
+        st.display !== "none" &&
+        st.visibility !== "hidden" &&
+        Number(st.opacity) > 0 &&
+        box.width > 0 &&
+        box.height > 0
+      );
+    });
+  }
+
   async function pickInDialog(page: Awaited<ReturnType<typeof openSettings>>, selector: string) {
     await page.locator(selector).click();
     await page.waitForSelector("#ork-settings-pick[open]", { timeout: 5000 });
@@ -253,6 +269,7 @@ describe("ORK approval route (browser)", { concurrency: false }, () => {
     let page = await openClaimPath(headCookie, "light", 1280, "/opt/cursor/artifacts/ork-approval-path-1280-light-original.png");
     assert.equal(await pathTabCount(page), 0);
     assert.ok((await page.locator(".ork-route-step").allTextContents()).every((t) => !t.includes("M1")));
+    assert.equal(await isUiVisible(page, "[data-route-reset-all]"), false);
 
     const p4Step = page.locator('.ork-route-step[data-route-step="P4"]');
     await p4Step.locator('.ork-route-slot[data-route-slot="1"]').click();
@@ -261,6 +278,7 @@ describe("ORK approval route (browser)", { concurrency: false }, () => {
   await page.locator('.ork-route-inline-picker[data-route-picker-for="P4"] .ork-picker-item[data-route-pick="user"]').first().click();
     await page.waitForSelector('.ork-route-step[data-route-step="P4"] .ork-chip--only-here', { timeout: 15_000 });
     assert.equal(await pathTabCount(page), 1);
+    assert.equal(await isUiVisible(page, "[data-route-reset-all]"), true);
     let p4Label = await p4Step.locator('.ork-route-slot[data-route-slot="1"] .ork-picker__label').innerText();
     assert.match(p4Label, /Админ|Директор|Облучкова|Исполнитель/);
 
@@ -310,6 +328,7 @@ describe("ORK approval route (browser)", { concurrency: false }, () => {
     await p4Step.locator("[data-route-reset-step]").click();
     await page.waitForFunction(() => !document.querySelector('.ork-route-step[data-route-step="P4"] .ork-chip--only-here'), { timeout: 15_000 });
     assert.equal(await pathTabCount(page), 0);
+    assert.equal(await isUiVisible(page, "[data-route-reset-all]"), false);
     const resetNote = await p4Step.locator("[data-route-note-for]").innerText();
     assert.match(resetNote, /возвращён|правилам/i);
 
@@ -323,7 +342,11 @@ describe("ORK approval route (browser)", { concurrency: false }, () => {
         await page.waitForSelector('.ork-route-step[data-route-step="' + val + '"] .ork-chip--only-here', { timeout: 15_000 });
         assert.ok(await pathTabCount(page) >= 1);
         await page.locator("[data-route-reset-all]").click();
-        await page.waitForFunction(() => document.querySelector("[data-route-reset-all]")?.hasAttribute("hidden"), { timeout: 15_000 });
+        await page.waitForFunction(
+          () => !document.querySelector("[data-route-reset-all]") || getComputedStyle(document.querySelector("[data-route-reset-all]")!).display === "none",
+          { timeout: 15_000 },
+        );
+        assert.equal(await isUiVisible(page, "[data-route-reset-all]"), false);
       }
     }
 
