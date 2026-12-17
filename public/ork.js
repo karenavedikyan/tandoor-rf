@@ -2172,7 +2172,7 @@
         : st.branch_hint === "factory" ? ' <span class="ork-muted">· фабрика</span>' : "";
       var activePick =
         claimRoutePicker && claimRoutePicker.action === st.action_code ? claimRoutePicker.slot : null;
-      var stepOverride = st.has_claim_override || (st.slots || []).some(function (sl) { return sl.claim_override; });
+      var stepOverride = (st.slots || []).some(function (sl) { return sl.claim_override; });
       var mark = stepOverride ? ' <span class="ork-chip ork-chip--only-here">Только здесь</span>' : "";
       var stateMark = st.state_label ? ' <span class="ork-muted ork-route-step__state">' + esc(st.state_label) + "</span>" : "";
       var stepReset = st.can_edit && stepOverride
@@ -2190,8 +2190,7 @@
           var brokenCls = sl.broken ? " ork-route-slot--broken" : "";
           slotsHtml += '<button type="button" class="ork-picker ork-route-slot ork-route-slot--compact' + brokenCls +
             '" data-route-action="' + esc(st.action_code) + '" data-route-slot="' + sl.slot +
-            '" title="' + esc(sl.display_name) + '"><span class="ork-picker__label">' + esc(sl.display_name) +
-            '</span><span class="ork-picker__chev" aria-hidden="true"></span></button>';
+            '"><span class="ork-picker__label">' + esc(sl.display_name) + '</span><span class="ork-picker__chev" aria-hidden="true"></span></button>';
         });
         if (st.can_edit && !(st.slots || []).some(function (sl) { return sl.slot === 2; })) {
           slotsHtml += '<button type="button" class="ork-route-add-second" data-route-add-second="' +
@@ -2632,14 +2631,7 @@
         e.stopPropagation();
         var code = btn.getAttribute("data-route-reset-step");
         request("/api/ork/claims/" + encodeURIComponent(c.id) + "/approval-route/" + encodeURIComponent(code), { method: "DELETE" })
-          .then(afterAction)
-          .catch(function (err) {
-            var errEl = root.querySelector('[data-route-error-for="' + code + '"]');
-            if (errEl) {
-              errEl.textContent = (err && err.message) || "Не удалось сбросить.";
-              errEl.classList.remove("clients-hidden");
-            } else actionErr(err);
-          });
+          .then(afterAction).catch(actionErr);
       });
     });
     root.querySelectorAll("[data-route-add-second]").forEach(function (btn) {
