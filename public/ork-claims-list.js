@@ -871,7 +871,7 @@
         }
 
         var colsBtn = state.view === "list"
-          ? '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn" data-cl-cols><span class="ork-cl-iconbtn__ico ork-ico-cols" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">Колонки</span></button>'
+          ? '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn ork-cl-toolbtn--sq" data-cl-cols title="Колонки" aria-label="Колонки"><span class="ork-cl-iconbtn__ico ork-ico-cols" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">Колонки</span></button>'
           : "";
         var colsBtnFs = state.view === "list"
           ? '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn ork-cl-toolbtn--sq" data-cl-cols title="Колонки" aria-label="Колонки"><span class="ork-cl-iconbtn__ico ork-ico-cols" aria-hidden="true"></span></button>'
@@ -963,9 +963,9 @@
         var viewToggle = '<div class="ork-cl-toggle"><button type="button" data-cl-view="list"' + (state.view === "list" ? ' class="ork-cl-toggle__on"' : "") +
           '>Список</button><button type="button" data-cl-view="summary"' + (state.view === "summary" ? ' class="ork-cl-toggle__on"' : "") + ">Сводка</button></div>";
         var fsExitBtn = '<button type="button" class="ork-cl-exit" data-cl-fs-exit>Выйти <span class="ork-cl-exit__esc">Esc</span></button>';
-        var fsBtn = '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn ork-cl-toolbtn--sq" data-cl-fs title="На весь экран" aria-label="На весь экран"><span class="ork-cl-iconbtn__ico ork-ico-fs" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">На весь экран</span></button>';
+        var fsBtn = '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn" data-cl-fs title="На весь экран" aria-label="На весь экран"><span class="ork-cl-iconbtn__ico ork-ico-fs" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">На весь экран</span></button>';
         var resetDotBtn = hasFilterActivity(state)
-          ? '<button type="button" class="pc-link ork-cl-reset-n" data-cl-reset>Сбросить · ' + resetN + "</button>"
+          ? ' · <button type="button" class="pc-link ork-cl-reset-n" data-cl-reset>Сбросить · ' + resetN + "</button>"
           : "";
         var condsRow = "";
         if (!state.fs && (condChips || condCount)) {
