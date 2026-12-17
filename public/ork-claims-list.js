@@ -720,37 +720,8 @@
   }
 
   function renderLifecycleModalHtml(esc, me) {
-    if (!lifecycleModal) return "";
-    var m = lifecycleModal;
-    var rows = m.rows || [];
-    var n = rows.length;
-    var one = n === 1 ? rows[0] : null;
-    var titles = {
-      archive: one ? "В архив №" + one.num + "?" : "В архив " + n + " рекламации?",
-      delete: one ? "Удалить №" + one.num + "?" : "Удалить " + n + " рекламации?",
-      purge: one ? "Удалить №" + one.num + " навсегда?" : "Удалить " + n + " рекламации навсегда?",
-    };
-    var bodies = {
-      archive: "Рекламации пропадут из списка, дашборда и напоминаний, агенты перестанут по ним работать. Вернуть можно на вкладке «Архив».",
-      delete: me && me.user && me.user.canManageDeletedClaims
-        ? 'Вернуть можно 30 дней: вкладка «Архив», «Удалённые».'
-        : "Рекламации пропадут у всех сотрудников, агенты перестанут по ним работать. Администратор может вернуть их в течение 30 дней. Потом они удалятся окончательно.",
-      purge: "Удаление безвозвратное: вместе с рекламацией удалятся согласования, черновики и ход работы. Задачи в Битрикс24 останутся. Удаление запишется в журнал.",
-    };
-    var reasonBlock = m.kind === "purge"
-      ? '<label class="ork-lc-field">Подтверждение<input class="field__input" data-lc-confirm placeholder="' +
-        esc(one ? one.num : String(n)) + '" value="' + esc(m.confirm || "") + '"></label>'
-      : '<label class="ork-lc-field">Причина, необязательно<input class="field__input" data-lc-reason maxlength="120" value="' + esc(m.reason || "") + '"></label>';
-    var okLabel = m.kind === "archive" ? "В архив" : m.kind === "purge" ? "Удалить навсегда" : "Удалить";
-    var okCls = m.kind === "archive" ? "workspace-button--primary" : "workspace-button--danger";
-    var purgeDisabled = m.kind === "purge" && String(m.confirm || "").trim() !== (one ? one.num : String(n));
-    return '<div class="ork-lc-overlay" data-lc-overlay><div class="ork-lc-modal" role="dialog" aria-modal="true">' +
-      "<h2 class=\"ork-h2\">" + esc(titles[m.kind] || "") + "</h2>" +
-      "<ul class=\"ork-lc-list\">" + lifecycleListPreview(esc, rows) + "</ul>" +
-      "<p class=\"ork-muted\">" + esc(bodies[m.kind] || "") + "</p>" + reasonBlock +
-      '<div class="ork-lc-actions"><button type="button" class="workspace-button workspace-button--secondary" data-lc-cancel>Отмена</button>' +
-      '<button type="button" class="workspace-button ' + okCls + '"' + (purgeDisabled ? " disabled" : "") + " data-lc-ok>" + esc(okLabel) + "</button></div>" +
-      '<p class="ork-status" data-lc-status></p></div></div>';
+    if (!lifecycleModal || !window.OrkClaimLifecycleUi) return "";
+    return window.OrkClaimLifecycleUi.renderModalHtml(esc, lifecycleModal, me);
   }
 
   function bindEsc(state, rerender) {
@@ -772,6 +743,13 @@
       var root = document.getElementById("ork-claims");
       if (!root) return Promise.resolve();
       root.innerHTML = '<p class="ork-muted">Загрузка списка…</p>';
+      try {
+        var savedFlash = sessionStorage.getItem("orkListFlash");
+        if (savedFlash) {
+          ui.listFlash = savedFlash;
+          sessionStorage.removeItem("orkListFlash");
+        }
+      } catch (e) { /* ignore */ }
       return ctx.request("/api/ork/claims").then(function (data) {
         var store = readStore();
         window.OrkClaimsList.render(ctx, data);
@@ -1678,12 +1656,7 @@
           var ids = selectedIds();
           if (!ids.length) return;
           if (state.tab === "arch") {
-            var delOnly = rowsByIds(ids).filter(function (r) { return rowIsDeleted(r); });
-            var archOnly = rowsByIds(ids).filter(function (r) { return !rowIsDeleted(r); });
-            var reqs = [];
-            if (archOnly.length) reqs.push(runLcRequest("unarchive", { ids: archOnly.map(function (r) { return r.id; }) }));
-            else if (delOnly.length) reqs.push(runLcRequest("restore", { ids: delOnly.map(function (r) { return r.id; }) }));
-            if (reqs.length) Promise.all(reqs).catch(function (err) {
+            runLcRequest("unarchive", { ids: ids }).catch(function (err) {
               if (window.orkShowToast) window.orkShowToast((err && err.message) || "Ошибка");
             });
             return;
@@ -1713,7 +1686,11 @@
       if (lcConfirm) {
         lcConfirm.addEventListener("input", function () {
           lifecycleModal.confirm = lcConfirm.value;
-          rerender();
+          if (window.OrkClaimLifecycleUi) window.OrkClaimLifecycleUi.bindModal;
+          var okBtn = root.querySelector("[data-lc-ok]");
+          if (okBtn && window.OrkClaimLifecycleUi) {
+            okBtn.disabled = String(lcConfirm.value).trim() !== window.OrkClaimLifecycleUi.purgeExpect(lifecycleModal);
+          }
         });
         lcConfirm.addEventListener("keydown", function (e) {
           if (e.key === "Enter") { var ok = root.querySelector("[data-lc-ok]"); if (ok) ok.click(); }
