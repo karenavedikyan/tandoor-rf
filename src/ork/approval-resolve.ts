@@ -358,15 +358,19 @@ export async function ensureEscalationApprovers(db: Db, approvalId: string, slot
       `SELECT p.ork_role FROM users u LEFT JOIN ork_profiles p ON p.user_id = u.id AND p.active WHERE u.id=$1::uuid`,
       [uid],
     );
-    await db.query(
+    const ins = await db.query(
       `INSERT INTO ork_approval_approvers (approval_id, user_id, ork_role, reason, approver_slot)
        VALUES ($1, $2::uuid, $3, 'escalation', $4)
        ON CONFLICT (approval_id, user_id) DO UPDATE SET
          approver_slot=EXCLUDED.approver_slot, reason=EXCLUDED.reason,
-         closed_without_decision=FALSE, closed_note=NULL`,
+         closed_without_decision=FALSE, closed_note=NULL
+       WHERE ork_approval_approvers.decision IS NULL
+         AND (NOT ork_approval_approvers.closed_without_decision
+              OR ork_approval_approvers.closed_note LIKE 'Переназначено%'
+              OR ork_approval_approvers.closed_note = 'Маршрут изменён')`,
       [approvalId, uid, prof.rows[0]?.ork_role ?? null, slot],
     );
-    added.push(uid);
+    if ((ins.rowCount ?? 0) > 0) added.push(uid);
   }
   return added;
 }
@@ -477,6 +481,21 @@ export async function resolveApprovers(db: Db, input: ResolveInput): Promise<Res
   }
 
   return out;
+}
+
+/** Все кандидаты каждого слота; на втором — без повтора user_id с первого. */
+export function approversTargetsBySlot(resolved: ResolvedApprover[]): Map<1 | 2, ResolvedApprover[]> {
+  const bySlot = new Map<1 | 2, ResolvedApprover[]>([
+    [1, []],
+    [2, []],
+  ]);
+  for (const r of resolved) {
+    const list = bySlot.get(r.slot)!;
+    if (!list.some((x) => x.userId === r.userId)) list.push(r);
+  }
+  const primaryIds = new Set(bySlot.get(1)!.map((t) => t.userId));
+  bySlot.set(2, bySlot.get(2)!.filter((t) => !primaryIds.has(t.userId)));
+  return bySlot;
 }
 
 /** Уникальные пользователи для списка «Кто согласует» (все кандидаты правила). */

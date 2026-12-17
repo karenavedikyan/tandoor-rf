@@ -308,7 +308,7 @@ describe("ORK approval route (extended)", { concurrency: false }, () => {
     assert.equal(put.status, 201);
     const freshId = put.body.claim_id as string;
     await lk("put", `/claims/${freshId}/approval-route/M2`, "head")
-      .send({ slot1: { approver_kind: "role", approver_role: "ork_specialist" } }).expect(200);
+      .send({ slot1: { approver_kind: "user", approver_user_id: users.spec!.id } }).expect(200);
     const path = await lk("get", `/claims/${freshId}/approval-route`, "head");
     const codes = (path.body.steps as Array<{ action_code: string }>).map((s) => s.action_code);
     assert.ok(codes.includes("M2"));

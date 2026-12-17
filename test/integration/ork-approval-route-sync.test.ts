@@ -175,7 +175,6 @@ describe("ORK approval route sync (open requests)", { concurrency: false }, () =
   });
 
   it("same without active directors on escalation path", async () => {
-    await db.query(`UPDATE users SET status='disabled' WHERE role='director' AND id <> $1::uuid`, [users.director1!.id]);
     await db.query(`DELETE FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [claimId]);
     const aid = await createPendingApproval("Без директоров");
     await request(app)
@@ -183,6 +182,7 @@ describe("ORK approval route sync (open requests)", { concurrency: false }, () =
       .set({ Origin: ORIGIN, "Content-Type": "application/json", Cookie: cookies.director1! })
       .send({ decision: "ok" })
       .expect(200);
+    await db.query(`UPDATE users SET status='disabled' WHERE role='director'`);
     await lk("put", `/claims/${claimId}/approval-route/P4`, "head").send({ slot2: { approver_kind: "none" } }).expect(200);
     const st = await db.query(`SELECT status, decision FROM ork_approvals WHERE id=$1`, [aid]);
     assert.equal(st.rows[0]!.status, "decided");
@@ -280,7 +280,15 @@ describe("ORK approval route sync (open requests)", { concurrency: false }, () =
     await db.query(`UPDATE users SET status='active' WHERE role='director'`);
     const aid = await createPendingApproval("Некому", tid);
     await db.query(`UPDATE users SET status='disabled' WHERE role='director'`);
+    try {
     const before = await db.query(`SELECT COUNT(*)::int AS n FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [localClaimId]);
+    const apprBefore = await db.query(
+      `SELECT user_id::text, approver_slot, decision, closed_without_decision, closed_note FROM ork_approval_approvers WHERE approval_id=$1 ORDER BY user_id`,
+      [aid],
+    );
+    const eventsBefore = await db.query(`SELECT COUNT(*)::int AS n FROM ork_claim_events WHERE claim_id=$1::uuid`, [localClaimId]);
+    const outboxBefore = await db.query(`SELECT COUNT(*)::int AS n FROM ork_agent_webhook_outbox WHERE delivery_id LIKE $1`, [`${aid}:%`]);
+    const auditBefore = await db.query(`SELECT COUNT(*)::int AS n FROM ork_audit_log WHERE target=$1`, [aid]);
     const res = await lk("put", `/claims/${localClaimId}/approval-route/P4`, "head").send({
       slot1: { approver_kind: "role", approver_role: "director" },
     });
@@ -288,12 +296,25 @@ describe("ORK approval route sync (open requests)", { concurrency: false }, () =
     assert.match(String(res.body.message ?? res.body.error?.message ?? ""), /Некому согласовать/i);
     const after = await db.query(`SELECT COUNT(*)::int AS n FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [localClaimId]);
     assert.equal(before.rows[0]!.n, after.rows[0]!.n);
+    const apprAfter = await db.query(
+      `SELECT user_id::text, approver_slot, decision, closed_without_decision, closed_note FROM ork_approval_approvers WHERE approval_id=$1 ORDER BY user_id`,
+      [aid],
+    );
+    assert.deepEqual(apprAfter.rows, apprBefore.rows);
+    const eventsAfter = await db.query(`SELECT COUNT(*)::int AS n FROM ork_claim_events WHERE claim_id=$1::uuid`, [localClaimId]);
+    assert.equal(eventsAfter.rows[0]!.n, eventsBefore.rows[0]!.n);
+    const outboxAfter = await db.query(`SELECT COUNT(*)::int AS n FROM ork_agent_webhook_outbox WHERE delivery_id LIKE $1`, [`${aid}:%`]);
+    assert.equal(outboxAfter.rows[0]!.n, outboxBefore.rows[0]!.n);
+    const auditAfter = await db.query(`SELECT COUNT(*)::int AS n FROM ork_audit_log WHERE target=$1`, [aid]);
+    assert.equal(auditAfter.rows[0]!.n, auditBefore.rows[0]!.n);
     const st = await db.query(`SELECT status FROM ork_approvals WHERE id=$1`, [aid]);
     assert.equal(st.rows[0]!.status, "pending");
-    await db.query(`UPDATE users SET status='active' WHERE role='director'`);
-    await db.query(
-      `UPDATE ork_approval_second_flags SET on_threshold=TRUE, on_top_or_key=TRUE, on_repeat=TRUE WHERE action_code='P4'`,
-    );
+    } finally {
+      await db.query(`UPDATE users SET status='active' WHERE role='director'`);
+      await db.query(
+        `UPDATE ork_approval_second_flags SET on_threshold=TRUE, on_top_or_key=TRUE, on_repeat=TRUE WHERE action_code='P4'`,
+      );
+    }
   });
 
   it("removed by route and brought back can decide again", async () => {
