@@ -1428,6 +1428,18 @@ export async function putClaimApprovalRouteStep(
     const preAfter = await preloadRules(db, lockedClaim);
     const whoLine = await routeWhoLine(db, lockedClaim, actionCode, preAfter, settings, userMap);
     if (!routeRowsChanged) {
+      const pendingOpen = await db.query(
+        `SELECT 1 FROM ork_approvals WHERE claim_id=$1::uuid AND action_code=$2 AND status='pending' LIMIT 1`,
+        [claimId, actionCode],
+      );
+      if ((pendingOpen.rowCount ?? 0) > 0) {
+        if (slot1) touchedSlots.add(1);
+        if (slot2) touchedSlots.add(2);
+        syncResult = await syncOpenApprovalForSlot(db, lockedClaim, actionCode, stageCode, settings, touchedSlots);
+        if (syncResult) {
+          return { claim: lockedClaim, syncResult, whoLine };
+        }
+      }
       return { claim: lockedClaim, syncResult: null, whoLine, routeUnchanged: true };
     }
     syncResult = await syncOpenApprovalForSlot(db, lockedClaim, actionCode, stageCode, settings, touchedSlots);

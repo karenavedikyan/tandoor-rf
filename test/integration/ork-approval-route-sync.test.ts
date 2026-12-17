@@ -280,6 +280,7 @@ describe("ORK approval route sync (open requests)", { concurrency: false }, () =
     await db.query(`UPDATE users SET status='active' WHERE role='director'`);
     const aid = await createPendingApproval("Некому", tid);
     await db.query(`UPDATE users SET status='disabled' WHERE role='director'`);
+    try {
     const before = await db.query(`SELECT COUNT(*)::int AS n FROM ork_claim_approval_route WHERE claim_id=$1::uuid`, [localClaimId]);
     const apprBefore = await db.query(
       `SELECT user_id::text, approver_slot, decision, closed_without_decision, closed_note FROM ork_approval_approvers WHERE approval_id=$1 ORDER BY user_id`,
@@ -308,10 +309,12 @@ describe("ORK approval route sync (open requests)", { concurrency: false }, () =
     assert.equal(auditAfter.rows[0]!.n, auditBefore.rows[0]!.n);
     const st = await db.query(`SELECT status FROM ork_approvals WHERE id=$1`, [aid]);
     assert.equal(st.rows[0]!.status, "pending");
-    await db.query(`UPDATE users SET status='active' WHERE role='director'`);
-    await db.query(
-      `UPDATE ork_approval_second_flags SET on_threshold=TRUE, on_top_or_key=TRUE, on_repeat=TRUE WHERE action_code='P4'`,
-    );
+    } finally {
+      await db.query(`UPDATE users SET status='active' WHERE role='director'`);
+      await db.query(
+        `UPDATE ork_approval_second_flags SET on_threshold=TRUE, on_top_or_key=TRUE, on_repeat=TRUE WHERE action_code='P4'`,
+      );
+    }
   });
 
   it("removed by route and brought back can decide again", async () => {
