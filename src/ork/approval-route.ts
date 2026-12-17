@@ -38,8 +38,9 @@ import { enqueueApprovalMessengerDeliveries } from "./messenger/delivery";
 import { editApprovalMessengerDeliveries } from "./messenger/edit-deliveries";
 import { maybeSendAdminCopy } from "./admin-copy";
 import { EFFECTIVE_USER_B24_SQL } from "../shared/b24-user-id";
-import { formatRub, toMskIso } from "./format";
+import { formatRub, shortPersonName, toMskIso, toMskShort } from "./format";
 import { enqueueAgentEvent, buildDeliveryId } from "./agent-webhook";
+import { writeOrkAudit } from "./audit";
 
 type Db = Pool | PoolClient;
 
@@ -1200,7 +1201,16 @@ async function applyMessengerAfterSync(
 ): Promise<boolean> {
   if (!sync) return false;
   const removed = new Set(sync.removedUserIds);
-  if (!sync.reassigned && !sync.autoClosed && !sync.routeFinalized) return false;
+  if (sync.routeFinalized && sync.finalizeMeta) {
+    const marks: Record<string, string> = { ok: "✔ Согласовано", no: "✖ Отказ", edit: "✎ На правку" };
+    const footerFinal = `${marks[sync.finalizeMeta.decision]}: ${shortPersonName(sync.finalizeMeta.decidedByName)} · ${toMskShort(sync.finalizeMeta.decidedAt)}`;
+    const closedNote = `Ответил ${shortPersonName(sync.finalizeMeta.decidedByName)}`;
+    await editApprovalMessengerDeliveries(pool, sync.approvalId, (uid) => (
+      removed.has(uid) ? closedNote : footerFinal
+    ));
+    return true;
+  }
+  if (!sync.reassigned && !sync.autoClosed) return false;
   await editApprovalMessengerDeliveries(
     pool,
     sync.approvalId,
@@ -1232,15 +1242,25 @@ function routeUserMessage(
   whoLine: RouteWhoLine,
   reassigned: boolean,
   autoClosed?: boolean,
+  sync?: SyncMessenger | null,
 ): string {
   const who = formatRouteWhoText(whoLine);
+  const secondNote = sync?.secondMergedIntoFirst
+    ? " Второй согласующий совпадает с первым и не запрашивается отдельно."
+    : "";
+  if (sync?.routeFinalized && sync.finalizeMeta) {
+    const marks: Record<string, string> = { ok: "согласовано", no: "отказ", edit: "на правку" };
+    const whoDec = shortPersonName(sync.finalizeMeta.decidedByName);
+    return `№${claim.claim_no}, ${stageCode} ${actionTitle}: ${who}. Запрос завершён по ответам: ${marks[sync.finalizeMeta.decision]} (${whoDec}).${secondNote}`;
+  }
   if (autoClosed) {
-    return `№${claim.claim_no}, ${stageCode} ${actionTitle}: ${who}. Открытый запрос подтверждён автоматически.`;
+    return `№${claim.claim_no}, ${stageCode} ${actionTitle}: ${who}. Открытый запрос подтверждён автоматически.${secondNote}`;
   }
   const head = `№${claim.claim_no}, ${stageCode} ${actionTitle}: ${who}.`;
-  return reassigned
-    ? `${head} Открытый запрос переназначен.`
-    : `${head} Действует только в этой рекламации.`;
+  if (reassigned) {
+    return `${head} Открытый запрос переназначен.${secondNote}`;
+  }
+  return `${head} Действует только в этой рекламации.${secondNote}`;
 }
 
 export async function putClaimApprovalRouteStep(
@@ -1371,6 +1391,15 @@ export async function putClaimApprovalRouteStep(
     stageCode,
     actionMeta.title,
   );
+  if (result.syncResult?.routeFinalized && result.syncResult.finalizeMeta) {
+    await writeOrkAudit(pool, {
+      channel: "lk",
+      action: `approval.decide.${result.syncResult.finalizeMeta.decision}`,
+      actorUserId: actor.userId,
+      target: result.syncResult.approvalId,
+      details: { via: "approval_route_sync", result: "final" },
+    });
+  }
   const msg = routeUserMessage(
     result.claim,
     stageCode,
@@ -1378,6 +1407,7 @@ export async function putClaimApprovalRouteStep(
     result.whoLine,
     reassigned || Boolean(result.syncResult?.reassigned),
     result.syncResult?.autoClosed,
+    result.syncResult,
   );
   return { message: msg, reassigned: reassigned || Boolean(result.syncResult?.reassigned) };
 }
@@ -1454,8 +1484,24 @@ export async function deleteClaimApprovalRouteStep(
     return { message: `№${result.claim.claim_no}: правок на этом шаге не было.` };
   }
   const reassigned = await applyMessengerAfterSync(pool, result.syncResult, result.claim, stageCode, actionMeta.title);
+  if (result.syncResult?.routeFinalized && result.syncResult.finalizeMeta) {
+    await writeOrkAudit(pool, {
+      channel: "lk",
+      action: `approval.decide.${result.syncResult.finalizeMeta.decision}`,
+      actorUserId: actor.userId,
+      target: result.syncResult.approvalId,
+      details: { via: "approval_route_sync", result: "final" },
+    });
+    const marks: Record<string, string> = { ok: "согласовано", no: "отказ", edit: "на правку" };
+    const whoDec = shortPersonName(result.syncResult.finalizeMeta.decidedByName);
+    return {
+      message: `№${result.claim.claim_no}: шаг возвращён по правилам. Запрос завершён по ответам: ${marks[result.syncResult.finalizeMeta.decision]} (${whoDec}).`,
+    };
+  }
   const autoNote = result.syncResult?.autoClosed ? " Открытый запрос подтверждён автоматически." : "";
-  const reNote = reassigned && !result.syncResult?.autoClosed ? " Открытый запрос переназначен." : "";
+  const reNote = reassigned && !result.syncResult?.autoClosed && !result.syncResult?.routeFinalized
+    ? " Открытый запрос переназначен."
+    : "";
   return { message: `№${result.claim.claim_no}: шаг возвращён по правилам.${reNote}${autoNote}` };
 }
 
@@ -1485,11 +1531,22 @@ export async function deleteClaimApprovalRouteAll(pool: Pool, claimId: string, a
     throwIfPgLockConflict(error);
   }
 
+  let touchedOpen = false;
   for (const item of syncResults) {
-    await applyMessengerAfterSync(pool, item.sync, claim, item.stageCode, item.title);
+    const hit = await applyMessengerAfterSync(pool, item.sync, claim, item.stageCode, item.title);
+    if (
+      hit
+      || item.sync?.reassigned
+      || item.sync?.autoClosed
+      || item.sync?.routeFinalized
+      || (item.sync?.removedUserIds.length ?? 0) > 0
+    ) {
+      touchedOpen = true;
+    }
   }
 
-  return { message: `№${claim.claim_no}: путь согласования возвращён по общим правилам.` };
+  const openNote = touchedOpen ? " Закрыты и переназначены открытые запросы согласования." : "";
+  return { message: `№${claim.claim_no}: путь согласования возвращён по общим правилам.${openNote}` };
 }
 
 export async function listCategoryRulesForAction(pool: Pool, actionCode: string) {
