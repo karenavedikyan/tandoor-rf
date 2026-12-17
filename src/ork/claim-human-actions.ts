@@ -519,6 +519,9 @@ export async function requestClaimExpert(
 ): Promise<{ message: string; outboxId: number | null }> {
   const actorUserId = actor.userId;
   const actorName = actor.fullName;
+  await withTx(pool, async (db) => {
+    await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
+  });
   const experts = await listActiveProjectExperts(pool);
   const expert = experts.find((e) => e.user_id === expertUserId);
   if (!expert) throw new OrkValidationError("Выберите активного эксперта.");
