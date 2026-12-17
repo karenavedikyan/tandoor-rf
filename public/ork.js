@@ -1580,6 +1580,7 @@
   var claimTimelineMode = "work";
   var claimTimelineExpanded = false;
   var claimActionPanel = null;
+  var claimLifecycleModal = null;
   var claimFlashMessage = "";
   var claimDraftEdit = null;
 
@@ -2274,8 +2275,10 @@
         var open = moreMenu.classList.contains("clients-hidden");
         if (open) moreMenu.classList.remove("clients-hidden");
         else closeMoreMenu();
-        moreBtn.setAttribute("aria-expanded", open ? "true" : "false");
+        if (moreBtn) moreBtn.setAttribute("aria-expanded", open ? "true" : "false");
       });
+    } else if (moreBtn && !moreMenu) {
+      moreBtn.setAttribute("hidden", "");
     }
   document.addEventListener("keydown", function escMenu(ev) {
       if (ev.key === "Escape") { closeMoreMenu(); closeClaimActionPanel(); renderClaim(data); }
@@ -2542,37 +2545,52 @@
         request("/api/ork/claims/restore", { method: "POST", body: lifecycleIds() }).then(afterAction).catch(actionErr);
       });
     });
+    function openCardLifecycleModal(kind) {
+      closeMoreMenu();
+      claimLifecycleModal = {
+        kind: kind,
+        ids: [c.id],
+        rows: [{ num: c.claim_no, client: c.client_name }],
+        reason: "",
+        confirm: "",
+      };
+      renderClaim(data);
+    }
     root.querySelectorAll("[data-claim-archive]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        closeMoreMenu();
-        var reason = window.prompt("Причина (необязательно), до 120 символов:") || "";
-        request("/api/ork/claims/archive", { method: "POST", body: { ids: [c.id], reason: reason.slice(0, 120) } })
-          .then(afterAction).catch(actionErr);
-      });
+      btn.addEventListener("click", function () { openCardLifecycleModal("archive"); });
     });
     root.querySelectorAll("[data-claim-delete]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        closeMoreMenu();
-        var reason = window.prompt("Причина удаления (необязательно):") || "";
-        request("/api/ork/claims/delete", { method: "POST", body: { ids: [c.id], reason: reason.slice(0, 120) } })
-          .then(function (res) {
-            showClaimFlash(res.message);
-            window.location.href = "/ork/claims";
-          }).catch(actionErr);
-      });
+      btn.addEventListener("click", function () { openCardLifecycleModal("delete"); });
     });
     root.querySelectorAll("[data-claim-purge]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        closeMoreMenu();
-        var confirmNo = window.prompt("Введите номер рекламации для подтверждения:", c.claim_no);
-        if (confirmNo === null) return;
-        request("/api/ork/claims/purge", { method: "POST", body: { ids: [c.id], confirm: confirmNo.trim() } })
-          .then(function (res) {
-            showClaimFlash(res.message);
-            window.location.href = "/ork/claims";
-          }).catch(actionErr);
-      });
+      btn.addEventListener("click", function () { openCardLifecycleModal("purge"); });
     });
+    if (claimLifecycleModal && window.OrkClaimLifecycleUi) {
+      window.OrkClaimLifecycleUi.bindModal(
+        root,
+        function () { return claimLifecycleModal; },
+        function (m) {
+          claimLifecycleModal = m;
+          if (!m) renderClaim(data);
+        },
+        function (path, body, stEl) {
+          if (stEl) stEl.textContent = "Отправляем…";
+          request("/api/ork/claims/" + path, { method: "POST", body: body })
+            .then(function (res) {
+              claimLifecycleModal = null;
+              if (path === "delete" || path === "purge") {
+                try { sessionStorage.setItem("orkListFlash", res.message || ""); } catch (e) { /* ignore */ }
+                window.location.href = "/ork/claims";
+                return;
+              }
+              afterAction(res);
+            })
+            .catch(function (err) {
+              if (stEl) stEl.textContent = (err && err.message) || "Ошибка";
+            });
+        }
+      );
+    }
   }
 
   function renderClaimActionForm(data, c) {
@@ -2792,7 +2810,10 @@
     } else {
       body = '<div class="ork-claim-layout ork-claim-layout--manager">' + managerViewCard(mv, data) + "</div>";
     }
-    root.innerHTML = renderClaimFlash() + testBanner + titleBlock + shell + actionCard + needYou + body;
+    var lcModal = claimLifecycleModal && window.OrkClaimLifecycleUi
+      ? window.OrkClaimLifecycleUi.renderModalHtml(esc, claimLifecycleModal, meCache)
+      : "";
+    root.innerHTML = renderClaimFlash() + testBanner + titleBlock + shell + actionCard + needYou + body + lcModal;
     bindClaimInteractions(root, data);
     scrollStageScaleToCurrent(root);
   }
