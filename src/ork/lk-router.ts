@@ -807,6 +807,9 @@ export function createOrkLkRouter(): express.Router {
     const claim = r.rows[0];
     if (!claim) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
     if (!(await canViewClaim(pool, actor, claim))) {
+      if (actor.isOrkParticipant) {
+        throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+      }
       throw new OrkError(403, "FORBIDDEN", "Претензия недоступна для вашей роли.");
     }
     const lifecycle = await loadClaimLifecycleState(pool, id);
@@ -1363,6 +1366,9 @@ export function createOrkLkRouter(): express.Router {
     );
     if (!row.rows[0]) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
     if (!(await canCommentOnClaim(pool, actor, { id, ...row.rows[0] }))) {
+      if (actor.isOrkParticipant) {
+        throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+      }
       throw new OrkError(403, "FORBIDDEN", "Комментарий недоступен для вашей роли.");
     }
     const body = (req.body ?? {}) as Record<string, unknown>;

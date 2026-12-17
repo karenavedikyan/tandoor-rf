@@ -407,8 +407,8 @@ describe("ORK claims MVP", () => {
     const own = await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1056231");
     const foreign = await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1056240");
     assert.equal((await lk("get", "/claims", "mgrA")).status, 403);
-    assert.equal((await lk("get", `/claims/${foreign.rows[0]!.id}`, "mgrA")).status, 403);
-    assert.equal((await lk("get", `/claims/${own.rows[0]!.id}`, "mgrA")).status, 403);
+    assert.equal((await lk("get", `/claims/${foreign.rows[0]!.id}`, "mgrA")).status, 404);
+    assert.equal((await lk("get", `/claims/${own.rows[0]!.id}`, "mgrA")).status, 404);
     const aprForMgr = await agent("post", "/approvals").send(approvalBody(1056240, { stage: "P4" }));
     const aprId = aprForMgr.body.approval_id as string;
     await db.query(
@@ -525,8 +525,8 @@ describe("ORK claims MVP", () => {
     await agent("put", "/claims/1056261").send(claimBody(1056261, { manager: { name: "B", b24_id: 502 } }));
     const idA = (await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1056260")).rows[0]!.id;
     const idB = (await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=1056261")).rows[0]!.id;
-    assert.equal((await lk("get", `/claims/${idB}`, "mgrA")).status, 403);
-    assert.equal((await lk("get", `/claims/${idA}`, "mgrA")).status, 403);
+    assert.equal((await lk("get", `/claims/${idB}`, "mgrA")).status, 404);
+    assert.equal((await lk("get", `/claims/${idA}`, "mgrA")).status, 404);
     const listMgr = await lk("get", "/claims", "mgrB");
     assert.equal(listMgr.status, 403);
   });
