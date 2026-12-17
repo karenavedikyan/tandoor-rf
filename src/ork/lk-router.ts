@@ -784,7 +784,7 @@ export function createOrkLkRouter(): express.Router {
             direction_label: bizLabel,
             status_label: claim.agent_status_label ?? null,
             failure_agent_lead: failureAgentLead,
-            agent_stopped_stage: failureAgentLead ? claimStageLabels.stage_name : null,
+            agent_stopped_stage: failureAgentLead ? claimStageLabels.stage_title : null,
           }
         : null,
       compensation_action: enrichTeam && canEditActions && !compensationMarked && (claimStageCode === "F4" || claimStageCode === "F5")

@@ -258,7 +258,8 @@ button svg, [data-theme-toggle] svg { flex: 0 0 auto; width: 20px; height: 20px;
   background: var(--rf-surface); color: var(--rf-text);
   border: 2px solid var(--rf-primary); border-radius: 6px;
 }
-.cabinet-skip:focus { transform: translateY(0); }
+.cabinet-skip:focus { outline: none; }
+.cabinet-skip:focus-visible { transform: translateY(0); }
 
 /* Authentication shares the cabinet's font, surfaces and theme. */
 body.auth-body {
