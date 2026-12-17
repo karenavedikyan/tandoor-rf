@@ -910,7 +910,8 @@ async function syncOneOpenApproval(
   const targetSlotByUser = new Map<string, 1 | 2>();
   for (const slot of [1, 2] as const) {
     for (const t of effectiveBySlot.get(slot) ?? []) {
-      targetSlotByUser.set(t.userId, slot);
+      const prev = targetSlotByUser.get(t.userId);
+      if (prev === undefined || slot < prev) targetSlotByUser.set(t.userId, slot);
     }
   }
 
@@ -952,6 +953,7 @@ async function syncOneOpenApproval(
     const wantSlot = targetSlotByUser.get(row.user_id);
     if (!wantSlot || wantSlot === row.approver_slot) continue;
     if (!slotTouched(row.approver_slot as 1 | 2) && !slotTouched(wantSlot)) continue;
+    if (slotHasDecisionMap.get(wantSlot) && !(row.approver_slot === 2 && wantSlot === 1)) continue;
     const t = (effectiveBySlot.get(wantSlot) ?? []).find((x) => x.userId === row.user_id);
     if (!t) continue;
     if (row.approver_slot === 2 && wantSlot === 1) {
@@ -961,7 +963,7 @@ async function syncOneOpenApproval(
     const kind = await upsertOpenApproverRow(db, approval.id, t);
     if (kind !== "unchanged") {
       changed = true;
-      if (kind === "inserted" || kind === "reopened") newUserIds.push(t.userId);
+      if (kind === "inserted" || kind === "reopened" || kind === "moved") newUserIds.push(t.userId);
     }
   }
 
