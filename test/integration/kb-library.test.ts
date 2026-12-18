@@ -103,6 +103,23 @@ describe("KB library", { concurrency: false }, () => {
     await db.end();
   });
 
+  it("redirects non-admin from KB browse HTML", async () => {
+    const res = await request(app)
+      .get("/kb")
+      .set({ Origin: ORIGIN, Cookie: cookies.staff! });
+    assert.equal(res.status, 302);
+    assert.match(String(res.headers.location), /^\/(clients|profile)$/);
+    const adminPage = await request(app)
+      .get("/kb")
+      .set({ Origin: ORIGIN, Cookie: cookies.admin! });
+    assert.equal(adminPage.status, 200);
+    assert.match(String(adminPage.text), /kb-app/i);
+    const mine = await request(app)
+      .get("/kb/mine")
+      .set({ Origin: ORIGIN, Cookie: cookies.staff! });
+    assert.equal(mine.status, 200);
+  });
+
   it("rejects audio file upload", async () => {
     const res = await request(app)
       .post("/api/kb/mine/uploads/file")
@@ -126,6 +143,9 @@ describe("KB library", { concurrency: false }, () => {
     const mine = await lk("GET", "/mine/uploads", "staff");
     assert.equal(mine.status, 200);
     assert.ok(mine.body.items.length >= 2);
+    for (const row of mine.body.items as { result_text?: unknown }[]) {
+      assert.equal("result_text" in row, false);
+    }
     const adminList = await lk("GET", "/mine/uploads", "admin");
     assert.equal(adminList.status, 200);
     assert.ok(adminList.body.items.length >= 2);
@@ -170,20 +190,29 @@ describe("KB library", { concurrency: false }, () => {
     assert.ok(decided.body.items.some((x: { id: string }) => x.id === qId));
   });
 
-  it("non-admin cannot access review or approve", async () => {
+  it("non-admin cannot read KB or access review or approve", async () => {
     const review = await lk("GET", "/review/questions", "staff");
     assert.equal(review.status, 403);
     const entries = await lk("GET", "/entries", "staff");
-    const id = entries.body.items[0]?.id;
+    assert.equal(entries.status, 403);
+    assert.match(String(entries.body?.message || entries.body?.error?.message || ""), /администратор/i);
+    const departments = await lk("GET", "/departments", "staff");
+    assert.equal(departments.status, 403);
+    const adminEntries = await lk("GET", "/entries", "admin");
+    const id = adminEntries.body.items[0]?.id;
     assert.ok(id);
+    const one = await lk("GET", `/entries/${id}`, "staff");
+    assert.equal(one.status, 403);
     const approve = await lk("POST", `/entries/${id}/approve`, "staff", {});
     assert.equal(approve.status, 403);
   });
 
-  it("search and filters return entries", async () => {
-    const all = await lk("GET", "/entries?q=Тестовая", "staff");
+  it("admin search and agent read still work", async () => {
+    const all = await lk("GET", "/entries?q=Тестовая", "admin");
     assert.equal(all.status, 200);
     assert.ok(all.body.items.some((e: { title: string }) => e.title.includes("Тестовая")));
+    const deps = await lk("GET", "/departments", "admin");
+    assert.equal(deps.status, 200);
     const orkRead = await orkGet("/entries?status=approved");
     assert.equal(orkRead.status, 200);
     const orkWrite = await request(app)
@@ -238,7 +267,7 @@ describe("KB library", { concurrency: false }, () => {
     });
 
     it("sends question_decided with extra fields", async () => {
-      const entries = await lk("GET", "/entries", "staff");
+      const entries = await lk("GET", "/entries", "admin");
       const entryId = entries.body.items[0]?.id;
       assert.ok(entryId);
       const question = await kb("POST", "/questions", {

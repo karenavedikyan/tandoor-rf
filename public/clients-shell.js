@@ -224,7 +224,10 @@
         ? navLink("/tan-tracker", "Тан-трекер", "tanTracker", active, "tan-tracker")
         : "";
     var kbMineLink = navLink("/kb/mine", "Мои знания", "kbMine", active, "kb-mine");
-    var kbLink = navLink("/kb", "База знаний", "kb", active, "kb");
+    var kbLink =
+      effectiveUser && effectiveUser.role === "admin"
+        ? navLink("/kb", "База знаний", "kb", active, "kb")
+        : "";
     var kbReviewSlot = '<span id="kb-review-nav-slot" hidden></span>';
     var internalCatalogLink = effectiveUser && effectiveUser.role === "admin" && !previewState.active
       ? navLink("/internal-catalog", "Каталог продукции", "catalog", active, "internal-catalog")

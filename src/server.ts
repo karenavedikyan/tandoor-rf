@@ -50,6 +50,7 @@ import { createOrkB24EventsRouter } from "./ork/b24-events/router";
 import { createOrkLkRouter } from "./ork/lk-router";
 import { createKbAgentApiRouter } from "./kb/agent-api-router";
 import { createKbLkRouter, kbFileUploadHandler } from "./kb/lk-router";
+import { kbAdminHtmlAccess } from "./kb/page-access";
 import { startOrkAgentWebhookWorker } from "./ork/agent-webhook";
 import { startOrkApprovalReminderWorker } from "./ork/reminder-scheduler";
 import { startOrkClaimPurgeWorker } from "./ork/claim-lifecycle";
@@ -434,11 +435,15 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
     sendHtmlPage(res, publicDir, "ork.html");
   });
 
-  app.get(["/kb", "/kb/mine", "/kb/review"], (_req: Request, res: Response) => {
+  app.get("/kb/mine", (_req: Request, res: Response) => {
     sendHtmlPage(res, publicDir, "kb.html");
   });
 
-  app.get("/kb/:id", (req: Request, res: Response) => {
+  app.get(["/kb", "/kb/review"], ...kbAdminHtmlAccess, (_req: Request, res: Response) => {
+    sendHtmlPage(res, publicDir, "kb.html");
+  });
+
+  app.get("/kb/:id", ...kbAdminHtmlAccess, (req: Request, res: Response) => {
     if (!/^[0-9a-f-]{36}$/i.test(req.params.id ?? "")) {
       res.status(404).type("text/plain").send("Not found");
       return;
