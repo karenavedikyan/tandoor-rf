@@ -813,6 +813,32 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     assert.equal(pdf.status, 200);
     assert.deepEqual([...pdf.body], [...PDF_BYTES]);
 
+    const pdfNoCtUrl = "https://example.bitrix24.ru/disk/download/bin-pdf-no-ct";
+    bitrixHandlers["disk.file.get"] = (body: { id: string }) => ({
+      body: {
+        result: {
+          ID: body.id === "file-pdf-no-ct-obj" ? "5004" : body.id,
+          NAME: "scan.pdf",
+          SIZE: String(PDF_BYTES.length),
+          DOWNLOAD_URL: pdfNoCtUrl,
+        },
+      },
+    });
+    bitrixHandlers[pdfNoCtUrl] = { bodyBuffer: PDF_BYTES };
+    bitrixHandlers["task.commentitem.getlist"] = () => ({
+      body: {
+        result: [{ ID: "203", POST_MESSAGE: "pdf2", UF_FORUM_MESSAGE_DOC: ["att-pdf2"], AUTHOR_ID: "77002" }],
+      },
+    });
+    bitrixHandlers["disk.attachedObject.get"] = () => ({
+      body: { result: { OBJECT_ID: "file-pdf-no-ct-obj" } },
+    });
+    rebuildBitrixMock();
+    await mergeClaimB24FileIds(taskId, ["5004"]);
+    const pdfNoCt = await getClaimFileBytes(taskId, "5004");
+    assert.equal(pdfNoCt.status, 200);
+    assert.deepEqual([...pdfNoCt.body], [...PDF_BYTES]);
+
     resetBitrixHandlersToDefaults();
   });
 
