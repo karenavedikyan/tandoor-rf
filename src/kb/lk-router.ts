@@ -43,6 +43,12 @@ function isAdmin(req: AccessRequest): boolean {
   return req.authUser?.role === "admin";
 }
 
+function requireKbAdminRead(req: AccessRequest): void {
+  if (!isAdmin(req)) {
+    throw new KbError(403, "FORBIDDEN", "Раздел только для администратора.");
+  }
+}
+
 function run(handler: (pool: Pool, req: AccessRequest) => Promise<{ status: number; body: unknown }>) {
   return (req: Request, res: Response, next: NextFunction): void => {
     void (async () => {
@@ -85,7 +91,8 @@ export function createKbLkRouter(): express.Router {
 
   router.get(
     "/departments",
-    run(async (pool) => {
+    run(async (pool, req) => {
+      requireKbAdminRead(req);
       const deps = await listDepartments(pool);
       const counts = await departmentEntryCounts(pool, "no_archive");
       return {
@@ -101,7 +108,13 @@ export function createKbLkRouter(): express.Router {
     "/mine/uploads",
     run(async (pool, req) => {
       const rows = await listUploadsForAuthor(pool, req.authUser!.id, isAdmin(req));
-      return { status: 200, body: { items: rows } };
+      const items = isAdmin(req)
+        ? rows
+        : rows.map((row) => {
+            const { result_text: _omit, ...rest } = row as typeof row & { result_text?: string | null };
+            return rest;
+          });
+      return { status: 200, body: { items } };
     }),
   );
 
@@ -131,6 +144,7 @@ export function createKbLkRouter(): express.Router {
   router.get(
     "/entries",
     run(async (pool, req) => {
+      requireKbAdminRead(req);
       const q = req.query;
       const items = await listEntries(pool, {
         q: typeof q.q === "string" ? q.q : undefined,
@@ -154,6 +168,7 @@ export function createKbLkRouter(): express.Router {
   router.get(
     "/entries/:id",
     run(async (pool, req) => {
+      requireKbAdminRead(req);
       const entry = await getEntryById(pool, req.params.id!);
       if (!entry) return { status: 404, body: apiError("NOT_FOUND", "Запись не найдена.") };
       const sources = await listEntrySources(pool, entry.id);

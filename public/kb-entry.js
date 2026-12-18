@@ -376,7 +376,18 @@
       });
   }
 
-  shell.mountAuthenticatedShell("kb", function () {
-    load();
+  shell.mountAuthenticatedShell("kb", function (user) {
+    if (!user) return;
+    request("/api/kb/me").then(function (me) {
+      if (!me.isAdmin) {
+        var home = "/clients";
+        if (shell.canReadClients && !shell.canReadClients(user)) home = "/profile";
+        window.location.replace(home);
+        return;
+      }
+      load();
+    }).catch(function (err) {
+      showState((err && err.message) || "Не удалось загрузить запись.");
+    });
   });
 })();

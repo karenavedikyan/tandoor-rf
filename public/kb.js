@@ -485,26 +485,40 @@
     });
   }
 
+  function lkHomeHref() {
+    var user = shell.getActorUser && shell.getActorUser();
+    if (user && shell.canReadClients && !shell.canReadClients(user)) return "/profile";
+    return "/clients";
+  }
+
   function boot() {
-    Promise.all([request("/api/kb/me"), request("/api/kb/departments")])
-      .then(function (parts) {
-      var me = parts[0];
-      var depts = parts[1];
-      meCache = me;
-      TYPE_LABELS = me.typeLabels || {};
-      DEPT_LABELS = {};
-      (depts.items || []).forEach(function (d) {
-        DEPT_LABELS[d.code] = d.title;
+    request("/api/kb/me")
+      .then(function (me) {
+        meCache = me;
+        TYPE_LABELS = me.typeLabels || {};
+        var v = viewFromPath();
+        if (!me.isAdmin && (v === "browse" || v === "review")) {
+          window.location.replace(lkHomeHref());
+          return;
+        }
+        stateEl.classList.add("clients-hidden");
+        appEl.classList.remove("clients-hidden");
+        if (v === "mine") {
+          renderMine();
+          return;
+        }
+        return request("/api/kb/departments").then(function (depts) {
+          DEPT_LABELS = {};
+          (depts.items || []).forEach(function (d) {
+            DEPT_LABELS[d.code] = d.title;
+          });
+          if (v === "review") renderReview();
+          else renderBrowse();
+        });
+      })
+      .catch(function (err) {
+        showState("Ошибка", (err && err.message) || "Не удалось загрузить раздел.");
       });
-      stateEl.classList.add("clients-hidden");
-      appEl.classList.remove("clients-hidden");
-      var v = viewFromPath();
-      if (v === "mine") renderMine();
-      else if (v === "review") renderReview();
-      else renderBrowse();
-    }).catch(function (err) {
-      showState("Ошибка", (err && err.message) || "Не удалось загрузить раздел.");
-    });
   }
 
   shell.mountAuthenticatedShell(activeKey(), function () {

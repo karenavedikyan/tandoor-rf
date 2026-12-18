@@ -153,7 +153,9 @@ describe("legacy shell DOM", () => {
     const { shell } = loadBrowserModules(true);
     const { document } = mountShellDom(shell, true, false);
     const navLinks = Array.from(document.querySelectorAll(".legacy-sidebar__nav a"));
-    assert.equal(navLinks.length, 0);
+    assert.equal(navLinks.length, 1);
+    assert.equal(document.querySelector('a[href="/kb/mine"]')?.textContent?.includes("Мои знания"), true);
+    assert.equal(document.querySelector('a[href="/kb"]'), null);
     const profileLink = document.querySelector('.legacy-sidebar__footer a[href="/profile"]');
     assert.ok(profileLink);
     assert.equal(document.querySelector('a[href="/clients"]'), null);
@@ -284,7 +286,9 @@ describe("legacy shell DOM", () => {
     assert.ok(app.classList.contains("sidebar-collapsed"));
     assert.ok(sidebar.classList.contains("is-collapsed"));
     assert.ok(document.querySelector(".legacy-topbar__logo"));
-    assert.equal(document.querySelectorAll(".legacy-sidebar__nav a").length, 3);
+    assert.equal(document.querySelectorAll(".legacy-sidebar__nav a").length, 4);
+    assert.ok(document.querySelector('a[href="/kb/mine"]'));
+    assert.equal(document.querySelector('a[href="/kb"]'), null);
     // No authenticated admin was mounted in this fixture: the pilot must stay hidden.
     assert.equal(document.querySelector('a[href="/internal-catalog"]'), null);
     assert.equal(collapseBtnHiddenOnMobile(document), false);
