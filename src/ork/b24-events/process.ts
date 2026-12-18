@@ -51,7 +51,14 @@ export async function processB24TaskAdded(pool: Pool, taskId: number): Promise<v
   const task = await fetchB24Task(pool, taskId);
   if (!task) return;
 
-  const dedupParsed: ParsedB24Webhook = { kind: "ONTASKADD", taskId, commentId: null };
+  const dedupParsed: ParsedB24Webhook = {
+    kind: "ONTASKADD",
+    taskId,
+    commentId: null,
+    commentItemId: null,
+    messageId: null,
+    viaTaskChat: false,
+  };
   const first = await tryClaimInboundDedup(pool, dedupParsed);
   if (!first) return;
 
@@ -138,7 +145,30 @@ export async function processB24TaskAdded(pool: Pool, taskId: number): Promise<v
   }
 }
 
-export async function processB24CommentAdded(pool: Pool, taskId: number, commentId: number): Promise<void> {
+async function enqueueCommentReadFailure(
+  pool: Pool,
+  taskId: number,
+  reason: string,
+): Promise<void> {
+  const task = await fetchB24Task(pool, taskId);
+  const staff = task?.responsibleId ? await isOrkStaffB24Responsible(pool, task.responsibleId) : null;
+  await withTx(pool, async (db) => {
+    await enqueueReview(
+      db,
+      {
+        taskId,
+        title: task?.title ?? `Задача Б24 №${taskId}`,
+        responsibleId: task?.responsibleId ?? null,
+        responsibleName: staff?.fullName ?? "",
+      },
+      reason.slice(0, 200),
+    );
+  });
+}
+
+export async function processB24CommentAdded(pool: Pool, parsed: ParsedB24Webhook): Promise<void> {
+  const taskId = parsed.taskId;
+  const commentId = parsed.commentId!;
   const claim = await pool.query<{ id: string; claim_no: string; test_mode: boolean }>(
     `SELECT id::text, claim_no, test_mode FROM ork_claims WHERE b24_task_id = $1`,
     [taskId],
@@ -147,12 +177,26 @@ export async function processB24CommentAdded(pool: Pool, taskId: number, comment
   if (!row) return;
 
   const agentB24 = await loadAgentB24UserId(pool);
-  const comment = await fetchB24TaskComment(pool, taskId, commentId, row.id);
-  if (!comment) return;
+  const { comment, failureCode } = await fetchB24TaskComment(
+    pool,
+    {
+      taskId,
+      commentId,
+      commentItemId: parsed.commentItemId,
+      messageId: parsed.messageId,
+      viaTaskChat: parsed.viaTaskChat,
+    },
+    row.id,
+  );
+  if (!comment) {
+    const code = failureCode ?? "comment_read_failed";
+    await enqueueCommentReadFailure(pool, taskId, `b24_comment_read_failed:${code}`);
+    return;
+  }
   if (comment.isSystem) return;
   if (agentB24 && comment.authorB24Id === agentB24) return;
 
-  const dedup = await tryClaimInboundDedup(pool, { kind: "ONTASKCOMMENTADD", taskId, commentId });
+  const dedup = await tryClaimInboundDedup(pool, parsed);
   if (!dedup) return;
 
   const attachmentCount = comment.attachments.length;
@@ -169,8 +213,9 @@ export async function processB24CommentAdded(pool: Pool, taskId: number, comment
         timeline,
         comment.authorName || "Битрикс24",
         JSON.stringify({
-          source: "b24_comment",
+          source: parsed.viaTaskChat ? "b24_task_chat" : "b24_comment",
           comment_id: commentId,
+          message_id: parsed.messageId,
           attachment_count: attachmentCount,
           author_b24_id: comment.authorB24Id,
         }),
@@ -197,5 +242,5 @@ export async function processB24Inbound(pool: Pool, parsed: ParsedB24Webhook): P
     await processB24TaskAdded(pool, parsed.taskId);
     return;
   }
-  await processB24CommentAdded(pool, parsed.taskId, parsed.commentId!);
+  await processB24CommentAdded(pool, parsed);
 }
