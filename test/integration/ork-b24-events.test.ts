@@ -21,12 +21,87 @@ const AGENT_KEY = "test-agent-key-0123456789abcdef-XYZ";
 const B24_EVENTS_SECRET = "ork-b24-events-secret-test-01";
 const AGENT_TOKEN = "agent-webhook-token-123";
 
+const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe]);
+const PDF_BYTES = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0xff, 0x00, 0x0a]);
+
 const hookBodies: Record<string, unknown>[] = [];
 let db: Pool;
 let app: express.Application;
 const cookies: Record<string, string> = {};
 let bitrixHandlers: Record<string, unknown> = {};
+
+/** Fails only tasks.task.get for this task id (other Bitrix methods unaffected). */
+let bitrixFailForTaskId: number | null = null;
 let bitrixFailRemaining = 0;
+const taskGetCalls = new Map<number, number>();
+
+async function waitFor<T>(fn: () => Promise<T | null | undefined | false>, ms = 3000): Promise<T> {
+  const start = Date.now();
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() - start > ms) throw new Error("waitFor timeout");
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+async function waitForInboundSettled(): Promise<void> {
+  await waitFor(async () => true, 400);
+}
+
+function resetBitrixFailState(): void {
+  bitrixFailForTaskId = null;
+  bitrixFailRemaining = 0;
+}
+
+function defaultCommentListHandler() {
+  return {
+    body: {
+      result: [
+        {
+          ID: "101",
+          AUTHOR_ID: "77002",
+          AUTHOR_NAME: "Менеджер",
+          POST_MESSAGE: "Комментарий с файлом",
+          UF_FORUM_MESSAGE_DOC: ["att-1"],
+        },
+      ],
+    },
+  };
+}
+
+function resetBitrixHandlersToDefaults(): void {
+  bitrixHandlers = {
+    "tasks.task.get": (body: { taskId: number }) => ({
+      body: {
+        result: {
+          task: {
+            ID: String(body.taskId),
+            TITLE: globalThis.__testTaskTitle ?? "претензия тест",
+            RESPONSIBLE_ID: String(globalThis.__testResponsible ?? 77001),
+            CREATED_DATE: "2026-12-10T12:00:00+03:00",
+          },
+        },
+      },
+    }),
+    "task.commentitem.getlist": defaultCommentListHandler,
+    "disk.attachedObject.get": () => ({
+      body: { result: { OBJECT_ID: "file-obj-1" } },
+    }),
+    "disk.file.get": (body: { id: string }) => ({
+      body: {
+        result: {
+          ID: body.id === "file-obj-1" ? "5001" : body.id,
+          NAME: "note.txt",
+          SIZE: "12",
+          CONTENT_TYPE: "text/plain",
+          DOWNLOAD_URL: "https://example.bitrix24.ru/disk/download/1",
+        },
+      },
+    }),
+  };
+  rebuildBitrixMock();
+}
 
 function webhookUrl(secret: string) {
   return `/api/ork/b24/events/${secret}`;
@@ -56,9 +131,19 @@ function rebuildBitrixMock() {
   for (const [suffix, handler] of Object.entries(bitrixHandlers)) {
     const url = suffix.startsWith("http") ? suffix : `${config.webhookBaseUrl}${suffix}`;
     handlers[url] = (body: unknown) => {
-      if (bitrixFailRemaining > 0) {
-        bitrixFailRemaining -= 1;
-        return { status: 503, body: { error: "QUERY_LIMIT_EXCEEDED" } };
+      if (url.endsWith("tasks.task.get")) {
+        const taskId = Number((body as { taskId?: number }).taskId);
+        if (Number.isFinite(taskId)) {
+          taskGetCalls.set(taskId, (taskGetCalls.get(taskId) ?? 0) + 1);
+        }
+        if (
+          bitrixFailForTaskId !== null &&
+          taskId === bitrixFailForTaskId &&
+          bitrixFailRemaining > 0
+        ) {
+          bitrixFailRemaining -= 1;
+          return { status: 503, body: { error: "QUERY_LIMIT_EXCEEDED" } };
+        }
       }
       if (typeof handler === "function") return (handler as (b: unknown) => unknown)(body);
       return handler;
@@ -66,6 +151,19 @@ function rebuildBitrixMock() {
   }
   const { pinnedRequest } = createBitrixMockPinnedRequest(handlers as never);
   setOrkB24ReadPinnedRequestForTests(pinnedRequest);
+}
+
+async function getClaimFileBytes(taskId: number, fileId: string): Promise<{ status: number; body: Buffer }> {
+  const res = await request(app)
+    .get(`/api/ork/v1/claims/${taskId}/b24-files/${fileId}`)
+    .set("Authorization", `Bearer ${AGENT_KEY}`)
+    .buffer(true)
+    .parse((response, cb) => {
+      const chunks: Buffer[] = [];
+      response.on("data", (c: Buffer) => chunks.push(c));
+      response.on("end", () => cb(null, Buffer.concat(chunks)));
+    });
+  return { status: res.status, body: res.body as Buffer };
 }
 
 describe("ork b24 events integration", { concurrency: false }, () => {
@@ -104,48 +202,7 @@ describe("ork b24 events integration", { concurrency: false }, () => {
       `UPDATE ork_settings SET agent_b24_user_id = 88000, global_test_mode = TRUE, executor = 'agents' WHERE id = 1`,
     );
 
-    bitrixHandlers = {
-      "tasks.task.get": (body: { taskId: number }) => ({
-        body: {
-          result: {
-            task: {
-              ID: String(body.taskId),
-              TITLE: globalThis.__testTaskTitle ?? "претензия тест",
-              RESPONSIBLE_ID: String(globalThis.__testResponsible ?? 77001),
-              CREATED_DATE: "2026-12-10T12:00:00+03:00",
-            },
-          },
-        },
-      }),
-      "task.commentitem.getlist": () => ({
-        body: {
-          result: [
-            {
-              ID: "101",
-              AUTHOR_ID: "77002",
-              AUTHOR_NAME: "Менеджер",
-              POST_MESSAGE: "Комментарий с файлом",
-              UF_FORUM_MESSAGE_DOC: ["att-1"],
-            },
-          ],
-        },
-      }),
-      "disk.attachedObject.get": () => ({
-        body: { result: { OBJECT_ID: "file-obj-1" } },
-      }),
-      "disk.file.get": (body: { id: string }) => ({
-        body: {
-          result: {
-            ID: body.id === "file-obj-1" ? "5001" : body.id,
-            NAME: "note.txt",
-            SIZE: "12",
-            CONTENT_TYPE: "text/plain",
-            DOWNLOAD_URL: "https://example.bitrix24.ru/disk/download/1",
-          },
-        },
-      }),
-    };
-    rebuildBitrixMock();
+    resetBitrixHandlersToDefaults();
 
     const { createApp } = await import("../../src/server");
     app = createApp();
@@ -185,15 +242,15 @@ describe("ork b24 events integration", { concurrency: false }, () => {
       "data[FIELDS_AFTER][ID]": String(taskId),
     });
     assert.equal(r.status, 200);
-    await new Promise((resolve) => setImmediate(resolve));
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    const claim = await db.query<{ id: string; stage: string; current_agent_code: string }>(
-      `SELECT id::text, stage, current_agent_code FROM ork_claims WHERE b24_task_id=$1`,
-      [taskId],
-    );
-    assert.ok(claim.rows[0]);
-    assert.equal(claim.rows[0]!.stage, "P1");
-    assert.equal(claim.rows[0]!.current_agent_code, "coordinator");
+    const claim = await waitFor(async () => {
+      const row = await db.query<{ id: string; stage: string; current_agent_code: string }>(
+        `SELECT id::text, stage, current_agent_code FROM ork_claims WHERE b24_task_id=$1`,
+        [taskId],
+      );
+      return row.rows[0] ?? null;
+    });
+    assert.equal(claim.stage, "P1");
+    assert.equal(claim.current_agent_code, "coordinator");
     await flushAgentWebhook();
     const ev = hookBodies.find((b) => b.event === "claim.created");
     assert.ok(ev);
@@ -205,9 +262,19 @@ describe("ork b24 events integration", { concurrency: false }, () => {
   it("deduplicates repeated ONTASKADD", async () => {
     const taskId = 910001;
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(taskId) });
-    await new Promise((resolve) => setImmediate(resolve));
+    await waitFor(async () => {
+      const cnt = await db.query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
+      return cnt.rows[0]!.n === "1" ? true : null;
+    });
+    await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(taskId) });
+    await waitForInboundSettled();
     const cnt = await db.query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
-    assert.equal(cnt.rows[0]!.n, "1");
+    assert.equal(cnt.rows[0]!.n, "1", "повторный ONTASKADD не создаёт вторую карточку");
+    const dedup = await db.query<{ n: string }>(
+      `SELECT COUNT(*)::text AS n FROM ork_b24_inbound_dedup WHERE b24_task_id=$1`,
+      [taskId],
+    );
+    assert.equal(dedup.rows[0]!.n, "1");
   });
 
   it("queues review without agent event when no претенз", async () => {
@@ -215,10 +282,10 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     globalThis.__testTaskTitle = "обычная задача";
     const taskId = 910002;
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(taskId) });
-    await new Promise((resolve) => setImmediate(resolve));
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    const review = await db.query(`SELECT 1 FROM ork_b24_review_queue WHERE b24_task_id=$1`, [taskId]);
-    assert.ok(review.rows[0]);
+    await waitFor(async () => {
+      const review = await db.query(`SELECT 1 FROM ork_b24_review_queue WHERE b24_task_id=$1`, [taskId]);
+      return review.rows[0] ? true : null;
+    });
     const claim = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
     assert.equal(claim.rows.length, 0);
     assert.equal(hookBodies.some((b) => b.event === "claim.created"), false);
@@ -229,9 +296,12 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     globalThis.__testResponsible = 77099;
     const taskId = 910003;
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(taskId) });
-    await new Promise((resolve) => setImmediate(resolve));
-    const review = await db.query(`SELECT reason FROM ork_b24_review_queue WHERE b24_task_id=$1`, [taskId]);
-    assert.ok(review.rows[0]);
+    const review = await waitFor(async () => {
+      const row = await db.query<{ reason: string }>(`SELECT reason FROM ork_b24_review_queue WHERE b24_task_id=$1`, [taskId]);
+      return row.rows[0] ?? null;
+    });
+    assert.ok(review.reason);
+
     const ext = await createTestUser({
       databaseUrl: getIntegrationDatabaseUrl(),
       email: "ext77099@test.local",
@@ -245,11 +315,12 @@ describe("ork b24 events integration", { concurrency: false }, () => {
       [ext.id],
     );
     const taskId2 = 910004;
+    globalThis.__testResponsible = 77099;
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(taskId2) });
-    await new Promise((resolve) => setImmediate(resolve));
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    const claim = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [taskId2]);
-    assert.ok(claim.rows[0]);
+    await waitFor(async () => {
+      const row = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [taskId2]);
+      return row.rows[0] ? true : null;
+    });
   });
 
   it("emits claim.b24_comment with attachments", async () => {
@@ -260,8 +331,11 @@ describe("ork b24 events integration", { concurrency: false }, () => {
       "data[FIELDS_AFTER][ID]": "101",
       "data[FIELDS_AFTER][TASK_ID]": String(taskId),
     });
-    await new Promise((resolve) => setImmediate(resolve));
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await waitFor(async () => {
+      const row = await db.query(`SELECT 1 FROM ork_claim_events e
+        JOIN ork_claims c ON c.id=e.claim_id WHERE c.b24_task_id=$1 AND e.kind='b24_comment'`, [taskId]);
+      return row.rows[0] ? true : null;
+    });
     await flushAgentWebhook();
     const ev = hookBodies.find((b) => b.event === "claim.b24_comment");
     assert.ok(ev);
@@ -284,45 +358,65 @@ describe("ork b24 events integration", { concurrency: false }, () => {
       "data[FIELDS_AFTER][ID]": "102",
       "data[FIELDS_AFTER][TASK_ID]": "910001",
     });
-    await new Promise((resolve) => setImmediate(resolve));
+    await waitForInboundSettled();
     assert.equal(hookBodies.some((b) => b.event === "claim.b24_comment"), false);
-    bitrixHandlers["task.commentitem.getlist"] = () => ({
-      body: {
-        result: [
-          {
-            ID: "101",
-            AUTHOR_ID: "77002",
-            POST_MESSAGE: "Комментарий с файлом",
-            UF_FORUM_MESSAGE_DOC: ["att-1"],
-          },
-        ],
-      },
-    });
+    bitrixHandlers["task.commentitem.getlist"] = defaultCommentListHandler;
     rebuildBitrixMock();
   });
 
   it("records B24 failure after retries and notifies admin", async () => {
-    bitrixFailRemaining = 10;
+    resetBitrixFailState();
+    await waitForInboundSettled();
+
     globalThis.__testTaskTitle = "претензия fail";
+    globalThis.__testResponsible = 77001;
     const taskId = 910099;
+    taskGetCalls.delete(taskId);
+
+    bitrixFailForTaskId = taskId;
+    bitrixFailRemaining = 30;
+
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(taskId) });
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    const audit = await db.query(
-      `SELECT 1 FROM ork_audit_log WHERE action='b24.read_failed' AND target=$1`,
-      [String(taskId)],
-    );
-    assert.ok(audit.rows[0]);
+
+    await waitFor(async () => {
+      const audit = await db.query(
+        `SELECT 1 FROM ork_audit_log WHERE action='b24.read_failed' AND target=$1`,
+        [String(taskId)],
+      );
+      return audit.rows[0] ? true : null;
+    });
+
+    assert.ok((taskGetCalls.get(taskId) ?? 0) >= 3, "ожидалось не менее 3 попыток tasks.task.get");
+
+    const claimOnFail = await db.query(`SELECT id::text FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
+    if (claimOnFail.rows[0]) {
+      const feed = await db.query(
+        `SELECT 1 FROM ork_claim_events WHERE claim_id=$1::uuid AND kind='b24_read_failed'`,
+        [claimOnFail.rows[0]!.id],
+      );
+      assert.ok(feed.rows[0]);
+    }
+
     const dedupAfterFail = await db.query(`SELECT 1 FROM ork_b24_inbound_dedup WHERE b24_task_id=$1`, [taskId]);
     assert.equal(dedupAfterFail.rows.length, 0);
-    bitrixFailRemaining = 0;
+
+    resetBitrixFailState();
     rebuildBitrixMock();
     globalThis.__testTaskTitle = "претензия fail retry";
-    globalThis.__testResponsible = 77001;
+
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(taskId) });
-    await new Promise((resolve) => setImmediate(resolve));
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    const claim = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
-    assert.ok(claim.rows[0], "повторная доставка после сбоя чтения должна создать карточку");
+
+    const claimId = await waitFor(async () => {
+      const row = await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
+      return row.rows[0]?.id ?? null;
+    });
+
+    const added = await db.query(
+      `SELECT 1 FROM ork_claim_events WHERE claim_id=$1::uuid AND kind='b24_task_added'`,
+      [claimId],
+    );
+    assert.ok(added.rows[0]);
+
     const dedupAfterOk = await db.query(`SELECT 1 FROM ork_b24_inbound_dedup WHERE b24_task_id=$1`, [taskId]);
     assert.equal(dedupAfterOk.rows.length, 1);
   });
@@ -340,12 +434,21 @@ describe("ork b24 events integration", { concurrency: false }, () => {
       .set("Authorization", `Bearer ${AGENT_KEY}`);
     assert.equal(foreign.status, 404);
 
-    bitrixHandlers["disk.file.get"] = () => ({
-      body: { result: { ID: "5001", NAME: "big.bin", SIZE: String(21 * 1024 * 1024), CONTENT_TYPE: "application/octet-stream", DOWNLOAD_URL: "https://example.bitrix24.ru/x" } },
+    bitrixHandlers["task.commentitem.getlist"] = () => ({
+      body: { result: [{ ID: "101", UF_FORUM_MESSAGE_DOC: ["att-1"], AUTHOR_ID: "77002" }] },
     });
     rebuildBitrixMock();
-    bitrixHandlers["task.commentitem.getlist"] = () => ({
-      body: { result: [{ ID: "101", UF_FORUM_MESSAGE_DOC: ["att-1"] }] },
+
+    bitrixHandlers["disk.file.get"] = () => ({
+      body: {
+        result: {
+          ID: "5001",
+          NAME: "big.png",
+          SIZE: String(21 * 1024 * 1024),
+          CONTENT_TYPE: "image/png",
+          DOWNLOAD_URL: "https://example.bitrix24.ru/disk/download/big",
+        },
+      },
     });
     rebuildBitrixMock();
     const big = await request(app)
@@ -353,43 +456,99 @@ describe("ork b24 events integration", { concurrency: false }, () => {
       .set("Authorization", `Bearer ${AGENT_KEY}`);
     assert.equal(big.status, 413);
 
-    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe]);
-    const downloadUrl = "https://example.bitrix24.ru/disk/download/bin-png";
+    bitrixHandlers["disk.file.get"] = () => ({
+      body: {
+        result: {
+          ID: "5001",
+          NAME: "blob.bin",
+          SIZE: "100",
+          CONTENT_TYPE: "application/octet-stream",
+          DOWNLOAD_URL: "https://example.bitrix24.ru/disk/download/octet",
+        },
+      },
+    });
+    rebuildBitrixMock();
+    const octet = await request(app)
+      .get(`/api/ork/v1/claims/${taskId}/b24-files/5001`)
+      .set("Authorization", `Bearer ${AGENT_KEY}`);
+    assert.equal(octet.status, 415);
+
+    bitrixHandlers["disk.file.get"] = (body: { id: string }) => ({
+      body: {
+        result: {
+          ID: body.id === "file-svg-obj" ? "5099" : body.id,
+          NAME: "vector.svg",
+          SIZE: "50",
+          CONTENT_TYPE: "image/svg+xml",
+          DOWNLOAD_URL: "https://example.bitrix24.ru/disk/download/svg",
+        },
+      },
+    });
+    bitrixHandlers["task.commentitem.getlist"] = () => ({
+      body: { result: [{ ID: "301", UF_FORUM_MESSAGE_DOC: ["att-svg"], AUTHOR_ID: "77002" }] },
+    });
+    bitrixHandlers["disk.attachedObject.get"] = () => ({
+      body: { result: { OBJECT_ID: "file-svg-obj" } },
+    });
+    rebuildBitrixMock();
+    const svg = await request(app)
+      .get(`/api/ork/v1/claims/${taskId}/b24-files/5099`)
+      .set("Authorization", `Bearer ${AGENT_KEY}`);
+    assert.equal(svg.status, 415);
+
+    const pngDownloadUrl = "https://example.bitrix24.ru/disk/download/bin-png";
     bitrixHandlers["disk.file.get"] = (body: { id: string }) => ({
       body: {
         result: {
           ID: body.id === "file-png-obj" ? "5002" : body.id,
           NAME: "x.png",
-          SIZE: String(pngBytes.length),
+          SIZE: String(PNG_BYTES.length),
           CONTENT_TYPE: "image/png",
-          DOWNLOAD_URL: downloadUrl,
+          DOWNLOAD_URL: pngDownloadUrl,
         },
       },
     });
-    bitrixHandlers[downloadUrl] = { bodyBuffer: pngBytes };
-    rebuildBitrixMock();
+    bitrixHandlers[pngDownloadUrl] = { bodyBuffer: PNG_BYTES };
     bitrixHandlers["task.commentitem.getlist"] = () => ({
       body: {
-        result: [
-          { ID: "201", POST_MESSAGE: "file", UF_FORUM_MESSAGE_DOC: ["att-png"], AUTHOR_ID: "77002" },
-        ],
+        result: [{ ID: "201", POST_MESSAGE: "file", UF_FORUM_MESSAGE_DOC: ["att-png"], AUTHOR_ID: "77002" }],
       },
     });
     bitrixHandlers["disk.attachedObject.get"] = () => ({
       body: { result: { OBJECT_ID: "file-png-obj" } },
     });
     rebuildBitrixMock();
-    const fileGet = await request(app)
-      .get(`/api/ork/v1/claims/${taskId}/b24-files/5002`)
-      .set("Authorization", `Bearer ${AGENT_KEY}`)
-      .buffer(true)
-      .parse((res, cb) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (c: Buffer) => chunks.push(c));
-        res.on("end", () => cb(null, Buffer.concat(chunks)));
-      });
-    assert.equal(fileGet.status, 200);
-    assert.deepEqual([...fileGet.body], [...pngBytes]);
+    const png = await getClaimFileBytes(taskId, "5002");
+    assert.equal(png.status, 200);
+    assert.deepEqual([...png.body], [...PNG_BYTES]);
+
+    const pdfDownloadUrl = "https://example.bitrix24.ru/disk/download/bin-pdf";
+    bitrixHandlers["disk.file.get"] = (body: { id: string }) => ({
+      body: {
+        result: {
+          ID: body.id === "file-pdf-obj" ? "5003" : body.id,
+          NAME: "doc.pdf",
+          SIZE: String(PDF_BYTES.length),
+          CONTENT_TYPE: "application/pdf",
+          DOWNLOAD_URL: pdfDownloadUrl,
+        },
+      },
+    });
+    bitrixHandlers[pdfDownloadUrl] = { bodyBuffer: PDF_BYTES };
+    bitrixHandlers["task.commentitem.getlist"] = () => ({
+      body: {
+        result: [{ ID: "202", POST_MESSAGE: "pdf", UF_FORUM_MESSAGE_DOC: ["att-pdf"], AUTHOR_ID: "77002" }],
+      },
+    });
+    bitrixHandlers["disk.attachedObject.get"] = () => ({
+      body: { result: { OBJECT_ID: "file-pdf-obj" } },
+    });
+    rebuildBitrixMock();
+    const pdf = await getClaimFileBytes(taskId, "5003");
+    assert.equal(pdf.status, 200);
+    assert.deepEqual([...pdf.body], [...PDF_BYTES]);
+
+    resetBitrixHandlersToDefaults();
   });
 
   it("admin GET lists open review items", async () => {
