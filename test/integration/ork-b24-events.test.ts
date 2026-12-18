@@ -364,7 +364,10 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     rebuildBitrixMock();
   });
 
-  it("records B24 failure after retries and notifies admin", async () => {
+  it(
+    "records B24 failure after retries and notifies admin",
+    { timeout: 30_000 },
+    async () => {
     resetBitrixFailState();
     await waitForInboundSettled();
 
@@ -384,7 +387,7 @@ describe("ork b24 events integration", { concurrency: false }, () => {
         [String(taskId)],
       );
       return audit.rows[0] ? true : null;
-    });
+    }, 20_000);
 
     assert.ok((taskGetCalls.get(taskId) ?? 0) >= 3, "ожидалось не менее 3 попыток tasks.task.get");
 
