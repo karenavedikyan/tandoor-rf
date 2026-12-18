@@ -7,6 +7,7 @@ export type MockBitrixResponse = {
   headers?: Record<string, string>;
   body?: unknown;
   text?: string;
+  bodyBuffer?: Buffer;
   redirect?: boolean;
 };
 
@@ -61,7 +62,8 @@ export function createBitrixMockPinnedRequest(
 
   const pinnedRequest: PinnedRequestFn = async (options: PinnedRequestOptions) => {
     const url = options.url.toString();
-    const requestBody = JSON.parse(options.body);
+    const requestBody =
+      options.body.trim() === "" ? {} : (JSON.parse(options.body) as unknown);
     calls.push({ url, body: requestBody, pinned: options.pinned });
 
     const handler = handlers[url];
@@ -81,6 +83,16 @@ export function createBitrixMockPinnedRequest(
 
     const bodyText =
       resolved.text ?? (resolved.body !== undefined ? JSON.stringify(resolved.body) : "{}");
+
+    if (options.responseBody === "binary") {
+      const bodyBuffer = resolved.bodyBuffer ?? Buffer.from(bodyText, "utf8");
+      return {
+        statusCode: resolved.status ?? 200,
+        headers: resolved.headers ?? {},
+        body: "",
+        bodyBuffer,
+      };
+    }
 
     return {
       statusCode: resolved.status ?? 200,

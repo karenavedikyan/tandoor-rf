@@ -9,19 +9,34 @@ import type { Pool, PoolClient } from "pg";
 type Db = Pool | PoolClient;
 
 let pinnedOverride: PinnedRequestFn | undefined;
+let transportOverride: ((method: Bitrix24AllowedMethod, body: Record<string, unknown>) => Promise<Bitrix24TransportResult>) | undefined;
 
 export function setOrkB24ReadPinnedRequestForTests(impl: PinnedRequestFn | undefined): void {
   pinnedOverride = impl;
+}
+
+export function setOrkB24TransportForTests(
+  impl: ((method: Bitrix24AllowedMethod, body: Record<string, unknown>) => Promise<Bitrix24TransportResult>) | undefined,
+): void {
+  transportOverride = impl;
 }
 
 export function orkB24PinnedRequestForDownloads(): PinnedRequestFn | undefined {
   return pinnedOverride;
 }
 
+const RETRY_DELAYS_MS = [200, 500, 1000];
+
+function retryDelayMs(attemptIndex: number): number {
+  if (process.env.NODE_ENV === "test") return 1;
+  return RETRY_DELAYS_MS[attemptIndex] ?? 1000;
+}
+
 export async function orkB24Call(
   method: Bitrix24AllowedMethod,
   body: Record<string, unknown>,
 ): Promise<Bitrix24TransportResult> {
+  if (transportOverride) return transportOverride(method, body);
   const loaded = loadBitrix24Config();
   if (!loaded.ok) return { ok: false, code: "API_ERROR", message: loaded.message, retryable: false };
   const opts = pinnedOverride ? { pinnedRequest: pinnedOverride } : {};
@@ -32,7 +47,17 @@ export async function orkB24CallWithRetries(
   method: Bitrix24AllowedMethod,
   body: Record<string, unknown>,
 ): Promise<Bitrix24TransportResult> {
-  return orkB24Call(method, body);
+  let last: Bitrix24TransportResult = { ok: false, code: "NETWORK_ERROR", message: "No attempt", retryable: false };
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise((r) => setTimeout(r, retryDelayMs(attempt - 1)));
+    }
+    const result = await orkB24Call(method, body);
+    last = result;
+    if (result.ok) return result;
+    if (!result.retryable) return result;
+  }
+  return last;
 }
 
 export async function notifyB24ReadFailure(

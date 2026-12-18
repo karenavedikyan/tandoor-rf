@@ -51,6 +51,10 @@ export async function processB24TaskAdded(pool: Pool, taskId: number): Promise<v
   const task = await fetchB24Task(pool, taskId);
   if (!task) return;
 
+  const dedupParsed: ParsedB24Webhook = { kind: "ONTASKADD", taskId, commentId: null };
+  const first = await tryClaimInboundDedup(pool, dedupParsed);
+  if (!first) return;
+
   const existing = await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
   if (existing.rows[0]) return;
 
@@ -190,8 +194,6 @@ export async function processB24CommentAdded(pool: Pool, taskId: number, comment
 
 export async function processB24Inbound(pool: Pool, parsed: ParsedB24Webhook): Promise<void> {
   if (parsed.kind === "ONTASKADD") {
-    const first = await tryClaimInboundDedup(pool, parsed);
-    if (!first) return;
     await processB24TaskAdded(pool, parsed.taskId);
     return;
   }

@@ -54,7 +54,7 @@ function rebuildBitrixMock() {
   const config = sampleWebhookConfig();
   const handlers: Record<string, unknown> = {};
   for (const [suffix, handler] of Object.entries(bitrixHandlers)) {
-    const url = `${config.webhookBaseUrl}${suffix}`;
+    const url = suffix.startsWith("http") ? suffix : `${config.webhookBaseUrl}${suffix}`;
     handlers[url] = (body: unknown) => {
       if (bitrixFailRemaining > 0) {
         bitrixFailRemaining -= 1;
@@ -64,10 +64,6 @@ function rebuildBitrixMock() {
       return handler;
     };
   }
-  handlers["https://example.bitrix24.ru/disk/download/1"] = {
-    body: "hello file",
-    text: "hello file",
-  };
   const { pinnedRequest } = createBitrixMockPinnedRequest(handlers as never);
   setOrkB24ReadPinnedRequestForTests(pinnedRequest);
 }
@@ -310,14 +306,25 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     globalThis.__testTaskTitle = "претензия fail";
     const taskId = 910099;
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(taskId) });
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((resolve) => setTimeout(resolve, 200));
     const audit = await db.query(
       `SELECT 1 FROM ork_audit_log WHERE action='b24.read_failed' AND target=$1`,
       [String(taskId)],
     );
     assert.ok(audit.rows[0]);
+    const dedupAfterFail = await db.query(`SELECT 1 FROM ork_b24_inbound_dedup WHERE b24_task_id=$1`, [taskId]);
+    assert.equal(dedupAfterFail.rows.length, 0);
     bitrixFailRemaining = 0;
     rebuildBitrixMock();
+    globalThis.__testTaskTitle = "претензия fail retry";
+    globalThis.__testResponsible = 77001;
+    await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(taskId) });
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const claim = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
+    assert.ok(claim.rows[0], "повторная доставка после сбоя чтения должна создать карточку");
+    const dedupAfterOk = await db.query(`SELECT 1 FROM ork_b24_inbound_dedup WHERE b24_task_id=$1`, [taskId]);
+    assert.equal(dedupAfterOk.rows.length, 1);
   });
 
   it("GET claim includes test_mode; file endpoint enforces linkage and limits", async () => {
@@ -345,6 +352,44 @@ describe("ork b24 events integration", { concurrency: false }, () => {
       .get(`/api/ork/v1/claims/${taskId}/b24-files/5001`)
       .set("Authorization", `Bearer ${AGENT_KEY}`);
     assert.equal(big.status, 413);
+
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe]);
+    const downloadUrl = "https://example.bitrix24.ru/disk/download/bin-png";
+    bitrixHandlers["disk.file.get"] = (body: { id: string }) => ({
+      body: {
+        result: {
+          ID: body.id === "file-png-obj" ? "5002" : body.id,
+          NAME: "x.png",
+          SIZE: String(pngBytes.length),
+          CONTENT_TYPE: "image/png",
+          DOWNLOAD_URL: downloadUrl,
+        },
+      },
+    });
+    bitrixHandlers[downloadUrl] = { bodyBuffer: pngBytes };
+    rebuildBitrixMock();
+    bitrixHandlers["task.commentitem.getlist"] = () => ({
+      body: {
+        result: [
+          { ID: "201", POST_MESSAGE: "file", UF_FORUM_MESSAGE_DOC: ["att-png"], AUTHOR_ID: "77002" },
+        ],
+      },
+    });
+    bitrixHandlers["disk.attachedObject.get"] = () => ({
+      body: { result: { OBJECT_ID: "file-png-obj" } },
+    });
+    rebuildBitrixMock();
+    const fileGet = await request(app)
+      .get(`/api/ork/v1/claims/${taskId}/b24-files/5002`)
+      .set("Authorization", `Bearer ${AGENT_KEY}`)
+      .buffer(true)
+      .parse((res, cb) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => cb(null, Buffer.concat(chunks)));
+      });
+    assert.equal(fileGet.status, 200);
+    assert.deepEqual([...fileGet.body], [...pngBytes]);
   });
 
   it("admin GET lists open review items", async () => {

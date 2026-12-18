@@ -30,9 +30,8 @@ function readField(record: Record<string, unknown>, keys: string[]): unknown {
 
 export function isAllowedB24FileMime(mime: string): boolean {
   const m = mime.toLowerCase().split(";")[0]!.trim();
-  if (ALLOWED_MIME.has(m)) return true;
-  if (m.startsWith("image/")) return true;
-  return false;
+  if (m === "image/svg+xml") return false;
+  return ALLOWED_MIME.has(m);
 }
 
 export async function assertB24FileLinkedToTask(
@@ -78,12 +77,13 @@ export async function streamB24FileToResponse(
     timeoutMs: Math.min(config.requestTimeoutMs, deadline.remainingMs()),
     maxResponseBytes: B24_FILE_MAX_BYTES + 1024,
     signal: undefined,
+    responseBody: "binary",
   });
 
   if (!streamResult.statusCode || streamResult.statusCode < 200 || streamResult.statusCode >= 300) {
     return { status: 502, code: "B24_UNAVAILABLE" };
   }
-  const buf = Buffer.from(streamResult.body, "utf8");
+  const buf = streamResult.bodyBuffer ?? Buffer.from(streamResult.body, "utf8");
   if (buf.length > B24_FILE_MAX_BYTES) return { status: 413, code: "FILE_TOO_LARGE" };
 
   res.setHeader("Content-Type", mime);
