@@ -90,6 +90,7 @@ import {
   updateSecondRule,
 } from "./approval-settings";
 import { loadAgentLinkStatus } from "./agent-link-status";
+import { listOpenB24ReviewItems } from "./b24-events/review-list";
 import { enqueueAgentEvent, buildDeliveryId } from "./agent-webhook";
 import { loadOrkAgentTitleCatalog } from "./agents-catalog";
 import { addClaimComment, loadOrkSettings, OrkError, patchClaimByHuman, recordDecision, withTx } from "./service";
@@ -1594,6 +1595,10 @@ export function createOrkLkRouter(): express.Router {
     });
     return { ok: true };
   }));
+
+  router.get("/admin/b24-review", handle(async ({ pool }) => ({
+    items: await listOpenB24ReviewItems(pool),
+  }), { admin: true }));
 
   router.get("/admin/settings", handle(async ({ pool }) => loadOrkSettings(pool), { admin: true }));
 

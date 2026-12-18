@@ -46,6 +46,7 @@ import { createTanbotMaxProfileRouter } from "./tanbot-max/profile-router";
 import { createTanbotMaxWebhookRouter } from "./tanbot-max/webhook-router";
 import { createMcpRouter } from "./mcp/router";
 import { createOrkAgentApiRouter } from "./ork/agent-api-router";
+import { createOrkB24EventsRouter } from "./ork/b24-events/router";
 import { createOrkLkRouter } from "./ork/lk-router";
 import { createKbAgentApiRouter } from "./kb/agent-api-router";
 import { createKbLkRouter, kbFileUploadHandler } from "./kb/lk-router";
@@ -349,6 +350,8 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
   app.use("/api/work", createWorkRouter());
   app.use("/api/lk-analyst-chat", createLkAnalystChatRouter());
   app.use("/api/tan-tracker", createTanTrackerRouter());
+  const orkB24EventsRouter = createOrkB24EventsRouter();
+  if (orkB24EventsRouter) app.use("/api/ork", orkB24EventsRouter);
   app.use("/api/ork", createOrkLkRouter());
   app.use("/api/kb", createKbLkRouter());
 
