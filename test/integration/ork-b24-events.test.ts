@@ -170,6 +170,24 @@ function rebuildBitrixMock() {
   setOrkB24ReadPinnedRequestForTests(pinnedRequest);
 }
 
+async function mergeClaimB24FileIds(taskId: number, fileIds: string[]): Promise<void> {
+  const claim = await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
+  const claimId = claim.rows[0]?.id;
+  if (!claimId) return;
+  const existingRow = await db.query<{ payload: { attachment_file_ids?: string[] } | null }>(
+    `SELECT payload FROM ork_claim_events WHERE claim_id=$1::uuid AND kind='b24_comment' LIMIT 1`,
+    [claimId],
+  );
+  const existing = existingRow.rows[0]?.payload?.attachment_file_ids ?? [];
+  const merged = [...new Set([...existing, ...fileIds])];
+  await db.query(
+    `UPDATE ork_claim_events
+     SET payload = jsonb_set(COALESCE(payload, '{}'::jsonb), '{attachment_file_ids}', $2::jsonb, true)
+     WHERE claim_id = $1::uuid AND kind = 'b24_comment'`,
+    [claimId, JSON.stringify(merged)],
+  );
+}
+
 async function getClaimFileBytes(taskId: number, fileId: string): Promise<{ status: number; body: Buffer }> {
   const res = await request(app)
     .get(`/api/ork/v1/claims/${taskId}/b24-files/${fileId}`)
@@ -388,6 +406,206 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     assert.equal(ev!.comment_id, messageId);
   });
 
+  it("emits claim.b24_comment for chat message with single file attachment", async () => {
+    hookBodies.length = 0;
+    const taskId = 910001;
+    const messageId = 5010;
+    const fileId = "7001";
+    bitrixHandlers["im.dialog.messages.get"] = () => ({
+      body: {
+        result: {
+          messages: [
+            {
+              id: messageId,
+              author_id: 77002,
+              text: "PDF во вложении",
+              date: "2026-12-10T12:06:00+03:00",
+              params: { FILE_ID: [fileId] },
+            },
+          ],
+          users: [{ id: 77002, name: "Менеджер" }],
+          files: {
+            [fileId]: {
+              id: Number(fileId),
+              name: "report.pdf",
+              size: 239000,
+              type: "application/pdf",
+            },
+          },
+        },
+      },
+    });
+    rebuildBitrixMock();
+    await b24Post(B24_EVENTS_SECRET, {
+      event: "ONTASKCOMMENTADD",
+      "data[FIELDS_AFTER][ID]": "0",
+      "data[FIELDS_AFTER][TASK_ID]": String(taskId),
+      "data[FIELDS_AFTER][MESSAGE_ID]": String(messageId),
+    });
+    const eventRow = await waitFor(async () => {
+      const row = await db.query<{ payload: { attachment_count?: number; attachment_file_ids?: string[] }; text: string }>(
+        `SELECT e.payload, e.text FROM ork_claim_events e
+         JOIN ork_claims c ON c.id=e.claim_id
+         WHERE c.b24_task_id=$1 AND e.kind='b24_comment' AND COALESCE((e.payload->>'comment_id')::bigint, 0)=$2`,
+        [taskId, messageId],
+      );
+      return row.rows[0] ?? null;
+    });
+    assert.equal(eventRow!.payload.attachment_count, 1);
+    assert.deepEqual(eventRow!.payload.attachment_file_ids, [fileId]);
+    assert.match(eventRow!.text, /вложений: 1\)/);
+    await flushAgentWebhook();
+    const ev = hookBodies.find((b) => b.event === "claim.b24_comment" && b.comment_id === messageId);
+    assert.ok(ev);
+    assert.equal((ev!.attachments as unknown[]).length, 1);
+    assert.equal((ev!.attachments as { file_id: string }[])[0]!.file_id, fileId);
+    resetBitrixHandlersToDefaults();
+  });
+
+  it("emits claim.b24_comment for chat message with multiple files", async () => {
+    hookBodies.length = 0;
+    const taskId = 910001;
+    const messageId = 5011;
+    bitrixHandlers["im.dialog.messages.get"] = () => ({
+      body: {
+        result: {
+          messages: [
+            {
+              id: messageId,
+              author_id: 77002,
+              text: "Два файла",
+              params: { FILE_ID: ["7002", "7003"] },
+            },
+          ],
+          users: [{ id: 77002, name: "Менеджер" }],
+          files: {
+            "7002": { id: 7002, name: "a.png", size: 100, type: "image/png" },
+            "7003": { id: 7003, name: "b.txt", size: 5, type: "text/plain" },
+          },
+        },
+      },
+    });
+    rebuildBitrixMock();
+    await b24Post(B24_EVENTS_SECRET, {
+      event: "ONTASKCOMMENTADD",
+      "data[FIELDS_AFTER][ID]": "0",
+      "data[FIELDS_AFTER][TASK_ID]": String(taskId),
+      "data[FIELDS_AFTER][MESSAGE_ID]": String(messageId),
+    });
+    const eventRow = await waitFor(async () => {
+      const row = await db.query<{ payload: { attachment_count?: number } }>(
+        `SELECT e.payload FROM ork_claim_events e
+         JOIN ork_claims c ON c.id=e.claim_id
+         WHERE c.b24_task_id=$1 AND (e.payload->>'comment_id')::bigint=$2`,
+        [taskId, messageId],
+      );
+      return row.rows[0] ?? null;
+    });
+    assert.equal(eventRow!.payload.attachment_count, 2);
+    await flushAgentWebhook();
+    const ev = hookBodies.find((b) => b.comment_id === messageId);
+    assert.equal((ev!.attachments as unknown[]).length, 2);
+    resetBitrixHandlersToDefaults();
+  });
+
+  it("records attachment_unresolved audit when chat file metadata is missing", async () => {
+    const taskId = 910001;
+    const messageId = 5012;
+    bitrixHandlers["im.dialog.messages.get"] = () => ({
+      body: {
+        result: {
+          messages: [{ id: messageId, author_id: 77002, text: "Сломанное вложение", params: { FILE_ID: "7999" } }],
+          users: [{ id: 77002, name: "Менеджер" }],
+          files: {},
+        },
+      },
+    });
+    bitrixHandlers["disk.file.get"] = () => ({ body: { error: "NOT_FOUND" }, status: 404 });
+    rebuildBitrixMock();
+    await b24Post(B24_EVENTS_SECRET, {
+      event: "ONTASKCOMMENTADD",
+      "data[FIELDS_AFTER][ID]": "0",
+      "data[FIELDS_AFTER][TASK_ID]": String(taskId),
+      "data[FIELDS_AFTER][MESSAGE_ID]": String(messageId),
+    });
+    const eventRow = await waitFor(async () => {
+      const row = await db.query<{ text: string }>(
+        `SELECT e.text FROM ork_claim_events e
+         JOIN ork_claims c ON c.id=e.claim_id
+         WHERE c.b24_task_id=$1 AND (e.payload->>'comment_id')::bigint=$2`,
+        [taskId, messageId],
+      );
+      return row.rows[0] ?? null;
+    });
+    assert.match(eventRow!.text, /не удалось прочитать/);
+    const audit = await db.query<{ details: Record<string, unknown> }>(
+      `SELECT details FROM ork_audit_log
+       WHERE action='b24.events.attachment_unresolved' AND target=$1
+       ORDER BY created_at DESC LIMIT 1`,
+      [String(taskId)],
+    );
+    assert.ok(audit.rows[0]);
+    assert.equal(audit.rows[0]!.details.code, "file_not_in_envelope");
+    const detailsJson = JSON.stringify(audit.rows[0]!.details);
+    assert.equal(detailsJson.includes(sampleWebhookConfig().webhookBaseUrl), false);
+    assert.equal(detailsJson.includes("report.pdf"), false);
+    assert.equal(detailsJson.includes("Сломанное"), false);
+    resetBitrixHandlersToDefaults();
+  });
+
+  it("downloads chat attachment when file id stored on claim events", async () => {
+    const taskId = 910001;
+    const foreignTaskId = 910003;
+    const fileId = "7100";
+    const downloadUrl = "https://example.bitrix24.ru/disk/download/chat-pdf";
+    hookBodies.length = 0;
+    bitrixHandlers["im.dialog.messages.get"] = () => ({
+      body: {
+        result: {
+          messages: [
+            { id: 5020, author_id: 77002, text: "скачать", params: { FILE_ID: fileId } },
+          ],
+          users: [{ id: 77002, name: "Менеджер" }],
+          files: { [fileId]: { id: Number(fileId), name: "x.pdf", size: PDF_BYTES.length, type: "application/pdf" } },
+        },
+      },
+    });
+    bitrixHandlers["disk.file.get"] = (body: { id: string }) => ({
+      body: {
+        result: {
+          ID: body.id,
+          NAME: "x.pdf",
+          SIZE: String(PDF_BYTES.length),
+          CONTENT_TYPE: "application/pdf",
+          DOWNLOAD_URL: downloadUrl,
+        },
+      },
+    });
+    bitrixHandlers[downloadUrl] = { bodyBuffer: PDF_BYTES };
+    rebuildBitrixMock();
+    await b24Post(B24_EVENTS_SECRET, {
+      event: "ONTASKCOMMENTADD",
+      "data[FIELDS_AFTER][ID]": "0",
+      "data[FIELDS_AFTER][TASK_ID]": String(taskId),
+      "data[FIELDS_AFTER][MESSAGE_ID]": "5020",
+    });
+    await waitFor(async () => {
+      const row = await db.query(
+        `SELECT 1 FROM ork_claim_events e
+         JOIN ork_claims c ON c.id=e.claim_id
+         WHERE c.b24_task_id=$1 AND e.payload @> $2::jsonb`,
+        [taskId, JSON.stringify({ attachment_file_ids: [fileId] })],
+      );
+      return row.rows[0] ? true : null;
+    });
+    const own = await getClaimFileBytes(taskId, fileId);
+    assert.equal(own.status, 200);
+    assert.deepEqual([...own.body], [...PDF_BYTES]);
+    const foreign = await getClaimFileBytes(foreignTaskId, fileId);
+    assert.equal(foreign.status, 404);
+    resetBitrixHandlersToDefaults();
+  });
+
   it("ignores agent-authored comment", async () => {
     hookBodies.length = 0;
     bitrixHandlers["task.commentitem.getlist"] = () => ({
@@ -469,6 +687,7 @@ describe("ork b24 events integration", { concurrency: false }, () => {
 
   it("GET claim includes test_mode; file endpoint enforces linkage and limits", async () => {
     const taskId = 910001;
+    await mergeClaimB24FileIds(taskId, ["5001", "5002", "5003", "5099"]);
     const get = await request(app)
       .get(`/api/ork/v1/claims/${taskId}`)
       .set("Authorization", `Bearer ${AGENT_KEY}`);

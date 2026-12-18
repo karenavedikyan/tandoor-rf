@@ -200,9 +200,28 @@ export async function processB24CommentAdded(pool: Pool, parsed: ParsedB24Webhoo
   if (!dedup) return;
 
   const attachmentCount = comment.attachments.length;
-  const timeline = attachmentCount
-    ? `${comment.authorName || "Б24"}: ${comment.text.slice(0, 300)} (вложений: ${attachmentCount})`
-    : `${comment.authorName || "Б24"}: ${comment.text.slice(0, 400)}`;
+  const unresolvedCount = comment.unresolvedAttachmentCount;
+  if (unresolvedCount > 0) {
+    await writeOrkAudit(pool, {
+      channel: "lk",
+      action: "b24.events.attachment_unresolved",
+      target: String(taskId),
+      details: {
+        code: comment.unresolvedAttachmentCode ?? "unknown",
+        count: unresolvedCount,
+        via_task_chat: parsed.viaTaskChat,
+      },
+    });
+  }
+
+  const attachmentNote = attachmentCount
+    ? ` (вложений: ${attachmentCount})`
+    : unresolvedCount > 0
+      ? ` (вложений: ${unresolvedCount} (не удалось прочитать))`
+      : "";
+  const textLimit = attachmentNote ? 300 : 400;
+  const timeline = `${comment.authorName || "Б24"}: ${comment.text.slice(0, textLimit)}${attachmentNote}`;
+  const attachmentFileIds = comment.attachments.map((a) => a.file_id);
 
   const outboxId = await withTx(pool, async (db) => {
     await db.query(
@@ -217,6 +236,8 @@ export async function processB24CommentAdded(pool: Pool, parsed: ParsedB24Webhoo
           comment_id: commentId,
           message_id: parsed.messageId,
           attachment_count: attachmentCount,
+          attachment_file_ids: attachmentFileIds,
+          unresolved_attachment_count: unresolvedCount,
           author_b24_id: comment.authorB24Id,
         }),
       ],
