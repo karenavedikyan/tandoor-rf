@@ -12,6 +12,8 @@ export type FetchedB24Comment = {
   createdAt: string | null;
   isSystem: boolean;
   attachments: ClaimB24CommentAttachment[];
+  unresolvedAttachmentCount: number;
+  unresolvedAttachmentCode: string | null;
 };
 
 export type B24CommentLookup = {
@@ -55,20 +57,14 @@ function mimeKind(mime: string): ClaimB24CommentAttachment["kind"] {
   return "other";
 }
 
-async function attachmentMeta(fileId: string): Promise<ClaimB24CommentAttachment | null> {
-  const attached = await orkB24CallWithRetries("disk.attachedObject.get", { id: fileId });
-  if (!attached.ok) return null;
-  const a = attached.result as Record<string, unknown> | null;
-  const objectId = a?.OBJECT_ID ?? a?.objectId;
-  if (objectId === null || objectId === undefined) return null;
-  const file = await orkB24CallWithRetries("disk.file.get", { id: objectId });
-  if (!file.ok) return null;
-  const f = file.result as Record<string, unknown>;
+function mapDiskFileRecord(f: Record<string, unknown>, resolvedFileId: string): ClaimB24CommentAttachment {
   const name = String(readField(f, ["NAME", "name"]) ?? "file").slice(0, 255);
   const sizeRaw = readField(f, ["SIZE", "size"]);
   const size = Number(sizeRaw ?? 0);
-  const mime = String(readField(f, ["CONTENT_TYPE", "contentType", "TYPE", "type"]) ?? "application/octet-stream").slice(0, 128);
-  const resolvedFileId = String(readField(f, ["ID", "id"]) ?? objectId);
+  const mime = String(readField(f, ["CONTENT_TYPE", "contentType", "TYPE", "type"]) ?? "application/octet-stream").slice(
+    0,
+    128,
+  );
   return {
     file_id: resolvedFileId,
     name,
@@ -76,6 +72,125 @@ async function attachmentMeta(fileId: string): Promise<ClaimB24CommentAttachment
     mime,
     kind: mimeKind(mime),
   };
+}
+
+async function diskFileMeta(objectId: string): Promise<ClaimB24CommentAttachment | null> {
+  const file = await orkB24CallWithRetries("disk.file.get", { id: objectId });
+  if (!file.ok || !file.result || typeof file.result !== "object") return null;
+  const resolvedFileId = String(readField(file.result as Record<string, unknown>, ["ID", "id"]) ?? objectId);
+  return mapDiskFileRecord(file.result as Record<string, unknown>, resolvedFileId);
+}
+
+async function attachmentMeta(fileId: string): Promise<ClaimB24CommentAttachment | null> {
+  const attached = await orkB24CallWithRetries("disk.attachedObject.get", { id: fileId });
+  if (!attached.ok) return null;
+  const a = attached.result as Record<string, unknown> | null;
+  const objectId = a?.OBJECT_ID ?? a?.objectId;
+  if (objectId === null || objectId === undefined) return null;
+  return diskFileMeta(String(objectId));
+}
+
+function imFileMimeType(rec: Record<string, unknown>): string {
+  const raw = String(
+    readField(rec, ["type", "TYPE", "mimeType", "MIME_TYPE", "contentType", "CONTENT_TYPE"]) ?? "",
+  ).trim();
+  if (!raw) return "application/octet-stream";
+  if (raw.includes("/")) return raw.slice(0, 128);
+  const t = raw.toLowerCase();
+  if (t === "image" || t === "photo") return "image/jpeg";
+  if (t === "video") return "video/mp4";
+  return "application/octet-stream";
+}
+
+function attachmentFromImFile(rec: Record<string, unknown>, fallbackId: string): ClaimB24CommentAttachment | null {
+  const fileId = String(readField(rec, ["id", "ID"]) ?? fallbackId).trim();
+  if (!fileId) return null;
+  const name = String(readField(rec, ["name", "NAME", "fileName", "FILENAME"]) ?? "file").slice(0, 255);
+  const sizeRaw = readField(rec, ["size", "SIZE"]);
+  const size = Number(sizeRaw ?? 0);
+  const mime = imFileMimeType(rec);
+  return {
+    file_id: fileId,
+    name,
+    size: Number.isFinite(size) && size >= 0 ? size : 0,
+    mime,
+    kind: mimeKind(mime),
+  };
+}
+
+function normalizeImFilesMap(envelope: Record<string, unknown>): Map<string, Record<string, unknown>> {
+  const map = new Map<string, Record<string, unknown>>();
+  const raw = readField(envelope, ["files", "FILES"]);
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const id = readField(rec, ["id", "ID"]);
+      if (id !== null && id !== undefined && String(id).trim()) map.set(String(id).trim(), rec);
+    }
+    return map;
+  }
+  if (raw && typeof raw === "object") {
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (!value || typeof value !== "object") continue;
+      map.set(String(key).trim(), value as Record<string, unknown>);
+    }
+  }
+  return map;
+}
+
+function collectChatMessageFileIds(msg: Record<string, unknown>): string[] {
+  const params = readField(msg, ["params", "PARAMS"]);
+  if (!params || typeof params !== "object") return [];
+  const raw = readField(params as Record<string, unknown>, ["FILE_ID", "fileId", "file_id", "FILEID"]);
+  const ids: string[] = [];
+  const push = (value: unknown) => {
+    if (value === null || value === undefined) return;
+    if (Array.isArray(value)) {
+      for (const item of value) push(item);
+      return;
+    }
+    const s = String(value).trim();
+    if (s) ids.push(s);
+  };
+  push(raw);
+  return [...new Set(ids)];
+}
+
+async function resolveChatMessageAttachments(
+  filesMap: Map<string, Record<string, unknown>>,
+  fileIds: string[],
+): Promise<{
+  attachments: ClaimB24CommentAttachment[];
+  unresolvedCount: number;
+  unresolvedCode: string | null;
+}> {
+  const attachments: ClaimB24CommentAttachment[] = [];
+  let unresolvedCount = 0;
+  let unresolvedCode: string | null = null;
+
+  for (const fid of fileIds) {
+    const fromEnvelope = filesMap.get(fid) ?? filesMap.get(String(Number(fid)));
+    let meta = fromEnvelope ? attachmentFromImFile(fromEnvelope, fid) : null;
+    const needsDisk =
+      !meta ||
+      !String(meta.name).trim() ||
+      meta.name === "file" ||
+      meta.size <= 0 ||
+      meta.mime === "application/octet-stream";
+    if (needsDisk) {
+      const diskMeta = await diskFileMeta(fid);
+      if (diskMeta) meta = diskMeta;
+    }
+    if (!meta) {
+      unresolvedCount += 1;
+      unresolvedCode = unresolvedCode ?? (fromEnvelope ? "incomplete_metadata" : "file_not_in_envelope");
+      continue;
+    }
+    attachments.push(meta);
+  }
+
+  return { attachments, unresolvedCount, unresolvedCode };
 }
 
 function collectAttachmentIds(record: Record<string, unknown>): string[] {
@@ -125,6 +240,8 @@ function mapCommentItemRecord(record: Record<string, unknown>, commentId: number
     createdAt,
     isSystem,
     attachments: [],
+    unresolvedAttachmentCount: 0,
+    unresolvedAttachmentCode: null,
   };
 }
 
@@ -227,6 +344,7 @@ async function fetchChatMessage(
     const envelope = res.result && typeof res.result === "object" ? (res.result as Record<string, unknown>) : null;
     const messages = Array.isArray(envelope?.messages) ? envelope!.messages : [];
     const users = envelope?.users;
+    const filesMap = envelope ? normalizeImFilesMap(envelope) : new Map<string, Record<string, unknown>>();
     if (messages.length === 0) break;
 
     let minId: number | null = null;
@@ -242,6 +360,8 @@ async function fetchChatMessage(
       const createdAt = typeof dateRaw === "string" ? dateRaw : null;
       const isSystem = authorId === 0 || authorId === null;
       const authorName = authorId ? userNameFromImUsers(users, authorId) : "";
+      const chatFileIds = collectChatMessageFileIds(msg);
+      const resolved = await resolveChatMessageAttachments(filesMap, chatFileIds);
       return {
         commentId: messageId,
         authorB24Id: authorId,
@@ -249,7 +369,9 @@ async function fetchChatMessage(
         text,
         createdAt,
         isSystem,
-        attachments: [],
+        attachments: resolved.attachments,
+        unresolvedAttachmentCount: resolved.unresolvedCount,
+        unresolvedAttachmentCode: resolved.unresolvedCode,
       };
     }
 
@@ -289,6 +411,23 @@ export async function fetchB24TaskComment(
     return { comment: null, failureCode: "comment_item_missing" };
   }
   return { comment: null, failureCode: "no_comment_ref" };
+}
+
+export async function listClaimStoredB24AttachmentFileIds(pool: Pool | PoolClient, claimId: string): Promise<Set<string>> {
+  const res = await pool.query<{ payload: { attachment_file_ids?: unknown } | null }>(
+    `SELECT payload FROM ork_claim_events WHERE claim_id = $1::uuid AND kind = 'b24_comment'`,
+    [claimId],
+  );
+  const fileIds = new Set<string>();
+  for (const row of res.rows) {
+    const raw = row.payload?.attachment_file_ids;
+    if (!Array.isArray(raw)) continue;
+    for (const id of raw) {
+      const s = String(id ?? "").trim();
+      if (s) fileIds.add(s);
+    }
+  }
+  return fileIds;
 }
 
 export async function listTaskCommentAttachmentFileIds(taskId: number, claimId: string, db: Db): Promise<Set<string>> {

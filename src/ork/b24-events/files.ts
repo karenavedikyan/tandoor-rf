@@ -4,7 +4,7 @@ import { executePinnedHttpsRequest } from "../../bitrix24/pinned-request";
 import { resolvePortalAddressesSafely } from "../../bitrix24/dns-resolve";
 import { OperationDeadline } from "../../bitrix24/deadline";
 import { loadedBitrixConfig, orkB24CallWithRetries, orkB24PinnedRequestForDownloads } from "./b24-read";
-import { listTaskCommentAttachmentFileIds } from "./comments";
+import { listClaimStoredB24AttachmentFileIds } from "./comments";
 
 export const B24_FILE_MAX_BYTES = 20 * 1024 * 1024;
 
@@ -41,7 +41,7 @@ export async function assertB24FileLinkedToTask(
 ): Promise<{ ok: true; claimId: string } | { ok: false; status: 404 }> {
   const claim = await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
   if (!claim.rows[0]) return { ok: false, status: 404 };
-  const ids = await listTaskCommentAttachmentFileIds(taskId, claim.rows[0].id, pool);
+  const ids = await listClaimStoredB24AttachmentFileIds(pool, claim.rows[0].id);
   if (!ids.has(fileId)) return { ok: false, status: 404 };
   return { ok: true, claimId: claim.rows[0].id };
 }
