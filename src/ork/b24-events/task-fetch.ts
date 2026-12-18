@@ -1,0 +1,64 @@
+import { buildTaskPortalUrl } from "../../bitrix24/tasks/portal-url";
+import { loadedBitrixConfig, orkB24CallWithRetries, notifyB24ReadFailure } from "./b24-read";
+
+function readField(record: Record<string, unknown>, keys: string[]): unknown {
+  for (const key of keys) {
+    if (key in record) return record[key];
+    const lower = key.toLowerCase();
+    if (lower in record) return record[lower];
+    const upper = key.toUpperCase();
+    if (upper in record) return record[upper];
+  }
+  return undefined;
+}
+import type { Pool, PoolClient } from "pg";
+
+type Db = Pool | PoolClient;
+
+export type FetchedB24Task = {
+  taskId: number;
+  title: string;
+  responsibleId: number | null;
+  createdAt: string | null;
+  b24Url: string | null;
+};
+
+function taskRecord(result: unknown): Record<string, unknown> | null {
+  if (!result || typeof result !== "object") return null;
+  const top = result as Record<string, unknown>;
+  const task = top.task ?? top.TASK ?? top;
+  if (!task || typeof task !== "object") return null;
+  return task as Record<string, unknown>;
+}
+
+function parseResponsible(record: Record<string, unknown>): number | null {
+  const raw = readField(record, ["responsibleId", "RESPONSIBLE_ID", "responsible_id"]);
+  if (raw === null || raw === undefined || raw === "") return null;
+  const n = Number(String(raw).trim());
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+export async function fetchB24Task(db: Db, taskId: number, claimId?: string | null): Promise<FetchedB24Task | null> {
+  const res = await orkB24CallWithRetries("tasks.task.get", { taskId, select: ["ID", "TITLE", "RESPONSIBLE_ID", "CREATED_DATE"] });
+  if (!res.ok) {
+    await notifyB24ReadFailure(db, { action: "tasks.task.get", taskId, claimId }, res.code);
+    return null;
+  }
+  const record = taskRecord(res.result);
+  if (!record) {
+    await notifyB24ReadFailure(db, { action: "tasks.task.get", taskId, claimId }, "INVALID_ENVELOPE");
+    return null;
+  }
+  const titleRaw = readField(record, ["title", "TITLE"]);
+  const title = typeof titleRaw === "string" ? titleRaw.trim() : String(titleRaw ?? "").trim();
+  const responsibleId = parseResponsible(record);
+  const createdRaw = readField(record, ["createdDate", "CREATED_DATE"]);
+  const createdAt = typeof createdRaw === "string" ? createdRaw : null;
+  const config = loadedBitrixConfig();
+  const portalPublic = process.env.BITRIX24_PORTAL_PUBLIC_URL?.trim() ?? null;
+  const b24Url =
+    config && responsibleId
+      ? buildTaskPortalUrl(config.portalHost, portalPublic, String(taskId), String(responsibleId))
+      : null;
+  return { taskId, title, responsibleId, createdAt, b24Url };
+}

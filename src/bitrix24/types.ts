@@ -5,7 +5,11 @@ import type { PinnedRequestFn } from "./pinned-request";
 export const BITRIX24_ALLOWED_METHODS = [
   "user.get",
   "tasks.task.list",
+  "tasks.task.get",
   "task.checklistitem.getlist",
+  "task.commentitem.getlist",
+  "disk.attachedObject.get",
+  "disk.file.get",
 ] as const;
 
 export type Bitrix24AllowedMethod = (typeof BITRIX24_ALLOWED_METHODS)[number];

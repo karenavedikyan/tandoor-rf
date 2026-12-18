@@ -33,6 +33,7 @@ import {
   storeIdempotency,
 } from "./api-idempotency";
 import { ensureOrkStageCache, listOrkStagesForAgentApi } from "./stage-registry";
+import { assertB24FileLinkedToTask, streamB24FileToResponse } from "./b24-events/files";
 
 type Handler = (pool: Pool, req: Request) => Promise<{ status: number; body: unknown }>;
 
@@ -153,8 +154,8 @@ export function createOrkAgentApiRouter(): express.Router {
     const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
     if (!taskId) throw new OrkValidationError("Поле b24_task_id обязательно.");
     const includeArchived = req.query.include_archived === "1";
-    const row = await pool.query<{ id: string; archived_at: Date | null; deleted_at: Date | null }>(
-      `SELECT id::text, archived_at, deleted_at FROM ork_claims WHERE b24_task_id = $1`,
+    const row = await pool.query<{ id: string; archived_at: Date | null; deleted_at: Date | null; test_mode: boolean }>(
+      `SELECT id::text, archived_at, deleted_at, test_mode FROM ork_claims WHERE b24_task_id = $1`,
       [taskId],
     );
     if (!row.rows[0]) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
@@ -169,6 +170,7 @@ export function createOrkAgentApiRouter(): express.Router {
       body: {
         claim_id: row.rows[0].id,
         lk_url: claimLkUrl(row.rows[0].id),
+        test_mode: row.rows[0].test_mode,
         stage: summary?.stage ?? null,
         stage_title: summary?.stage_title ?? "",
         agent_title: summary?.agent_title ?? null,
@@ -253,6 +255,30 @@ export function createOrkAgentApiRouter(): express.Router {
     status: 200,
     body: { items: await listApprovalRulesForAgent(pool) },
   })));
+
+  router.get("/claims/:taskId/b24-files/:fileId", (req: Request, res: Response, next: NextFunction) => {
+    void (async () => {
+      const pool = getPool();
+      if (!pool) return sendError(res, 503, "SERVICE_UNAVAILABLE", "База данных недоступна.");
+      const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
+      const fileId = String(req.params.fileId ?? "").trim();
+      if (!taskId || !fileId || !/^\d+$/.test(fileId)) {
+        return sendError(res, 422, "VALIDATION_ERROR", "Некорректный идентификатор.");
+      }
+      const linked = await assertB24FileLinkedToTask(pool, taskId, fileId);
+      if (!linked.ok) return sendError(res, 404, "NOT_FOUND", "Файл не найден.");
+      const streamed = await streamB24FileToResponse(res, fileId);
+      if (streamed.status === 200) return;
+      const code = streamed.code ?? "ERROR";
+      const message =
+        streamed.status === 415
+          ? "Тип файла не поддерживается."
+          : streamed.status === 413
+            ? "Файл слишком большой."
+            : "Файл Б24 недоступен.";
+      if (!res.headersSent) sendError(res, streamed.status, code, message);
+    })().catch(next);
+  });
 
   router.post("/notify", run("notify", async (pool, req) => {
     const body = (req.body ?? {}) as Record<string, unknown>;

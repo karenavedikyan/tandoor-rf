@@ -11,12 +11,15 @@ export type PinnedRequestOptions = {
   timeoutMs: number;
   maxResponseBytes: number;
   signal?: AbortSignal;
+  /** When binary, response is in bodyBuffer without UTF-8 re-encoding. */
+  responseBody?: "text" | "binary";
 };
 
 export type PinnedRequestResult = {
   statusCode: number;
   headers: Record<string, string | string[] | undefined>;
   body: string;
+  bodyBuffer?: Buffer;
 };
 
 export type PinnedRequestFn = (options: PinnedRequestOptions) => Promise<PinnedRequestResult>;
@@ -120,12 +123,22 @@ export async function executePinnedHttpsRequest(
         });
 
         response.on("end", () => {
+          const merged = Buffer.concat(chunks);
           finish(() =>
-            resolve({
-              statusCode: response.statusCode ?? 0,
-              headers: response.headers,
-              body: Buffer.concat(chunks).toString("utf8"),
-            }),
+            resolve(
+              options.responseBody === "binary"
+                ? {
+                    statusCode: response.statusCode ?? 0,
+                    headers: response.headers,
+                    body: "",
+                    bodyBuffer: merged,
+                  }
+                : {
+                    statusCode: response.statusCode ?? 0,
+                    headers: response.headers,
+                    body: merged.toString("utf8"),
+                  },
+            ),
           );
         });
       },
