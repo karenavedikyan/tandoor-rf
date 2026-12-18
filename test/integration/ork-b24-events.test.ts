@@ -80,7 +80,24 @@ function resetBitrixHandlersToDefaults(): void {
             TITLE: globalThis.__testTaskTitle ?? "претензия тест",
             RESPONSIBLE_ID: String(globalThis.__testResponsible ?? 77001),
             CREATED_DATE: "2026-12-10T12:00:00+03:00",
+            chatId: 1489,
           },
+        },
+      },
+    }),
+    "im.dialog.messages.get": (body: { CHAT_ID?: number }) => ({
+      body: {
+        result: {
+          chat_id: body.CHAT_ID ?? 1489,
+          messages: [
+            {
+              id: 5001,
+              author_id: 77002,
+              text: "Комментарий из чата задачи",
+              date: "2026-12-10T12:05:00+03:00",
+            },
+          ],
+          users: [{ id: 77002, name: "Менеджер" }],
         },
       },
     }),
@@ -343,6 +360,32 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     assert.ok(Array.isArray(ev!.attachments));
     assert.equal((ev!.attachments as unknown[]).length, 1);
     assert.equal(ev!.test_mode, true);
+  });
+
+  it("emits claim.b24_comment for new task card chat MESSAGE_ID", async () => {
+    hookBodies.length = 0;
+    const taskId = 910001;
+    const messageId = 5001;
+    await b24Post(B24_EVENTS_SECRET, {
+      event: "ONTASKCOMMENTADD",
+      "data[FIELDS_AFTER][ID]": "0",
+      "data[FIELDS_AFTER][TASK_ID]": String(taskId),
+      "data[FIELDS_AFTER][MESSAGE_ID]": String(messageId),
+    });
+    await waitFor(async () => {
+      const row = await db.query(
+        `SELECT 1 FROM ork_claim_events e
+         JOIN ork_claims c ON c.id=e.claim_id
+         WHERE c.b24_task_id=$1 AND e.kind='b24_comment'
+           AND COALESCE((e.payload->>'comment_id')::bigint, 0) = $2`,
+        [taskId, messageId],
+      );
+      return row.rows[0] ? true : null;
+    });
+    await flushAgentWebhook();
+    const ev = hookBodies.find((b) => b.event === "claim.b24_comment" && b.comment_id === messageId);
+    assert.ok(ev);
+    assert.equal(ev!.comment_id, messageId);
   });
 
   it("ignores agent-authored comment", async () => {

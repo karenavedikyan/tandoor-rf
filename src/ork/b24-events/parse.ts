@@ -1,9 +1,21 @@
 export type B24InboundEventKind = "ONTASKADD" | "ONTASKCOMMENTADD";
 
+export type B24WebhookRejectReason =
+  | "unknown_event"
+  | "no_task_id"
+  | "no_comment_id";
+
 export type ParsedB24Webhook = {
   kind: B24InboundEventKind;
   taskId: number;
+  /** Comment item id (FIELDS_AFTER.ID) when positive; for chat-sourced events may be absent — use commentId instead. */
+  commentItemId: number | null;
+  /** Chat message id (FIELDS_AFTER.MESSAGE_ID) for the new task card. */
+  messageId: number | null;
+  /** Identifier used for dedup, agent payloads and timeline (comment item id or chat message id). */
   commentId: number | null;
+  /** True when the inbound identifiers came from MESSAGE_ID (new task card with chat). */
+  viaTaskChat: boolean;
 };
 
 function readNested(obj: unknown, path: string[]): unknown {
@@ -15,45 +27,119 @@ function readNested(obj: unknown, path: string[]): unknown {
   return cur;
 }
 
-function parsePositiveInt(raw: unknown): number | null {
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function mergeFieldRecords(...sources: unknown[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const src of sources) {
+    Object.assign(out, asRecord(src));
+  }
+  return out;
+}
+
+export function parsePositiveInt(raw: unknown): number | null {
   if (raw === null || raw === undefined || raw === "") return null;
   const n = typeof raw === "number" ? raw : Number(String(raw).trim());
   if (!Number.isSafeInteger(n) || n <= 0) return null;
   return n;
 }
 
-export function parseB24WebhookBody(body: Record<string, unknown>): ParsedB24Webhook | null {
-  const eventRaw = typeof body.event === "string" ? body.event.trim().toUpperCase() : "";
-  if (eventRaw !== "ONTASKADD" && eventRaw !== "ONTASKCOMMENTADD") return null;
-
+function fieldsAfterRecord(body: Record<string, unknown>): Record<string, unknown> {
+  const data = asRecord(body.data);
   const after =
+    data.FIELDS_AFTER ??
+    data.fields_after ??
+    data.Fields_After ??
     readNested(body, ["data", "FIELDS_AFTER"]) ??
-    readNested(body, ["data", "FIELDS_AFTER".toLowerCase()]) ??
     readNested(body, ["data", "fields_after"]);
+  return asRecord(after);
+}
 
-  const afterRecord = after && typeof after === "object" ? (after as Record<string, unknown>) : {};
+function parametersRecord(body: Record<string, unknown>): Record<string, unknown> {
+  const data = asRecord(body.data);
+  return mergeFieldRecords(data.PARAMETERS, data.parameters, data.Parameters);
+}
 
-  let taskId =
-    parsePositiveInt(afterRecord.ID) ??
-    parsePositiveInt(afterRecord.id) ??
-    parsePositiveInt(afterRecord.TASK_ID) ??
-    parsePositiveInt(afterRecord.task_id);
+function readTaskIdFromBody(
+  body: Record<string, unknown>,
+  fields: Record<string, unknown>,
+  opts?: { allowIdAsTask?: boolean },
+): number | null {
+  const explicit =
+    parsePositiveInt(fields.TASK_ID) ??
+    parsePositiveInt(fields.task_id) ??
+    parsePositiveInt(fields.Task_Id) ??
+    parsePositiveInt(readNested(body, ["data", "TASK_ID"])) ??
+    parsePositiveInt(readNested(body, ["data", "task_id"]));
+  if (explicit) return explicit;
+  if (!opts?.allowIdAsTask) return null;
+  return parsePositiveInt(fields.ID) ?? parsePositiveInt(fields.id) ?? parsePositiveInt(readNested(body, ["data", "ID"]));
+}
 
-  if (eventRaw === "ONTASKCOMMENTADD") {
-    const commentId =
-      parsePositiveInt(afterRecord.ID) ??
-      parsePositiveInt(afterRecord.id);
-    const commentTaskId =
-      parsePositiveInt(afterRecord.TASK_ID) ??
-      parsePositiveInt(afterRecord.task_id) ??
-      parsePositiveInt(readNested(body, ["data", "TASK_ID"])) ??
-      parsePositiveInt(readNested(body, ["data", "FIELDS_AFTER", "TASK_ID"]));
-    if (!commentId || !commentTaskId) return null;
-    return { kind: eventRaw, taskId: commentTaskId, commentId };
+function normalizedEvent(body: Record<string, unknown>): string {
+  return typeof body.event === "string" ? body.event.trim().toUpperCase() : "";
+}
+
+export function b24WebhookRejectReason(body: Record<string, unknown>): B24WebhookRejectReason | null {
+  const eventRaw = normalizedEvent(body);
+  if (eventRaw !== "ONTASKADD" && eventRaw !== "ONTASKCOMMENTADD") return "unknown_event";
+
+  const fields = mergeFieldRecords(fieldsAfterRecord(body), parametersRecord(body));
+
+  if (eventRaw === "ONTASKADD") {
+    const taskId = readTaskIdFromBody(body, fields, { allowIdAsTask: true });
+    return taskId ? null : "no_task_id";
   }
 
+  const commentItemId = parsePositiveInt(fields.ID) ?? parsePositiveInt(fields.id);
+  const messageId =
+    parsePositiveInt(fields.MESSAGE_ID) ??
+    parsePositiveInt(fields.message_id) ??
+    parsePositiveInt(fields.Message_Id);
+  const taskId = readTaskIdFromBody(body, fields, { allowIdAsTask: false });
+  if (!taskId) return "no_task_id";
+  if (commentItemId || messageId) return null;
+  return "no_comment_id";
+}
+
+export function parseB24WebhookBody(body: Record<string, unknown>): ParsedB24Webhook | null {
+  const eventRaw = normalizedEvent(body);
+  if (eventRaw !== "ONTASKADD" && eventRaw !== "ONTASKCOMMENTADD") return null;
+
+  const fields = mergeFieldRecords(fieldsAfterRecord(body), parametersRecord(body));
+
+  if (eventRaw === "ONTASKCOMMENTADD") {
+    const commentItemId = parsePositiveInt(fields.ID) ?? parsePositiveInt(fields.id);
+    const messageId =
+      parsePositiveInt(fields.MESSAGE_ID) ??
+      parsePositiveInt(fields.message_id) ??
+      parsePositiveInt(fields.Message_Id);
+    const taskId = readTaskIdFromBody(body, fields, { allowIdAsTask: false });
+    const viaTaskChat = Boolean(messageId && !commentItemId);
+    const commentId = commentItemId ?? messageId;
+    if (!taskId || !commentId) return null;
+    return {
+      kind: eventRaw,
+      taskId,
+      commentItemId: commentItemId ?? null,
+      messageId: messageId ?? null,
+      commentId,
+      viaTaskChat,
+    };
+  }
+
+  const taskId = readTaskIdFromBody(body, fields, { allowIdAsTask: true });
   if (!taskId) return null;
-  return { kind: eventRaw, taskId, commentId: null };
+  return {
+    kind: eventRaw,
+    taskId,
+    commentItemId: null,
+    messageId: null,
+    commentId: null,
+    viaTaskChat: false,
+  };
 }
 
 export function titleHasPretensionMarker(title: string): boolean {
@@ -62,6 +148,7 @@ export function titleHasPretensionMarker(title: string): boolean {
 
 export function buildDedupKey(parsed: ParsedB24Webhook): string {
   if (parsed.kind === "ONTASKCOMMENTADD" && parsed.commentId) {
+    if (parsed.viaTaskChat) return `chatmsg:${parsed.taskId}:${parsed.commentId}`;
     return `comment:${parsed.taskId}:${parsed.commentId}`;
   }
   return `task:${parsed.taskId}`;

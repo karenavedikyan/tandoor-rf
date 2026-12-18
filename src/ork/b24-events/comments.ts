@@ -14,6 +14,14 @@ export type FetchedB24Comment = {
   attachments: ClaimB24CommentAttachment[];
 };
 
+export type B24CommentLookup = {
+  taskId: number;
+  commentId: number;
+  commentItemId: number | null;
+  messageId: number | null;
+  viaTaskChat: boolean;
+};
+
 function readField(record: Record<string, unknown>, keys: string[]): unknown {
   for (const key of keys) {
     if (key in record) return record[key];
@@ -100,26 +108,7 @@ function normalizeCommentList(result: unknown): Record<string, unknown>[] {
   return [];
 }
 
-export async function fetchB24TaskComment(
-  db: Db,
-  taskId: number,
-  commentId: number,
-  claimId: string,
-): Promise<FetchedB24Comment | null> {
-  const res = await orkB24CallWithRetries("task.commentitem.getlist", {
-    TASKID: taskId,
-    FILTER: { ID: commentId },
-  });
-  if (!res.ok) {
-    await notifyB24ReadFailure(db, { action: "task.commentitem.getlist", taskId, claimId }, res.code);
-    return null;
-  }
-  const rows = normalizeCommentList(res.result);
-  const record = rows.find((r) => parseIntId(readField(r, ["ID", "id"])) === commentId) ?? rows[0];
-  if (!record) {
-    await notifyB24ReadFailure(db, { action: "task.commentitem.getlist", taskId, claimId }, "INVALID_ENVELOPE");
-    return null;
-  }
+function mapCommentItemRecord(record: Record<string, unknown>, commentId: number): FetchedB24Comment {
   const authorB24Id = parseIntId(readField(record, ["AUTHOR_ID", "authorId"]));
   const authorName = String(readField(record, ["AUTHOR_NAME", "authorName"]) ?? "").trim();
   const postMessage = String(readField(record, ["POST_MESSAGE", "postMessage"]) ?? "");
@@ -128,22 +117,178 @@ export async function fetchB24TaskComment(
   const createdAt = typeof readField(record, ["POST_DATE", "postDate"]) === "string"
     ? (readField(record, ["POST_DATE", "postDate"]) as string)
     : null;
-  const text = postMessage.trim().slice(0, 4000);
-  const attachmentIds = collectAttachmentIds(record);
-  const attachments: ClaimB24CommentAttachment[] = [];
-  for (const aid of attachmentIds) {
-    const meta = await attachmentMeta(aid);
-    if (meta) attachments.push(meta);
-  }
   return {
     commentId,
     authorB24Id: authorB24Id === 0 ? null : authorB24Id,
     authorName,
-    text,
+    text: postMessage.trim().slice(0, 4000),
     createdAt,
     isSystem,
-    attachments,
+    attachments: [],
   };
+}
+
+function userNameFromImUsers(users: unknown, authorId: number): string {
+  if (!Array.isArray(users)) return "";
+  for (const row of users) {
+    if (!row || typeof row !== "object") continue;
+    const rec = row as Record<string, unknown>;
+    const id = parseIntId(readField(rec, ["id", "ID"]));
+    if (id !== authorId) continue;
+    const name = String(readField(rec, ["name", "NAME"]) ?? "").trim();
+    if (name) return name;
+    const first = String(readField(rec, ["first_name", "FIRST_NAME"]) ?? "").trim();
+    const last = String(readField(rec, ["last_name", "LAST_NAME"]) ?? "").trim();
+    return `${first} ${last}`.trim();
+  }
+  return "";
+}
+
+async function fetchCommentFromItemApi(
+  db: Db,
+  taskId: number,
+  commentItemId: number,
+  claimId: string,
+): Promise<FetchedB24Comment | null> {
+  const byGet = await orkB24CallWithRetries("task.commentitem.get", {
+    TASKID: taskId,
+    ITEMID: commentItemId,
+  });
+  if (byGet.ok) {
+    const record = byGet.result && typeof byGet.result === "object" ? (byGet.result as Record<string, unknown>) : null;
+    if (record) {
+      const mapped = mapCommentItemRecord(record, commentItemId);
+      const attachmentIds = collectAttachmentIds(record);
+      for (const aid of attachmentIds) {
+        const meta = await attachmentMeta(aid);
+        if (meta) mapped.attachments.push(meta);
+      }
+      return mapped;
+    }
+  } else if (!byGet.retryable) {
+    await notifyB24ReadFailure(db, { action: "task.commentitem.get", taskId, claimId }, byGet.code);
+  }
+
+  const res = await orkB24CallWithRetries("task.commentitem.getlist", {
+    TASKID: taskId,
+    FILTER: { ID: commentItemId },
+  });
+  if (!res.ok) {
+    await notifyB24ReadFailure(db, { action: "task.commentitem.getlist", taskId, claimId }, res.code);
+    return null;
+  }
+  const rows = normalizeCommentList(res.result);
+  const record = rows.find((r) => parseIntId(readField(r, ["ID", "id"])) === commentItemId) ?? rows[0];
+  if (!record) {
+    await notifyB24ReadFailure(db, { action: "task.commentitem.getlist", taskId, claimId }, "INVALID_ENVELOPE");
+    return null;
+  }
+  const mapped = mapCommentItemRecord(record, commentItemId);
+  const attachmentIds = collectAttachmentIds(record);
+  for (const aid of attachmentIds) {
+    const meta = await attachmentMeta(aid);
+    if (meta) mapped.attachments.push(meta);
+  }
+  return mapped;
+}
+
+async function fetchTaskChatId(taskId: number): Promise<number | null> {
+  const taskRes = await orkB24CallWithRetries("tasks.task.get", {
+    taskId,
+    select: ["ID", "CHAT_ID", "chatId"],
+  });
+  if (!taskRes.ok) return null;
+  const top = taskRes.result && typeof taskRes.result === "object" ? (taskRes.result as Record<string, unknown>) : null;
+  const task = top?.task ?? top?.TASK ?? top;
+  if (!task || typeof task !== "object") return null;
+  return parseIntId(readField(task as Record<string, unknown>, ["chatId", "CHAT_ID", "CHATID"]));
+}
+
+async function fetchChatMessage(
+  db: Db,
+  lookup: B24CommentLookup,
+  claimId: string,
+  chatId: number,
+): Promise<FetchedB24Comment | null> {
+  const messageId = lookup.messageId ?? lookup.commentId;
+  let lastId: number | undefined;
+  for (let page = 0; page < 6; page += 1) {
+    const body: Record<string, unknown> = {
+      CHAT_ID: chatId,
+      LIMIT: 50,
+    };
+    if (lastId !== undefined) body.LAST_ID = lastId;
+
+    const res = await orkB24CallWithRetries("im.dialog.messages.get", body);
+    if (!res.ok) {
+      await notifyB24ReadFailure(db, { action: "im.dialog.messages.get", taskId: lookup.taskId, claimId }, res.code);
+      return null;
+    }
+    const envelope = res.result && typeof res.result === "object" ? (res.result as Record<string, unknown>) : null;
+    const messages = Array.isArray(envelope?.messages) ? envelope!.messages : [];
+    const users = envelope?.users;
+    if (messages.length === 0) break;
+
+    let minId: number | null = null;
+    for (const row of messages) {
+      if (!row || typeof row !== "object") continue;
+      const msg = row as Record<string, unknown>;
+      const id = parseIntId(readField(msg, ["id", "ID"]));
+      if (id && (minId === null || id < minId)) minId = id;
+      if (id !== messageId) continue;
+      const authorId = parseIntId(readField(msg, ["author_id", "authorId", "AUTHOR_ID"]));
+      const text = String(readField(msg, ["text", "TEXT"]) ?? "").trim().slice(0, 4000);
+      const dateRaw = readField(msg, ["date", "DATE"]);
+      const createdAt = typeof dateRaw === "string" ? dateRaw : null;
+      const isSystem = authorId === 0 || authorId === null;
+      const authorName = authorId ? userNameFromImUsers(users, authorId) : "";
+      return {
+        commentId: messageId,
+        authorB24Id: authorId,
+        authorName,
+        text,
+        createdAt,
+        isSystem,
+        attachments: [],
+      };
+    }
+
+    if (minId === null) break;
+    lastId = minId;
+  }
+
+  await notifyB24ReadFailure(db, { action: "im.dialog.messages.get", taskId: lookup.taskId, claimId }, "INVALID_ENVELOPE");
+  return null;
+}
+
+export async function fetchB24TaskComment(
+  db: Db,
+  lookup: B24CommentLookup,
+  claimId: string,
+): Promise<{ comment: FetchedB24Comment | null; failureCode: string | null }> {
+  const { taskId, commentItemId, viaTaskChat, messageId } = lookup;
+
+  if (!viaTaskChat && commentItemId) {
+    const classic = await fetchCommentFromItemApi(db, taskId, commentItemId, claimId);
+    if (classic) return { comment: classic, failureCode: null };
+  }
+
+  const chatMessageId = messageId ?? (viaTaskChat ? lookup.commentId : null);
+  if (chatMessageId) {
+    const chatId = await fetchTaskChatId(taskId);
+    if (!chatId) {
+      await notifyB24ReadFailure(db, { action: "tasks.task.get", taskId, claimId }, "INVALID_ENVELOPE");
+      return { comment: null, failureCode: "chat_id_missing" };
+    }
+    const fromChat = await fetchChatMessage(db, lookup, claimId, chatId);
+    if (fromChat) return { comment: fromChat, failureCode: null };
+    return { comment: null, failureCode: "chat_message_missing" };
+  }
+
+  if (commentItemId) {
+    return { comment: null, failureCode: "comment_item_missing" };
+  }
+  return { comment: null, failureCode: "no_comment_ref" };
 }
 
 export async function listTaskCommentAttachmentFileIds(taskId: number, claimId: string, db: Db): Promise<Set<string>> {
