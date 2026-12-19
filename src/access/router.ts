@@ -33,8 +33,12 @@ import {
 import {
   acceptEmployeeInviteHandler,
   createInternalEmployeeHandler,
+  disableInternalEmployeeHandler,
+  enableInternalEmployeeHandler,
+  issueEmployeeTemporaryPasswordHandler,
   listInternalEmployeesHandler,
   patchInternalEmployeeB24Handler,
+  patchInternalEmployeeHandler,
 } from "./internal-employee-handlers";
 import {
   previewCandidatesHandler,
@@ -88,6 +92,22 @@ export function createAccessAdminRouter(recoveryDelivery?: RecoveryDelivery): ex
 
   router.patch("/employees/:userId/b24", csrfProtection, ...adminChain, (req, res, next) => {
     void patchInternalEmployeeB24Handler(req, res).catch(next);
+  });
+
+  router.patch("/employees/:userId", csrfProtection, ...adminChain, (req, res, next) => {
+    void patchInternalEmployeeHandler(req, res).catch(next);
+  });
+
+  router.post("/employees/:userId/temporary-password", csrfProtection, ...adminChain, (req, res, next) => {
+    void issueEmployeeTemporaryPasswordHandler(req, res).catch(next);
+  });
+
+  router.post("/employees/:userId/disable", csrfProtection, ...adminChain, (req, res, next) => {
+    void disableInternalEmployeeHandler(req, res).catch(next);
+  });
+
+  router.post("/employees/:userId/enable", csrfProtection, ...adminChain, (req, res, next) => {
+    void enableInternalEmployeeHandler(req, res).catch(next);
   });
 
   router.get("/employee-audit", ...adminChain, (req, res, next) => {

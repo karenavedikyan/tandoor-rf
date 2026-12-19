@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E" />
+    <script src="/brand/theme-init.js"></script>
+    <title>Сотрудники | Тандор</title>
+    <link rel="stylesheet" href="/fonts/exo-2/fonts.css" />
+    <link rel="stylesheet" href="/brand/legacy-shell.css" />
+    <link rel="stylesheet" href="/clients.css" />
+    <link rel="stylesheet" href="/client-card-prototype.css" />
+    <link rel="stylesheet" href="/brand/cabinet.css" />
+    <link rel="stylesheet" href="/ork.css" />
+    <link rel="stylesheet" href="/admin-tasks.css" />
+    <link rel="stylesheet" href="/admin-employees.css" />
+  </head>
+  <body class="legacy-body work-page ork-page admin-employees-page client-card-page">
+    <div class="legacy-app">
+      <div id="workspace-sidebar"></div>
+      <button type="button" class="legacy-backdrop" id="legacy-backdrop" hidden aria-label="Закрыть меню"></button>
+      <div class="legacy-frame">
+        <div id="workspace-topbar"></div>
+        <main class="legacy-content admin-employees-layout">
+          <header class="clients-page-header work-page-header">
+            <h1 class="clients-page-title">Сотрудники</h1>
+            <p class="ork-page-subtitle">Добавление сотрудника, вход, роль и отключение</p>
+          </header>
+          <div id="ae-access" class="clients-hidden ork-empty" role="alert"></div>
+          <div id="ae-app" class="admin-employees-grid clients-hidden">
+            <section class="ork-panel admin-employees-panel">
+              <div id="ae-credentials" class="admin-employees-credentials clients-hidden" hidden></div>
+              <div class="ork-subtabs admin-employees-tabs" role="tablist">
+                <button type="button" class="ork-subtabs__btn ork-subtabs__btn--active" data-ae-tab="all" role="tab" aria-selected="true">
+                  Все <span class="ork-tab-count" id="ae-count-all">0</span>
+                </button>
+                <button type="button" class="ork-subtabs__btn" data-ae-tab="never" role="tab" aria-selected="false">
+                  Не входили <span class="ork-tab-count" id="ae-count-never">0</span>
+                </button>
+                <button type="button" class="ork-subtabs__btn" data-ae-tab="active" role="tab" aria-selected="false">
+                  Активны <span class="ork-tab-count" id="ae-count-active">0</span>
+                </button>
+                <button type="button" class="ork-subtabs__btn" data-ae-tab="disabled" role="tab" aria-selected="false">
+                  Отключены <span class="ork-tab-count" id="ae-count-disabled">0</span>
+                </button>
+              </div>
+              <div class="admin-employees-toolbar">
+                <label class="field admin-employees-search">
+                  <span class="field__label visually-hidden">Поиск</span>
+                  <input id="ae-search" class="field__input" type="search" placeholder="Имя, почта, роль или ID Б24" autocomplete="off" />
+                </label>
+                <button type="button" class="workspace-button workspace-button--primary" id="ae-add-toggle">Добавить сотрудника</button>
+              </div>
+              <div id="ae-create-wrap" class="admin-employees-create clients-hidden" hidden>
+                <form id="ae-create-form" class="admin-employees-form">
+                  <label class="field"><span class="field__label">ФИО</span>
+                    <input name="fullName" class="field__input" required maxlength="200" autocomplete="off" /></label>
+                  <label class="field"><span class="field__label">Рабочая почта (логин)</span>
+                    <input name="email" class="field__input" type="email" required autocomplete="off" /></label>
+                  <label class="field"><span class="field__label">Роль</span>
+                    <select name="role" class="field__input" required id="ae-create-role"></select></label>
+                  <label class="field"><span class="field__label">ID в Битрикс24</span>
+                    <input name="b24UserId" class="field__input" type="number" min="1" required /></label>
+                  <div class="admin-employees-form__actions">
+                    <button type="submit" class="workspace-button workspace-button--primary">Создать и получить пароль</button>
+                    <button type="button" class="workspace-button" id="ae-create-cancel">Отмена</button>
+                  </div>
+                  <p id="ae-create-error" class="admin-employees-form__error" role="alert" hidden></p>
+                </form>
+              </div>
+              <ul id="ae-list" class="admin-tasks-list admin-employees-list" role="tabpanel"></ul>
+            </section>
+            <aside class="admin-tasks-aside admin-employees-aside" aria-label="Справка">
+              <section class="ork-panel">
+                <h2 class="ork-h2">Как сотрудник входит</h2>
+                <ol class="admin-tasks-rules__list">
+                  <li>Вы добавляете сотрудника и получаете логин и временный пароль.</li>
+                  <li>Передаёте их сотруднику лично.</li>
+                  <li>Он входит, и кабинет сразу просит задать свой пароль.</li>
+                </ol>
+              </section>
+              <section class="ork-panel admin-tasks-rules">
+                <h2 class="ork-h2">Правила</h2>
+                <ul class="admin-tasks-rules__list">
+                  <li>Временный пароль показывается один раз.</li>
+                  <li>Новый пароль отменяет прежний и закрывает сеансы.</li>
+                  <li>Отключение не удаляет данные сотрудника.</li>
+                  <li>Все действия записываются в журнал доступа.</li>
+                  <li>Аккаунты администраторов здесь не меняются.</li>
+                </ul>
+              </section>
+            </aside>
+          </div>
+        </main>
+      </div>
+    </div>
+    <script src="/common.js" defer></script>
+    <script src="/brand/shell-icons.js" defer></script>
+    <script src="/clients-shell.js" defer></script>
+    <script src="/admin-employees.js" defer></script>
+  </body>
+</html>

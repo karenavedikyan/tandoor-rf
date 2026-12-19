@@ -427,6 +427,10 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
     sendHtmlPage(res, publicDir, "admin-tasks.html");
   });
 
+  app.get("/admin/employees", (_req: Request, res: Response) => {
+    sendHtmlPage(res, publicDir, "admin-employees.html");
+  });
+
   app.get("/access", (_req: Request, res: Response) => {
     sendHtmlPage(res, publicDir, "access-workspace.html");
   });

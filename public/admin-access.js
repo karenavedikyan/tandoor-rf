@@ -5,6 +5,7 @@
   var shell = window.ClientsShell;
   var overviewData = null;
   var activeTab = "links";
+  var pendingPreviewFocusUserId = null;
 
   function setStatus(text, kind) {
     api.setStatus(document.getElementById("admin-access-status"), text, kind);
@@ -434,13 +435,18 @@
             '<p class="clients-subtitle">Подходящие сотрудники не найдены.</p>';
           return;
         }
+        var focusId = pendingPreviewFocusUserId;
+        pendingPreviewFocusUserId = null;
         document.getElementById("preview-search-results").innerHTML =
           '<table class="clients-table"><thead><tr><th>ФИО</th><th>Email</th><th>Роль</th><th></th></tr></thead><tbody>' +
           items
             .map(function (item) {
               var roleLabel = PREVIEW_ROLE_LABELS[item.role] || item.role;
+              var focused = focusId && item.id === focusId;
               return (
-                "<tr><td>" +
+                "<tr" +
+                (focused ? ' class="admin-access-preview-focus"' : "") +
+                "><td>" +
                 shell.escapeHtml(item.fullName) +
                 "</td><td>" +
                 shell.escapeHtml(item.email) +
@@ -453,6 +459,14 @@
             })
             .join("") +
           "</tbody></table>";
+        if (focusId) {
+          var focusRow = document
+            .getElementById("preview-search-results")
+            .querySelector(".admin-access-preview-focus");
+          if (focusRow) {
+            focusRow.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          }
+        }
         document.getElementById("preview-search-results").querySelectorAll("[data-preview-user]").forEach(function (btn) {
           btn.addEventListener("click", function () {
             startEmployeePreview(btn.getAttribute("data-preview-user")).catch(function (err) {
@@ -550,5 +564,41 @@
     loadOverview().catch(function (err) {
       setStatus(err.message, "error");
     });
+    var deep = new URLSearchParams(window.location.search);
+    var employeeEmail = deep.get("employeeEmail");
+  if (employeeEmail) {
+    var resetEmail = document.querySelector("#employee-reset-form input[name=email]");
+    if (resetEmail) resetEmail.value = employeeEmail;
+    document.getElementById("employee-reset-form")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+    var previewUserId = deep.get("previewUserId");
+    if (previewUserId) {
+      pendingPreviewFocusUserId = previewUserId;
+      var previewSection = document.getElementById("preview-section");
+      if (previewSection) {
+        previewSection.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      api
+        .apiRequest("/api/admin/access/employees")
+        .then(function (result) {
+          if (result.response.status !== 200) {
+            throw new Error(api.extractErrorMessage(result.data, "Не удалось найти сотрудника."));
+          }
+          var items = result.data.items || [];
+          var match = items.find(function (item) {
+            return item.id === previewUserId;
+          });
+          if (!match || !match.email) {
+            setStatus("Сотрудник не найден в списке ЛК.", "error");
+            return;
+          }
+          var input = document.getElementById("preview-search-input");
+          if (input) input.value = match.email;
+          document.getElementById("preview-search-btn")?.click();
+        })
+        .catch(function (err) {
+          setStatus(err.message, "error");
+        });
+    }
   });
 })();
