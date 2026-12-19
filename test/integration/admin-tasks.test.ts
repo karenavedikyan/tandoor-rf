@@ -5,11 +5,13 @@ import request from "supertest";
 import type { PoolClient } from "pg";
 import { closePool, getPool, resetPoolForTests } from "../../src/db/pool";
 import { createTestUser, getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
-import { onKbQuestionDecided } from "../../src/admin-tasks/hooks";
+import { onKbQuestionDecided, onOrkApprovalOverdue } from "../../src/admin-tasks/hooks";
 import { openAdminTask, resolveAdminTask } from "../../src/admin-tasks/service";
 import { runAdminTasksWorkerOnce, setAdminTaskClockForTests } from "../../src/admin-tasks/worker";
 import { createQuestion, decideQuestion } from "../../src/kb/service";
+import { setOrkB24TransportForTests } from "../../src/ork/b24-events/b24-read";
 import { loadOrkConfig } from "../../src/ork/config";
+import { setOrkReminderClockForTests } from "../../src/ork/reminder-scheduler";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const PASSWORD = "StrongPass123!";
@@ -237,6 +239,151 @@ describe("admin tasks", { concurrency: false }, () => {
     assert.equal(done.rows[0]?.status, "done");
   });
 
+  it("decisions API: context, actions, guards", async () => {
+    const db = getPool()!;
+    const qId = await createQuestion(db, {
+      kind: "conflict",
+      title: "Контекст вопроса",
+      variantA: { who: "Материал А", text: "Текст варианта А" },
+      variantB: { who: "Материал Б", text: "Текст варианта Б" },
+    });
+    const qTask = await db.query<{ id: string }>(
+      `SELECT id::text FROM admin_tasks WHERE kind='kb_question' AND dedupe_key=$1`,
+      [qId],
+    );
+    const questionTaskId = qTask.rows[0]!.id;
+
+    const draftId = randomUUID();
+    await db.query(
+      `INSERT INTO kb_entries (id, title, body_text, entry_type, departments, tags, status, created_by)
+       VALUES ($1::uuid, 'Черновик тест', 'Начало текста черновика для администратора', 'faq', ARRAY['sales'], ARRAY[]::text[], 'review', $2::uuid)`,
+      [draftId, adminId],
+    );
+    await openAdminTask(db, "kb_draft", draftId, "Черновик", "Шаг", "/kb", "kb");
+    const draftTask = (
+      await db.query<{ id: string }>(`SELECT id::text FROM admin_tasks WHERE kind='kb_draft' AND dedupe_key=$1`, [draftId])
+    ).rows[0]!.id;
+
+    const reviewTaskId = randomUUID();
+    await db.query(
+      `INSERT INTO ork_b24_review_queue (b24_task_id, title, responsible_name, reason)
+       VALUES ($1, 'Задача без рекламации', 'Исполнитель', 'no_claim')`,
+      [902001],
+    );
+    await openAdminTask(db, "ork_review", "902001", "Б24", "Шаг", "/ork/claims", "ork");
+    const orkReviewTask = (
+      await db.query<{ id: string }>(`SELECT id::text FROM admin_tasks WHERE dedupe_key='902001'`)
+    ).rows[0]!.id;
+
+    await db.query(
+      `INSERT INTO ork_agent_webhook_outbox (delivery_id, event_type, payload, status, attempts, last_http_status)
+       VALUES ($1, 'approval.decided', '{}'::jsonb, 'failed', 1, 502)`,
+      [`admin-task-test-${randomUUID()}`],
+    );
+    await openAdminTask(db, "ork_delivery", "agents", "Доставка", "Шаг", "/ork/agents", "ork");
+    const deliveryTask = (
+      await db.query<{ id: string }>(`SELECT id::text FROM admin_tasks WHERE kind='ork_delivery' AND status='open' ORDER BY created_at DESC LIMIT 1`)
+    ).rows[0]!.id;
+
+    const claimId = randomUUID();
+    const aprId = `apr_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    await db.query(
+      `INSERT INTO ork_claims (id, b24_task_id, claim_no, client_name) VALUES ($1::uuid, 903001, '9030', 'Клиент')`,
+      [claimId],
+    );
+    await db.query(
+      `INSERT INTO ork_approvals (id, claim_id, stage, question, due_at, status, draft_text)
+       VALUES ($1, $2::uuid, 'P4', 'Согласовать?', NOW() - INTERVAL '2 hours', 'pending', 'Текст решения')`,
+      [aprId, claimId],
+    );
+    await db.query(
+      `INSERT INTO ork_approval_approvers (approval_id, user_id, ork_role, reason)
+       VALUES ($1, $2::uuid, 'ork_head', 'requested')`,
+      [aprId, adminId],
+    );
+    await onOrkApprovalOverdue(db, aprId, "9030", claimId);
+    const overdueTask = (
+      await db.query<{ id: string }>(`SELECT id::text FROM admin_tasks WHERE kind='ork_overdue' AND dedupe_key=$1`, [aprId])
+    ).rows[0]!.id;
+
+    const inviteUserId = randomUUID();
+    await db.query(
+      `INSERT INTO users (id, email, password_hash, full_name, role, status, b24_user_id)
+       VALUES ($1::uuid, 'invite-dec@test.local', 'hash', 'Приглашённый', 'manager', 'invited', 991001)`,
+      [inviteUserId],
+    );
+    await openAdminTask(db, "access_invite", inviteUserId, "Приглашение", "Шаг", "/admin/access", "access");
+    const accessTask = (
+      await db.query<{ id: string }>(`SELECT id::text FROM admin_tasks WHERE kind='access_invite' AND dedupe_key=$1`, [
+        inviteUserId,
+      ])
+    ).rows[0]!.id;
+
+    const ctxKb = await request(app).get(`/api/admin/tasks/${questionTaskId}/context`).set(headers(adminCookie));
+    assert.equal(ctxKb.status, 200);
+    assert.equal(ctxKb.body.context.actions.length, 3);
+
+    setOrkB24TransportForTests(async () => ({
+      ok: false,
+      code: "NETWORK_ERROR",
+      message: "down",
+      retryable: false,
+    }));
+    const ctxReview = await request(app).get(`/api/admin/tasks/${orkReviewTask}/context`).set(headers(adminCookie));
+    setOrkB24TransportForTests(undefined);
+    assert.equal(ctxReview.status, 200);
+    assert.ok(
+      ctxReview.body.context.facts.some((f: { value: string }) =>
+        f.value.includes("Текст задачи не загрузился"),
+      ),
+    );
+    assert.equal(ctxReview.body.context.actions.length, 0);
+
+    const leaked = await request(app).get(`/api/admin/tasks/${accessTask}/context`).set(headers(adminCookie));
+    const blob = JSON.stringify(leaked.body);
+    assert.ok(!blob.includes("inviteToken"));
+    assert.ok(!/\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}/.test(blob));
+
+    const forbidden = await request(app)
+      .post(`/api/admin/tasks/${questionTaskId}/actions/accept`)
+      .set(headers(managerCookie))
+      .send({});
+    assert.equal(forbidden.status, 403);
+
+    const accept = await request(app)
+      .post(`/api/admin/tasks/${questionTaskId}/actions/accept`)
+      .set(headers(adminCookie))
+      .send({});
+    assert.equal(accept.status, 200);
+    assert.equal(accept.body.closed, true);
+    const acceptAgain = await request(app)
+      .post(`/api/admin/tasks/${questionTaskId}/actions/accept`)
+      .set(headers(adminCookie))
+      .send({});
+    assert.equal(acceptAgain.status, 409);
+
+    const approveDraft = await request(app)
+      .post(`/api/admin/tasks/${draftTask}/actions/approve`)
+      .set(headers(adminCookie))
+      .send({});
+    assert.equal(approveDraft.status, 200);
+
+    const retry = await request(app)
+      .post(`/api/admin/tasks/${deliveryTask}/actions/retry_delivery`)
+      .set(headers(adminCookie))
+      .send({});
+    assert.equal(retry.status, 200);
+
+    setOrkReminderClockForTests(() => new Date("2026-06-15T09:30:00.000Z"));
+    const remind = await request(app)
+      .post(`/api/admin/tasks/${overdueTask}/actions/remind_approver`)
+      .set(headers(adminCookie))
+      .send({});
+    setOrkReminderClockForTests(undefined);
+    assert.equal(remind.status, 200);
+    assert.equal(remind.body.closed, false);
+  });
+
   it("API access and manual done", async () => {
     const forbidden = await request(app).get("/api/admin/tasks").set(headers(managerCookie));
     assert.equal(forbidden.status, 403);
@@ -248,6 +395,8 @@ describe("admin tasks", { concurrency: false }, () => {
     );
     const done = await request(app).post(`/api/admin/tasks/${id}/done`).set(headers(adminCookie)).send({});
     assert.equal(done.status, 200);
+    const doneAgain = await request(app).post(`/api/admin/tasks/${id}/done`).set(headers(adminCookie)).send({});
+    assert.equal(doneAgain.status, 409);
     const row = await getPool()!.query(`SELECT status FROM admin_tasks WHERE id = $1::uuid`, [id]);
     assert.equal(row.rows[0]?.status, "done");
   });

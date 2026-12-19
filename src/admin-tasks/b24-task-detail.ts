@@ -1,0 +1,129 @@
+import { buildTaskPortalUrl } from "../bitrix24/tasks/portal-url";
+import { loadedBitrixConfig, orkB24CallWithRetries } from "../ork/b24-events/b24-read";
+
+function readField(record: Record<string, unknown>, keys: string[]): unknown {
+  for (const key of keys) {
+    if (key in record) return record[key];
+    const lower = key.toLowerCase();
+    if (lower in record) return record[lower];
+    const upper = key.toUpperCase();
+    if (upper in record) return record[upper];
+  }
+  return undefined;
+}
+
+function taskRecord(result: unknown): Record<string, unknown> | null {
+  if (!result || typeof result !== "object") return null;
+  const top = result as Record<string, unknown>;
+  const task = top.task ?? top.TASK ?? top;
+  if (!task || typeof task !== "object") return null;
+  return task as Record<string, unknown>;
+}
+
+function stripTaskMarkup(text: string): string {
+  return text
+    .replace(/\r\n/g, "\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/p>\s*<p[^>]*>/gi, "\n")
+    .replace(/<\/?p[^>]*>/gi, "\n")
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<[^>]*>/g, "")
+    .replace(/\[(\/)?(b|i|u|s|code|url|video|img|list|table|tr|td|th|quote)(=[^\]]*)?\]/gi, "")
+  .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseUserId(record: Record<string, unknown>, keys: string[]): number | null {
+  const raw = readField(record, keys);
+  if (raw === null || raw === undefined || raw === "") return null;
+  const n = Number(String(raw).trim());
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+export type AdminB24TaskDetail = {
+  descriptionPlain: string | null;
+  creatorName: string | null;
+  deadlineLabel: string | null;
+  attachmentsCount: number | null;
+  portalUrl: string | null;
+  b24Loaded: boolean;
+};
+
+export async function fetchAdminB24TaskDetail(taskId: number, responsibleB24Id: number | null): Promise<AdminB24TaskDetail> {
+  const res = await orkB24CallWithRetries("tasks.task.get", {
+    taskId,
+    select: ["ID", "TITLE", "DESCRIPTION", "CREATED_BY", "DEADLINE", "RESPONSIBLE_ID"],
+  });
+  if (!res.ok) {
+    return {
+      descriptionPlain: null,
+      creatorName: null,
+      deadlineLabel: null,
+      attachmentsCount: null,
+      portalUrl: null,
+      b24Loaded: false,
+    };
+  }
+  const record = taskRecord(res.result);
+  if (!record) {
+    return {
+      descriptionPlain: null,
+      creatorName: null,
+      deadlineLabel: null,
+      attachmentsCount: null,
+      portalUrl: null,
+      b24Loaded: false,
+    };
+  }
+
+  const descRaw = readField(record, ["description", "DESCRIPTION"]);
+  let descriptionPlain: string | null = null;
+  if (typeof descRaw === "string" && descRaw.trim()) {
+    const plain = stripTaskMarkup(descRaw);
+    descriptionPlain = plain.length > 1500 ? `${plain.slice(0, 1500)}…` : plain;
+  }
+
+  const createdBy = parseUserId(record, ["createdBy", "CREATED_BY", "created_by"]);
+  let creatorName: string | null = null;
+  if (createdBy) {
+    const userRes = await orkB24CallWithRetries("user.get", { id: createdBy });
+    if (userRes.ok && userRes.result) {
+      const users = Array.isArray(userRes.result) ? userRes.result : [userRes.result];
+      const u = users[0] as Record<string, unknown> | undefined;
+      if (u) {
+        const name = [u.LAST_NAME, u.NAME, u.SECOND_NAME].filter((x) => typeof x === "string" && x.trim()).join(" ").trim();
+        creatorName = name || (typeof u.NAME === "string" ? u.NAME : null);
+      }
+    }
+  }
+
+  const deadlineRaw = readField(record, ["deadline", "DEADLINE"]);
+  const deadlineLabel =
+    typeof deadlineRaw === "string" && deadlineRaw.trim() ? deadlineRaw.trim().replace("T", " ").slice(0, 16) : null;
+
+  let attachmentsCount: number | null = null;
+  const filesRaw = readField(record, ["ufTaskWebdavFiles", "UF_TASK_WEBDAV_FILES", "ufTaskFileIds", "UF_TASK_FILE_IDS"]);
+  if (Array.isArray(filesRaw)) {
+    attachmentsCount = filesRaw.length;
+  } else if (filesRaw && typeof filesRaw === "object") {
+    attachmentsCount = Object.keys(filesRaw as Record<string, unknown>).length;
+  }
+
+  const responsibleId = parseUserId(record, ["responsibleId", "RESPONSIBLE_ID"]) ?? responsibleB24Id;
+  const config = loadedBitrixConfig();
+  const portalPublic = process.env.BITRIX24_PORTAL_PUBLIC_URL?.trim() ?? null;
+  const portalUrl =
+    config && responsibleId
+      ? buildTaskPortalUrl(config.portalHost, portalPublic, String(taskId), String(responsibleId))
+      : null;
+
+  return {
+    descriptionPlain,
+    creatorName,
+    deadlineLabel,
+    attachmentsCount,
+    portalUrl,
+    b24Loaded: true,
+  };
+}
