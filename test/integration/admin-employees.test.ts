@@ -14,6 +14,13 @@ import {
   prepareDatabase,
   setIntegrationEnv,
 } from "../helpers/test-db";
+import {
+  loginWithRecoveryCode,
+  requestPasswordRecovery,
+  type RecoveryChannel,
+  type RecoveryDelivery,
+} from "../../src/access/password-reset-service";
+import { codeFromMessage } from "../helpers/password-recovery-fixtures";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const ADMIN_PASSWORD = "StrongPass123!";
@@ -358,6 +365,116 @@ describe("admin employees screen API", { concurrency: false }, () => {
       .set({ Origin: ORIGIN, Cookie: adminCookie, "Content-Type": "application/json" })
       .send({});
     assert.equal(res.status, 409);
+  });
+
+  it("recovery code login sets last_login_at and list shows lastLoginAt", async () => {
+    const prevAdminPin = process.env.PASSWORD_RECOVERY_ADMIN_USER_ID;
+    process.env.PASSWORD_RECOVERY_ADMIN_USER_ID = adminId;
+    const messages: Parameters<RecoveryDelivery>[0][] = [];
+    const deliver: RecoveryDelivery = async (msg) => {
+      messages.push(msg);
+      return true;
+    };
+    try {
+      await pool.query("DELETE FROM tanbot_max_accounts WHERE user_id=$1", [adminId]);
+      await pool.query(
+        "INSERT INTO tanbot_max_accounts(user_id, max_user_id, max_chat_id) VALUES ($1, 99001, 99001)",
+        [adminId],
+      );
+      const create = await request(app)
+        .post("/api/admin/access/employees")
+        .set({ Origin: ORIGIN, Cookie: adminCookie, "Content-Type": "application/json" })
+        .send({
+          email: "ae-recovery-login@test.local",
+          fullName: "Вход По Коду",
+          role: "manager",
+          b24UserId: 88010,
+          mode: "active",
+        });
+      assert.equal(create.status, 201);
+      const employeeEmail = "ae-recovery-login@test.local";
+      const adminSession = await createSession(adminId);
+      const issued = await requestPasswordRecovery(
+        pool,
+        {
+          email: employeeEmail,
+          channel: "max" as RecoveryChannel,
+          admin: {
+            actorId: adminId,
+            sessionId: adminSession.sessionId,
+            currentPassword: ADMIN_PASSWORD,
+            confirmed: true,
+            basis: "Тест last_login_at",
+          },
+        },
+        deliver,
+      );
+      assert.equal(issued, true);
+      assert.equal(messages.length, 1);
+      const login = await loginWithRecoveryCode(pool, employeeEmail, codeFromMessage(messages[0]!));
+      assert.ok(login);
+      const row = await pool.query<{ last_login_at: Date | null }>(
+        "SELECT last_login_at FROM users WHERE LOWER(email)=$1",
+        [employeeEmail],
+      );
+      assert.ok(row.rows[0]?.last_login_at);
+      const list = await request(app)
+        .get("/api/admin/access/employees")
+        .set({ Origin: ORIGIN, Cookie: adminCookie });
+      assert.equal(list.status, 200);
+      const employee = (list.body.items as { email: string; lastLoginAt: string | null }[]).find(
+        (e) => e.email === employeeEmail,
+      );
+      assert.ok(employee?.lastLoginAt);
+    } finally {
+      if (prevAdminPin === undefined) delete process.env.PASSWORD_RECOVERY_ADMIN_USER_ID;
+      else process.env.PASSWORD_RECOVERY_ADMIN_USER_ID = prevAdminPin;
+    }
+  });
+
+  it("list lastLoginAt falls back to latest session when last_login_at is null", async () => {
+    const target = await createTestUser({
+      databaseUrl,
+      email: "ae-session-fallback@test.local",
+      password: ADMIN_PASSWORD,
+      fullName: "Сеанс Фолбэк",
+      role: "manager",
+    });
+    await pool.query("UPDATE users SET b24_user_id=88011, last_login_at=NULL WHERE id=$1", [target.id]);
+    const sessionCreated = new Date("2024-06-15T12:00:00.000Z");
+    await pool.query(
+      `INSERT INTO sessions (user_id, token_hash, expires_at, created_at)
+       VALUES ($1, $2, NOW() + INTERVAL '1 day', $3)`,
+      [target.id, "a".repeat(64), sessionCreated.toISOString()],
+    );
+    const list = await request(app)
+      .get("/api/admin/access/employees")
+      .set({ Origin: ORIGIN, Cookie: adminCookie });
+    assert.equal(list.status, 200);
+    const employee = (list.body.items as { id: string; lastLoginAt: string | null }[]).find(
+      (e) => e.id === target.id,
+    );
+    assert.equal(employee?.lastLoginAt, sessionCreated.toISOString());
+  });
+
+  it("list lastLoginAt is null without login date or sessions", async () => {
+    const target = await createTestUser({
+      databaseUrl,
+      email: "ae-never-login@test.local",
+      password: ADMIN_PASSWORD,
+      fullName: "Не Входил",
+      role: "manager",
+    });
+    await pool.query("UPDATE users SET b24_user_id=88012, last_login_at=NULL WHERE id=$1", [target.id]);
+    await pool.query("DELETE FROM sessions WHERE user_id=$1", [target.id]);
+    const list = await request(app)
+      .get("/api/admin/access/employees")
+      .set({ Origin: ORIGIN, Cookie: adminCookie });
+    assert.equal(list.status, 200);
+    const employee = (list.body.items as { id: string; lastLoginAt: string | null }[]).find(
+      (e) => e.id === target.id,
+    );
+    assert.equal(employee?.lastLoginAt, null);
   });
 
   it("audit rows never contain password material", async () => {
