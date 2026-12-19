@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { onOrkB24ReviewResolved } from "../../admin-tasks/hooks";
 import { deliverSoon } from "../agent-webhook";
 import { writeOrkAudit } from "../audit";
 import { OrkError } from "../service";
@@ -61,6 +62,7 @@ export async function reprocessB24ReviewQueueTask(
     throw new OrkError(409, "REVIEW_CLOSED", "Запись очереди уже разобрана.");
   }
 
+  await onOrkB24ReviewResolved(pool, taskId);
   if (created.outboxId) deliverSoon(pool, created.outboxId);
   await writeOrkAudit(pool, {
     channel: "lk",
@@ -95,6 +97,7 @@ export async function dismissB24ReviewQueueTask(
   );
   if (!r.rowCount) throw new OrkError(409, "REVIEW_CLOSED", "Запись очереди уже разобрана.");
 
+  await onOrkB24ReviewResolved(pool, taskId);
   await writeOrkAudit(pool, {
     channel: "lk",
     action: "admin.b24_review_dismiss",

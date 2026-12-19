@@ -6,6 +6,7 @@ import { normalizeFullName } from "../validation/profile";
 import { isInternalLkRole, USER_ROLES, type UserRole } from "../shared/user";
 import { parseRequiredB24Field } from "../users/b24-user-id-service";
 import { rethrowOnB24UniqueViolation, setUserB24UserId, syncOrkProfileB24 } from "../users/b24-user-id-service";
+import { onAccessInviteResolved } from "../admin-tasks/hooks";
 import { AccessServiceError, withTransaction } from "./db";
 
 const INVITE_DAYS = 14;
@@ -120,6 +121,7 @@ export async function acceptEmployeeInvite(input: {
       rethrowOnB24UniqueViolation(error);
     }
     await syncOrkProfileB24(client, verified.userId, b24);
+    await onAccessInviteResolved(client, verified.userId);
     return { userId: verified.userId };
   });
 }

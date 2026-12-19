@@ -190,6 +190,7 @@
     if (p.indexOf("/ork/agents") === 0) return "ork-agents";
     if (p.indexOf("/ork/settings") === 0) return "ork-settings";
     if (p.indexOf("/messenger-links") === 0) return "messenger-links";
+    if (p.indexOf("/admin/tasks") === 0) return "admin-tasks";
     if (p.indexOf("/ork") === 0) return "ork-approvals";
     return "";
   }
@@ -850,6 +851,32 @@
     }).catch(function () {});
   }
 
+  window.__syncAdminTasksNavBadge = function (count) {
+    var badge = document.getElementById("admin-tasks-nav-badge");
+    if (!badge) return;
+    var n = Number(count || 0);
+    if (n > 0) {
+      badge.hidden = false;
+      badge.textContent = String(n);
+    } else {
+      badge.hidden = true;
+      badge.textContent = "";
+    }
+  };
+
+  function syncAdminTasksNav() {
+    var user = getEffectiveUser(actorUser);
+    if (!user || user.role !== "admin" || !api) return;
+    api
+      .apiRequest("/api/admin/tasks")
+      .then(function (r) {
+        if (r.response.ok && r.data && r.data.counts) {
+          window.__syncAdminTasksNavBadge(r.data.counts.open);
+        }
+      })
+      .catch(function () {});
+  }
+
   function syncOrkNav() {
     var slot = document.getElementById("ork-nav-slot");
     if (!slot || !api || typeof fetch !== "function") return;
@@ -873,6 +900,10 @@
       var outsideLinks = [];
       if (menu.messengerLinks) {
         outsideLinks.push(navLink("/messenger-links", "Привязки мессенджеров", "orkMessengerLinks", active, "messenger-links"));
+        outsideLinks.push(navLink("/admin/tasks", "Задачи администратору", "work", active, "admin-tasks", {
+          badgeHtml: '<span class="ork-nav-count" id="admin-tasks-nav-badge" hidden></span>',
+          badgeCount: 0,
+        }));
       }
       if (menu.profile !== false) outsideLinks.push(navLink("/profile", "Мой профиль", "profile", active, "profile"));
       var html = "";
@@ -914,6 +945,7 @@
     syncPreviewBanner();
     syncKbNav();
     syncOrkNav();
+    syncAdminTasksNav();
     function mountHeaderNotifications() {
       if (window.mountAssignmentNotifications) window.mountAssignmentNotifications(getEffectiveUser(actorUser));
       if (window.mountMessengerNotificationBell) window.mountMessengerNotificationBell(document.getElementById("assignment-notifications-mount"));

@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { onKbDraftEntry, onKbDraftResolved, onKbQuestionCreated, onKbQuestionDecided } from "../admin-tasks/hooks";
 import { KB_LIBRARIAN_AUTHOR, KB_FILE_EXT_ALLOWED, KB_UPLOAD_MAX_BYTES } from "./config";
 import { allEntryTypes } from "./constants";
 import { KbError, KbValidationError } from "./errors";
@@ -450,6 +451,7 @@ export async function createEntryFromAgent(
       );
     }
     await work.query("COMMIT");
+    await onKbDraftEntry(work, entryId, title);
     return entryId;
   } catch (e) {
     await work.query("ROLLBACK").catch(() => {});
@@ -548,8 +550,10 @@ export async function submitEntryForReview(db: Db, entryId: string, userId: stri
     );
     if (!src.rowCount) throw new KbError(403, "FORBIDDEN", "Нет прав на эту запись.");
   }
+  const e2 = await getEntryById(db, entryId);
   await db.query(`UPDATE kb_entries SET status = 'review', updated_at = NOW() WHERE id = $1::uuid`, [entryId]);
   await bumpVersion(db, entryId, "Сотрудник", userId, "Отправлено на проверку");
+  if (e2) await onKbDraftEntry(db, entryId, e2.title);
 }
 
 export async function approveEntry(db: Db, entryId: string, adminId: string): Promise<void> {
@@ -558,6 +562,7 @@ export async function approveEntry(db: Db, entryId: string, adminId: string): Pr
   if (e.status !== "draft" && e.status !== "review") throw new KbValidationError("Подтвердить можно черновик или запись на проверке.");
   await db.query(`UPDATE kb_entries SET status = 'approved', updated_at = NOW() WHERE id = $1::uuid`, [entryId]);
   await bumpVersion(db, entryId, "Администратор", adminId, "Подтверждено");
+  await onKbDraftResolved(db, entryId);
 }
 
 export async function archiveEntry(db: Db, entryId: string, adminId: string): Promise<void> {
@@ -565,6 +570,7 @@ export async function archiveEntry(db: Db, entryId: string, adminId: string): Pr
   if (!e) throw new KbError(404, "NOT_FOUND", "Запись не найдена.");
   await db.query(`UPDATE kb_entries SET status = 'archive', updated_at = NOW() WHERE id = $1::uuid`, [entryId]);
   await bumpVersion(db, entryId, "Администратор", adminId, "В архиве");
+  await onKbDraftResolved(db, entryId);
 }
 
 export async function createQuestion(
@@ -606,6 +612,7 @@ export async function createQuestion(
   } else if (input.uploadId) {
     await db.query(`UPDATE kb_uploads SET state = 'conf', updated_at = NOW() WHERE id = $1::uuid`, [input.uploadId]);
   }
+  await onKbQuestionCreated(db, qId);
   return qId;
 }
 
@@ -659,6 +666,7 @@ export async function decideQuestion(
       row.upload_id,
     ]);
   }
+  await onKbQuestionDecided(db, questionId);
   const updated = await db.query(`SELECT * FROM kb_questions WHERE id = $1::uuid`, [questionId]);
   return updated.rows[0] as Record<string, unknown>;
 }
