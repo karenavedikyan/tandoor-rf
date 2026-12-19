@@ -129,6 +129,45 @@ describe("ork claim stage ui", () => {
     assert.equal(ui.countWorkItemsInStage(items, segs, ["P2"]), 2);
   });
 
+  it("formats duration with hours and minutes", () => {
+    const uiFull = require("../../public/ork-claim-stage-ui.js") as { formatDurationHuman: (ms: number) => string };
+    assert.equal(uiFull.formatDurationHuman(45 * 60000), "45 мин");
+    assert.equal(uiFull.formatDurationHuman(90 * 60000), "1 ч 30 мин");
+    assert.equal(uiFull.formatDurationHuman(100 * 60000), "1 ч 40 мин");
+    assert.equal(uiFull.formatDurationHuman(26 * 3600000), "1 дн 2 ч");
+  });
+
+  it("pluralizes visit count in Russian", () => {
+    const mod = require("../../public/ork-claim-stage-ui.js") as { pluralVisitsRu: (n: number) => string };
+    assert.equal(mod.pluralVisitsRu(1), "входили 1 раз");
+    assert.equal(mod.pluralVisitsRu(2), "входили 2 раза");
+    assert.equal(mod.pluralVisitsRu(5), "входили 5 раз");
+  });
+
+  it("counts packed timeline rows in stage window", () => {
+    const mod = require("../../public/ork-claim-stage-ui.js") as {
+      buildHistorySegments: StageUi["buildHistorySegments"];
+      packedTimelineKeysInStage: (
+        rows: Array<{ type: string; key: string; item?: { at: string }; lead?: { at: string } }>,
+        segments: ReturnType<StageUi["buildHistorySegments"]>,
+        codes: string[],
+      ) => string[];
+    };
+    const history = [
+      { stage: "P4", reached_at: t0 },
+      { stage: "P5", reached_at: t2 },
+    ];
+    const segs = mod.buildHistorySegments(history, null, Date.parse(tNow));
+    const rows = [
+      { type: "single", key: "a", item: { at: "2026-12-10T09:00:00.000Z" } },
+      { type: "route-group", key: "rg:1", lead: { at: "2026-12-10T09:05:00.000Z" } },
+      { type: "single", key: "b", item: { at: "2026-12-10T15:00:00.000Z" } },
+    ];
+    const keys = mod.packedTimelineKeysInStage(rows, segs, ["P4"]);
+    assert.equal(keys.length, 2);
+    assert.deepEqual(keys, ["a", "rg:1:lead"]);
+  });
+
   it("detects SLA group overspend vs norm", () => {
     const history = [
       { stage: "P1", reached_at: t0 },

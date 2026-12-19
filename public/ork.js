@@ -2162,6 +2162,35 @@
     return d.toLocaleString("ru-RU", { timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit" });
   }
 
+  function fmtTimePanel(v) {
+    if (!v) return "";
+    var raw = String(v).trim();
+    if (raw.indexOf("до ") === 0) raw = raw.slice(3).trim();
+    var d = new Date(raw);
+    if (isNaN(d.getTime())) return "";
+    var parts = new Intl.DateTimeFormat("ru-RU", {
+      timeZone: "Europe/Moscow",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).formatToParts(d);
+    var bag = {};
+    parts.forEach(function (p) { if (p.type !== "literal") bag[p.type] = p.value; });
+    var nowParts = new Intl.DateTimeFormat("ru-RU", {
+      timeZone: "Europe/Moscow",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date());
+    var now = {};
+    nowParts.forEach(function (p) { if (p.type !== "literal") now[p.type] = p.value; });
+    var hm = (bag.hour || "") + ":" + (bag.minute || "");
+    if (bag.year === now.year && bag.month === now.month && bag.day === now.day) return hm;
+    return (bag.day || "") + "." + (bag.month || "") + " " + hm;
+  }
+
   function blockTitleMap(blocks) {
     var m = {};
     (blocks || []).forEach(function (b) {
@@ -2384,6 +2413,7 @@
   var claimStageNavMap = {};
   var claimLastCardData = null;
   var claimStageEscBound = false;
+  var claimStageFocusCode = null;
   var claimActionPanel = null;
   var claimLifecycleModal = null;
   var claimFlashMessage = "";
@@ -2534,7 +2564,13 @@
   function renderStagePanel(data, c, step) {
     var ui = window.OrkClaimStageUi;
     if (!ui || !step) return "";
+    var titles = agentTitleMap(data, c);
     var items = stagePanelTimelineItems(data, c);
+    var packed = window.OrkClaimTimelineUi
+      ? window.OrkClaimTimelineUi.packTimelineRows(items)
+      : items.map(function (it) {
+          return { type: "single", item: it, key: it.at || "" };
+        });
     var tKey = window.OrkClaimTimelineUi
       ? function (it) {
           return window.OrkClaimTimelineUi.timelineItemKey({
@@ -2546,6 +2582,18 @@
           });
         }
       : function (it) { return it.at || ""; };
+    function resolveAgentTitle(ref) {
+      ref = ref || {};
+      if (ref.agent_title) return ref.agent_title;
+      if (ref.agent_code && titles[ref.agent_code]) return titles[ref.agent_code];
+      var tipStep = ref.stage ? findScaleStep(data.stage_scale || [], ref.stage) : step;
+      if (!tipStep && ref.stage) {
+        tipStep = { tooltip: null, agent_title: null, code: ref.stage, kind: "main" };
+      }
+      var fromTip = defaultStageAgentTitle(tipStep || step);
+      if (fromTip) return fromTip;
+      return defaultStageAgentTitle(step);
+    }
     var ctx = ui.buildPanelContext({
       step: step,
       stage_history: data.stage_history || [],
@@ -2554,8 +2602,9 @@
       events: data.events || [],
       approvals: data.approvals || [],
       timelineItems: items,
+      timelinePackedRows: packed,
       timelineItemKey: tKey,
-      defaultAgentTitle: function () { return defaultStageAgentTitle(step); },
+      resolveAgentTitle: resolveAgentTitle,
     });
     claimStageNavMap = {};
     var stateBadge = '<span class="ork-stage-panel__state">' + esc(ui.panelStateLabel(step)) + "</span>";
@@ -2569,22 +2618,26 @@
       var startAt = step.kind === "branch" && ctx.branchOpened
         ? ctx.branchOpened.reached_at
         : ctx.lastReached && ctx.lastReached.reached_at;
-      var visitNote = ctx.visitCount > 1 ? '<span class="ork-stage-panel__hint">входили ' + ctx.visitCount + " раз</span>" : "";
+      var visitNote = step.kind !== "branch" && ctx.visitCount > 1
+        ? '<span class="ork-stage-panel__hint">' + esc(ui.pluralVisitsRu(ctx.visitCount)) + "</span>"
+        : "";
       var durLabel = ctx.isCurrent ? "Идёт" : "Длился";
       var agentLabel = ctx.isCurrent ? "Ведёт" : "Вёл";
       var normSpent = ui.formatDurationHuman(ctx.groupSpentMs);
-      var normTail = ctx.overNorm ? ', <span class="ork-stage-panel__over">превышена</span>' : "";
+      var spentHtml = ctx.overNorm
+        ? '<span class="ork-stage-panel__norm-spent ork-stage-panel__norm-spent--over">ушло ' + esc(normSpent) + ", превышена</span>"
+        : '<span class="ork-stage-panel__norm-spent">ушло ' + esc(normSpent) + "</span>";
       facts = '<dl class="ork-stage-panel__facts">' +
-        "<div><dt>" + esc(startLabel) + '</dt><dd>' + esc(fmtTimeShort(startAt) || "—") + visitNote + "</dd></div>" +
+        "<div><dt>" + esc(startLabel) + '</dt><dd>' + esc(fmtTimePanel(startAt) || "—") + visitNote + "</dd></div>" +
         "<div><dt>" + esc(durLabel) + '</dt><dd>' + esc(ui.formatDurationHuman(ctx.durationMs)) + "</dd></div>" +
         "<div><dt>" + esc(agentLabel) + '</dt><dd>' + esc(ctx.agentTitle || "—") + "</dd></div>" +
-        "<div><dt>Норма</dt><dd>" + esc(ctx.groupLabel) + ": " + esc(ctx.normLabel) +
-        ' · ушло <span class="ork-stage-panel__spent' + (ctx.overNorm ? " ork-stage-panel__spent--over" : "") + '">' +
-        esc(normSpent) + "</span>" + normTail + "</dd></div></dl>";
+        '<div class="ork-stage-panel__fact-norm"><dt>Норма</dt><dd><span class="ork-stage-panel__norm-val">' +
+        esc(ctx.normLabel) + " на " + esc(ctx.groupLabel) + "</span>" + spentHtml + "</dd></div></dl>";
     } else if (ctx.isFuture && !ctx.skipped) {
       facts = '<dl class="ork-stage-panel__facts">' +
         "<div><dt>Кто ведёт</dt><dd>" + esc(ctx.agentTitle || "—") + "</dd></div>" +
-        "<div><dt>Норма</dt><dd>" + esc(ctx.groupLabel) + ": " + esc(ctx.normLabel) + "</dd></div></dl>";
+        '<div class="ork-stage-panel__fact-norm"><dt>Норма</dt><dd><span class="ork-stage-panel__norm-val">' +
+        esc(ctx.normLabel) + " на " + esc(ctx.groupLabel) + "</span></dd></div></dl>";
     }
 
     var blocks = '<div class="ork-stage-panel__blocks">';
@@ -2601,9 +2654,9 @@
           (logExp ? "Свернуть" : "Показать полностью") + "</button>"
         : "";
       var logTitle = ctx.isCurrent ? "Что сделано" : "Итог этапа";
-      var agentName = ctx.agentLog.agent_code || ctx.agentTitle || "Агент";
+      var agentName = resolveAgentDisplayName(ctx.agentLog.agent_code, titles) || ctx.agentTitle || "Агент";
       blocks += '<section class="ork-stage-panel__block"><h4 class="ork-stage-panel__block-title">' + esc(logTitle) +
-        "</h4><p class=\"ork-muted ork-stage-panel__log-meta\">" + esc(agentName) + " · " + esc(fmtTimeShort(ctx.agentLog.created_at)) +
+        "</h4><p class=\"ork-muted ork-stage-panel__log-meta\">" + esc(agentName) + " · " + esc(fmtTimePanel(ctx.agentLog.created_at)) +
         '</p><div class="ork-event-text-wrap"><div class="' + logCls + '">' + esc(eventBody(ctx.agentLog)) +
         "</div>" + logToggle + "</div></section>";
     } else if (!ctx.skipped) {
@@ -2621,9 +2674,11 @@
 
     if (ctx.branchRows && ctx.branchRows.length) {
       var rows = ctx.branchRows.map(function (r) {
-        var when = r.opened_at ? fmtTimeShort(r.opened_at) : "—";
+        var mid = r.notOpened
+          ? esc(r.stateLabel)
+          : esc(fmtTimePanel(r.opened_at) || "—") + " · " + esc(r.stateLabel);
         return "<li><span class=\"ork-stage-panel__branch-code\">" + esc(r.code) + "</span> · " + esc(r.title) +
-          " · " + esc(when) + " · " + esc(r.stateLabel) + "</li>";
+          " · " + mid + "</li>";
       }).join("");
       blocks += '<section class="ork-stage-panel__block"><h4 class="ork-stage-panel__block-title">Шаги ветки</h4><ul class="ork-stage-panel__branch-list">' +
         rows + "</ul></section>";
@@ -2633,19 +2688,30 @@
     if (apprList.length) {
       var show = apprList.slice(0, 3);
       var more = apprList.length > 3 ? '<p class="ork-muted">И ещё ' + (apprList.length - 3) + ', все в блоке „Согласования“</p>' : "";
+      function apprBadgeClass(line) {
+        if (line.pending) return "ork-stage-panel__badge--wait";
+        if (line.decision === "ok") return "ork-stage-panel__badge--ok";
+        if (line.decision === "edit") return "ork-stage-panel__badge--edit";
+        if (line.decision === "no") return "ork-stage-panel__badge--no";
+        return "ork-stage-panel__badge--wait";
+      }
       var apprHtml = show.map(function (a) {
         var stagePrefix = step.kind === "branch" && a.stage
           ? '<span class="ork-stage-panel__appr-stage">' + esc(a.stage) + "</span> "
           : "";
         var people = (a.approvers || []).map(function (p) {
           var line = ui.approverLine(p, a);
-          var when = line.when ? (line.pending ? esc(fmtTimeShort(line.when) ? "до " + fmtTimeShort(line.when) : line.when) : esc(fmtTimeShort(line.when) || line.when)) : "";
+          var when = line.when ? (line.pending ? "до " + fmtTimePanel(line.when) : fmtTimePanel(line.when)) : "";
+          var badgeIcon = line.pending ? '<span class="ork-stage-panel__badge-icon" aria-hidden="true">⏱</span>' : "";
           return '<div class="ork-stage-panel__appr-person">' +
-            '<span class="ork-stage-panel__appr-name">' + esc(line.name || "—") + " · " + esc(ROLE_LABELS[line.role] || line.role || "") +
-            '</span><span class="ork-stage-panel__appr-answer">' + esc(line.label) + (when ? " · " + when : "") + "</span></div>";
+            '<div class="ork-stage-panel__appr-who"><span class="ork-stage-panel__appr-name">' + esc(line.name || "—") +
+            '</span><span class="ork-stage-panel__appr-role">' + esc(ROLE_LABELS[line.role] || line.role || "") + "</span></div>" +
+            '<div class="ork-stage-panel__appr-meta"><span class="ork-stage-panel__badge ' + apprBadgeClass(line) + '">' +
+            badgeIcon + esc(line.label) + "</span>" +
+            (when ? '<span class="ork-stage-panel__appr-when">' + esc(when) + "</span>" : "") + "</div></div>";
         }).join("");
-        return '<div class="ork-stage-panel__appr-item">' + stagePrefix + '<p class="ork-stage-panel__appr-q">' + esc(a.question) +
-          "</p>" + people + "</div>";
+        var qText = stagePrefix + esc(a.question);
+        return '<div class="ork-stage-panel__appr-item"><p class="ork-stage-panel__appr-q">' + qText + "</p>" + people + "</div>";
       }).join("");
       blocks += '<section class="ork-stage-panel__block"><h4 class="ork-stage-panel__block-title">Согласование</h4>' +
         apprHtml + more + "</section>";
@@ -2665,8 +2731,8 @@
         flashRoot: "#ork-timeline-card",
       };
       claimStageNavMap["records:" + step.code] = recNav;
-      links += '<button type="button" class="pc-link" data-stage-nav="records:' + esc(step.code) + '">Записи этапа: ' +
-        ctx.recordCount + "</button>";
+      links += '<button type="button" class="ork-stage-panel__link" data-stage-nav="records:' + esc(step.code) +
+        '"><span class="ork-stage-panel__link-icon" aria-hidden="true">↗</span>Записи этапа: ' + ctx.recordCount + "</button>";
     }
     if (apprList.length) {
       var apNav = {
@@ -2678,7 +2744,8 @@
         flashRoot: "#ork-claim-approvals",
       };
       claimStageNavMap["approval:" + step.code] = apNav;
-      links += '<button type="button" class="pc-link" data-stage-nav="approval:' + esc(step.code) + '">Открыть согласование</button>";
+      links += '<button type="button" class="ork-stage-panel__link" data-stage-nav="approval:' + esc(step.code) +
+        '"><span class="ork-stage-panel__link-icon" aria-hidden="true">↗</span>Открыть согласование</button>';
     }
   if (
       data.can_view_approval_route && (ctx.isCurrent || ctx.isFuture) && step.kind === "main"
@@ -2692,7 +2759,8 @@
         flashRoot: "#ork-claim-approvals",
       };
       claimStageNavMap["path:" + step.code] = pathNav;
-      links += '<button type="button" class="pc-link" data-stage-nav="path:' + esc(step.code) + '">Путь согласования</button>';
+      links += '<button type="button" class="ork-stage-panel__link" data-stage-nav="path:' + esc(step.code) +
+        '"><span class="ork-stage-panel__link-icon" aria-hidden="true">↗</span>Путь согласования</button>';
     }
     links += "</div>";
 
@@ -2726,7 +2794,9 @@
       var tip = s.tooltip || (s.title && s.agent_title ? s.title + " — " + s.agent_title : s.title || "");
       var appr = ui ? ui.approvalIconHtml(ui.approvalBadgeState(data.approvals, ui.stageCodesForScaleStep(s)), esc) : "";
       var expanded = openCode === s.code ? "true" : "false";
-      var aria = ui ? ui.stepAriaLabel(s, ui.approvalBadgeState(data.approvals, ui.stageCodesForScaleStep(s))) : "Этап";
+      var aria = ui
+        ? ui.stepAriaLabel(s, data.stage_history || [])
+        : "Этап";
       return '<li class="ork-stage-scale__step' + cls + '" data-stage-code="' + esc(s.code) + '">' +
         '<button type="button" class="ork-stage-scale__btn" data-stage-code="' + esc(s.code) + '" title="' + esc(tip) +
         '" aria-expanded="' + expanded + '" aria-controls="' + panelId + '" aria-label="' + esc(aria) + '">' +
@@ -2737,9 +2807,10 @@
     }).join("");
     var openStep = openCode ? findScaleStep(scale, openCode) : null;
     var panel = openStep && data && c ? renderStagePanel(data, c, openStep) : "";
-    return '<div class="ork-stage-scale-wrap" style="--ork-scale-progress:' + pct + "%;--ork-scale-steps:" + scale.length +
+    var scroll = '<div class="ork-stage-scale-wrap" style="--ork-scale-progress:' + pct + "%;--ork-scale-steps:" + scale.length +
       '"><div class="ork-stage-scale__track" aria-hidden="true"><div class="ork-stage-scale__track-fill"></div></div>' +
-      '<ol class="ork-stage-scale" aria-label="Этапы рекламации">' + steps + "</ol>" + panel + "</div>";
+      '<ol class="ork-stage-scale" aria-label="Этапы рекламации">' + steps + "</ol></div>";
+    return '<div class="ork-stage-scale-outer">' + scroll + panel + "</div>";
   }
 
   function claimSubtitleLine(c) {
@@ -3991,6 +4062,7 @@
     root.querySelectorAll(".ork-stage-scale__btn[data-stage-code]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         var code = btn.getAttribute("data-stage-code") || "";
+        claimStageFocusCode = code;
         claimStagePanelOpen = claimStagePanelOpen === code ? null : code;
         renderClaim(data);
       });
@@ -3999,12 +4071,9 @@
     if (stageClose) {
       stageClose.addEventListener("click", function () {
         var focusCode = claimStagePanelOpen;
+        if (focusCode) claimStageFocusCode = focusCode;
         claimStagePanelOpen = null;
         renderClaim(data);
-        if (focusCode) {
-          var back = root.querySelector('.ork-stage-scale__btn[data-stage-code="' + focusCode + '"]');
-          if (back) back.focus();
-        }
       });
     }
     root.querySelectorAll("[data-stage-panel-text]").forEach(function (btn) {
@@ -4024,11 +4093,18 @@
       claimStageEscBound = true;
       document.addEventListener("keydown", function (ev) {
         if (ev.key !== "Escape" || !claimStagePanelOpen || !claimLastCardData) return;
+        ev.preventDefault();
         var code = claimStagePanelOpen;
+        claimStageFocusCode = code;
         claimStagePanelOpen = null;
         renderClaim(claimLastCardData);
-        var claimRoot = document.getElementById("ork-claim");
-        var back = claimRoot && claimRoot.querySelector('.ork-stage-scale__btn[data-stage-code="' + code + '"]');
+      });
+    }
+    if (claimStageFocusCode) {
+      var restoreCode = claimStageFocusCode;
+      claimStageFocusCode = null;
+      requestAnimationFrame(function () {
+        var back = root.querySelector('.ork-stage-scale__btn[data-stage-code="' + restoreCode + '"]');
         if (back) back.focus();
       });
     }

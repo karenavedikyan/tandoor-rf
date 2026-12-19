@@ -16,16 +16,20 @@
     P5: "Исполнение решения",
     P6: "Контроль сроков",
     P7: "Закрытие",
-    M1: "Механика",
-    M2: "Механика",
-    M3: "Механика",
-    M4: "Механика",
-    M5: "Механика",
-    F1: "Фабрика",
-    F2: "Фабрика",
-    F3: "Фабрика",
-    F4: "Фабрика",
-    F5: "Фабрика",
+  };
+
+  /** Короткие названия шагов ветки (как scaleShort в каталоге этапов). */
+  var STAGE_SUB_SHORT = {
+    M1: "Где повредили",
+    M2: "Склад / логистика",
+    M3: "Чья вина",
+    M4: "Списание",
+    M5: "Оценка клиента",
+    F1: "Запрос на фабрику",
+    F2: "Ответ фабрики",
+    F3: "Поставка",
+    F4: "Рекламация фабрике",
+    F5: "Возмещение получено",
   };
 
   var STAGE_DESCRIPTIONS = {
@@ -218,13 +222,31 @@
   }
 
   function formatDurationHuman(ms) {
-    var totalH = Math.max(0, Math.floor(ms / 3600000));
+    var totalMin = Math.max(0, Math.floor(ms / 60000));
+    if (totalMin < 60) return Math.max(1, totalMin) + " мин";
+    var totalH = Math.floor(totalMin / 60);
+    var min = totalMin % 60;
     var d = Math.floor(totalH / 24);
     var h = totalH % 24;
-    if (d > 0 && h > 0) return d + " дн " + h + " ч";
-    if (d > 0) return d + " дн";
-    if (totalH < 1) return Math.max(1, Math.floor(ms / 60000)) + " мин";
-    return totalH + " ч";
+    if (d > 0) {
+      if (h > 0) return d + " дн " + h + " ч";
+      return d + " дн";
+    }
+    if (min > 0) return h + " ч " + min + " мин";
+    return h + " ч";
+  }
+
+  function pluralVisitsRu(n) {
+    var mod10 = n % 10;
+    var mod100 = n % 100;
+    if (mod100 >= 11 && mod100 <= 14) return "входили " + n + " раз";
+    if (mod10 === 1) return "входили " + n + " раз";
+    if (mod10 >= 2 && mod10 <= 4) return "входили " + n + " раза";
+    return "входили " + n + " раз";
+  }
+
+  function stageSubTitle(code) {
+    return STAGE_SUB_SHORT[code] || code;
   }
 
   function approvalMatchesStage(ap, stageCodes) {
@@ -259,8 +281,9 @@
     var label = pending ? "Ждём" : DECISION_LABELS[appr.decision] || appr.decision || "Ждём";
     var when = "";
     if (appr.decidedAt) when = appr.decidedAt;
-    else if (pending && approval.due_at) when = "до " + approval.due_at;
-    return { name: appr.name, role: appr.role, label: label, when: when, pending: pending };
+    else if (appr.decided_at) when = appr.decided_at;
+    else if (pending && approval.due_at) when = approval.due_at;
+    return { name: appr.name, role: appr.role, label: label, decision: appr.decision, when: when, pending: pending };
   }
 
   function findLastAgentLog(events, segments, stageCodes) {
@@ -336,24 +359,40 @@
       var seg = segmentsForStages(segments, [code]);
       var opened = visitEntries(history, [code])[0];
       var dur = sumSegmentDurationMs(seg);
-      var state = "не открывали";
+      var running = code === current && step.state === "current";
+      var stateLabel = "не открывали";
       if (opened) {
-        state = code === current && step.state === "current" ? "идёт" : formatDurationHuman(dur);
+        stateLabel = running ? "идёт " + formatDurationHuman(dur) : formatDurationHuman(dur);
       }
       return {
         code: code,
-        title: STAGE_FULL[code] || code,
+        title: stageSubTitle(code),
         opened_at: opened ? opened.reached_at : null,
-        stateLabel: state,
+        stateLabel: stateLabel,
+        notOpened: !opened,
       };
     });
   }
 
-  function stepAriaLabel(step, badge) {
+  function branchAriaName(step, history) {
+    if (!step || step.kind !== "branch") return "";
+    if (branchWasOpened(history, step)) {
+      var pref = branchPrefix(step);
+      var code = step.code || (pref === "F" ? "F1–F5" : "M1–M5");
+      var name = pref === "F" ? "Фабрика" : pref === "M" ? "Механика" : "Ветка";
+      return "Ветка " + code + " " + name;
+    }
+    return "Ветка M / F";
+  }
+
+  function stepAriaLabel(step, history) {
     var state = panelStateLabel(step);
-    var name = step.kind === "branch" ? panelHeading(step, []) : (STAGE_FULL[step.code] || step.title || step.code);
-    var st = state ? ", " + state.toLowerCase() : "";
-    return "Этап " + (step.code || "") + " " + name + st + ". Подробности этапа";
+    var st = state ? ", " + state.toLowerCase() + "." : ".";
+    if (step.kind === "branch") {
+      return branchAriaName(step, history) + st + " Подробности этапа";
+    }
+    var name = STAGE_FULL[step.code] || step.title || step.code;
+    return "Этап " + (step.code || "") + " " + name + st + " Подробности этапа";
   }
 
   function approvalIconHtml(badge, esc) {
@@ -362,9 +401,35 @@
       badge === "pending" ? "Согласование: ждём ответа" :
         badge === "rejected" ? "Согласование: был отказ" :
           "Согласование: согласовано";
+    var cls =
+      badge === "pending" ? " ork-stage-scale__appr--pending" :
+        badge === "rejected" ? " ork-stage-scale__appr--rejected" :
+          " ork-stage-scale__appr--approved";
     var sym = badge === "pending" ? "⏱" : badge === "rejected" ? "✕" : "✓";
-    return '<span class="ork-stage-scale__appr" title="' + esc(label) + '" aria-label="' + esc(label) + '">' +
-      '<span aria-hidden="true">' + sym + "</span></span>";
+    return '<span class="ork-stage-scale__appr' + cls + '" title="' + esc(label) + '" aria-label="' + esc(label) + '">' +
+      '<span class="ork-stage-scale__appr-dot" aria-hidden="true">' + sym + "</span></span>";
+  }
+
+  function packedTimelineKeysInStage(packedRows, segments, stageCodes) {
+    var keys = [];
+    (packedRows || []).forEach(function (row) {
+      var it = row.type === "single" ? row.item : row.lead;
+      if (!it) return;
+      var t = parseMs(it.at);
+      if (!msInStageWindow(t, segments, stageCodes)) return;
+      keys.push(row.type === "single" ? row.key : row.key + ":lead");
+    });
+    return keys;
+  }
+
+  function resolveHistoryAgent(entry, resolveTitle) {
+    if (!entry) return resolveTitle ? resolveTitle(null) : null;
+    if (entry.agent_title) return entry.agent_title;
+    if (resolveTitle) {
+      var fromCode = resolveTitle({ agent_code: entry.agent_code, stage: entry.stage });
+      if (fromCode) return fromCode;
+    }
+    return resolveTitle ? resolveTitle({ stage: entry.stage }) : null;
   }
 
   function buildPanelContext(input) {
@@ -375,22 +440,29 @@
     var skipped = isBranchSkipped(step);
     var isFuture = step.state === "pending";
     var isCurrent = step.state === "current";
-    var visits = visitEntries(input.stage_history, codes);
-    var last = lastVisit(input.stage_history, codes);
+    var isBranch = step.kind === "branch";
+    var visitCodes = isBranch ? [] : [step.code];
+    var visits = isBranch ? [] : visitEntries(input.stage_history, visitCodes);
+    var last = isBranch
+      ? (firstBranchOpenedAt(input.stage_history, step) || lastVisit(input.stage_history, codes))
+      : lastVisit(input.stage_history, visitCodes);
     var visitCount = visits.length;
     var durationMs = sumDurationForStageCodes(segments, codes);
     var kind = slaKindForScaleStep(step);
     var groupSpent = sumDurationForSlaKind(segments, kind);
     var normMs = normMsForKind(kind, input.sla_norms);
     var overNorm = normMs > 0 && groupSpent > normMs;
-    var agentTitle = last && last.agent_title;
+    var agentTitle = resolveHistoryAgent(last, input.resolveAgentTitle);
     if (!agentTitle && step.agent_title) agentTitle = step.agent_title;
-    if (!agentTitle && input.defaultAgentTitle) agentTitle = input.defaultAgentTitle(step);
+    if (!agentTitle && input.resolveAgentTitle) agentTitle = input.resolveAgentTitle({ stage: step.code });
     var agentLog = !skipped && !isFuture ? findLastAgentLog(input.events, segments, codes) : null;
     var timelineItems = input.timelineItems || [];
     var keyFn = input.timelineItemKey || function () { return ""; };
-    var recordCount = skipped ? 0 : countWorkItemsInStage(timelineItems, segments, codes);
-    var recordKeys = recordCount ? timelineKeysInStage(timelineItems, segments, codes, keyFn) : [];
+    var packedRows = input.timelinePackedRows;
+    var recordKeys = packedRows
+      ? packedTimelineKeysInStage(packedRows, segments, codes)
+      : timelineKeysInStage(timelineItems, segments, codes, keyFn);
+    var recordCount = skipped ? 0 : recordKeys.length;
     var approvals = approvalsForStage(input.approvals, codes);
     return {
       step: step,
@@ -436,6 +508,11 @@
     timelineKeysInStage: timelineKeysInStage,
     msInStageWindow: msInStageWindow,
     formatDurationHuman: formatDurationHuman,
+    pluralVisitsRu: pluralVisitsRu,
+    stageSubTitle: stageSubTitle,
+    packedTimelineKeysInStage: packedTimelineKeysInStage,
+    resolveHistoryAgent: resolveHistoryAgent,
+    branchAriaName: branchAriaName,
     panelStateLabel: panelStateLabel,
     isBranchSkipped: isBranchSkipped,
     branchWasOpened: branchWasOpened,
