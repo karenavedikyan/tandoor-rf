@@ -996,7 +996,8 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     hookBodies.length = 0;
     const ok = await request(app)
       .post(`/api/ork/admin/b24-review/${taskId}/reprocess`)
-      .set({ Origin: ORIGIN, Cookie: cookies["ork-b24@test.local"]! });
+      .set({ Origin: ORIGIN, Cookie: cookies["ork-b24@test.local"]!, "Content-Type": "application/json" })
+      .send({});
     assert.equal(ok.status, 200);
     assert.ok(ok.body.claim_id);
     const resolved = await db.query(
@@ -1010,13 +1011,15 @@ describe("ork b24 events integration", { concurrency: false }, () => {
 
     const dup = await request(app)
       .post(`/api/ork/admin/b24-review/${taskId}/reprocess`)
-      .set({ Origin: ORIGIN, Cookie: cookies["ork-b24@test.local"]! });
+      .set({ Origin: ORIGIN, Cookie: cookies["ork-b24@test.local"]!, "Content-Type": "application/json" })
+      .send({});
     assert.equal(dup.status, 409);
 
     await login("ork-staff@test.local");
     const forbidden = await request(app)
       .post(`/api/ork/admin/b24-review/${taskId}/reprocess`)
-      .set({ Origin: ORIGIN, Cookie: cookies["ork-staff@test.local"]! });
+      .set({ Origin: ORIGIN, Cookie: cookies["ork-staff@test.local"]!, "Content-Type": "application/json" })
+      .send({});
     assert.equal(forbidden.status, 403);
   });
 
@@ -1032,7 +1035,8 @@ describe("ork b24 events integration", { concurrency: false }, () => {
 
     const ok = await request(app)
       .post(`/api/ork/admin/b24-review/${taskId}/dismiss`)
-      .set({ Origin: ORIGIN, Cookie: cookies["ork-b24@test.local"]! });
+      .set({ Origin: ORIGIN, Cookie: cookies["ork-b24@test.local"]!, "Content-Type": "application/json" })
+      .send({});
     assert.equal(ok.status, 200);
     const row = await db.query<{ resolution: string }>(
       `SELECT resolution FROM ork_b24_review_queue WHERE b24_task_id=$1`,
@@ -1045,7 +1049,8 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     await login("ork-staff@test.local");
     const forbidden = await request(app)
       .post(`/api/ork/admin/b24-review/${taskId}/dismiss`)
-      .set({ Origin: ORIGIN, Cookie: cookies["ork-staff@test.local"]! });
+      .set({ Origin: ORIGIN, Cookie: cookies["ork-staff@test.local"]!, "Content-Type": "application/json" })
+      .send({});
     assert.equal(forbidden.status, 403);
   });
 });

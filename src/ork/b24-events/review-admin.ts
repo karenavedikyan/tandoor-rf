@@ -30,8 +30,8 @@ export async function reprocessB24ReviewQueueTask(
   taskId: number,
   actorUserId: string,
 ): Promise<{ claim_id: string }> {
-  await loadOpenReviewRow(pool, taskId);
   await assertNoExistingClaim(pool, taskId);
+  await loadOpenReviewRow(pool, taskId);
 
   const task = await fetchB24Task(pool, taskId);
   if (!task) throw new OrkError(409, "B24_TASK_UNAVAILABLE", "Не удалось прочитать задачу в Битрикс24.");
