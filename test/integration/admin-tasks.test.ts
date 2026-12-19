@@ -6,7 +6,7 @@ import type { PoolClient } from "pg";
 import { closePool, getPool, resetPoolForTests } from "../../src/db/pool";
 import { createTestUser, getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
 import { onKbQuestionDecided, onOrkApprovalOverdue } from "../../src/admin-tasks/hooks";
-import { openAdminTask, resolveAdminTask } from "../../src/admin-tasks/service";
+import { getAdminTaskById, openAdminTask, resolveAdminTask } from "../../src/admin-tasks/service";
 import { runAdminTasksWorkerOnce, setAdminTaskClockForTests } from "../../src/admin-tasks/worker";
 import { createQuestion, decideQuestion } from "../../src/kb/service";
 import { setOrkB24TransportForTests } from "../../src/ork/b24-events/b24-read";
@@ -740,6 +740,93 @@ describe("admin tasks", { concurrency: false }, () => {
     assert.match(res.body.result_text, /Доставлено 0 из 1/);
     assert.match(res.body.result_text, /HTTP_502/);
     setOrkWebhookFetchForTests(async () => new Response("{}", { status: 200 }));
+  });
+
+  it("done tab visibility, archive purge, and journal", async () => {
+    const db = getPool()!;
+    const adminUserId = adminId;
+    const insertDone = async (dedupeKey: string, daysAgo: number, resultText: string) => {
+      const r = await db.query<{ id: string }>(
+        `INSERT INTO admin_tasks (kind, dedupe_key, source, title, todo, path, status, done_at, result_text, done_by, done_channel)
+         VALUES ('kb_question', $1, 'kb', 'Тест retention', 'Шаг', '/kb/review', 'done',
+                 NOW() - ($2::int * INTERVAL '1 day'), $3, $4::uuid, 'lk')
+         RETURNING id::text`,
+        [dedupeKey, daysAgo, resultText, adminUserId],
+      );
+      return r.rows[0]!.id;
+    };
+
+    const recentId = await insertDone(`ret-recent-${randomUUID()}`, 2, "Недавно решено");
+    const archivedId = await insertDone(`ret-archived-${randomUUID()}`, 4, "В архиве");
+    const purgeKey = `ret-purge-${randomUUID()}`;
+    const purgeId = await insertDone(purgeKey, 8, "К удалению");
+    const oldOpenId = await openAdminTask(db, "kb_question", `ret-open-${randomUUID()}`, "Старое открытое", "Шаг", "/kb/review", "kb");
+    assert.ok(oldOpenId);
+    await db.query(
+      `UPDATE admin_tasks SET created_at = NOW() - INTERVAL '30 days' WHERE id = $1::uuid`,
+      [oldOpenId],
+    );
+
+    const list = await request(app).get("/api/admin/tasks").set(headers(adminCookie));
+    assert.equal(list.status, 200);
+    const doneIds = (list.body.done as { id: string }[]).map((t) => t.id);
+    assert.ok(doneIds.includes(recentId));
+    assert.ok(!doneIds.includes(archivedId));
+    assert.ok(!doneIds.includes(purgeId));
+    assert.equal(list.body.counts.done, doneIds.length);
+
+    const archivedCtx = await request(app).get(`/api/admin/tasks/${archivedId}/context`).set(headers(adminCookie));
+    assert.equal(archivedCtx.status, 409);
+    assert.ok(await getAdminTaskById(db, archivedId));
+
+    await db.query(
+      `INSERT INTO admin_task_messenger_deliveries (task_id, admin_user_id, channel, messenger_user_id, status)
+       VALUES ($1::uuid, $2::uuid, 'max', '9001', 'sent')`,
+      [purgeId, adminUserId],
+    );
+
+    const stats1 = await runAdminTasksWorkerOnce(db);
+    assert.equal(stats1.purged, 1);
+    assert.equal(await getAdminTaskById(db, purgeId), null);
+    const deliveriesPurged = await db.query(
+      `SELECT COUNT(*)::text AS n FROM admin_task_messenger_deliveries WHERE task_id = $1::uuid`,
+      [purgeId],
+    );
+    assert.equal(deliveriesPurged.rows[0]?.n, "0");
+    assert.ok(await getAdminTaskById(db, archivedId));
+    assert.ok(await getAdminTaskById(db, oldOpenId));
+
+    const journal = await db.query<{
+      kind: string;
+      source: string;
+      subject_key: string;
+      result_text: string;
+      done_by: string;
+      done_channel: string;
+    }>(
+      `SELECT kind, source, subject_key, result_text, done_by::text, done_channel
+         FROM admin_task_journal WHERE subject_key = $1`,
+      [purgeKey],
+    );
+    assert.equal(journal.rowCount, 1);
+    assert.equal(journal.rows[0]?.kind, "kb_question");
+    assert.equal(journal.rows[0]?.source, "kb");
+    assert.equal(journal.rows[0]?.subject_key, purgeKey);
+    assert.equal(journal.rows[0]?.result_text, "К удалению");
+    assert.equal(journal.rows[0]?.done_by, adminUserId);
+    assert.equal(journal.rows[0]?.done_channel, "lk");
+
+    const purgeKey2 = `ret-purge2-${randomUUID()}`;
+    await insertDone(purgeKey2, 9, "Второе удаление");
+    const statsPurge2 = await runAdminTasksWorkerOnce(db);
+    assert.equal(statsPurge2.purged, 1);
+    const stats2 = await runAdminTasksWorkerOnce(db);
+    assert.equal(stats2.purged, 0);
+    const journal2 = await db.query(`SELECT COUNT(*)::text AS n FROM admin_task_journal WHERE subject_key = $1`, [purgeKey2]);
+    assert.equal(journal2.rows[0]?.n, "1");
+
+    const mgrList = await request(app).get("/api/admin/tasks").set(headers(managerCookie));
+    assert.equal(mgrList.status, 403);
   });
 
   it("API access and manual done", async () => {

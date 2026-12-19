@@ -36,6 +36,9 @@
                   Выполнены <span class="ork-tab-count" id="at-done-count">0</span>
                 </button>
               </div>
+              <p id="at-done-retention-hint" class="admin-tasks-retention-hint clients-hidden" hidden>
+                Решённые дела видны 3 дня, затем уходят в архив и через неделю удаляются
+              </p>
               <ul id="at-list-open" class="admin-tasks-list" role="tabpanel"></ul>
               <ul id="at-list-done" class="admin-tasks-list clients-hidden" role="tabpanel" hidden></ul>
             </section>
@@ -61,6 +64,7 @@
                   <li>Напоминание раз в сутки, не больше трёх.</li>
                   <li>Дело закрывается само, когда условие исчезло.</li>
                   <li>В сообщениях нет паролей и данных клиентов.</li>
+                  <li>Решённое дело видно во вкладке «Выполнены» 3 дня. Потом оно уходит в архив и через 7 дней после решения удаляется. Итог остаётся в самой рекламации.</li>
                 </ul>
               </section>
             </aside>

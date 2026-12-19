@@ -1,5 +1,9 @@
 import type { Pool, PoolClient } from "pg";
-import { ADMIN_TASK_MAX_REMINDERS, ADMIN_TASK_REMINDER_INTERVAL_MS } from "./constants";
+import {
+  ADMIN_TASK_DONE_RETENTION_DAYS,
+  ADMIN_TASK_MAX_REMINDERS,
+  ADMIN_TASK_REMINDER_INTERVAL_MS,
+} from "./constants";
 import { tryAutoResolveAdminTask } from "./auto-resolve";
 import { syncOpenAdminTasksFromSources } from "./sync-open";
 import { sendAdminTaskReminder, type AdminTaskRow } from "./service";
@@ -36,10 +40,55 @@ function mapRow(row: Record<string, unknown>): AdminTaskRow {
   };
 }
 
-export type AdminTaskWorkerStats = { resolved: number; reminders: number };
+export type AdminTaskWorkerStats = { resolved: number; reminders: number; purged: number };
+
+const ADMIN_TASK_PURGE_BATCH_SIZE = 500;
+
+async function purgeRetainedDoneAdminTasks(client: PoolClient, nowAt: Date): Promise<number> {
+  const cutoff = new Date(nowAt.getTime() - ADMIN_TASK_DONE_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+  const candidates = await client.query<{
+    id: string;
+    kind: string;
+    source: string;
+    dedupe_key: string;
+    result_text: string | null;
+    done_by: string | null;
+    done_channel: string | null;
+    done_at: Date;
+  }>(
+    `SELECT id::text, kind, source, dedupe_key, result_text, done_by::text, done_channel, done_at
+       FROM admin_tasks
+      WHERE status = 'done'
+        AND done_at IS NOT NULL
+        AND done_at < $1::timestamptz
+      ORDER BY done_at
+      LIMIT $2`,
+    [cutoff, ADMIN_TASK_PURGE_BATCH_SIZE],
+  );
+  if (!candidates.rows.length) return 0;
+
+  for (const row of candidates.rows) {
+    await client.query(
+      `INSERT INTO admin_task_journal (kind, source, subject_key, result_text, done_by, done_channel, done_at)
+       VALUES ($1, $2, $3, $4, $5::uuid, $6, $7::timestamptz)`,
+      [
+        row.kind,
+        row.source,
+        row.dedupe_key,
+        row.result_text,
+        row.done_by,
+        row.done_channel,
+        row.done_at,
+      ],
+    );
+  }
+  const ids = candidates.rows.map((r) => r.id);
+  const deleted = await client.query(`DELETE FROM admin_tasks WHERE id = ANY($1::uuid[])`, [ids]);
+  return deleted.rowCount ?? 0;
+}
 
 async function processOpenTasks(client: PoolClient, nowAt: Date): Promise<AdminTaskWorkerStats> {
-  const stats: AdminTaskWorkerStats = { resolved: 0, reminders: 0 };
+  const stats: AdminTaskWorkerStats = { resolved: 0, reminders: 0, purged: 0 };
   const open = await client.query(
     `SELECT id::text, kind, dedupe_key, source, title, todo, path, status, created_at, done_at, last_notified_at, notify_count
        FROM admin_tasks WHERE status = 'open' ORDER BY created_at`,
@@ -68,6 +117,7 @@ export async function runAdminTasksWorkerOnce(pool: Pool): Promise<AdminTaskWork
     await client.query("BEGIN");
     await syncOpenAdminTasksFromSources(client);
     const stats = await processOpenTasks(client, nowAt);
+    stats.purged = await purgeRetainedDoneAdminTasks(client, nowAt);
     await client.query("COMMIT");
     return stats;
   } catch (e) {

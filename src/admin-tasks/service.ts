@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from "pg";
-import type { AdminTaskKind, AdminTaskSource } from "./constants";
+import { ADMIN_TASK_DONE_VISIBLE_DAYS, type AdminTaskKind, type AdminTaskSource } from "./constants";
 import { notifyAdminsAboutTask } from "./notify";
 import { editAdminTaskMessengerDeliveries } from "./messenger/edit-deliveries";
 
@@ -146,8 +146,11 @@ export async function listAdminTasks(db: Db): Promise<{ open: AdminTaskRow[]; do
             result_text, done_by::text, done_channel
        FROM admin_tasks
       WHERE status = 'done'
+        AND done_at IS NOT NULL
+        AND done_at >= NOW() - ($1::int * INTERVAL '1 day')
       ORDER BY done_at DESC NULLS LAST, created_at DESC
       LIMIT 200`,
+    [ADMIN_TASK_DONE_VISIBLE_DAYS],
   );
   return {
     open: r.rows.map((row) => rowFromRecord(row as Record<string, unknown>)),
