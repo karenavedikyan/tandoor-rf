@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E" />
+    <script src="/brand/theme-init.js"></script>
+    <title>Задачи администратору | Тандор</title>
+    <link rel="stylesheet" href="/fonts/exo-2/fonts.css" />
+    <link rel="stylesheet" href="/brand/legacy-shell.css" />
+    <link rel="stylesheet" href="/clients.css" />
+    <link rel="stylesheet" href="/brand/cabinet.css" />
+    <link rel="stylesheet" href="/ork.css" />
+    <link rel="stylesheet" href="/admin-tasks.css" />
+  </head>
+  <body class="legacy-body work-page ork-page admin-tasks-page">
+    <div class="legacy-app">
+      <div id="workspace-sidebar"></div>
+      <button type="button" class="legacy-backdrop" id="legacy-backdrop" hidden aria-label="Закрыть меню"></button>
+      <div class="legacy-frame">
+        <div id="workspace-topbar"></div>
+        <main class="legacy-content admin-tasks-layout">
+          <header class="clients-page-header work-page-header">
+            <h1 class="clients-page-title">Задачи администратору</h1>
+            <p class="ork-page-subtitle">Дела, где нужно ваше действие. Уведомления приходят по настройкам профиля.</p>
+          </header>
+          <div id="at-access" class="clients-hidden" role="alert"></div>
+          <div id="at-app" class="admin-tasks-grid clients-hidden">
+            <section class="admin-tasks-main">
+              <div class="admin-tasks-tabs" role="tablist">
+                <button type="button" class="admin-tasks-tab admin-tasks-tab--active" data-at-tab="open" role="tab" aria-selected="true">
+                  Ждут вас (<span id="at-open-count">0</span>)
+                </button>
+                <button type="button" class="admin-tasks-tab" data-at-tab="done" role="tab" aria-selected="false">
+                  Выполнены (<span id="at-done-count">0</span>)
+                </button>
+              </div>
+              <div id="at-list-open" class="admin-tasks-list" role="tabpanel"></div>
+              <div id="at-list-done" class="admin-tasks-list clients-hidden" role="tabpanel" hidden></div>
+            </section>
+            <aside class="admin-tasks-aside" aria-label="Справка по уведомлениям">
+              <section class="ork-card admin-tasks-preview">
+                <h2 class="ork-h2">Как придёт сообщение</h2>
+                <div class="admin-tasks-preview-tabs" role="tablist">
+                  <button type="button" class="admin-tasks-preview-tab admin-tasks-preview-tab--active" data-at-preview="max">MAX</button>
+                  <button type="button" class="admin-tasks-preview-tab" data-at-preview="telegram">Telegram</button>
+                  <button type="button" class="admin-tasks-preview-tab" data-at-preview="bell">Колокольчик</button>
+                </div>
+                <pre id="at-preview-text" class="admin-tasks-preview__text"></pre>
+              </section>
+              <section class="ork-card admin-tasks-channels">
+                <h2 class="ork-h2">Куда приходит</h2>
+                <ul id="at-channels" class="admin-tasks-channels__list"></ul>
+                <p><a href="/profile#messenger-accounts">Настроить в профиле</a></p>
+              </section>
+              <section class="ork-card admin-tasks-rules">
+                <h2 class="ork-h2">Правила</h2>
+                <ul class="admin-tasks-rules__list">
+                  <li>Одно сообщение на дело при появлении.</li>
+                  <li>Напоминание раз в сутки, не больше трёх.</li>
+                  <li>Дело закрывается само, когда условие исчезло.</li>
+                  <li>В сообщениях нет паролей и данных клиентов.</li>
+                </ul>
+              </section>
+            </aside>
+          </div>
+        </main>
+      </div>
+    </div>
+    <script src="/common.js" defer></script>
+    <script src="/brand/shell-icons.js" defer></script>
+    <script src="/clients-shell.js" defer></script>
+    <script src="/admin-tasks.js" defer></script>
+  </body>
+</html>

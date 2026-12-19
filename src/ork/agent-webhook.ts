@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { onOrkAgentWebhookFailed } from "../admin-tasks/hooks";
 import {
   AGENT_WEBHOOK_MAX_BODY_BYTES,
   AGENT_WEBHOOK_RETRY_MINUTES,
@@ -123,6 +124,9 @@ export async function attemptAgentDelivery(pool: Pool, outboxId: number): Promis
     statusCode: httpStatus,
     details: { attempt: attempts, result: status, error },
   });
+  if (status === "failed") {
+    await onOrkAgentWebhookFailed(pool);
+  }
   return status;
 }
 

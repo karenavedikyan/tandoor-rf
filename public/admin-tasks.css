@@ -1,0 +1,142 @@
+.admin-tasks-layout {
+  max-width: 1120px;
+}
+
+.admin-tasks-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 320px);
+  gap: 1rem;
+  align-items: start;
+}
+
+@media (max-width: 880px) {
+  .admin-tasks-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.admin-tasks-tabs {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.admin-tasks-tab {
+  border: 1px solid var(--shell-border, #d8dee6);
+  background: var(--shell-surface, #fff);
+  border-radius: 8px;
+  padding: 0.45rem 0.75rem;
+  font: inherit;
+  cursor: pointer;
+}
+
+.admin-tasks-tab--active {
+  background: var(--shell-nav-active-bg, #eef5e7);
+  border-color: #b9cf9f;
+}
+
+.admin-tasks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.admin-tasks-item {
+  border: 1px solid var(--shell-border, #d8dee6);
+  border-radius: 10px;
+  padding: 0.75rem;
+  background: var(--shell-surface, #fff);
+}
+
+.admin-tasks-item__head {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-start;
+  margin-bottom: 0.35rem;
+}
+
+.admin-tasks-item__source {
+  flex: 0 0 auto;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--shell-subtitle-muted, #596774);
+  border: 1px solid #d8dee6;
+  border-radius: 6px;
+  padding: 0.1rem 0.35rem;
+}
+
+.admin-tasks-item__title {
+  font-weight: 600;
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.admin-tasks-item__meta {
+  font-size: 0.8rem;
+  color: var(--shell-subtitle-muted, #596774);
+  margin: 0.2rem 0 0.5rem;
+}
+
+.admin-tasks-item__todo {
+  margin: 0 0 0.65rem;
+  font-size: 0.88rem;
+}
+
+.admin-tasks-item__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.admin-tasks-preview__text {
+  white-space: pre-wrap;
+  font-family: inherit;
+  font-size: 0.82rem;
+  line-height: 1.35;
+  margin: 0;
+  padding: 0.65rem;
+  border-radius: 8px;
+  background: #f6f8fa;
+  border: 1px solid #e3e8ee;
+  max-height: 220px;
+  overflow: auto;
+}
+
+.admin-tasks-preview-tabs {
+  display: flex;
+  gap: 0.35rem;
+  margin-bottom: 0.5rem;
+}
+
+.admin-tasks-preview-tab {
+  border: 1px solid #d8dee6;
+  background: #fff;
+  border-radius: 6px;
+  padding: 0.25rem 0.5rem;
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.admin-tasks-preview-tab--active {
+  background: var(--shell-nav-active-bg, #eef5e7);
+}
+
+.admin-tasks-aside .ork-card {
+  margin-bottom: 0.75rem;
+}
+
+.admin-tasks-channels__list,
+.admin-tasks-rules__list {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: 0.88rem;
+}
+
+.admin-tasks-empty {
+  color: var(--shell-subtitle-muted, #596774);
+  font-size: 0.9rem;
+  margin: 0.5rem 0;
+}

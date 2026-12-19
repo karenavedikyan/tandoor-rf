@@ -55,6 +55,8 @@ import { startOrkAgentWebhookWorker } from "./ork/agent-webhook";
 import { startOrkApprovalReminderWorker } from "./ork/reminder-scheduler";
 import { startOrkClaimPurgeWorker } from "./ork/claim-lifecycle";
 import { loadOrkConfig } from "./ork/config";
+import { createAdminTasksRouter } from "./admin-tasks/router";
+import { startAdminTasksWorker } from "./admin-tasks/worker";
 import { stageAttachmentHandler } from "./tan-tracker/attachments";
 import { publicHolderStageAttachmentHandler } from "./tan-tracker/public-holder";
 import { uploadExternalWebDraftPhotoHandler } from "./tan-tracker/external-person/web-draft-handlers";
@@ -114,6 +116,7 @@ function isStructuredApi(req: Request): boolean {
     req.path.startsWith("/api/clients") ||
     req.path.startsWith("/api/internal-catalog") ||
     req.path.startsWith("/api/admin/access") ||
+    req.path.startsWith("/api/admin/tasks") ||
     req.path.startsWith("/api/admin/clients") ||
     req.path.startsWith("/api/access") ||
     req.path.startsWith("/api/work") ||
@@ -347,6 +350,7 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
   app.use("/api/admin/tanbot-telegram", createTanbotTelegramAdminRouter());
   app.use("/api/admin/tanbot-max", createTanbotMaxAdminRouter());
   app.use("/api/admin/messenger-links", createMessengerLinksAdminRouter());
+  app.use("/api/admin/tasks", createAdminTasksRouter());
   app.use("/api/access", createAccessRouter());
   app.use("/api/work", createWorkRouter());
   app.use("/api/lk-analyst-chat", createLkAnalystChatRouter());
@@ -417,6 +421,10 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
 
   app.get("/admin/access", (_req: Request, res: Response) => {
     sendHtmlPage(res, publicDir, "admin-access.html");
+  });
+
+  app.get("/admin/tasks", (_req: Request, res: Response) => {
+    sendHtmlPage(res, publicDir, "admin-tasks.html");
   });
 
   app.get("/access", (_req: Request, res: Response) => {
@@ -515,6 +523,7 @@ let stopAutomaticReceiptWorker: (() => void) | null = null;
 let stopOrkAgentWebhookWorker: (() => void) | null = null;
 let stopOrkApprovalReminderWorker: (() => void) | null = null;
 let stopOrkClaimPurgeWorker: (() => void) | null = null;
+let stopAdminTasksWorker: (() => void) | null = null;
 
 /** 1C / Bitrix background chain (isolated from Tanbot workers). */
 export async function runOneCBackgroundIntegrationStartup(
@@ -587,6 +596,8 @@ export function startServer(): ReturnType<express.Application["listen"]> {
         stopOrkClaimPurgeWorker = startOrkClaimPurgeWorker(pool).stop;
         console.log("ORK claim purge worker enabled");
       }
+      stopAdminTasksWorker = startAdminTasksWorker(pool).stop;
+      console.log("Admin tasks worker enabled");
       void ensureApprovedTechnicalWebhooks(pool).catch(() =>
         console.error("Technical bot webhook: startup verification failed"),
       );
@@ -601,6 +612,7 @@ export function startServer(): ReturnType<express.Application["listen"]> {
     stopOrkAgentWebhookWorker?.();
     stopOrkApprovalReminderWorker?.();
     stopOrkClaimPurgeWorker?.();
+    stopAdminTasksWorker?.();
     server.close(() => {
       void closePool()
         .catch(() => undefined)

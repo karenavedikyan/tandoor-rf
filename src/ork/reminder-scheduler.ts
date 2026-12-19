@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { onOrkApprovalOverdue } from "../admin-tasks/hooks";
 import { apiApproverRole } from "./approver-role";
 import { buildDeliveryId, enqueueAgentEvent } from "./agent-webhook";
 import { maybeSendAdminCopy } from "./admin-copy";
@@ -179,6 +180,14 @@ async function maybeEnqueueOverdueWebhook(
       `UPDATE ork_approvals SET overdue_webhook_at = NOW(), updated_at = NOW() WHERE id = $1 AND overdue_webhook_at IS NULL`,
       [approval.id],
     );
+    const claim = await client.query<{ claim_no: string; id: string }>(
+      `SELECT claim_no, id::text FROM ork_claims WHERE id = $1::uuid`,
+      [approval.claim_id],
+    );
+    const c = claim.rows[0];
+    if (c) {
+      await onOrkApprovalOverdue(client, approval.id, c.claim_no, c.id);
+    }
   } else {
     const exists = await client.query(
       `SELECT 1 FROM ork_agent_webhook_outbox WHERE delivery_id = $1`,
@@ -189,6 +198,14 @@ async function maybeEnqueueOverdueWebhook(
         `UPDATE ork_approvals SET overdue_webhook_at = COALESCE(overdue_webhook_at, NOW()), updated_at = NOW() WHERE id = $1`,
         [approval.id],
       );
+      const claim = await client.query<{ claim_no: string; id: string }>(
+        `SELECT claim_no, id::text FROM ork_claims WHERE id = $1::uuid`,
+        [approval.claim_id],
+      );
+      const c = claim.rows[0];
+      if (c) {
+        await onOrkApprovalOverdue(client, approval.id, c.claim_no, c.id);
+      }
     }
   }
 }
