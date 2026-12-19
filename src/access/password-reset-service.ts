@@ -211,7 +211,7 @@ export async function loginWithRecoveryCode(pool: Pool, emailRaw: string, code: 
     await c.query("UPDATE password_recovery_challenges SET used_at=NOW() WHERE id=$1::uuid", [row.id]);
     // An unknown random password disables ordinary login with the old password or the consumed code.
     await c.query(
-      "UPDATE users SET password_hash=$2,password_must_change=TRUE,updated_at=NOW() WHERE id=$1::uuid",
+      "UPDATE users SET password_hash=$2,password_must_change=TRUE,last_login_at=NOW(),updated_at=NOW() WHERE id=$1::uuid",
       [target.id, await hashPassword(createOpaqueToken())],
     );
     await c.query("UPDATE sessions SET revoked_at=NOW() WHERE user_id=$1::uuid AND revoked_at IS NULL", [target.id]);

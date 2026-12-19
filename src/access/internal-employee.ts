@@ -322,7 +322,11 @@ export async function listInternalEmployees(missingB24Only: boolean) {
     ork_roles: string[] | null;
   }>(
     `SELECT u.id::text, u.email, u.full_name, u.role, u.status, u.b24_user_id::text,
-            u.last_login_at, u.created_at, u.password_must_change,
+            COALESCE(
+              u.last_login_at,
+              (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id)
+            ) AS last_login_at,
+            u.created_at, u.password_must_change,
             p.active AS ork_active, p.ork_role, p.ork_roles
        FROM users u
        LEFT JOIN ork_profiles p ON p.user_id = u.id
