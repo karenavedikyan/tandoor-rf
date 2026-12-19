@@ -1,5 +1,14 @@
 import { buildTaskPortalUrl } from "../bitrix24/tasks/portal-url";
+import { toMskShort } from "../ork/format";
 import { loadedBitrixConfig, orkB24CallWithRetries } from "../ork/b24-events/b24-read";
+
+export function buildReviewTaskPortalUrl(taskId: number, responsibleB24Id: number | null): string | null {
+  if (!responsibleB24Id || !Number.isFinite(responsibleB24Id)) return null;
+  const config = loadedBitrixConfig();
+  if (!config) return null;
+  const portalPublic = process.env.BITRIX24_PORTAL_PUBLIC_URL?.trim() ?? null;
+  return buildTaskPortalUrl(config.portalHost, portalPublic, String(taskId), String(responsibleB24Id));
+}
 
 function readField(record: Record<string, unknown>, keys: string[]): unknown {
   for (const key of keys) {
@@ -46,14 +55,13 @@ export type AdminB24TaskDetail = {
   creatorName: string | null;
   deadlineLabel: string | null;
   attachmentsCount: number | null;
-  portalUrl: string | null;
   b24Loaded: boolean;
 };
 
 export async function fetchAdminB24TaskDetail(taskId: number, responsibleB24Id: number | null): Promise<AdminB24TaskDetail> {
   const res = await orkB24CallWithRetries("tasks.task.get", {
     taskId,
-    select: ["ID", "TITLE", "DESCRIPTION", "CREATED_BY", "DEADLINE", "RESPONSIBLE_ID"],
+    select: ["ID", "TITLE", "DESCRIPTION", "CREATED_BY", "DEADLINE", "RESPONSIBLE_ID", "UF_TASK_WEBDAV_FILES"],
   });
   if (!res.ok) {
     return {
@@ -61,7 +69,6 @@ export async function fetchAdminB24TaskDetail(taskId: number, responsibleB24Id: 
       creatorName: null,
       deadlineLabel: null,
       attachmentsCount: null,
-      portalUrl: null,
       b24Loaded: false,
     };
   }
@@ -72,7 +79,6 @@ export async function fetchAdminB24TaskDetail(taskId: number, responsibleB24Id: 
       creatorName: null,
       deadlineLabel: null,
       attachmentsCount: null,
-      portalUrl: null,
       b24Loaded: false,
     };
   }
@@ -99,8 +105,11 @@ export async function fetchAdminB24TaskDetail(taskId: number, responsibleB24Id: 
   }
 
   const deadlineRaw = readField(record, ["deadline", "DEADLINE"]);
-  const deadlineLabel =
-    typeof deadlineRaw === "string" && deadlineRaw.trim() ? deadlineRaw.trim().replace("T", " ").slice(0, 16) : null;
+  let deadlineLabel: string | null = null;
+  if (typeof deadlineRaw === "string" && deadlineRaw.trim()) {
+    const d = new Date(deadlineRaw);
+    deadlineLabel = Number.isNaN(d.getTime()) ? null : toMskShort(d);
+  }
 
   let attachmentsCount: number | null = null;
   const filesRaw = readField(record, ["ufTaskWebdavFiles", "UF_TASK_WEBDAV_FILES", "ufTaskFileIds", "UF_TASK_FILE_IDS"]);
@@ -110,20 +119,11 @@ export async function fetchAdminB24TaskDetail(taskId: number, responsibleB24Id: 
     attachmentsCount = Object.keys(filesRaw as Record<string, unknown>).length;
   }
 
-  const responsibleId = parseUserId(record, ["responsibleId", "RESPONSIBLE_ID"]) ?? responsibleB24Id;
-  const config = loadedBitrixConfig();
-  const portalPublic = process.env.BITRIX24_PORTAL_PUBLIC_URL?.trim() ?? null;
-  const portalUrl =
-    config && responsibleId
-      ? buildTaskPortalUrl(config.portalHost, portalPublic, String(taskId), String(responsibleId))
-      : null;
-
   return {
     descriptionPlain,
     creatorName,
     deadlineLabel,
     attachmentsCount,
-    portalUrl,
     b24Loaded: true,
   };
 }

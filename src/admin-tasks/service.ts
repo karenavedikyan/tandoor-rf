@@ -56,19 +56,25 @@ function rowFromRecord(row: Record<string, unknown>): AdminTaskRow {
   };
 }
 
-export function serializeAdminTask(row: AdminTaskRow, subject?: string): Record<string, unknown> {
+export function serializeAdminTask(
+  row: AdminTaskRow,
+  opts?: { subject?: string; resolutionLine?: string; doneByName?: string | null },
+): Record<string, unknown> {
+  const subject = opts?.subject ?? row.title;
   return {
     id: row.id,
     kind: row.kind,
     source: row.source,
     title: row.title,
-    subject: subject ?? row.title,
+    subject,
     todo: row.todo,
     path: row.path,
     status: row.status,
     created_at: row.created_at.toISOString(),
     done_at: row.done_at ? row.done_at.toISOString() : null,
     result_text: row.result_text,
+    done_by_name: opts?.doneByName ?? null,
+    resolution_line: opts?.resolutionLine ?? null,
   };
 }
 

@@ -144,7 +144,7 @@
     html +=
       '<p class="admin-tasks-decision__footer"><a href="' +
       esc(t.path) +
-      '">Перейти в раздел</a> · <button type="button" class="pc-link" data-at-done="' +
+      '">Перейти в раздел</a> <button type="button" class="pc-link" data-at-done="' +
       esc(t.id) +
       '">Уже сделано</button></p>';
     if (note) {
@@ -176,11 +176,14 @@
           esc(formatWhen(t.created_at)) +
           '</p><p class="admin-tasks-item__subject">' +
           esc(t.subject || t.title) +
-          '</p><p class="admin-tasks-item__todo">' +
-          esc(t.todo) +
           "</p>";
-        if (which === "done" && t.result_text) {
-          body += '<p class="admin-tasks-item__result">Решение: ' + esc(t.result_text) + "</p>";
+        if (which === "done") {
+          body +=
+            '<p class="admin-tasks-item__result">' +
+            esc(t.resolution_line || (t.result_text ? "Решение: " + t.result_text : "—")) +
+            "</p>";
+        } else {
+          body += '<p class="admin-tasks-item__todo">' + esc(t.todo) + "</p>";
         }
         body += "</div>";
         var actions =
@@ -295,6 +298,28 @@
       });
   }
 
+  function syncKbReviewNavBadge() {
+    return api.apiRequest("/api/kb/me", { headers: { Origin: ORIGIN } }).then(function (r) {
+      if (!r.response.ok || !r.data) return;
+      var n = Number(r.data.openQuestions || 0);
+      var link = document.querySelector('a.legacy-nav-link[href="/kb/review"]');
+      if (!link) return;
+      var textWrap = link.querySelector(".legacy-nav-link__text");
+      if (!textWrap) return;
+      var badge = textWrap.querySelector(".ork-nav-count");
+      if (n > 0) {
+        if (!badge) {
+          badge = document.createElement("span");
+          badge.className = "ork-nav-count";
+          textWrap.appendChild(badge);
+        }
+        badge.textContent = String(n);
+      } else if (badge) {
+        badge.remove();
+      }
+    });
+  }
+
   function refresh() {
     return api.apiRequest("/api/admin/tasks", { headers: { Origin: ORIGIN } }).then(function (r) {
       if (r.response.status === 403) {
@@ -314,6 +339,7 @@
       accessEl.classList.add("clients-hidden");
       updatePreview();
       if (window.__syncAdminTasksNavBadge) window.__syncAdminTasksNavBadge(r.data.counts?.open ?? 0);
+      syncKbReviewNavBadge().catch(function () {});
     });
   }
 

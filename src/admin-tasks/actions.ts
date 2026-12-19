@@ -3,9 +3,7 @@ import { KbError, KbValidationError } from "../kb/errors";
 import { approveEntry, archiveEntry, decideQuestion } from "../kb/service";
 import { notifyKbAgent } from "../kb/webhook";
 import { retryFailedAgentWebhookDeliveries } from "../ork/agent-link-retry";
-import { loadAgentLinkStatus } from "../ork/agent-link-status";
 import { OrkError } from "../ork/errors";
-import { sendManualOverdueApprovalReminders } from "../ork/manual-approval-reminder";
 import type { AdminTaskRow } from "./service";
 import { applyAdminTaskOutcome, getAdminTaskById } from "./service";
 
@@ -114,10 +112,9 @@ export async function runAdminTaskAction(
     }
     case "ork_delivery": {
       if (code === "retry_delivery") {
-        await retryFailedAgentWebhookDeliveries(pool, adminUserId);
-        const link = await loadAgentLinkStatus(pool);
-        if (link.healthy) {
-          const resultText = "Повторная доставка выполнена, ошибок нет";
+        const retry = await retryFailedAgentWebhookDeliveries(pool, adminUserId);
+        if (retry.delivered === retry.total) {
+          const resultText = `Доставлено ${retry.delivered} из ${retry.total}`;
           await applyAdminTaskOutcome(pool, row.id, {
             resultText,
             close: true,
@@ -126,28 +123,14 @@ export async function runAdminTaskAction(
           });
           return { closed: true, result_text: resultText };
         }
-        const resultText = link.title || "Ошибки доставки остаются";
+        const resultText = `Доставлено ${retry.delivered} из ${retry.total}, ошибка: ${retry.lastErrorCode ?? "DELIVERY_FAILED"}`;
         await applyAdminTaskOutcome(pool, row.id, {
           resultText,
           close: false,
           doneBy: adminUserId,
           doneChannel: "lk",
         });
-        return { closed: false, result_text: resultText, notice: link.subtitle ?? undefined };
-      }
-      break;
-    }
-    case "ork_overdue": {
-      if (code === "remind_approver") {
-        const { sent } = await sendManualOverdueApprovalReminders(pool, row.dedupe_key);
-        const resultText = `Напоминание отправлено (${sent})`;
-        await applyAdminTaskOutcome(pool, row.id, {
-          resultText,
-          close: false,
-          doneBy: adminUserId,
-          doneChannel: "lk",
-        });
-        return { closed: false, result_text: resultText };
+        return { closed: false, result_text: resultText, notice: resultText };
       }
       break;
     }

@@ -43,7 +43,7 @@ export function setOrkReminderClockForTests(fn: (() => Date) | undefined): void 
   clockOverride = fn;
 }
 
-export function orkReminderNow(pool: Pool): Promise<Date> {
+function nowMs(pool: Pool): Promise<Date> {
   if (clockOverride) return Promise.resolve(clockOverride());
   return pool.query<{ now: Date }>("SELECT NOW() AS now").then((r) => r.rows[0]!.now);
 }
@@ -85,7 +85,7 @@ async function pendingApprovers(db: Db, approvalId: string): Promise<ApproverRow
   return r.rows;
 }
 
-export async function markApproverReminder(
+async function markApproverReminder(
   client: PoolClient,
   approvalId: string,
   userId: string,
@@ -127,7 +127,7 @@ type ReminderSendJob = {
   at: Date;
 };
 
-export async function deliverApproverReminder(pool: Pool, job: ReminderSendJob, settings: OrkSettings): Promise<void> {
+async function deliverApproverReminder(pool: Pool, job: ReminderSendJob, settings: OrkSettings): Promise<void> {
   const { approval, approver, type, at } = job;
   const effectiveTest = approval.test_mode || settings.globalTestMode;
   const summary = redactPersonalData(reminderSummary(type, approval.claim_no, approval.stage));
@@ -215,7 +215,7 @@ export type ReminderRunStats = { preDue: number; overdue: number; webhooks: numb
 export async function runOrkApprovalRemindersOnce(pool: Pool): Promise<ReminderRunStats> {
   const config = loadOrkConfig();
   if (!config.enabled) return { preDue: 0, overdue: 0, webhooks: 0 };
-  const now = await orkReminderNow(pool);
+  const now = await nowMs(pool);
   const settings = await loadOrkSettings(pool);
   const stats: ReminderRunStats = { preDue: 0, overdue: 0, webhooks: 0 };
 

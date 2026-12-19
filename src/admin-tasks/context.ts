@@ -4,7 +4,9 @@ import { loadAgentLinkStatus } from "../ork/agent-link-status";
 import { isUuidDedupeKey } from "./keys";
 import type { AdminTaskContext } from "./context-types";
 import type { AdminTaskRow } from "./service";
-import { fetchAdminB24TaskDetail } from "./b24-task-detail";
+import { lkUserRoleLabel } from "../tanbot/messenger-links-admin";
+import { b24ReviewReasonLabel } from "../ork/b24-events/review-reason-label";
+import { buildReviewTaskPortalUrl, fetchAdminB24TaskDetail } from "./b24-task-detail";
 
 function clip(text: string, max: number): string {
   const t = text.trim();
@@ -19,16 +21,35 @@ function fmtWhen(value: Date | string | null | undefined): string {
   return toMskShort(d);
 }
 
+async function kbDepartmentTitles(pool: Pool, codes: string[]): Promise<Map<string, string>> {
+  if (!codes.length) return new Map();
+  const r = await pool.query<{ code: string; title: string }>(
+    `SELECT code, title FROM kb_departments WHERE code = ANY($1::text[])`,
+    [codes],
+  );
+  return new Map(r.rows.map((row) => [row.code, row.title]));
+}
+
+function kbAcceptAfterText(kind: string, uploadId: string | null): string {
+  if (kind === "private" && uploadId) {
+    return "Вопрос закроется; загрузка с личными данными вернётся в очередь Библиотекаря.";
+  }
+  return "Вопрос закроется, Библиотекарь получит уведомление.";
+}
+
 async function kbQuestionContext(pool: Pool, row: AdminTaskRow): Promise<AdminTaskContext> {
   const r = await pool.query<{
     title: string;
+    kind: string;
     variant_a: { who: string; text: string };
     variant_b: { who: string; text: string } | null;
     entry_id: string | null;
     upload_id: string | null;
-  }>(`SELECT title, variant_a, variant_b, entry_id::text, upload_id::text FROM kb_questions WHERE id = $1::uuid`, [
-    row.dedupe_key,
-  ]);
+    hint_text: string | null;
+  }>(
+    `SELECT title, kind, variant_a, variant_b, entry_id::text, upload_id::text, hint_text FROM kb_questions WHERE id = $1::uuid`,
+    [row.dedupe_key],
+  );
   const q = r.rows[0];
   const title = q?.title?.trim() || row.title;
   let material = "—";
@@ -45,20 +66,22 @@ async function kbQuestionContext(pool: Pool, row: AdminTaskRow): Promise<AdminTa
     { label: "Вопрос", value: title },
     { label: "Материал", value: material },
   ];
-  if (va) facts.push({ label: `Вариант: ${va.who || "А"}`, value: va.text || "—" });
-  if (vb) facts.push({ label: `Вариант: ${vb.who || "Б"}`, value: vb.text || "—" });
+  if (va) facts.push({ label: va.who ? `Вариант «${va.who}»` : "Вариант А", value: va.text || "—" });
+  if (vb) facts.push({ label: vb.who ? `Вариант «${vb.who}»` : "Вариант Б", value: vb.text || "—" });
+
+  const acceptAfter = kbAcceptAfterText(q?.kind ?? "", q?.upload_id ?? null);
 
   return {
     why: "Библиотекарь не может продолжить без вашего решения по вопросу.",
     facts,
-    quote: va?.text ? { label: va.who || "Вариант А", text: va.text } : null,
+    quote: q?.hint_text?.trim() ? { label: "Подсказка", text: q.hint_text.trim() } : null,
     ext_link: null,
-    question: "Какой вариант принять?",
+    question: "Принять или отклонить?",
     actions: [
       {
         code: "accept",
         label: "Принять",
-        after: "Вопрос закроется, Библиотекарь получит уведомление.",
+        after: acceptAfter,
         type: "do",
       },
       {
@@ -87,8 +110,10 @@ async function kbDraftContext(pool: Pool, row: AdminTaskRow): Promise<AdminTaskC
   }>(`SELECT title, body_text, departments, created_by::text FROM kb_entries WHERE id = $1::uuid`, [row.dedupe_key]);
   const entry = e.rows[0];
   const title = entry?.title?.trim() || row.title;
-  const section =
-    entry?.departments?.length ? entry.departments.join(", ") : "—";
+  const deptTitles = entry?.departments?.length ? await kbDepartmentTitles(pool, entry.departments) : new Map();
+  const section = entry?.departments?.length
+    ? entry.departments.map((code) => deptTitles.get(code) || code).join(", ")
+    : "—";
   let author = "—";
   if (entry?.created_by) {
     const u = await pool.query<{ full_name: string }>(`SELECT full_name FROM users WHERE id = $1::uuid`, [entry.created_by]);
@@ -153,11 +178,12 @@ async function orkReviewContext(pool: Pool, row: AdminTaskRow): Promise<AdminTas
   const review = q.rows[0];
   const b24Id = review?.responsible_b24_id ? Number(review.responsible_b24_id) : null;
   const b24 = Number.isFinite(taskId) ? await fetchAdminB24TaskDetail(taskId, b24Id) : null;
+  const portalHref = Number.isFinite(taskId) ? buildReviewTaskPortalUrl(taskId, b24Id) : null;
 
   const facts: Array<{ label: string; value: string }> = [
     { label: "Задача", value: review?.title?.trim() || `№${row.dedupe_key}` },
     { label: "Исполнитель", value: review?.responsible_name?.trim() || "—" },
-    { label: "Причина", value: review?.reason || "—" },
+    { label: "Причина", value: b24ReviewReasonLabel(review?.reason || "") },
     { label: "Получено", value: fmtWhen(review?.received_at ?? null) },
   ];
   if (b24?.b24Loaded) {
@@ -167,8 +193,6 @@ async function orkReviewContext(pool: Pool, row: AdminTaskRow): Promise<AdminTas
   } else {
     facts.push({ label: "Битрикс24", value: "Текст задачи не загрузился, откройте её в Битрикс24" });
   }
-
-  const portalHref = b24?.portalUrl ?? null;
 
   return {
     why: "По задаче Битрикс24 не удалось автоматически создать рекламацию — нужно решение администратора.",
@@ -252,6 +276,11 @@ async function orkOverdueContext(pool: Pool, row: AdminTaskRow): Promise<AdminTa
     `SELECT COUNT(*)::text AS n FROM ork_approval_approver_reminders WHERE approval_id = $1 AND reminder_type = 'overdue'`,
     [row.dedupe_key],
   );
+  const lastRem = await pool.query<{ last_at: Date | null }>(
+    `SELECT MAX(last_reminded_at) AS last_at FROM ork_approval_approver_reminders
+      WHERE approval_id = $1 AND reminder_type = 'overdue'`,
+    [row.dedupe_key],
+  );
   const decisionText = apr?.draft_text?.trim() || apr?.question?.trim() || "—";
 
   return {
@@ -260,18 +289,14 @@ async function orkOverdueContext(pool: Pool, row: AdminTaskRow): Promise<AdminTa
       { label: "Рекламация", value: apr ? `№${apr.claim_no}` : row.title },
       { label: "Согласующий", value: approverNames },
       { label: "Отправлено", value: fmtWhen(apr?.created_at ?? null) },
-      { label: "Напоминаний", value: String(Number(reminders.rows[0]?.n ?? 0)) },
+      { label: "Напоминания", value: "уходят автоматически каждые 2 часа с 9 до 19" },
+      { label: "Последнее", value: fmtWhen(lastRem.rows[0]?.last_at ?? null) },
+      { label: "Отправлено напоминаний", value: String(Number(reminders.rows[0]?.n ?? 0)) },
     ],
     quote: { label: "Текст на согласовании", text: decisionText },
     ext_link: null,
-    question: "Напомнить согласующему или заменить его?",
+    question: "Заменить согласующего?",
     actions: [
-      {
-        code: "remind_approver",
-        label: "Напомнить согласующему",
-        after: "Уйдёт напоминание по обычным правилам (не чаще раза в час). Дело останется открытым.",
-        type: "keep",
-      },
       {
         code: "replace_approver",
         label: "Заменить согласующего",
@@ -295,7 +320,7 @@ async function accessInviteContext(pool: Pool, row: AdminTaskRow): Promise<Admin
     facts: [
       { label: "Сотрудник", value: user?.full_name?.trim() || "—" },
       { label: "Почта", value: user?.email || "—" },
-      { label: "Роль", value: user?.role || "—" },
+      { label: "Роль", value: user?.role ? lkUserRoleLabel(user.role) : "—" },
       { label: "Приглашён", value: fmtWhen(user?.created_at ?? null) },
     ],
     quote: null,

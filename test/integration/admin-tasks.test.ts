@@ -10,11 +10,14 @@ import { openAdminTask, resolveAdminTask } from "../../src/admin-tasks/service";
 import { runAdminTasksWorkerOnce, setAdminTaskClockForTests } from "../../src/admin-tasks/worker";
 import { createQuestion, decideQuestion } from "../../src/kb/service";
 import { setOrkB24TransportForTests } from "../../src/ork/b24-events/b24-read";
+import { setOrkWebhookFetchForTests } from "../../src/ork/agent-webhook";
 import { loadOrkConfig } from "../../src/ork/config";
-import { setOrkReminderClockForTests } from "../../src/ork/reminder-scheduler";
+import { sampleWebhookConfig } from "../helpers/bitrix24-mock-fetch";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const PASSWORD = "StrongPass123!";
+const WEBHOOK_URL = "http://127.0.0.1:9/agent-hook";
+const AGENT_TOKEN = "agent-webhook-token-123";
 
 function headers(cookie?: string): Record<string, string> {
   const h: Record<string, string> = { Origin: ORIGIN, "Content-Type": "application/json" };
@@ -61,6 +64,12 @@ describe("admin tasks", { concurrency: false }, () => {
     const databaseUrl = getIntegrationDatabaseUrl();
     setIntegrationEnv(databaseUrl, ORIGIN);
     process.env.ORK_MESSENGER_DELIVERY_ENABLED = "true";
+    process.env.ORK_ENABLED = "true";
+    process.env.AGENT_WEBHOOK_URL = WEBHOOK_URL;
+    process.env.AGENT_WEBHOOK_TOKEN = AGENT_TOKEN;
+    process.env.BITRIX24_ENABLED = "true";
+    process.env.BITRIX24_WEBHOOK_URL = sampleWebhookConfig().webhookBaseUrl;
+    process.env.BITRIX24_PORTAL_PUBLIC_URL = "https://example.bitrix24.ru";
     await prepareDatabase(databaseUrl);
     adminId = (
       await createTestUser({
@@ -108,6 +117,8 @@ describe("admin tasks", { concurrency: false }, () => {
 
   after(async () => {
     setAdminTaskClockForTests(undefined);
+    setOrkWebhookFetchForTests(undefined);
+    setOrkB24TransportForTests(undefined);
     await closePool();
   });
 
@@ -264,21 +275,22 @@ describe("admin tasks", { concurrency: false }, () => {
       await db.query<{ id: string }>(`SELECT id::text FROM admin_tasks WHERE kind='kb_draft' AND dedupe_key=$1`, [draftId])
     ).rows[0]!.id;
 
-    const reviewTaskId = randomUUID();
     await db.query(
-      `INSERT INTO ork_b24_review_queue (b24_task_id, title, responsible_name, reason)
-       VALUES ($1, 'Задача без рекламации', 'Исполнитель', 'no_claim')`,
-      [902001],
+      `INSERT INTO ork_b24_review_queue (b24_task_id, title, responsible_b24_id, responsible_name, reason)
+       VALUES ($1, 'Задача без рекламации', $2, 'Исполнитель', 'pretension_executor_not_staff')`,
+      [902001, 111318],
     );
     await openAdminTask(db, "ork_review", "902001", "Б24", "Шаг", "/ork/claims", "ork");
     const orkReviewTask = (
       await db.query<{ id: string }>(`SELECT id::text FROM admin_tasks WHERE dedupe_key='902001'`)
     ).rows[0]!.id;
 
+    setOrkWebhookFetchForTests(async () => new Response("{}", { status: 200 }));
+    const deliveryKey = `admin-task-test-${randomUUID()}`;
     await db.query(
       `INSERT INTO ork_agent_webhook_outbox (delivery_id, event_type, payload, status, attempts, last_http_status)
        VALUES ($1, 'approval.decided', '{}'::jsonb, 'failed', 1, 502)`,
-      [`admin-task-test-${randomUUID()}`],
+      [deliveryKey],
     );
     await openAdminTask(db, "ork_delivery", "agents", "Доставка", "Шаг", "/ork/agents", "ork");
     const deliveryTask = (
@@ -321,7 +333,12 @@ describe("admin tasks", { concurrency: false }, () => {
 
     const ctxKb = await request(app).get(`/api/admin/tasks/${questionTaskId}/context`).set(headers(adminCookie));
     assert.equal(ctxKb.status, 200);
+    assert.equal(ctxKb.body.context.question, "Принять или отклонить?");
+    assert.equal(ctxKb.body.context.quote, null);
     assert.equal(ctxKb.body.context.actions.length, 3);
+
+    const ctxDraft = await request(app).get(`/api/admin/tasks/${draftTask}/context`).set(headers(adminCookie));
+    assert.ok(ctxDraft.body.context.facts.some((f: { label: string; value: string }) => f.label === "Раздел" && f.value.includes("Продажи")));
 
     setOrkB24TransportForTests(async () => ({
       ok: false,
@@ -337,12 +354,25 @@ describe("admin tasks", { concurrency: false }, () => {
         f.value.includes("Текст задачи не загрузился"),
       ),
     );
-    assert.equal(ctxReview.body.context.actions.length, 0);
+    assert.ok(ctxReview.body.context.ext_link?.href);
+    assert.ok(
+      ctxReview.body.context.facts.some((f: { label: string; value: string }) =>
+        f.label === "Причина" && f.value.includes("претензия"),
+      ),
+    );
+
+    const ctxOverdue = await request(app).get(`/api/admin/tasks/${overdueTask}/context`).set(headers(adminCookie));
+    assert.equal(ctxOverdue.status, 200);
+    assert.ok(
+      ctxOverdue.body.context.facts.some((f: { label: string }) => f.label === "Напоминания"),
+    );
+    assert.ok(!ctxOverdue.body.context.actions.some((a: { code: string }) => a.code === "remind_approver"));
 
     const leaked = await request(app).get(`/api/admin/tasks/${accessTask}/context`).set(headers(adminCookie));
     const blob = JSON.stringify(leaked.body);
     assert.ok(!blob.includes("inviteToken"));
     assert.ok(!/\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}/.test(blob));
+    assert.ok(leaked.body.context.facts.some((f: { value: string }) => f.value === "Менеджер"));
 
     const forbidden = await request(app)
       .post(`/api/admin/tasks/${questionTaskId}/actions/accept`)
@@ -368,20 +398,36 @@ describe("admin tasks", { concurrency: false }, () => {
       .send({});
     assert.equal(approveDraft.status, 200);
 
-    const retry = await request(app)
+    const retryOk = await request(app)
       .post(`/api/admin/tasks/${deliveryTask}/actions/retry_delivery`)
       .set(headers(adminCookie))
       .send({});
-    assert.equal(retry.status, 200);
+    assert.equal(retryOk.status, 200);
+    assert.equal(retryOk.body.closed, true);
+    assert.match(retryOk.body.result_text, /Доставлено 1 из 1/);
+  });
 
-    setOrkReminderClockForTests(() => new Date("2026-06-15T09:30:00.000Z"));
-    const remind = await request(app)
-      .post(`/api/admin/tasks/${overdueTask}/actions/remind_approver`)
+  it("ork_delivery retry leaves task open when delivery fails", async () => {
+    const db = getPool()!;
+    await db.query(`DELETE FROM ork_agent_webhook_outbox WHERE status IN ('failed', 'pending')`);
+    setOrkWebhookFetchForTests(async () => new Response("err", { status: 502 }));
+    const deliveryKey = `admin-task-fail-${randomUUID()}`;
+    await db.query(
+      `INSERT INTO ork_agent_webhook_outbox (delivery_id, event_type, payload, status, attempts, last_http_status, last_error)
+       VALUES ($1, 'approval.decided', '{}'::jsonb, 'failed', 1, 502, 'HTTP_502')`,
+      [deliveryKey],
+    );
+    const taskId = await openAdminTask(db, "ork_delivery", `retry-fail-${randomUUID()}`, "Доставка", "Шаг", "/ork/agents", "ork");
+    assert.ok(taskId);
+    const res = await request(app)
+      .post(`/api/admin/tasks/${taskId}/actions/retry_delivery`)
       .set(headers(adminCookie))
       .send({});
-    setOrkReminderClockForTests(undefined);
-    assert.equal(remind.status, 200);
-    assert.equal(remind.body.closed, false);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.closed, false);
+    assert.match(res.body.result_text, /Доставлено 0 из 1/);
+    assert.match(res.body.result_text, /HTTP_502/);
+    setOrkWebhookFetchForTests(async () => new Response("{}", { status: 200 }));
   });
 
   it("API access and manual done", async () => {
@@ -397,7 +443,10 @@ describe("admin tasks", { concurrency: false }, () => {
     assert.equal(done.status, 200);
     const doneAgain = await request(app).post(`/api/admin/tasks/${id}/done`).set(headers(adminCookie)).send({});
     assert.equal(doneAgain.status, 409);
-    const row = await getPool()!.query(`SELECT status FROM admin_tasks WHERE id = $1::uuid`, [id]);
-    assert.equal(row.rows[0]?.status, "done");
+    const row = await getPool()!.query<{ done_channel: string }>(
+      `SELECT done_channel FROM admin_tasks WHERE id = $1::uuid`,
+      [id],
+    );
+    assert.equal(row.rows[0]?.done_channel, "manual");
   });
 });

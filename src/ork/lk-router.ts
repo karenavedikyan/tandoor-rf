@@ -533,7 +533,10 @@ export function createOrkLkRouter(): express.Router {
 
   router.get("/agent-link", handle(async ({ pool }) => loadAgentLinkStatus(pool)));
 
-  router.post("/agent-link/retry", handle(async ({ pool, actor }) => retryFailedAgentWebhookDeliveries(pool, actor.userId)));
+  router.post("/agent-link/retry", handle(async ({ pool, actor }) => {
+    await retryFailedAgentWebhookDeliveries(pool, actor.userId);
+    return loadAgentLinkStatus(pool);
+  }));
 
   router.get("/settings/approvals", handle(async ({ pool }) => listApprovalSettings(pool), { approvals: true }));
 

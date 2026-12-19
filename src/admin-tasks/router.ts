@@ -9,6 +9,7 @@ import { OrkError } from "../ork/errors";
 import { reloadAdminTask, runAdminTaskAction } from "./actions";
 import { buildAdminTaskContext } from "./context";
 import { buildAdminTaskMessageText } from "./message";
+import { enrichAdminTasksDoneMeta } from "./done-meta";
 import { enrichAdminTasksWithSubjects } from "./subject";
 import { applyAdminTaskOutcome, getAdminTaskById, listAdminTasks, markAdminTaskDoneById, serializeAdminTask } from "./service";
 
@@ -39,10 +40,19 @@ export function createAdminTasksRouter(): express.Router {
         return;
       }
       const { open, done } = await listAdminTasks(pool);
-      const subjects = await enrichAdminTasksWithSubjects(pool, open.concat(done));
+      const all = open.concat(done);
+      const subjects = await enrichAdminTasksWithSubjects(pool, all);
+      const doneMeta = await enrichAdminTasksDoneMeta(pool, done);
       res.json({
-        open: open.map((row) => serializeAdminTask(row, subjects.get(row.id))),
-        done: done.map((row) => serializeAdminTask(row, subjects.get(row.id))),
+        open: open.map((row) => serializeAdminTask(row, { subject: subjects.get(row.id) })),
+        done: done.map((row) => {
+          const meta = doneMeta.get(row.id);
+          return serializeAdminTask(row, {
+            subject: subjects.get(row.id),
+            resolutionLine: meta?.resolution_line,
+            doneByName: meta?.done_by_name,
+          });
+        }),
         counts: { open: open.length, done: done.length },
       });
     })().catch(next);
@@ -88,13 +98,21 @@ export function createAdminTasksRouter(): express.Router {
       try {
         const outcome = await runAdminTaskAction(pool, row, req.params.code!, req.authUser!.id);
         const updated = await reloadAdminTask(pool, row.id);
-        const subject = updated ? await enrichAdminTasksWithSubjects(pool, [updated]).then((m) => m.get(updated.id)) : undefined;
+        const subject = updated ? (await enrichAdminTasksWithSubjects(pool, [updated])).get(updated.id) : undefined;
+        const doneOne = updated && updated.status === "done" ? await enrichAdminTasksDoneMeta(pool, [updated]) : new Map();
+        const meta = updated ? doneOne.get(updated.id) : undefined;
         res.json({
           ok: true,
           closed: outcome.closed,
           result_text: outcome.result_text,
           notice: outcome.notice ?? null,
-          task: updated ? serializeAdminTask(updated, subject) : null,
+          task: updated
+            ? serializeAdminTask(updated, {
+                subject,
+                resolutionLine: meta?.resolution_line,
+                doneByName: meta?.done_by_name,
+              })
+            : null,
         });
       } catch (error) {
         mapActionError(error, res, next);
@@ -127,7 +145,7 @@ export function createAdminTasksRouter(): express.Router {
         resultText: "Отмечено вручную",
         close: true,
         doneBy: req.authUser!.id,
-        doneChannel: "lk",
+        doneChannel: "manual",
       });
       res.json({ ok: true });
     })().catch(next);
