@@ -309,17 +309,28 @@ describe("admin employees screen API", { concurrency: false }, () => {
       fullName: "Превью",
       role: "coordinator",
     });
+    const statusBefore = (
+      await pool.query<{ status: string }>("SELECT status FROM users WHERE id=$1", [employee.id])
+    ).rows[0]!.status;
     const preview = await request(app)
       .post("/api/admin/access/preview/start")
       .set({ Origin: ORIGIN, Cookie: adminCookie, "Content-Type": "application/json" })
       .send({ userId: employee.id });
     assert.equal(preview.status, 200);
-    const previewCookie = cookieFrom(preview);
     const blocked = await request(app)
       .post(`/api/admin/access/employees/${employee.id}/disable`)
-      .set({ Origin: ORIGIN, Cookie: previewCookie, "Content-Type": "application/json" })
+      .set({ Origin: ORIGIN, Cookie: adminCookie, "Content-Type": "application/json" })
       .send({});
     assert.equal(blocked.status, 403);
+    const statusAfter = (
+      await pool.query<{ status: string }>("SELECT status FROM users WHERE id=$1", [employee.id])
+    ).rows[0]!.status;
+    assert.equal(statusAfter, statusBefore);
+    const stopPreview = await request(app)
+      .post("/api/admin/access/preview/stop")
+      .set({ Origin: ORIGIN, Cookie: adminCookie, "Content-Type": "application/json" })
+      .send({});
+    assert.equal(stopPreview.status, 200);
     const list = await request(app)
       .get("/api/admin/access/employees")
       .set({ Origin: ORIGIN, Cookie: adminCookie });

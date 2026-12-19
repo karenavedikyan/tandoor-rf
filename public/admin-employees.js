@@ -150,7 +150,7 @@
       '<p class="admin-employees-credentials__row">Временный пароль: <code data-ae-copy-password>' +
       esc(c.temporaryPassword) +
       "</code></p>" +
-      '<p class="admin-employees-credentials__hint">Пароль показан один раз и нигде не хранится в открытом виде. Передайте его сотруднику лично. При первом входе кабинет попросит задать свой пароль.</p>" +
+      '<p class="admin-employees-credentials__hint">Пароль показан один раз и нигде не хранится в открытом виде. Передайте его сотруднику лично. При первом входе кабинет попросит задать свой пароль.</p>' +
       '<div class="admin-employees-credentials__actions">' +
       '<button type="button" class="workspace-button workspace-button--primary" id="ae-copy-creds">Скопировать</button>' +
       '<button type="button" class="workspace-button" id="ae-dismiss-creds">Готово, пароль передан</button>' +
@@ -220,7 +220,7 @@
         "<dt>Роль</dt><dd>" +
         esc(ROLE_LABELS.admin) +
         "</dd></dl>" +
-        '<p class="admin-employees-note">Аккаунт администратора на этом экране не меняется. Свой пароль вы меняете в «Мой профиль».</p>"
+        '<p class="admin-employees-note">Аккаунт администратора на этом экране не меняется. Свой пароль вы меняете в «Мой профиль».</p>'
       );
     }
     var html =
@@ -246,7 +246,7 @@
 
     if (state.confirm === item.id + ":password") {
       html +=
-        '<div class="admin-employees-confirm">Выдать новый временный пароль? Прежний пароль и открытые сеансы сотрудника перестанут работать. Новый пароль будет показан один раз." +
+        '<div class="admin-employees-confirm">Выдать новый временный пароль? Прежний пароль и открытые сеансы сотрудника перестанут работать. Новый пароль будет показан один раз.' +
         '<div class="admin-employees-confirm__actions">' +
         '<button type="button" class="workspace-button workspace-button--primary" data-ae-confirm-password="' +
         esc(item.id) +
