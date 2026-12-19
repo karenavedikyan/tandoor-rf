@@ -22,6 +22,7 @@
   };
 
   var sourceLabels = { kb: "База знаний", ork: "ОРК", access: "Доступ" };
+  var DETAIL_LINK_CLS = "admin-tasks-detail__link";
 
   function jsonHeaders() {
     return { Origin: ORIGIN, "Content-Type": "application/json" };
@@ -99,7 +100,9 @@
     }
     if (ctx.ext_link && ctx.ext_link.href) {
       html +=
-        '<p><a class="workspace-button workspace-button--secondary" href="' +
+        '<p><a class="' +
+        DETAIL_LINK_CLS +
+        '" href="' +
         esc(ctx.ext_link.href) +
         '" target="_blank" rel="noopener noreferrer">' +
         esc(ctx.ext_link.label) +
@@ -113,7 +116,9 @@
         html += "<li>" + esc(n.text);
         if (n.link && n.link.href) {
           html +=
-            ' <a href="' +
+            ' <a class="' +
+            DETAIL_LINK_CLS +
+            '" href="' +
             esc(n.link.href) +
             '">' +
             esc(n.link.label || n.link.href) +
@@ -159,7 +164,9 @@
       html += '<p class="admin-tasks-decision__placeholder">Действия по этому виду дел появятся в следующем обновлении.</p>';
     }
     html +=
-      '<p class="admin-tasks-decision__footer"><a href="' +
+      '<p class="admin-tasks-decision__footer"><a class="' +
+      DETAIL_LINK_CLS +
+      '" href="' +
       esc(t.path) +
       '">Перейти в раздел</a> <button type="button" class="pc-link" data-at-done="' +
       esc(t.id) +
