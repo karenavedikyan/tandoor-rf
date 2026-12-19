@@ -23,7 +23,7 @@
     state.tab = tab;
     document.querySelectorAll("[data-at-tab]").forEach(function (btn) {
       var on = btn.getAttribute("data-at-tab") === tab;
-      btn.classList.toggle("admin-tasks-tab--active", on);
+      btn.classList.toggle("ork-subtabs__btn--active", on);
       btn.setAttribute("aria-selected", on ? "true" : "false");
     });
     document.getElementById("at-list-open").classList.toggle("clients-hidden", tab !== "open");
@@ -32,10 +32,18 @@
     document.getElementById("at-list-done").hidden = tab !== "done";
   }
 
+  function syncSelectedHighlight() {
+    document.querySelectorAll("[data-at-id]").forEach(function (el) {
+      var id = el.getAttribute("data-at-id");
+      var on = state.selected && state.selected.id === id;
+      el.classList.toggle("admin-tasks-item--selected", on);
+    });
+  }
+
   function renderList(which, root) {
     var items = state.tasks[which] || [];
     if (!items.length) {
-      root.innerHTML = '<p class="admin-tasks-empty">Дел для вас нет</p>';
+      root.innerHTML = '<li class="ork-empty">Дел для вас нет</li>';
       return;
     }
     root.innerHTML = items
@@ -43,25 +51,28 @@
         var selected = state.selected && state.selected.id === t.id;
         if (!state.selected && which === "open" && index === 0) selected = true;
         if (selected) state.selected = t;
+        var sourceLabel = sourceLabels[t.source] || t.source;
         return (
-          '<article class="admin-tasks-item" data-at-id="' +
+          '<li class="admin-tasks-item' +
+          (selected ? " admin-tasks-item--selected" : "") +
+          '" data-at-id="' +
           esc(t.id) +
-          '"><div class="admin-tasks-item__head"><span class="admin-tasks-item__source">' +
-          esc(sourceLabels[t.source] || t.source) +
-          '</span><h3 class="admin-tasks-item__title">' +
+          '"><div class="admin-tasks-item__body"><h3 class="admin-tasks-item__title">' +
           esc(t.title) +
-          "</h3></div><p class=\"admin-tasks-item__meta\">" +
+          '</h3><p class="admin-tasks-item__meta">' +
+          esc(sourceLabel) +
+          " · " +
           esc(formatWhen(t.created_at)) +
           '</p><p class="admin-tasks-item__todo">' +
           esc(t.todo) +
-          '</p><div class="admin-tasks-item__actions">' +
+          '</p></div><div class="admin-tasks-item__actions">' +
           '<a class="workspace-button workspace-button--primary" href="' +
           esc(t.path) +
           '">Открыть</a>' +
           (which === "open"
-            ? '<button type="button" class="workspace-button" data-at-done="' + esc(t.id) + '">Уже сделано</button>'
+            ? '<button type="button" class="pc-link" data-at-done="' + esc(t.id) + '">Уже сделано</button>'
             : "") +
-          "</div></article>"
+          "</div></li>"
         );
       })
       .join("");
@@ -158,7 +169,7 @@
   document.querySelectorAll("[data-at-preview]").forEach(function (btn) {
     btn.addEventListener("click", function () {
       document.querySelectorAll("[data-at-preview]").forEach(function (b) {
-        b.classList.toggle("admin-tasks-preview-tab--active", b === btn);
+        b.classList.toggle("ork-segment__btn--active", b === btn);
       });
       updatePreview();
     });
@@ -187,6 +198,7 @@
     });
     if (t) {
       state.selected = t;
+      syncSelectedHighlight();
       updatePreview();
     }
   });
@@ -198,7 +210,11 @@
       accessEl.classList.remove("clients-hidden");
       return;
     }
-    shell.mountAuthenticatedChrome("admin-tasks", { showClients: true, showAdminAccess: true });
+    shell.mountAuthenticatedChrome("admin-tasks", {
+      showClients: true,
+      showAdminAccess: true,
+      showAccessWorkspace: true,
+    });
     loadChannels();
     refresh().catch(function (err) {
       accessEl.textContent = err.message || "Ошибка загрузки";
