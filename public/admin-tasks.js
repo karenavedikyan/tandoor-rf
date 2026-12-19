@@ -46,6 +46,11 @@
     document.getElementById("at-list-open").hidden = tab !== "open";
     document.getElementById("at-list-done").classList.toggle("clients-hidden", tab !== "done");
     document.getElementById("at-list-done").hidden = tab !== "done";
+    var hint = document.getElementById("at-done-retention-hint");
+    if (hint) {
+      hint.classList.toggle("clients-hidden", tab !== "done");
+      hint.hidden = tab !== "done";
+    }
   }
 
   function taskById(id) {
@@ -184,7 +189,10 @@
   function renderList(which, root) {
     var items = state.tasks[which] || [];
     if (!items.length) {
-      root.innerHTML = '<li class="ork-empty">Дел для вас нет</li>';
+      root.innerHTML =
+        '<li class="ork-empty">' +
+        (which === "done" ? "За 3 дня выполненных нет" : "Дел для вас нет") +
+        "</li>";
       return;
     }
     root.innerHTML = items
