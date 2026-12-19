@@ -131,10 +131,60 @@ describe("ork claim stage ui", () => {
 
   it("formats duration with hours and minutes", () => {
     const uiFull = require("../../public/ork-claim-stage-ui.js") as { formatDurationHuman: (ms: number) => string };
+    assert.equal(uiFull.formatDurationHuman(0), "меньше минуты");
+    assert.equal(uiFull.formatDurationHuman(59 * 1000), "меньше минуты");
+    assert.equal(uiFull.formatDurationHuman(60 * 1000), "1 мин");
     assert.equal(uiFull.formatDurationHuman(45 * 60000), "45 мин");
     assert.equal(uiFull.formatDurationHuman(90 * 60000), "1 ч 30 мин");
     assert.equal(uiFull.formatDurationHuman(100 * 60000), "1 ч 40 мин");
     assert.equal(uiFull.formatDurationHuman(26 * 3600000), "1 дн 2 ч");
+  });
+
+  it("marks done main stage without history as passed without timestamp", () => {
+    const mod = require("../../public/ork-claim-stage-ui.js") as {
+      buildPanelContext: (input: {
+        step: { kind: string; code: string; state: string; agent_title?: string };
+        stage_history: Array<{ stage: string; reached_at: string }>;
+        closed_at: string | null;
+        sla_norms: { clientReplyHours: number; decisionDays: number };
+        events: unknown[];
+        approvals: unknown[];
+        resolveAgentTitle: () => string;
+      }) => { noTimestamps?: boolean };
+    };
+    const norms = { clientReplyHours: 24, decisionDays: 3 };
+    const base = {
+      stage_history: [{ stage: "P3", reached_at: t0 }],
+      closed_at: null as string | null,
+      sla_norms: norms,
+      events: [] as unknown[],
+      approvals: [] as unknown[],
+      resolveAgentTitle: () => "Агент",
+    };
+    const skipped = mod.buildPanelContext({
+      ...base,
+      step: { kind: "main", code: "P1", state: "done", agent_title: "Классификатор" },
+    });
+    assert.equal(skipped.noTimestamps, true);
+    const withVisit = mod.buildPanelContext({
+      ...base,
+      stage_history: [
+        { stage: "P1", reached_at: t0 },
+        { stage: "P3", reached_at: t1 },
+      ],
+      step: { kind: "main", code: "P1", state: "done" },
+    });
+    assert.equal(withVisit.noTimestamps, false);
+    const branch = mod.buildPanelContext({
+      ...base,
+      step: {
+        kind: "branch",
+        code: "M1–M5",
+        state: "done",
+        branch: { variant: "M", sub_codes: ["M1", "M2"] },
+      },
+    });
+    assert.equal(branch.noTimestamps, false);
   });
 
   it("pluralizes visit count in Russian", () => {

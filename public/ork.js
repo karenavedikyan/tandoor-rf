@@ -2627,12 +2627,20 @@
       var spentHtml = ctx.overNorm
         ? '<span class="ork-stage-panel__norm-spent ork-stage-panel__norm-spent--over">ушло ' + esc(normSpent) + ", превышена</span>"
         : '<span class="ork-stage-panel__norm-spent">ушло ' + esc(normSpent) + "</span>";
-      facts = '<dl class="ork-stage-panel__facts">' +
-        "<div><dt>" + esc(startLabel) + '</dt><dd>' + esc(fmtTimePanel(startAt) || "—") + visitNote + "</dd></div>" +
-        "<div><dt>" + esc(durLabel) + '</dt><dd>' + esc(ui.formatDurationHuman(ctx.durationMs)) + "</dd></div>" +
-        "<div><dt>" + esc(agentLabel) + '</dt><dd>' + esc(ctx.agentTitle || "—") + "</dd></div>" +
-        '<div class="ork-stage-panel__fact-norm"><dt>Норма</dt><dd><span class="ork-stage-panel__norm-val">' +
-        esc(ctx.normLabel) + " на " + esc(ctx.groupLabel) + "</span>" + spentHtml + "</dd></div></dl>";
+      if (ctx.noTimestamps) {
+        facts = '<dl class="ork-stage-panel__facts">' +
+          "<div><dt>" + esc("Время") + "</dt><dd>" + esc("Пройден без отдельной отметки") + "</dd></div>" +
+          "<div><dt>" + esc(agentLabel) + '</dt><dd>' + esc(ctx.agentTitle || "—") + "</dd></div>" +
+          '<div class="ork-stage-panel__fact-norm"><dt>Норма</dt><dd><span class="ork-stage-panel__norm-val">' +
+          esc(ctx.normLabel) + " на " + esc(ctx.groupLabel) + "</span>" + spentHtml + "</dd></div></dl>";
+      } else {
+        facts = '<dl class="ork-stage-panel__facts">' +
+          "<div><dt>" + esc(startLabel) + '</dt><dd>' + esc(fmtTimePanel(startAt) || "—") + visitNote + "</dd></div>" +
+          "<div><dt>" + esc(durLabel) + '</dt><dd>' + esc(ui.formatDurationHuman(ctx.durationMs)) + "</dd></div>" +
+          "<div><dt>" + esc(agentLabel) + '</dt><dd>' + esc(ctx.agentTitle || "—") + "</dd></div>" +
+          '<div class="ork-stage-panel__fact-norm"><dt>Норма</dt><dd><span class="ork-stage-panel__norm-val">' +
+          esc(ctx.normLabel) + " на " + esc(ctx.groupLabel) + "</span>" + spentHtml + "</dd></div></dl>";
+      }
     } else if (ctx.isFuture && !ctx.skipped) {
       facts = '<dl class="ork-stage-panel__facts">' +
         "<div><dt>Кто ведёт</dt><dd>" + esc(ctx.agentTitle || "—") + "</dd></div>" +
@@ -2781,7 +2789,7 @@
       var dotCls = "ork-stage-scale__dot ork-stage-scale__dot--" + (s.dot || "empty");
       var meta = "";
       if (s.reached_at && (s.state === "done" || s.state === "current")) {
-        meta = '<div class="ork-stage-scale__meta">' + esc(fmtTimeShort(s.reached_at)) +
+        meta = '<div class="ork-stage-scale__meta">' + esc(fmtTimePanel(s.reached_at)) +
           (s.agent_title ? "<br>" + esc(s.agent_title) : "") + "</div>";
       }
       var subs = "";

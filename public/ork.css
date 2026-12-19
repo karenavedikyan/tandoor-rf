@@ -454,8 +454,13 @@
   .ork-action-form label { flex: 1 1 100%; }
   .ork-need-you__decision-aside { flex: 1 1 100%; min-width: 0; }
   .ork-need-you__decision-aside--draft .ork-actions--decision { flex-wrap: wrap; justify-content: flex-start; }
-  .ork-stage-scale { min-width: max(100%, 520px); }
-  .ork-stage-scale__step { flex: 0 0 64px; min-width: 64px; }
+  .ork-stage-scale { min-width: max(100%, 560px); }
+  .ork-stage-scale__step { flex: 0 0 72px; min-width: 72px; }
+  .ork-stage-scale__title {
+    max-width: 100%;
+    overflow-wrap: break-word;
+    hyphens: auto;
+  }
   .ork-approval-person { grid-template-columns: 1fr; }
   .ork-approval-person__meta { justify-content: flex-start; text-align: left; }
 }
