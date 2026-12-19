@@ -178,33 +178,43 @@ describe("admin tasks", { concurrency: false }, () => {
   it("sends up to three daily reminders", async () => {
     const db = getPool()!;
     const remKey = randomUUID();
-    const id = await openAdminTask(db, "kb_question", remKey, "Тест", "Шаг", "/kb/review", "kb");
-    assert.ok(id);
-    let base = Date.now();
-    setAdminTaskClockForTests(() => new Date(base + 25 * 3600_000));
-    await runAdminTasksWorkerOnce(db);
-    const row1 = await db.query<{ notify_count: number }>(`SELECT notify_count FROM admin_tasks WHERE id = $1::uuid`, [id]);
-    assert.equal(row1.rows[0]?.notify_count, 1);
-    base += 25 * 3600_000;
-    setAdminTaskClockForTests(() => new Date(base + 25 * 3600_000));
-    await runAdminTasksWorkerOnce(db);
-    await runAdminTasksWorkerOnce(db);
-    const row3 = await db.query<{ notify_count: number }>(`SELECT notify_count FROM admin_tasks WHERE id = $1::uuid`, [id]);
-    assert.equal(row3.rows[0]?.notify_count, 3);
-    base += 25 * 3600_000;
-    setAdminTaskClockForTests(() => new Date(base + 25 * 3600_000));
-    await runAdminTasksWorkerOnce(db);
-    const row4 = await db.query<{ notify_count: number }>(`SELECT notify_count FROM admin_tasks WHERE id = $1::uuid`, [id]);
-    assert.equal(row4.rows[0]?.notify_count, 3);
-    await resolveAdminTask(db, "kb_question", remKey);
-    setAdminTaskClockForTests(() => new Date(base + 50 * 3600_000));
-    await runAdminTasksWorkerOnce(db);
-    const after = await db.query(
-      `SELECT COUNT(*)::text AS n FROM tt_lk_notifications WHERE idempotency_key LIKE $1`,
-      [`admin-task:lk:kb_question:${remKey}:reminder:%`],
+    await db.query(
+      `INSERT INTO kb_questions (id, kind, title, variant_a, state)
+       VALUES ($1::uuid, 'conflict', 'Напоминание тест', $2::jsonb, 'open')`,
+      [remKey, JSON.stringify({ who: "a", text: "A" })],
     );
-    assert.equal(after.rows[0]?.n, "0");
-    setAdminTaskClockForTests(undefined);
+    try {
+      const id = await openAdminTask(db, "kb_question", remKey, "Тест", "Шаг", "/kb/review", "kb");
+      assert.ok(id);
+      let base = Date.now();
+      setAdminTaskClockForTests(() => new Date(base + 25 * 3600_000));
+      await runAdminTasksWorkerOnce(db);
+      const row1 = await db.query<{ notify_count: number }>(`SELECT notify_count FROM admin_tasks WHERE id = $1::uuid`, [id]);
+      assert.equal(row1.rows[0]?.notify_count, 1);
+      base += 25 * 3600_000;
+      setAdminTaskClockForTests(() => new Date(base + 25 * 3600_000));
+      await runAdminTasksWorkerOnce(db);
+      await runAdminTasksWorkerOnce(db);
+      const row3 = await db.query<{ notify_count: number }>(`SELECT notify_count FROM admin_tasks WHERE id = $1::uuid`, [id]);
+      assert.equal(row3.rows[0]?.notify_count, 3);
+      base += 25 * 3600_000;
+      setAdminTaskClockForTests(() => new Date(base + 25 * 3600_000));
+      await runAdminTasksWorkerOnce(db);
+      const row4 = await db.query<{ notify_count: number }>(`SELECT notify_count FROM admin_tasks WHERE id = $1::uuid`, [id]);
+      assert.equal(row4.rows[0]?.notify_count, 3);
+      await resolveAdminTask(db, "kb_question", remKey);
+      setAdminTaskClockForTests(() => new Date(base + 50 * 3600_000));
+      await runAdminTasksWorkerOnce(db);
+      const after = await db.query(
+        `SELECT COUNT(*)::text AS n FROM tt_lk_notifications WHERE idempotency_key LIKE $1`,
+        [`admin-task:lk:kb_question:${remKey}:reminder:%`],
+      );
+      assert.equal(after.rows[0]?.n, "0");
+      setAdminTaskClockForTests(undefined);
+    } finally {
+      await db.query(`DELETE FROM admin_tasks WHERE kind = 'kb_question' AND dedupe_key = $1`, [remKey]);
+      await db.query(`DELETE FROM kb_questions WHERE id = $1::uuid`, [remKey]);
+    }
   });
 
   it("kb question opens and closes on decide", async () => {
