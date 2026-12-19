@@ -30,6 +30,9 @@ function mapRow(row: Record<string, unknown>): AdminTaskRow {
     done_at: (row.done_at as Date | null) ?? null,
     last_notified_at: (row.last_notified_at as Date | null) ?? null,
     notify_count: Number(row.notify_count ?? 0),
+    result_text: row.result_text != null ? String(row.result_text) : null,
+    done_by: row.done_by ? String(row.done_by) : null,
+    done_channel: row.done_channel != null ? String(row.done_channel) : null,
   };
 }
 
