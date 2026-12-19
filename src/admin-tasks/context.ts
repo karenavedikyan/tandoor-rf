@@ -8,7 +8,10 @@ import type { AdminTaskContext } from "./context-types";
 import type { AdminTaskRow } from "./service";
 import { lkUserRoleLabel } from "../tanbot/messenger-links-admin";
 import { b24ReviewReasonLabel } from "../ork/b24-events/review-reason-label";
-import { assessB24AutoClaimEligibility } from "../ork/b24-events/review-eligibility";
+import {
+  assessB24AutoClaimEligibility,
+  type B24AutoClaimEligibility,
+} from "../ork/b24-events/review-eligibility";
 import { buildReviewTaskPortalUrl, fetchAdminB24TaskDetail } from "./b24-task-detail";
 
 function clip(text: string, max: number): string {
@@ -167,6 +170,42 @@ async function kbDraftContext(pool: Db, row: AdminTaskRow): Promise<AdminTaskCon
   };
 }
 
+function orkReviewCauseFromEligibility(eligibility: B24AutoClaimEligibility): string {
+  if (eligibility.eligible) {
+    return "Задача похожа на претензию, исполнитель из штата ОРК";
+  }
+  if (eligibility.reason === "executor_not_staff") {
+    return "Исполнитель не из штата ОРК";
+  }
+  return eligibility.contextReason;
+}
+
+async function syncReviewQueueFromB24(
+  pool: Db,
+  taskId: number,
+  b24: { title: string | null; responsibleId: number | null; responsibleName: string | null },
+  review: { title: string; responsible_name: string; responsible_b24_id: string | null },
+): Promise<void> {
+  const queueTitle = review.title?.trim() || "";
+  const queueRespName = review.responsible_name?.trim() || "";
+  const queueRespId = review.responsible_b24_id ? Number(review.responsible_b24_id) : null;
+  const safeQueueRespId = Number.isSafeInteger(queueRespId) && queueRespId! > 0 ? queueRespId : null;
+
+  const newTitle = (b24.title?.trim() || queueTitle).slice(0, 500);
+  const newRespId = b24.responsibleId;
+  const newRespName = (b24.responsibleName?.trim() || queueRespName).slice(0, 200);
+
+  if (newTitle === queueTitle && newRespId === safeQueueRespId && newRespName === queueRespName) {
+    return;
+  }
+  await pool.query(
+    `UPDATE ork_b24_review_queue
+        SET title = $2, responsible_b24_id = $3, responsible_name = $4
+      WHERE b24_task_id = $1 AND resolved_at IS NULL`,
+    [taskId, newTitle, newRespId, newRespName],
+  );
+}
+
 async function orkReviewContext(pool: Db, row: AdminTaskRow): Promise<AdminTaskContext> {
   const taskId = Number(row.dedupe_key);
   const q = await pool.query<{
@@ -179,14 +218,42 @@ async function orkReviewContext(pool: Db, row: AdminTaskRow): Promise<AdminTaskC
     taskId,
   ]);
   const review = q.rows[0];
-  const b24Id = review?.responsible_b24_id ? Number(review.responsible_b24_id) : null;
-  const b24 = Number.isFinite(taskId) ? await fetchAdminB24TaskDetail(taskId, b24Id) : null;
-  const portalHref = Number.isFinite(taskId) ? buildReviewTaskPortalUrl(taskId, b24Id) : null;
+  const b24 = Number.isFinite(taskId) ? await fetchAdminB24TaskDetail(taskId) : null;
+
+  let displayTitle: string;
+  let displayResponsibleName: string;
+  let responsibleB24Id: number | null;
+
+  if (b24?.b24Loaded) {
+    displayTitle = b24.title?.trim() || review?.title?.trim() || `№${row.dedupe_key}`;
+    displayResponsibleName = b24.responsibleName?.trim() || review?.responsible_name?.trim() || "—";
+    const respId = b24.responsibleId;
+    responsibleB24Id = Number.isSafeInteger(respId) && respId! > 0 ? respId : null;
+    if (review) {
+      await syncReviewQueueFromB24(pool, taskId, b24, review);
+    }
+  } else {
+    displayTitle = review?.title?.trim() || `№${row.dedupe_key}`;
+    displayResponsibleName = review?.responsible_name?.trim() || "—";
+    const queueRespId = review?.responsible_b24_id ? Number(review.responsible_b24_id) : null;
+    responsibleB24Id = Number.isSafeInteger(queueRespId) && queueRespId! > 0 ? queueRespId : null;
+  }
+
+  const portalHref = Number.isFinite(taskId) ? buildReviewTaskPortalUrl(taskId, responsibleB24Id) : null;
+
+  const eligibility = await assessB24AutoClaimEligibility(pool, {
+    title: displayTitle,
+    responsibleB24Id,
+  });
+
+  const causeLabel = b24?.b24Loaded
+    ? orkReviewCauseFromEligibility(eligibility)
+    : b24ReviewReasonLabel(review?.reason || "");
 
   const facts: Array<{ label: string; value: string }> = [
-    { label: "Задача", value: review?.title?.trim() || `№${row.dedupe_key}` },
-    { label: "Исполнитель", value: review?.responsible_name?.trim() || "—" },
-    { label: "Причина", value: b24ReviewReasonLabel(review?.reason || "") },
+    { label: "Задача", value: displayTitle },
+    { label: "Исполнитель", value: displayResponsibleName },
+    { label: "Причина", value: causeLabel },
     { label: "Получено", value: fmtWhen(review?.received_at ?? null) },
   ];
   if (b24?.b24Loaded) {
@@ -194,15 +261,8 @@ async function orkReviewContext(pool: Db, row: AdminTaskRow): Promise<AdminTaskC
     if (b24.deadlineLabel) facts.push({ label: "Крайний срок", value: b24.deadlineLabel });
     if (b24.attachmentsCount != null) facts.push({ label: "Вложения", value: String(b24.attachmentsCount) });
   } else {
-    facts.push({ label: "Битрикс24", value: "Текст задачи не загрузился, откройте её в Битрикс24" });
+    facts.push({ label: "Битрикс24", value: "данные из очереди, Б24 недоступен" });
   }
-
-  const responsibleId = review?.responsible_b24_id ? Number(review.responsible_b24_id) : null;
-  const responsibleB24Id = Number.isSafeInteger(responsibleId) && responsibleId! > 0 ? responsibleId : null;
-  const eligibility = await assessB24AutoClaimEligibility(pool, {
-    title: review?.title?.trim() || "",
-    responsibleB24Id,
-  });
 
   const actions: AdminTaskContext["actions"] = [
     {
@@ -222,7 +282,9 @@ async function orkReviewContext(pool: Db, row: AdminTaskRow): Promise<AdminTaskC
       type: "do",
     });
   } else {
-    facts.push({ label: "Создать рекламацию нельзя", value: eligibility.contextReason });
+    if (causeLabel !== eligibility.contextReason) {
+      facts.push({ label: "Создать рекламацию нельзя", value: eligibility.contextReason });
+    }
     if (eligibility.showStaffSettingsHint) {
       decision_notes.push({
         text: "Добавьте исполнителя в список сотрудников ОРК в настройке или создайте рекламацию вручную",

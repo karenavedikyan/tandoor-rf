@@ -51,6 +51,9 @@ function parseUserId(record: Record<string, unknown>, keys: string[]): number | 
 }
 
 export type AdminB24TaskDetail = {
+  title: string | null;
+  responsibleId: number | null;
+  responsibleName: string | null;
   descriptionPlain: string | null;
   creatorName: string | null;
   deadlineLabel: string | null;
@@ -58,13 +61,26 @@ export type AdminB24TaskDetail = {
   b24Loaded: boolean;
 };
 
-export async function fetchAdminB24TaskDetail(taskId: number, responsibleB24Id: number | null): Promise<AdminB24TaskDetail> {
+async function fetchB24UserDisplayName(userId: number): Promise<string | null> {
+  const userRes = await orkB24CallWithRetries("user.get", { id: userId });
+  if (!userRes.ok || !userRes.result) return null;
+  const users = Array.isArray(userRes.result) ? userRes.result : [userRes.result];
+  const u = users[0] as Record<string, unknown> | undefined;
+  if (!u) return null;
+  const name = [u.LAST_NAME, u.NAME, u.SECOND_NAME].filter((x) => typeof x === "string" && x.trim()).join(" ").trim();
+  return name || (typeof u.NAME === "string" && u.NAME.trim() ? u.NAME.trim() : null);
+}
+
+export async function fetchAdminB24TaskDetail(taskId: number): Promise<AdminB24TaskDetail> {
   const res = await orkB24CallWithRetries("tasks.task.get", {
     taskId,
     select: ["ID", "TITLE", "DESCRIPTION", "CREATED_BY", "DEADLINE", "RESPONSIBLE_ID", "UF_TASK_WEBDAV_FILES"],
   });
   if (!res.ok) {
     return {
+      title: null,
+      responsibleId: null,
+      responsibleName: null,
       descriptionPlain: null,
       creatorName: null,
       deadlineLabel: null,
@@ -75,6 +91,9 @@ export async function fetchAdminB24TaskDetail(taskId: number, responsibleB24Id: 
   const record = taskRecord(res.result);
   if (!record) {
     return {
+      title: null,
+      responsibleId: null,
+      responsibleName: null,
       descriptionPlain: null,
       creatorName: null,
       deadlineLabel: null,
@@ -82,6 +101,13 @@ export async function fetchAdminB24TaskDetail(taskId: number, responsibleB24Id: 
       b24Loaded: false,
     };
   }
+
+  const titleRaw = readField(record, ["title", "TITLE"]);
+  const titleParsed =
+    typeof titleRaw === "string" ? titleRaw.trim() : String(titleRaw ?? "").trim() || null;
+
+  const responsibleId = parseUserId(record, ["responsibleId", "RESPONSIBLE_ID", "responsible_id"]);
+  const responsibleName = responsibleId ? await fetchB24UserDisplayName(responsibleId) : null;
 
   const descRaw = readField(record, ["description", "DESCRIPTION"]);
   let descriptionPlain: string | null = null;
@@ -91,18 +117,7 @@ export async function fetchAdminB24TaskDetail(taskId: number, responsibleB24Id: 
   }
 
   const createdBy = parseUserId(record, ["createdBy", "CREATED_BY", "created_by"]);
-  let creatorName: string | null = null;
-  if (createdBy) {
-    const userRes = await orkB24CallWithRetries("user.get", { id: createdBy });
-    if (userRes.ok && userRes.result) {
-      const users = Array.isArray(userRes.result) ? userRes.result : [userRes.result];
-      const u = users[0] as Record<string, unknown> | undefined;
-      if (u) {
-        const name = [u.LAST_NAME, u.NAME, u.SECOND_NAME].filter((x) => typeof x === "string" && x.trim()).join(" ").trim();
-        creatorName = name || (typeof u.NAME === "string" ? u.NAME : null);
-      }
-    }
-  }
+  const creatorName = createdBy ? await fetchB24UserDisplayName(createdBy) : null;
 
   const deadlineRaw = readField(record, ["deadline", "DEADLINE"]);
   let deadlineLabel: string | null = null;
@@ -120,6 +135,9 @@ export async function fetchAdminB24TaskDetail(taskId: number, responsibleB24Id: 
   }
 
   return {
+    title: titleParsed,
+    responsibleId,
+    responsibleName,
     descriptionPlain,
     creatorName,
     deadlineLabel,
