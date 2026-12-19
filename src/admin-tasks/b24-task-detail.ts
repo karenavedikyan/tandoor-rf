@@ -30,7 +30,7 @@ function stripTaskMarkup(text: string): string {
     .replace(/<style[\s\S]*?<\/style>/gi, "")
     .replace(/<[^>]*>/g, "")
     .replace(/\[(\/)?(b|i|u|s|code|url|video|img|list|table|tr|td|th|quote)(=[^\]]*)?\]/gi, "")
-  .replace(/\s+/g, " ")
+    .replace(/\s+/g, " ")
     .trim();
 }
 
