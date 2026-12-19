@@ -550,5 +550,18 @@
     loadOverview().catch(function (err) {
       setStatus(err.message, "error");
     });
+    var deep = new URLSearchParams(window.location.search);
+    var employeeEmail = deep.get("employeeEmail");
+  if (employeeEmail) {
+    var resetEmail = document.querySelector("#employee-reset-form input[name=email]");
+    if (resetEmail) resetEmail.value = employeeEmail;
+    document.getElementById("employee-reset-form")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+    var previewUserId = deep.get("previewUserId");
+  if (previewUserId) {
+    startEmployeePreview(previewUserId).catch(function (err) {
+      setStatus(err.message, "error");
+    });
+  }
   });
 })();

@@ -5,6 +5,10 @@ import { apiError, ERROR_CODES } from "../shared/errors";
 import { AccessServiceError } from "./db";
 import {
   acceptEmployeeInvite,
+  adminDisableEmployee,
+  adminEnableEmployee,
+  adminIssueEmployeeTemporaryPassword,
+  adminPatchEmployee,
   adminSetEmployeeB24,
   createInternalEmployee,
   listInternalEmployees,
@@ -45,13 +49,67 @@ export async function createInternalEmployeeHandler(req: AuthenticatedRequest, r
   }
 }
 
-export async function patchInternalEmployeeB24Handler(req: AuthenticatedRequest, res: Response): Promise<void> {
+function parseTargetUserId(req: AuthenticatedRequest, res: Response): string | null {
   const userId = String(req.params.userId ?? "").trim().toLowerCase();
   if (!isValidUuidParam(userId)) {
     setNoStore(res);
     res.status(400).json(apiError(ERROR_CODES.VALIDATION_ERROR, "Некорректный пользователь."));
-    return;
+    return null;
   }
+  return userId;
+}
+
+export async function issueEmployeeTemporaryPasswordHandler(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const userId = parseTargetUserId(req, res);
+  if (!userId) return;
+  try {
+    const result = await adminIssueEmployeeTemporaryPassword(req.authUser!.id, userId);
+    setNoStore(res);
+    res.status(200).json(result);
+  } catch (error) {
+    handleError(res, error);
+  }
+}
+
+export async function patchInternalEmployeeHandler(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const userId = parseTargetUserId(req, res);
+  if (!userId) return;
+  try {
+    const result = await adminPatchEmployee(req.authUser!.id, userId, req.body);
+    setNoStore(res);
+    res.status(200).json(result);
+  } catch (error) {
+    handleError(res, error);
+  }
+}
+
+export async function disableInternalEmployeeHandler(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const userId = parseTargetUserId(req, res);
+  if (!userId) return;
+  try {
+    const result = await adminDisableEmployee(req.authUser!.id, userId);
+    setNoStore(res);
+    res.status(200).json(result);
+  } catch (error) {
+    handleError(res, error);
+  }
+}
+
+export async function enableInternalEmployeeHandler(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const userId = parseTargetUserId(req, res);
+  if (!userId) return;
+  try {
+    const result = await adminEnableEmployee(req.authUser!.id, userId);
+    setNoStore(res);
+    res.status(200).json(result);
+  } catch (error) {
+    handleError(res, error);
+  }
+}
+
+export async function patchInternalEmployeeB24Handler(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const userId = parseTargetUserId(req, res);
+  if (!userId) return;
   try {
     const result = await adminSetEmployeeB24(req.authUser!.id, userId, (req.body as Record<string, unknown>)?.b24UserId
       ?? (req.body as Record<string, unknown>)?.b24_user_id);

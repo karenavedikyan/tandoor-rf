@@ -38,6 +38,10 @@ export const ACCESS_AUDIT_ACTIONS = {
   USER_PROVISION_RECOVERY: "user.provision_recovery",
   USER_PROVISION_OPERATION_COMMITTED: "user.provision_operation_committed",
   USER_PROVISION_OPERATION_SUPERSEDED: "user.provision_operation_superseded",
+  EMPLOYEE_TEMPORARY_PASSWORD: "employee.temporary_password",
+  EMPLOYEE_DISABLE: "employee.disable",
+  EMPLOYEE_ENABLE: "employee.enable",
+  EMPLOYEE_UPDATE: "employee.update",
 } as const;
 
 /** JSON key in provision audit rows linking delivery to a grant attempt. */
