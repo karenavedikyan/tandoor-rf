@@ -6,6 +6,7 @@ import type { AdminTaskContext } from "./context-types";
 import type { AdminTaskRow } from "./service";
 import { lkUserRoleLabel } from "../tanbot/messenger-links-admin";
 import { b24ReviewReasonLabel } from "../ork/b24-events/review-reason-label";
+import { assessB24AutoClaimEligibility } from "../ork/b24-events/review-eligibility";
 import { buildReviewTaskPortalUrl, fetchAdminB24TaskDetail } from "./b24-task-detail";
 
 function clip(text: string, max: number): string {
@@ -194,6 +195,40 @@ async function orkReviewContext(pool: Pool, row: AdminTaskRow): Promise<AdminTas
     facts.push({ label: "Битрикс24", value: "Текст задачи не загрузился, откройте её в Битрикс24" });
   }
 
+  const responsibleId = review?.responsible_b24_id ? Number(review.responsible_b24_id) : null;
+  const responsibleB24Id = Number.isSafeInteger(responsibleId) && responsibleId! > 0 ? responsibleId : null;
+  const eligibility = await assessB24AutoClaimEligibility(pool, {
+    title: review?.title?.trim() || "",
+    responsibleB24Id,
+  });
+
+  const actions: AdminTaskContext["actions"] = [
+    {
+      code: "not_claim",
+      label: "Не претензия, убрать",
+      after: "Задача уйдёт из очереди без рекламации. Дело закроется.",
+      type: "do",
+    },
+  ];
+  const decision_notes: AdminTaskContext["decision_notes"] = [];
+
+  if (eligibility.eligible) {
+    actions.unshift({
+      code: "create_claim",
+      label: "Создать рекламацию",
+      after: "Из задачи Б24 создастся рекламация в разделе ОРК, исполнитель ОРК получит её.",
+      type: "do",
+    });
+  } else {
+    facts.push({ label: "Создать рекламацию нельзя", value: eligibility.contextReason });
+    if (eligibility.showStaffSettingsHint) {
+      decision_notes.push({
+        text: "Добавьте исполнителя в список сотрудников ОРК в настройке или создайте рекламацию вручную",
+        link: { href: "/ork/settings", label: "Настройки ОРК" },
+      });
+    }
+  }
+
   return {
     why: "По задаче Битрикс24 не удалось автоматически создать рекламацию — нужно решение администратора.",
     facts,
@@ -201,8 +236,9 @@ async function orkReviewContext(pool: Pool, row: AdminTaskRow): Promise<AdminTas
     ext_link: portalHref
       ? { label: "Открыть задачу в Битрикс24", href: portalHref }
       : null,
-    question: "Разберите задачу в разделе рекламаций.",
-    actions: [],
+    question: "Это претензия клиента?",
+    actions,
+    decision_notes: decision_notes.length ? decision_notes : undefined,
   };
 }
 

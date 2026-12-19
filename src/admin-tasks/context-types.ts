@@ -13,6 +13,11 @@ export type AdminTaskContextFact = {
   value: string;
 };
 
+export type AdminTaskContextDecisionNote = {
+  text: string;
+  link?: { href: string; label: string };
+};
+
 export type AdminTaskContext = {
   why: string;
   facts: AdminTaskContextFact[];
@@ -20,4 +25,5 @@ export type AdminTaskContext = {
   ext_link: { label: string; href: string } | null;
   question: string;
   actions: AdminTaskContextAction[];
+  decision_notes?: AdminTaskContextDecisionNote[];
 };

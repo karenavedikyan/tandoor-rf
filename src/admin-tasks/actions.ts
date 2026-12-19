@@ -3,6 +3,7 @@ import { KbError, KbValidationError } from "../kb/errors";
 import { approveEntry, archiveEntry, decideQuestion } from "../kb/service";
 import { notifyKbAgent } from "../kb/webhook";
 import { retryFailedAgentWebhookDeliveries } from "../ork/agent-link-retry";
+import { dismissB24ReviewQueueTask, reprocessB24ReviewQueueTask } from "../ork/b24-events/review-admin";
 import { OrkError } from "../ork/errors";
 import type { AdminTaskRow } from "./service";
 import { applyAdminTaskOutcome, getAdminTaskById } from "./service";
@@ -107,6 +108,58 @@ export async function runAdminTaskAction(
           doneChannel: "lk",
         });
         return { closed: true, result_text: "Отправлено в архив" };
+      }
+      break;
+    }
+    case "ork_review": {
+      const b24TaskId = Number(row.dedupe_key);
+      if (!Number.isFinite(b24TaskId)) break;
+      if (code === "create_claim") {
+        try {
+          const created = await reprocessB24ReviewQueueTask(pool, b24TaskId, adminUserId);
+          const noRow = await pool.query<{ claim_no: string }>(
+            `SELECT claim_no FROM ork_claims WHERE id = $1::uuid`,
+            [created.claim_id],
+          );
+          const claimNo = noRow.rows[0]?.claim_no ?? String(b24TaskId);
+          const resultText = `Рекламация создана, №${claimNo}`;
+          await applyAdminTaskOutcome(pool, row.id, {
+            resultText,
+            close: true,
+            doneBy: adminUserId,
+            doneChannel: "lk",
+          });
+          return { closed: true, result_text: resultText };
+        } catch (error) {
+          if (error instanceof OrkError && error.code === "CLAIM_EXISTS") {
+            const queue = await pool.query<{ resolved_at: Date | null }>(
+              `SELECT resolved_at FROM ork_b24_review_queue WHERE b24_task_id = $1`,
+              [b24TaskId],
+            );
+            if (queue.rows[0]?.resolved_at) {
+              const resultText = "Рекламация уже была создана";
+              await applyAdminTaskOutcome(pool, row.id, {
+                resultText,
+                close: true,
+                doneBy: adminUserId,
+                doneChannel: "lk",
+              });
+              return { closed: true, result_text: resultText };
+            }
+          }
+          throw error;
+        }
+      }
+      if (code === "not_claim") {
+        await dismissB24ReviewQueueTask(pool, b24TaskId, adminUserId);
+        const resultText = "Не претензия";
+        await applyAdminTaskOutcome(pool, row.id, {
+          resultText,
+          close: true,
+          doneBy: adminUserId,
+          doneChannel: "lk",
+        });
+        return { closed: true, result_text: resultText };
       }
       break;
     }
