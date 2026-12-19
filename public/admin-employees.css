@@ -214,6 +214,50 @@ button.admin-employees-item__row:focus-visible {
   margin-top: 0.5rem;
 }
 
+/* Override admin-tasks mobile column layout for employee list rows only. */
+@media (max-width: 640px) {
+  .admin-employees-page button.admin-employees-item__row.admin-tasks-item__row {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .admin-employees-page .admin-employees-item__head {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    align-items: flex-start;
+    text-align: left;
+  }
+
+  .admin-employees-page .admin-employees-item__head strong {
+    display: block;
+    overflow-wrap: anywhere;
+  }
+
+  .admin-employees-page .admin-employees-item__sub {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .admin-employees-page .admin-employees-item__status {
+    flex: 0 0 auto;
+    margin-left: 0.5rem;
+    align-self: center;
+    justify-content: flex-end;
+  }
+
+  .admin-employees-page .admin-employees-list,
+  .admin-employees-page .admin-employees-panel {
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+}
+
 @media (max-width: 374px) {
   .admin-employees-toolbar,
   .admin-employees-form__actions,
