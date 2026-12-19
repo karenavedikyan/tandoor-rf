@@ -29,6 +29,7 @@ export async function runAdminTaskAction(
   row: AdminTaskRow,
   code: string,
   adminUserId: string,
+  doneChannel: string = "lk",
 ): Promise<AdminTaskActionOutcome> {
   if (row.status !== "open") {
     throw new OrkError(409, "CONFLICT", "Дело уже закрыто.");
@@ -53,7 +54,7 @@ export async function runAdminTaskAction(
           resultText: "Принято",
           close: true,
           doneBy: adminUserId,
-          doneChannel: "lk",
+          doneChannel,
         });
         return { closed: true, result_text: "Принято" };
       }
@@ -74,7 +75,7 @@ export async function runAdminTaskAction(
           resultText: "Отклонено",
           close: true,
           doneBy: adminUserId,
-          doneChannel: "lk",
+          doneChannel,
         });
         return { closed: true, result_text: "Отклонено" };
       }
@@ -91,7 +92,7 @@ export async function runAdminTaskAction(
           resultText: "Запись подтверждена",
           close: true,
           doneBy: adminUserId,
-          doneChannel: "lk",
+          doneChannel,
         });
         return { closed: true, result_text: "Запись подтверждена" };
       }
@@ -105,7 +106,7 @@ export async function runAdminTaskAction(
           resultText: "Отправлено в архив",
           close: true,
           doneBy: adminUserId,
-          doneChannel: "lk",
+          doneChannel,
         });
         return { closed: true, result_text: "Отправлено в архив" };
       }
@@ -127,7 +128,7 @@ export async function runAdminTaskAction(
             resultText,
             close: true,
             doneBy: adminUserId,
-            doneChannel: "lk",
+            doneChannel,
           });
           return { closed: true, result_text: resultText };
         } catch (error) {
@@ -142,7 +143,7 @@ export async function runAdminTaskAction(
                 resultText,
                 close: true,
                 doneBy: adminUserId,
-                doneChannel: "lk",
+                doneChannel,
               });
               return { closed: true, result_text: resultText };
             }
@@ -157,7 +158,7 @@ export async function runAdminTaskAction(
           resultText,
           close: true,
           doneBy: adminUserId,
-          doneChannel: "lk",
+          doneChannel,
         });
         return { closed: true, result_text: resultText };
       }
@@ -172,7 +173,7 @@ export async function runAdminTaskAction(
             resultText,
             close: true,
             doneBy: adminUserId,
-            doneChannel: "lk",
+            doneChannel,
           });
           return { closed: true, result_text: resultText };
         }
@@ -181,7 +182,7 @@ export async function runAdminTaskAction(
           resultText,
           close: false,
           doneBy: adminUserId,
-          doneChannel: "lk",
+          doneChannel,
         });
         return { closed: false, result_text: resultText, notice: resultText };
       }

@@ -1,9 +1,11 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
+
+type Db = Pool | PoolClient;
 import type { AdminTaskRow } from "./service";
 import { loadAgentLinkStatus } from "../ork/agent-link-status";
 import { isUuidDedupeKey } from "./keys";
 
-export async function enrichAdminTasksWithSubjects(pool: Pool, rows: AdminTaskRow[]): Promise<Map<string, string>> {
+export async function enrichAdminTasksWithSubjects(pool: Db, rows: AdminTaskRow[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   if (!rows.length) return out;
 
@@ -65,7 +67,7 @@ export async function enrichAdminTasksWithSubjects(pool: Pool, rows: AdminTaskRo
 
   let deliverySubject: string | null = null;
   if (rows.some((r) => r.kind === "ork_delivery")) {
-    const link = await loadAgentLinkStatus(pool);
+    const link = await loadAgentLinkStatus(pool as Pool);
     deliverySubject = link.healthy ? "Доставка событий агентам в норме" : link.title;
   }
 

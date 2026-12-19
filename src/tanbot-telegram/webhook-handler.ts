@@ -38,6 +38,11 @@ import { loadCachedCatalogBotView } from "../tanbot/catalog-view-cache";
 import { readCatalogBrowseInput, buildCatalogBrowseReply } from "../tanbot/catalog-browse";
 import { isOrkApprovalCallbackPayload } from "../ork/messenger/update-parse";
 import { firstOrkMessengerDedup, handleOrkTelegramCallback, handleOrkTelegramPendingText } from "../ork/messenger/handlers";
+import { isAdminTaskCallbackPayload } from "../admin-tasks/messenger/update-parse";
+import {
+  firstAdminMessengerDedup,
+  handleAdminTaskTelegramCallback,
+} from "../admin-tasks/messenger/handlers";
 
 export type WebhookReply = {
   chatId: bigint;
@@ -282,6 +287,21 @@ async function processParsedUpdate(
               chatId: update.chatId,
               text: ork.text,
               replyMarkup: ork.replyMarkup,
+              answerCallbackQueryId: update.callbackQueryId,
+            };
+          }
+        }
+      } else if (isAdminTaskCallbackPayload(update.callbackData)) {
+        const account = await findAccountByTelegramUserId(client, update.telegramUserId);
+        if (account && (await firstAdminMessengerDedup(pool, `adm:tg:${update.updateId}`))) {
+          const adm = await handleAdminTaskTelegramCallback(pool, {
+            payload: update.callbackData!,
+            lkUserId: account.user_id,
+          });
+          if (adm) {
+            reply = {
+              chatId: update.chatId,
+              text: adm.text,
               answerCallbackQueryId: update.callbackQueryId,
             };
           }

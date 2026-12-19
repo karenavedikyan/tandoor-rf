@@ -258,6 +258,11 @@
     renderList("done", document.getElementById("at-list-done"));
   }
 
+  function activePreviewChannel() {
+    var btn = document.querySelector("[data-at-preview].ork-segment__btn--active");
+    return btn ? btn.getAttribute("data-at-preview") : "max";
+  }
+
   function updatePreview() {
     var t = taskById(state.expandedId) || state.tasks.open[0] || state.tasks.done[0];
     var pre = document.getElementById("at-preview-text");
@@ -265,18 +270,24 @@
       if (pre) pre.textContent = "";
       return;
     }
+    var channel = activePreviewChannel() || "max";
+    var query =
+      "/api/admin/tasks/preview-message?taskId=" +
+      encodeURIComponent(t.id) +
+      "&channel=" +
+      encodeURIComponent(channel === "telegram" ? "max" : channel);
     api
-      .apiRequest(
-        "/api/admin/tasks/preview-message?title=" +
-          encodeURIComponent(t.title) +
-          "&todo=" +
-          encodeURIComponent(t.todo) +
-          "&path=" +
-          encodeURIComponent(t.path),
-        { headers: { Origin: ORIGIN } },
-      )
+      .apiRequest(query, { headers: { Origin: ORIGIN } })
       .then(function (r) {
-        if (r.response.ok && r.data && r.data.text) pre.textContent = r.data.text;
+        if (!r.response.ok || !r.data || !r.data.text) return;
+        var lines = [r.data.text];
+        if (channel !== "bell" && r.data.buttons && r.data.buttons.length) {
+          lines.push("");
+          r.data.buttons.forEach(function (b) {
+            lines.push("[" + b.label + "]");
+          });
+        }
+        pre.textContent = lines.join("\n");
       })
       .catch(function () {});
   }
@@ -394,6 +405,7 @@
 
   document.querySelectorAll("[data-at-preview]").forEach(function (btn) {
     btn.addEventListener("click", function () {
+      state.preview = btn.getAttribute("data-at-preview") || "max";
       document.querySelectorAll("[data-at-preview]").forEach(function (b) {
         b.classList.toggle("ork-segment__btn--active", b === btn);
       });
@@ -450,9 +462,20 @@
       showAccessWorkspace: true,
     });
     loadChannels();
-    refresh().catch(function (err) {
-      accessEl.textContent = err.message || "Ошибка загрузки";
-      accessEl.classList.remove("clients-hidden");
-    });
+    var deepTask = new URLSearchParams(window.location.search).get("task");
+    refresh()
+      .then(function () {
+        if (deepTask && taskById(deepTask)) {
+          state.expandedId = deepTask;
+          return loadContext(deepTask).then(function () {
+            renderLists();
+            updatePreview();
+          });
+        }
+      })
+      .catch(function (err) {
+        accessEl.textContent = err.message || "Ошибка загрузки";
+        accessEl.classList.remove("clients-hidden");
+      });
   });
 })();

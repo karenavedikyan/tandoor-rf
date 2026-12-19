@@ -15,7 +15,11 @@ export function isOrkApprovalOutboxEvent(eventType: string): boolean {
 }
 
 export function isOrkAdminCopyOutboxEvent(eventType: string): boolean {
-  return eventType === ORK_ADMIN_COPY_OUTBOX_EVENT || eventType === ADMIN_TASK_NOTIFY_OUTBOX_EVENT;
+  return eventType === ORK_ADMIN_COPY_OUTBOX_EVENT;
+}
+
+export function isAdminTaskNotifyOutboxEvent(eventType: string): boolean {
+  return eventType === ADMIN_TASK_NOTIFY_OUTBOX_EVENT;
 }
 
 export function isOrkExpertInformOutboxEvent(eventType: string): boolean {
