@@ -251,7 +251,6 @@ button.admin-employees-item__row:focus-visible {
     justify-content: flex-end;
   }
 
-  .admin-employees-page .admin-employees-list,
   .admin-employees-page .admin-employees-panel {
     max-width: 100%;
     overflow-x: hidden;
