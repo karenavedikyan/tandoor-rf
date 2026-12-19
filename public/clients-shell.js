@@ -957,6 +957,7 @@
     syncAdminTasksNav();
     function mountHeaderNotifications() {
       if (window.mountAssignmentNotifications) window.mountAssignmentNotifications(getEffectiveUser(actorUser));
+      if (window.mountAdminTaskNotifications) window.mountAdminTaskNotifications(getEffectiveUser(actorUser));
       if (window.mountMessengerNotificationBell) window.mountMessengerNotificationBell(document.getElementById("assignment-notifications-mount"));
     }
     function loadAssignmentNotifications() {
@@ -970,6 +971,12 @@
       notifications.onerror = mountHeaderNotifications;
       notifications.setAttribute("data-assignment-notifications", "");
       document.head.appendChild(notifications);
+    }
+    if (actorUser && !document.querySelector('script[data-admin-task-notifications]')) {
+      var adminTaskBell = document.createElement("script");
+      adminTaskBell.src = "/admin-task-notifications.js?v=1";
+      adminTaskBell.setAttribute("data-admin-task-notifications", "");
+      document.head.appendChild(adminTaskBell);
     }
     if (actorUser && !document.querySelector('script[data-messenger-notifications]')) {
       var messengers = document.createElement("script");

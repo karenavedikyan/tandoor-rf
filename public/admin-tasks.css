@@ -261,3 +261,44 @@
 .admin-tasks-channels a:hover {
   color: var(--rf-primary-hover);
 }
+
+.admin-tasks-detail__link,
+.admin-tasks-detail__link:visited {
+  color: var(--rf-primary);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.admin-tasks-detail__link:hover {
+  color: var(--rf-primary-hover);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.admin-tasks-detail__link:focus-visible {
+  color: var(--rf-primary-hover);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  outline: 3px solid var(--rf-primary);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.admin-tasks-decision__footer .admin-tasks-detail__link,
+.admin-tasks-detail > p > .admin-tasks-detail__link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 2px 0;
+}
+
+@media (max-width: 640px) {
+  .admin-tasks-decision__hints--notes .admin-tasks-detail__link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    box-sizing: border-box;
+    padding: 2px 0;
+  }
+}

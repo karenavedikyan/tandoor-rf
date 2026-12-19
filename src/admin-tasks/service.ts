@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import type { AdminTaskKind, AdminTaskSource } from "./constants";
 import { notifyAdminsAboutTask } from "./notify";
+import { editAdminTaskMessengerDeliveries } from "./messenger/edit-deliveries";
 
 type Db = Pool | PoolClient;
 
@@ -177,6 +178,7 @@ export async function applyAdminTaskOutcome(
         WHERE id = $1::uuid`,
       [taskId, opts.resultText, opts.doneBy, opts.doneChannel],
     );
+    await editAdminTaskMessengerDeliveries(db, taskId, `Решено: ${opts.resultText}`);
     return;
   }
   await db.query(

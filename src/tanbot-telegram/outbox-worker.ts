@@ -13,8 +13,11 @@ import {
   isOrkAdminCopyOutboxEvent,
   isOrkExpertInformOutboxEvent,
   isOrkApprovalOutboxEvent,
+  isAdminTaskNotifyOutboxEvent,
 } from "../ork/messenger/outbox-presentation";
 import { recordOrkOutboxSent } from "../ork/messenger/delivery";
+import { adminTaskMessengerStillDue, recordAdminTaskOutboxSent } from "../admin-tasks/messenger/delivery";
+import { buildAdminTaskTelegramOutboxSendBody } from "../admin-tasks/messenger/outbox-build";
 import { orkApprovalMessengerStillDue } from "../ork/messenger/outbox-guard";
 
 const MAX_ATTEMPTS = 8;
@@ -154,8 +157,23 @@ export async function processTanbotNotificationOutbox(
         }
       }
 
+      if (isAdminTaskNotifyOutboxEvent(row.event_type)) {
+        const taskId = String(row.payload.taskId ?? "");
+        const stillDue = taskId ? await adminTaskMessengerStillDue(client, taskId) : false;
+        if (!stillDue) {
+          await client.query(
+            `UPDATE tanbot_notification_outbox SET status='cancelled', last_error_code='STALE_ADMIN_TASK' WHERE id=$1::uuid`,
+            [row.id],
+          );
+          result.cancelled += 1;
+          continue;
+        }
+      }
+
       const presentation = isOrkApprovalOutboxEvent(row.event_type)
         ? await buildOrkApprovalTelegramOutboxSendBody(client, row.payload, config.appOrigin)
+        : isAdminTaskNotifyOutboxEvent(row.event_type)
+          ? await buildAdminTaskTelegramOutboxSendBody(client, row.payload, config.appOrigin)
         : isOrkAdminCopyOutboxEvent(row.event_type) || isOrkExpertInformOutboxEvent(row.event_type)
           ? { ...buildOrkAdminCopyOutboxText(row.payload), disable_web_page_preview: true as const }
         : isTanTrackerStaffOutboxEvent(row.event_type)
@@ -196,6 +214,21 @@ export async function processTanbotNotificationOutbox(
             approvalId: String(row.payload.approvalId ?? ""),
             approverUserId: String(row.payload.approverUserId ?? row.user_id),
             notifyUserId: String(row.payload.notifyUserId ?? row.user_id),
+            channel: "telegram",
+            messengerUserId: account.telegram_user_id,
+            messageRef: messageId || null,
+            chatRef: account.telegram_user_id,
+            idempotencyKey: row.idempotency_key,
+          });
+        }
+        if (isAdminTaskNotifyOutboxEvent(row.event_type) && account) {
+          const messageId =
+            send.result && typeof send.result === "object"
+              ? String((send.result as { result?: { message_id?: number } }).result?.message_id ?? "")
+              : "";
+          await recordAdminTaskOutboxSent(client, {
+            taskId: String(row.payload.taskId ?? ""),
+            adminUserId: row.user_id,
             channel: "telegram",
             messengerUserId: account.telegram_user_id,
             messageRef: messageId || null,

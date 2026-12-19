@@ -4,7 +4,10 @@ import { listMessengerAccounts } from "../tanbot/messenger-accounts";
 import { enqueueNotificationOutbox } from "../tanbot-telegram/outbox";
 import { insertLkNotification } from "../tan-tracker/lk-notifications";
 import { ADMIN_TASK_LK_EVENT, ADMIN_TASK_OUTBOX_EVENT } from "./constants";
-import { buildAdminTaskMessageText } from "./message";
+import { buildAdminTaskMessengerBody } from "./messenger/presentation";
+import { markAdminTaskDeliveryPending } from "./messenger/delivery";
+import { getAdminTaskById } from "./service";
+import { enrichAdminTasksWithSubjects } from "./subject";
 
 export async function listActiveAdminUserIds(client: PoolClient): Promise<string[]> {
   const r = await client.query<{ id: string }>(
@@ -24,11 +27,13 @@ export async function notifyAdminsAboutTask(
     deliveryKey: string;
   },
 ): Promise<void> {
-  const body = buildAdminTaskMessageText({
+  const row = await getAdminTaskById(client, input.taskId);
+  const subject =
+    row && (await enrichAdminTasksWithSubjects(client, [row])).get(input.taskId);
+  const body = buildAdminTaskMessengerBody({
     title: input.title,
+    subject: subject ?? input.title,
     todo: input.todo,
-    path: input.path,
-    origin: loadOrkConfig().publicOrigin,
   });
   const lkTitle = "Нужно ваше действие";
   const adminIds = await listActiveAdminUserIds(client);
@@ -39,7 +44,7 @@ export async function notifyAdminsAboutTask(
       eventType: ADMIN_TASK_LK_EVENT,
       title: lkTitle,
       body: body.slice(0, 2000),
-      idempotencyKey: `admin-task:lk:${input.deliveryKey}:${userId}`,
+      idempotencyKey: `admin-task:lk:${input.taskId}:${input.deliveryKey}:${userId}`,
     });
   }
 
@@ -53,12 +58,19 @@ export async function notifyAdminsAboutTask(
       );
       for (const account of accounts) {
         const idempotencyKey = `admin-task:${input.deliveryKey}:${channel}:${userId}:${account.messenger_user_id}`;
+        await markAdminTaskDeliveryPending(client, {
+          taskId: input.taskId,
+          adminUserId: userId,
+          channel,
+          messengerUserId: account.messenger_user_id,
+          idempotencyKey,
+        });
         await enqueueNotificationOutbox(client, {
           idempotencyKey,
           userId,
           channel,
           eventType: ADMIN_TASK_OUTBOX_EVENT,
-          payload: { text: body },
+          payload: { taskId: input.taskId },
         });
       }
     }

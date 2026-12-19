@@ -130,7 +130,7 @@ describe("admin tasks", { concurrency: false }, () => {
     assert.equal(second, null);
     const lk = await db.query(
       `SELECT COUNT(*)::text AS n FROM tt_lk_notifications WHERE idempotency_key LIKE $1`,
-      [`admin-task:lk:kb_question:q-test-1:create:${adminId}`],
+      [`admin-task:lk:${first}:kb_question:q-test-1:create:${adminId}`],
     );
     assert.equal(lk.rows[0]?.n, "1");
     await resolveAdminTask(db, "kb_question", "q-test-1");
@@ -163,9 +163,14 @@ describe("admin tasks", { concurrency: false }, () => {
       `SELECT COUNT(*)::text AS n FROM tanbot_notification_outbox WHERE idempotency_key LIKE 'admin-task:kb_question:q-no-msg:%'`,
     );
     assert.equal(outbox.rows[0]?.n, "0");
+    const taskRow = await db.query<{ id: string }>(
+      `SELECT id::text FROM admin_tasks WHERE kind = 'kb_question' AND dedupe_key = 'q-no-msg' AND status = 'open'`,
+    );
+    const noMsgTaskId = taskRow.rows[0]?.id;
+    assert.ok(noMsgTaskId);
     const bell = await db.query(
       `SELECT COUNT(*)::text AS n FROM tt_lk_notifications WHERE idempotency_key = $1`,
-      [`admin-task:lk:kb_question:q-no-msg:create:${adminId}`],
+      [`admin-task:lk:${noMsgTaskId}:kb_question:q-no-msg:create:${adminId}`],
     );
     assert.equal(bell.rows[0]?.n, "1");
     process.env.ORK_MESSENGER_DELIVERY_ENABLED = prev;
@@ -217,7 +222,7 @@ describe("admin tasks", { concurrency: false }, () => {
       assert.equal(row4.rows[0]?.notify_count, 3);
       const reminderBells = await db.query<{ n: string }>(
         `SELECT COUNT(*)::text AS n FROM tt_lk_notifications WHERE idempotency_key LIKE $1`,
-        [`admin-task:lk:kb_question:${remKey}:reminder:%`],
+        [`admin-task:lk:${id}:kb_question:${remKey}:reminder:%`],
       );
       const bellCountBeforeClose = Number(reminderBells.rows[0]?.n ?? 0);
       assert.equal(bellCountBeforeClose, 3);
@@ -226,7 +231,7 @@ describe("admin tasks", { concurrency: false }, () => {
       await runAdminTasksWorkerOnce(db);
       const after = await db.query<{ n: string }>(
         `SELECT COUNT(*)::text AS n FROM tt_lk_notifications WHERE idempotency_key LIKE $1`,
-        [`admin-task:lk:kb_question:${remKey}:reminder:%`],
+        [`admin-task:lk:${id}:kb_question:${remKey}:reminder:%`],
       );
       assert.equal(Number(after.rows[0]?.n ?? 0), bellCountBeforeClose);
       setAdminTaskClockForTests(undefined);
