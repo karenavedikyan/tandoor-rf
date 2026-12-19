@@ -604,9 +604,21 @@ describe("admin tasks", { concurrency: false }, () => {
       await db.query<{ id: string }>(`SELECT id::text FROM admin_tasks WHERE dedupe_key = $1`, [String(staffToStaleTaskId)])
     ).rows[0]!.id;
 
-    const b24Tasks: Record<number, { title: string; responsibleId: number }> = {
+    const noResponsibleTaskId = 902202;
+    await db.query(
+      `INSERT INTO ork_b24_review_queue (b24_task_id, title, responsible_b24_id, responsible_name, reason)
+       VALUES ($1, $2, $3, 'Кто-то', 'pretension_executor_not_staff')`,
+      [noResponsibleTaskId, "ПРЕТЕНЗ без исполнителя в Б24", staffB24],
+    );
+    await openAdminTask(db, "ork_review", String(noResponsibleTaskId), "Б24 без исполнителя", "Шаг", "/ork/claims", "ork");
+    const noResponsibleAdminTask = (
+      await db.query<{ id: string }>(`SELECT id::text FROM admin_tasks WHERE dedupe_key = $1`, [String(noResponsibleTaskId)])
+    ).rows[0]!.id;
+
+    const b24Tasks: Record<number, { title: string; responsibleId: number | null }> = {
       [staleToStaffTaskId]: { title: "ПРЕТЕНЗ смена исполнителя", responsibleId: staffB24 },
       [staffToStaleTaskId]: { title: "ПРЕТЕНЗ обратный случай", responsibleId: outsiderB24 },
+      [noResponsibleTaskId]: { title: "ПРЕТЕНЗ без исполнителя в Б24", responsibleId: null },
     };
     const b24Users: Record<number, string> = {
       [staffB24]: "Облучкова Катерина",
@@ -618,16 +630,17 @@ describe("admin tasks", { concurrency: false }, () => {
         const taskId = Number((body as { taskId?: number }).taskId);
         const t = b24Tasks[taskId];
         if (!t) return { ok: false, code: "NOT_FOUND", message: "missing", retryable: false };
+        const task: Record<string, string> = {
+          ID: String(taskId),
+          TITLE: t.title,
+          CREATED_DATE: "2026-12-10T12:00:00+03:00",
+        };
+        if (t.responsibleId != null) {
+          task.RESPONSIBLE_ID = String(t.responsibleId);
+        }
         return {
           ok: true,
-          result: {
-            task: {
-              ID: String(taskId),
-              TITLE: t.title,
-              RESPONSIBLE_ID: String(t.responsibleId),
-              CREATED_DATE: "2026-12-10T12:00:00+03:00",
-            },
-          },
+          result: { task },
           next: null,
           total: null,
         };
@@ -655,6 +668,10 @@ describe("admin tasks", { concurrency: false }, () => {
     assert.ok(ctxStale.body.context.actions.some((a: { code: string }) => a.code === "create_claim"));
     const executorFact = ctxStale.body.context.facts.find((f: { label: string }) => f.label === "Исполнитель");
     assert.equal(executorFact?.value, "Облучкова Катерина");
+    const causeStale = ctxStale.body.context.facts.find((f: { label: string }) => f.label === "Причина");
+    assert.equal(causeStale?.value, "Задача похожа на претензию, исполнитель из штата ОРК");
+    assert.ok(!causeStale?.value.toLowerCase().includes("не из штата"));
+    assert.ok(!ctxStale.body.context.facts.some((f: { label: string }) => f.label === "Создать рекламацию нельзя"));
     const synced = await db.query<{ responsible_b24_id: string; responsible_name: string }>(
       `SELECT responsible_b24_id::text, responsible_name FROM ork_b24_review_queue WHERE b24_task_id = $1`,
       [staleToStaffTaskId],
@@ -674,6 +691,8 @@ describe("admin tasks", { concurrency: false }, () => {
       .set(headers(adminCookie));
     assert.equal(ctxReverse.status, 200);
     assert.ok(!ctxReverse.body.context.actions.some((a: { code: string }) => a.code === "create_claim"));
+    const causeReverse = ctxReverse.body.context.facts.find((f: { label: string }) => f.label === "Причина");
+    assert.equal(causeReverse?.value, "Исполнитель не из штата ОРК");
     assert.ok(
       ctxReverse.body.context.facts.some(
         (f: { label: string; value: string }) =>
@@ -682,6 +701,15 @@ describe("admin tasks", { concurrency: false }, () => {
     );
     const reverseExecutor = ctxReverse.body.context.facts.find((f: { label: string }) => f.label === "Исполнитель");
     assert.equal(reverseExecutor?.value, "Лягушина И.");
+
+    const ctxNoResp = await request(app)
+      .get(`/api/admin/tasks/${noResponsibleAdminTask}/context`)
+      .set(headers(adminCookie));
+    assert.equal(ctxNoResp.status, 200);
+    assert.ok(!ctxNoResp.body.context.actions.some((a: { code: string }) => a.code === "create_claim"));
+    const causeNoResp = ctxNoResp.body.context.facts.find((f: { label: string }) => f.label === "Причина");
+    assert.equal(causeNoResp?.value, "Исполнитель задачи не указан");
+    assert.ok(!ctxNoResp.body.context.facts.some((f: { label: string }) => f.label === "Создать рекламацию нельзя"));
 
     setOrkB24TransportForTests(undefined);
   });

@@ -6,7 +6,10 @@ import type { AdminTaskContext } from "./context-types";
 import type { AdminTaskRow } from "./service";
 import { lkUserRoleLabel } from "../tanbot/messenger-links-admin";
 import { b24ReviewReasonLabel } from "../ork/b24-events/review-reason-label";
-import { assessB24AutoClaimEligibility } from "../ork/b24-events/review-eligibility";
+import {
+  assessB24AutoClaimEligibility,
+  type B24AutoClaimEligibility,
+} from "../ork/b24-events/review-eligibility";
 import { buildReviewTaskPortalUrl, fetchAdminB24TaskDetail } from "./b24-task-detail";
 
 function clip(text: string, max: number): string {
@@ -165,6 +168,16 @@ async function kbDraftContext(pool: Pool, row: AdminTaskRow): Promise<AdminTaskC
   };
 }
 
+function orkReviewCauseFromEligibility(eligibility: B24AutoClaimEligibility): string {
+  if (eligibility.eligible) {
+    return "Задача похожа на претензию, исполнитель из штата ОРК";
+  }
+  if (eligibility.reason === "executor_not_staff") {
+    return "Исполнитель не из штата ОРК";
+  }
+  return eligibility.contextReason;
+}
+
 async function syncReviewQueueFromB24(
   pool: Pool,
   taskId: number,
@@ -226,10 +239,19 @@ async function orkReviewContext(pool: Pool, row: AdminTaskRow): Promise<AdminTas
 
   const portalHref = Number.isFinite(taskId) ? buildReviewTaskPortalUrl(taskId, responsibleB24Id) : null;
 
+  const eligibility = await assessB24AutoClaimEligibility(pool, {
+    title: displayTitle,
+    responsibleB24Id,
+  });
+
+  const causeLabel = b24?.b24Loaded
+    ? orkReviewCauseFromEligibility(eligibility)
+    : b24ReviewReasonLabel(review?.reason || "");
+
   const facts: Array<{ label: string; value: string }> = [
     { label: "Задача", value: displayTitle },
     { label: "Исполнитель", value: displayResponsibleName },
-    { label: "Причина", value: b24ReviewReasonLabel(review?.reason || "") },
+    { label: "Причина", value: causeLabel },
     { label: "Получено", value: fmtWhen(review?.received_at ?? null) },
   ];
   if (b24?.b24Loaded) {
@@ -239,11 +261,6 @@ async function orkReviewContext(pool: Pool, row: AdminTaskRow): Promise<AdminTas
   } else {
     facts.push({ label: "Битрикс24", value: "данные из очереди, Б24 недоступен" });
   }
-
-  const eligibility = await assessB24AutoClaimEligibility(pool, {
-    title: displayTitle,
-    responsibleB24Id,
-  });
 
   const actions: AdminTaskContext["actions"] = [
     {
@@ -263,7 +280,9 @@ async function orkReviewContext(pool: Pool, row: AdminTaskRow): Promise<AdminTas
       type: "do",
     });
   } else {
-    facts.push({ label: "Создать рекламацию нельзя", value: eligibility.contextReason });
+    if (causeLabel !== eligibility.contextReason) {
+      facts.push({ label: "Создать рекламацию нельзя", value: eligibility.contextReason });
+    }
     if (eligibility.showStaffSettingsHint) {
       decision_notes.push({
         text: "Добавьте исполнителя в список сотрудников ОРК в настройке или создайте рекламацию вручную",
