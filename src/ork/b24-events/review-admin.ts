@@ -3,9 +3,8 @@ import { onOrkB24ReviewResolved } from "../../admin-tasks/hooks";
 import { deliverSoon } from "../agent-webhook";
 import { writeOrkAudit } from "../audit";
 import { OrkError } from "../service";
-import { titleHasPretensionMarker } from "./parse";
 import { createAutoClaimFromB24Task } from "./process";
-import { isOrkStaffB24Responsible } from "./staff";
+import { assessB24AutoClaimEligibility, orkErrorForIneligibleAutoClaim } from "./review-eligibility";
 import { fetchB24Task } from "./task-fetch";
 
 async function loadOpenReviewRow(pool: Pool, taskId: number): Promise<{ b24_task_id: number }> {
@@ -36,19 +35,15 @@ export async function reprocessB24ReviewQueueTask(
   const task = await fetchB24Task(pool, taskId);
   if (!task) throw new OrkError(409, "B24_TASK_UNAVAILABLE", "Не удалось прочитать задачу в Битрикс24.");
 
-  const staff = task.responsibleId ? await isOrkStaffB24Responsible(pool, task.responsibleId) : null;
-  const hasPret = titleHasPretensionMarker(task.title);
-  if (!staff || !hasPret) {
-    throw new OrkError(
-      409,
-      "EXECUTOR_NOT_ELIGIBLE",
-      !hasPret
-        ? "Автосоздание возможно только для задач с маркером претензии и подходящим исполнителем ОРК."
-        : "Исполнитель задачи не входит в список сотрудников ОРК для автосоздания.",
-    );
+  const eligibility = await assessB24AutoClaimEligibility(pool, {
+    title: task.title,
+    responsibleB24Id: task.responsibleId,
+  });
+  if (!eligibility.eligible) {
+    throw orkErrorForIneligibleAutoClaim(eligibility);
   }
 
-  const created = await createAutoClaimFromB24Task(pool, taskId, task, staff);
+  const created = await createAutoClaimFromB24Task(pool, taskId, task, eligibility.staff);
   if (!created) throw new OrkError(409, "CLAIM_EXISTS", "По этой задаче Б24 рекламация уже создана.");
 
   const resolved = await pool.query(

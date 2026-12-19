@@ -106,7 +106,24 @@
         "</a></p>";
     }
     html += '<div class="admin-tasks-decision"><h4 class="admin-tasks-detail__heading">' + esc(ctx.question) + "</h4>";
-  var actions = ctx.actions || [];
+    var notes = ctx.decision_notes || [];
+    if (notes.length) {
+      html += '<ul class="admin-tasks-decision__hints admin-tasks-decision__hints--notes">';
+      notes.forEach(function (n) {
+        html += "<li>" + esc(n.text);
+        if (n.link && n.link.href) {
+          html +=
+            ' <a href="' +
+            esc(n.link.href) +
+            '">' +
+            esc(n.link.label || n.link.href) +
+            "</a>";
+        }
+        html += "</li>";
+      });
+      html += "</ul>";
+    }
+    var actions = ctx.actions || [];
     if (actions.length) {
       html += '<div class="admin-tasks-decision__actions">';
       actions.forEach(function (a, index) {
