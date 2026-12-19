@@ -92,6 +92,73 @@
   font-size: 8px; font-weight: 600; color: var(--rf-text-muted); padding: 0 2px; border-radius: 3px; white-space: nowrap;
 }
 .ork-stage-scale__sub--on { color: var(--rf-primary-hover, #507f22); background: color-mix(in srgb, var(--rf-primary-hover) 12%, transparent); }
+.ork-stage-scale__btn {
+  display: flex; flex-direction: column; align-items: center; width: 100%; padding: 0; margin: 0; border: none;
+  background: transparent; cursor: pointer; font: inherit; color: inherit; text-align: center; border-radius: 8px;
+}
+.ork-stage-scale__btn:hover,
+.ork-stage-scale__btn:focus-visible {
+  background: color-mix(in srgb, var(--rf-primary-hover, #507f22) 10%, transparent);
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--rf-primary-hover, #507f22) 35%, transparent);
+}
+.ork-stage-scale__step--open .ork-stage-scale__btn {
+  background: color-mix(in srgb, var(--rf-primary-hover, #507f22) 14%, transparent);
+}
+.ork-stage-scale__appr {
+  display: inline-block; margin-left: 2px; font-size: 9px; line-height: 1; vertical-align: middle;
+  color: var(--rf-text-muted);
+}
+.ork-stage-panel {
+  margin-top: 10px; padding: 12px 14px; border-radius: 10px;
+  background: color-mix(in srgb, var(--rf-surface-elevated, var(--rf-surface)) 92%, var(--rf-border));
+  border: 1px solid color-mix(in srgb, var(--rf-border) 80%, transparent);
+}
+.ork-stage-panel__head {
+  display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; margin-bottom: 10px;
+}
+.ork-stage-panel__title { margin: 0; font-size: 15px; font-weight: 700; flex: 1 1 160px; }
+.ork-stage-panel__state {
+  font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+  color: var(--rf-primary-hover, #507f22); padding: 2px 8px; border-radius: 6px;
+  background: color-mix(in srgb, var(--rf-primary-hover, #507f22) 12%, transparent);
+}
+.ork-stage-panel__close {
+  margin-left: auto; width: 28px; height: 28px; border: none; border-radius: 8px; cursor: pointer;
+  background: transparent; color: var(--rf-text-muted); font-size: 20px; line-height: 1;
+}
+.ork-stage-panel__close:hover,
+.ork-stage-panel__close:focus-visible {
+  background: color-mix(in srgb, var(--rf-border) 60%, transparent);
+  outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--rf-primary-hover) 30%, transparent);
+}
+.ork-stage-panel__facts {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; margin: 0 0 12px; font-size: 12px;
+}
+.ork-stage-panel__facts dt { margin: 0; color: var(--rf-text-muted); font-weight: 600; }
+.ork-stage-panel__facts dd { margin: 2px 0 0; color: var(--rf-text); }
+.ork-stage-panel__hint { display: block; font-size: 11px; color: var(--rf-text-muted); }
+.ork-stage-panel__over, .ork-stage-panel__spent--over { color: #dc2626; font-weight: 600; }
+.ork-stage-panel__blocks {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px;
+}
+.ork-stage-panel__block { min-width: 0; }
+.ork-stage-panel__block-title { margin: 0 0 6px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--rf-text-muted); }
+.ork-stage-panel__desc, .ork-stage-panel__log-meta { margin: 0; font-size: 13px; line-height: 1.45; }
+.ork-stage-panel__branch-list { margin: 0; padding-left: 0; list-style: none; font-size: 12px; line-height: 1.5; }
+.ork-stage-panel__branch-code { font-weight: 700; }
+.ork-stage-panel__appr-item { margin-bottom: 10px; }
+.ork-stage-panel__appr-q { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.ork-stage-panel__appr-person { font-size: 12px; margin: 2px 0; color: var(--rf-text-muted); }
+.ork-stage-panel__appr-stage { font-weight: 700; color: var(--rf-text); }
+.ork-stage-panel__links { display: flex; flex-wrap: wrap; gap: 12px 16px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rf-border); }
+@media (max-width: 520px) {
+  .ork-stage-panel__facts { grid-template-columns: 1fr 1fr; }
+  .ork-stage-panel__blocks { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ork-stage-panel { animation: none; }
+}
 .ork-need-you { margin-bottom: 14px; }
 .ork-need-you__title {
   font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--rf-primary-hover, #507f22);

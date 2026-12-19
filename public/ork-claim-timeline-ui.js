@@ -169,7 +169,7 @@
         approvalsTab: null,
         timelineMode: null,
         scrollTo: ".ork-stage-scale-wrap",
-        highlight: code ? '.ork-stage-scale__step[data-stage-code="' + code + '"]' : null,
+        highlight: code ? '.ork-stage-scale__btn[data-stage-code="' + code + '"]' : null,
         flashRoot: ".ork-stage-scale-wrap",
         labelPrefix: "Перейти",
       };
