@@ -220,17 +220,30 @@ describe("ork b24 events integration", { concurrency: false }, () => {
       return new Response("{}", { status: 200 });
     });
 
-    const orkUser = await createTestUser({
+    const staffUser = await createTestUser({
       databaseUrl: getIntegrationDatabaseUrl(),
-      email: "ork-b24@test.local",
+      email: "ork-staff@test.local",
       password: PASSWORD,
-      fullName: "ОРК Тест",
-      role: "admin",
+      fullName: "ОРК Исполнитель",
+      role: "manager",
     });
     await db.query(
       `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active)
        VALUES ($1::uuid, 'ork_executor', 77001, TRUE)
        ON CONFLICT (user_id) DO UPDATE SET b24_user_id=77001, active=TRUE`,
+      [staffUser.id],
+    );
+    const orkUser = await createTestUser({
+      databaseUrl: getIntegrationDatabaseUrl(),
+      email: "ork-b24@test.local",
+      password: PASSWORD,
+      fullName: "Админ ОРК",
+      role: "admin",
+    });
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active)
+       VALUES ($1::uuid, 'ork_executor', 77011, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET b24_user_id=77011, active=TRUE`,
       [orkUser.id],
     );
     await db.query(
@@ -849,6 +862,191 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     assert.equal(r.status, 200);
     assert.ok(Array.isArray(r.body.items));
     assert.ok(r.body.items.some((i: { b24_task_id: number }) => i.b24_task_id === 910002));
+  });
+
+  it("invited ORK executor with претензия auto-creates claim", async () => {
+    const invited = await createTestUser({
+      databaseUrl: getIntegrationDatabaseUrl(),
+      email: "invited-ork@test.local",
+      password: PASSWORD,
+      fullName: "Приглашённый ОРК",
+      role: "manager",
+      status: "invited",
+    });
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active)
+       VALUES ($1::uuid, 'ork_executor', 77100, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET b24_user_id=77100, active=TRUE`,
+      [invited.id],
+    );
+    globalThis.__testTaskTitle = "претензия приглашённый";
+    globalThis.__testResponsible = 77100;
+    const taskId = 910100;
+    await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(taskId) });
+    await waitFor(async () => {
+      const row = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
+      return row.rows[0] ? true : null;
+    });
+    const review = await db.query(`SELECT 1 FROM ork_b24_review_queue WHERE b24_task_id=$1 AND resolved_at IS NULL`, [taskId]);
+    assert.equal(review.rows.length, 0);
+  });
+
+  it("disabled ORK executor queues review, no claim", async () => {
+    const disabled = await createTestUser({
+      databaseUrl: getIntegrationDatabaseUrl(),
+      email: "disabled-ork@test.local",
+      password: PASSWORD,
+      fullName: "Отключённый ОРК",
+      role: "manager",
+      status: "disabled",
+    });
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active)
+       VALUES ($1::uuid, 'ork_executor', 77101, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET b24_user_id=77101, active=TRUE`,
+      [disabled.id],
+    );
+    globalThis.__testTaskTitle = "претензия disabled";
+    globalThis.__testResponsible = 77101;
+    const taskId = 910101;
+    await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(taskId) });
+    const review = await waitFor(async () => {
+      const row = await db.query<{ reason: string }>(
+        `SELECT reason FROM ork_b24_review_queue WHERE b24_task_id=$1`,
+        [taskId],
+      );
+      return row.rows[0] ?? null;
+    });
+    assert.equal(review.reason, "pretension_executor_not_staff");
+    const claim = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
+    assert.equal(claim.rows.length, 0);
+  });
+
+  it("admin/director ORK profiles: no queue without претенз, queue with претенз only", async () => {
+    const director = await createTestUser({
+      databaseUrl: getIntegrationDatabaseUrl(),
+      email: "director-ork@test.local",
+      password: PASSWORD,
+      fullName: "Директор ОРК",
+      role: "director",
+    });
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active)
+       VALUES ($1::uuid, 'ork_executor', 77102, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET b24_user_id=77102, active=TRUE`,
+      [director.id],
+    );
+    globalThis.__testTaskTitle = "обычная задача директор";
+    globalThis.__testResponsible = 77102;
+    const plainId = 910102;
+    await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(plainId) });
+    await waitForInboundSettled();
+    const plainReview = await db.query(`SELECT 1 FROM ork_b24_review_queue WHERE b24_task_id=$1`, [plainId]);
+    assert.equal(plainReview.rows.length, 0);
+
+    globalThis.__testTaskTitle = "претензия директор";
+    globalThis.__testResponsible = 77102;
+    const pretId = 910103;
+    await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(pretId) });
+    const review = await waitFor(async () => {
+      const row = await db.query<{ reason: string }>(
+        `SELECT reason FROM ork_b24_review_queue WHERE b24_task_id=$1`,
+        [pretId],
+      );
+      return row.rows[0] ?? null;
+    });
+    assert.equal(review.reason, "pretension_executor_not_staff");
+    const claim = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [pretId]);
+    assert.equal(claim.rows.length, 0);
+
+    globalThis.__testTaskTitle = "обычная задача админ";
+    globalThis.__testResponsible = 77011;
+    const adminPlainId = 910104;
+    await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(adminPlainId) });
+    await waitForInboundSettled();
+    const adminPlainReview = await db.query(`SELECT 1 FROM ork_b24_review_queue WHERE b24_task_id=$1`, [adminPlainId]);
+    assert.equal(adminPlainReview.rows.length, 0);
+  });
+
+  it("admin reprocess creates claim and resolves queue; repeat 409; manager forbidden", async () => {
+    const reprocessStaff = await createTestUser({
+      databaseUrl: getIntegrationDatabaseUrl(),
+      email: "reprocess-ork@test.local",
+      password: PASSWORD,
+      fullName: "Reprocess ОРК",
+      role: "manager",
+      status: "disabled",
+    });
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active)
+       VALUES ($1::uuid, 'ork_executor', 77103, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET b24_user_id=77103, active=TRUE`,
+      [reprocessStaff.id],
+    );
+    globalThis.__testTaskTitle = "претензия reprocess";
+    globalThis.__testResponsible = 77103;
+    const taskId = 910105;
+    await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(taskId) });
+    await waitFor(async () => {
+      const row = await db.query(`SELECT 1 FROM ork_b24_review_queue WHERE b24_task_id=$1 AND resolved_at IS NULL`, [taskId]);
+      return row.rows[0] ? true : null;
+    });
+    await db.query(`UPDATE users SET status='invited' WHERE id=$1::uuid`, [reprocessStaff.id]);
+
+    hookBodies.length = 0;
+    const ok = await request(app)
+      .post(`/api/ork/admin/b24-review/${taskId}/reprocess`)
+      .set({ Origin: ORIGIN, Cookie: cookies["ork-b24@test.local"]! });
+    assert.equal(ok.status, 200);
+    assert.ok(ok.body.claim_id);
+    const resolved = await db.query(
+      `SELECT resolution, resolved_by::text FROM ork_b24_review_queue WHERE b24_task_id=$1`,
+      [taskId],
+    );
+    assert.ok(resolved.rows[0]?.resolution);
+    assert.equal(resolved.rows[0]!.resolution, "claim_created");
+    await flushAgentWebhook();
+    assert.ok(hookBodies.some((b) => b.event === "claim.created"));
+
+    const dup = await request(app)
+      .post(`/api/ork/admin/b24-review/${taskId}/reprocess`)
+      .set({ Origin: ORIGIN, Cookie: cookies["ork-b24@test.local"]! });
+    assert.equal(dup.status, 409);
+
+    await login("ork-staff@test.local");
+    const forbidden = await request(app)
+      .post(`/api/ork/admin/b24-review/${taskId}/reprocess`)
+      .set({ Origin: ORIGIN, Cookie: cookies["ork-staff@test.local"]! });
+    assert.equal(forbidden.status, 403);
+  });
+
+  it("admin dismiss resolves queue without claim; manager forbidden", async () => {
+    globalThis.__testTaskTitle = "претензия dismiss";
+    globalThis.__testResponsible = 77199;
+    const taskId = 910106;
+    await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(taskId) });
+    await waitFor(async () => {
+      const row = await db.query(`SELECT 1 FROM ork_b24_review_queue WHERE b24_task_id=$1 AND resolved_at IS NULL`, [taskId]);
+      return row.rows[0] ? true : null;
+    });
+
+    const ok = await request(app)
+      .post(`/api/ork/admin/b24-review/${taskId}/dismiss`)
+      .set({ Origin: ORIGIN, Cookie: cookies["ork-b24@test.local"]! });
+    assert.equal(ok.status, 200);
+    const row = await db.query<{ resolution: string }>(
+      `SELECT resolution FROM ork_b24_review_queue WHERE b24_task_id=$1`,
+      [taskId],
+    );
+    assert.equal(row.rows[0]?.resolution, "ignored");
+    const claim = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
+    assert.equal(claim.rows.length, 0);
+
+    await login("ork-staff@test.local");
+    const forbidden = await request(app)
+      .post(`/api/ork/admin/b24-review/${taskId}/dismiss`)
+      .set({ Origin: ORIGIN, Cookie: cookies["ork-staff@test.local"]! });
+    assert.equal(forbidden.status, 403);
   });
 });
 
