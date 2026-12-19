@@ -9,13 +9,17 @@ export type OrkStaffB24Member = {
   b24UserId: number;
 };
 
-/** Active ORK employees with a Bitrix24 user id (excluding client-only managers). */
+/**
+ * ORK employees eligible as Bitrix24 task executors for auto-claim (excluding client-only managers).
+ * LK users: status active or invited (not disabled); admin/director LK roles are never counted as staff.
+ */
 export async function listActiveOrkStaffB24Members(db: Db): Promise<OrkStaffB24Member[]> {
   const r = await db.query<{ user_id: string; full_name: string; b24_id: string }>(
     `SELECT u.id::text AS user_id, u.full_name, ${EFFECTIVE_USER_B24_SQL}::text AS b24_id
        FROM ork_profiles p
        JOIN users u ON u.id = p.user_id
-      WHERE p.active AND u.status = 'active'
+      WHERE p.active AND u.status IN ('active', 'invited')
+        AND u.role NOT IN ('admin', 'director')
         AND ${EFFECTIVE_USER_B24_SQL} IS NOT NULL
         AND (
           p.ork_role <> 'client_manager'

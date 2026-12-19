@@ -8,7 +8,8 @@ import type { ParsedB24Webhook } from "./parse";
 import { buildDedupKey, titleHasPretensionMarker } from "./parse";
 import { fetchB24Task } from "./task-fetch";
 import { fetchB24TaskComment } from "./comments";
-import { isOrkStaffB24Responsible } from "./staff";
+import { isOrkStaffB24Responsible, type OrkStaffB24Member } from "./staff";
+import type { FetchedB24Task } from "./task-fetch";
 import { loadAgentB24UserId } from "./settings";
 
 export async function tryClaimInboundDedup(pool: Pool, parsed: ParsedB24Webhook): Promise<boolean> {
@@ -89,6 +90,27 @@ export async function processB24TaskAdded(pool: Pool, taskId: number): Promise<v
     return;
   }
 
+  const result = await createAutoClaimFromB24Task(pool, taskId, task, staff!);
+  if (result?.outboxId) deliverSoon(pool, result.outboxId);
+  if (result) {
+    await onOrkB24ReviewResolved(pool, taskId);
+    await writeOrkAudit(pool, {
+      channel: "lk",
+      action: "b24.claim_draft_created",
+      target: String(taskId),
+      details: { claim_id: result.claimId },
+    });
+  }
+}
+
+export type AutoClaimFromB24Result = { claimId: string; outboxId: number | null };
+
+export async function createAutoClaimFromB24Task(
+  pool: Pool,
+  taskId: number,
+  task: FetchedB24Task,
+  staff: OrkStaffB24Member,
+): Promise<AutoClaimFromB24Result | null> {
   const settings = await loadOrkSettings(pool);
   const testMode = settings.globalTestMode;
   const claimNo = String(taskId);
@@ -112,8 +134,8 @@ export async function processB24TaskAdded(pool: Pool, taskId: number): Promise<v
         task.b24Url,
         task.createdAt,
         testMode,
-        staff!.userId,
-        staff!.fullName,
+        staff.userId,
+        staff.fullName,
         task.responsibleId,
       ],
     );
@@ -136,16 +158,7 @@ export async function processB24TaskAdded(pool: Pool, taskId: number): Promise<v
     return { claimId, outboxId };
   });
 
-  if (result?.outboxId) deliverSoon(pool, result.outboxId);
-  if (result) {
-    await onOrkB24ReviewResolved(pool, taskId);
-    await writeOrkAudit(pool, {
-      channel: "lk",
-      action: "b24.claim_draft_created",
-      target: String(taskId),
-      details: { claim_id: result.claimId },
-    });
-  }
+  return result;
 }
 
 async function enqueueCommentReadFailure(
