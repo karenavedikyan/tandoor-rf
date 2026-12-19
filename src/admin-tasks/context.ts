@@ -165,6 +165,32 @@ async function kbDraftContext(pool: Pool, row: AdminTaskRow): Promise<AdminTaskC
   };
 }
 
+async function syncReviewQueueFromB24(
+  pool: Pool,
+  taskId: number,
+  b24: { title: string | null; responsibleId: number | null; responsibleName: string | null },
+  review: { title: string; responsible_name: string; responsible_b24_id: string | null },
+): Promise<void> {
+  const queueTitle = review.title?.trim() || "";
+  const queueRespName = review.responsible_name?.trim() || "";
+  const queueRespId = review.responsible_b24_id ? Number(review.responsible_b24_id) : null;
+  const safeQueueRespId = Number.isSafeInteger(queueRespId) && queueRespId! > 0 ? queueRespId : null;
+
+  const newTitle = (b24.title?.trim() || queueTitle).slice(0, 500);
+  const newRespId = b24.responsibleId;
+  const newRespName = (b24.responsibleName?.trim() || queueRespName).slice(0, 200);
+
+  if (newTitle === queueTitle && newRespId === safeQueueRespId && newRespName === queueRespName) {
+    return;
+  }
+  await pool.query(
+    `UPDATE ork_b24_review_queue
+        SET title = $2, responsible_b24_id = $3, responsible_name = $4
+      WHERE b24_task_id = $1 AND resolved_at IS NULL`,
+    [taskId, newTitle, newRespId, newRespName],
+  );
+}
+
 async function orkReviewContext(pool: Pool, row: AdminTaskRow): Promise<AdminTaskContext> {
   const taskId = Number(row.dedupe_key);
   const q = await pool.query<{
@@ -177,13 +203,32 @@ async function orkReviewContext(pool: Pool, row: AdminTaskRow): Promise<AdminTas
     taskId,
   ]);
   const review = q.rows[0];
-  const b24Id = review?.responsible_b24_id ? Number(review.responsible_b24_id) : null;
-  const b24 = Number.isFinite(taskId) ? await fetchAdminB24TaskDetail(taskId, b24Id) : null;
-  const portalHref = Number.isFinite(taskId) ? buildReviewTaskPortalUrl(taskId, b24Id) : null;
+  const b24 = Number.isFinite(taskId) ? await fetchAdminB24TaskDetail(taskId) : null;
+
+  let displayTitle: string;
+  let displayResponsibleName: string;
+  let responsibleB24Id: number | null;
+
+  if (b24?.b24Loaded) {
+    displayTitle = b24.title?.trim() || review?.title?.trim() || `№${row.dedupe_key}`;
+    displayResponsibleName = b24.responsibleName?.trim() || review?.responsible_name?.trim() || "—";
+    const respId = b24.responsibleId;
+    responsibleB24Id = Number.isSafeInteger(respId) && respId! > 0 ? respId : null;
+    if (review) {
+      await syncReviewQueueFromB24(pool, taskId, b24, review);
+    }
+  } else {
+    displayTitle = review?.title?.trim() || `№${row.dedupe_key}`;
+    displayResponsibleName = review?.responsible_name?.trim() || "—";
+    const queueRespId = review?.responsible_b24_id ? Number(review.responsible_b24_id) : null;
+    responsibleB24Id = Number.isSafeInteger(queueRespId) && queueRespId! > 0 ? queueRespId : null;
+  }
+
+  const portalHref = Number.isFinite(taskId) ? buildReviewTaskPortalUrl(taskId, responsibleB24Id) : null;
 
   const facts: Array<{ label: string; value: string }> = [
-    { label: "Задача", value: review?.title?.trim() || `№${row.dedupe_key}` },
-    { label: "Исполнитель", value: review?.responsible_name?.trim() || "—" },
+    { label: "Задача", value: displayTitle },
+    { label: "Исполнитель", value: displayResponsibleName },
     { label: "Причина", value: b24ReviewReasonLabel(review?.reason || "") },
     { label: "Получено", value: fmtWhen(review?.received_at ?? null) },
   ];
@@ -192,13 +237,11 @@ async function orkReviewContext(pool: Pool, row: AdminTaskRow): Promise<AdminTas
     if (b24.deadlineLabel) facts.push({ label: "Крайний срок", value: b24.deadlineLabel });
     if (b24.attachmentsCount != null) facts.push({ label: "Вложения", value: String(b24.attachmentsCount) });
   } else {
-    facts.push({ label: "Битрикс24", value: "Текст задачи не загрузился, откройте её в Битрикс24" });
+    facts.push({ label: "Битрикс24", value: "данные из очереди, Б24 недоступен" });
   }
 
-  const responsibleId = review?.responsible_b24_id ? Number(review.responsible_b24_id) : null;
-  const responsibleB24Id = Number.isSafeInteger(responsibleId) && responsibleId! > 0 ? responsibleId : null;
   const eligibility = await assessB24AutoClaimEligibility(pool, {
-    title: review?.title?.trim() || "",
+    title: displayTitle,
     responsibleB24Id,
   });
 

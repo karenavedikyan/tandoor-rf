@@ -352,7 +352,7 @@ describe("admin tasks", { concurrency: false }, () => {
     assert.equal(ctxReview.body.context.question, "Это претензия клиента?");
     assert.ok(
       ctxReview.body.context.facts.some((f: { value: string }) =>
-        f.value.includes("Текст задачи не загрузился"),
+        f.value.includes("данные из очереди, Б24 недоступен"),
       ),
     );
     assert.ok(ctxReview.body.context.ext_link?.href);
@@ -564,6 +564,124 @@ describe("admin tasks", { concurrency: false }, () => {
       .set(headers(managerCookie))
       .send({});
     assert.equal(mgrForbidden.status, 403);
+
+    setOrkB24TransportForTests(undefined);
+  });
+
+  it("ork_review eligibility uses current B24 responsible, not stale queue", async () => {
+    const db = getPool()!;
+    const staffB24 = 882010;
+    const outsiderB24 = 882099;
+    const staffUser = await createTestUser({
+      databaseUrl: getIntegrationDatabaseUrl(),
+      email: "ork-review-b24-sync@test.local",
+      password: PASSWORD,
+      fullName: "Облучкова Катерина",
+      role: "manager",
+      status: "active",
+    });
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active)
+       VALUES ($1::uuid, 'ork_executor', $2, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET b24_user_id = $2, active = TRUE`,
+      [staffUser.id, staffB24],
+    );
+
+    const staleToStaffTaskId = 902200;
+    const staffToStaleTaskId = 902201;
+    await db.query(
+      `INSERT INTO ork_b24_review_queue (b24_task_id, title, responsible_b24_id, responsible_name, reason)
+       VALUES ($1, $2, $3, 'Лягушина (устар.)', 'pretension_executor_not_staff'),
+              ($4, $5, $6, 'Облучкова (устар.)', 'pretension_executor_not_staff')`,
+      [staleToStaffTaskId, "ПРЕТЕНЗ смена исполнителя", outsiderB24, staffToStaleTaskId, "ПРЕТЕНЗ обратный случай", staffB24],
+    );
+    await openAdminTask(db, "ork_review", String(staleToStaffTaskId), "Б24 sync", "Шаг", "/ork/claims", "ork");
+    await openAdminTask(db, "ork_review", String(staffToStaleTaskId), "Б24 sync обратный", "Шаг", "/ork/claims", "ork");
+    const staleAdminTask = (
+      await db.query<{ id: string }>(`SELECT id::text FROM admin_tasks WHERE dedupe_key = $1`, [String(staleToStaffTaskId)])
+    ).rows[0]!.id;
+    const reverseAdminTask = (
+      await db.query<{ id: string }>(`SELECT id::text FROM admin_tasks WHERE dedupe_key = $1`, [String(staffToStaleTaskId)])
+    ).rows[0]!.id;
+
+    const b24Tasks: Record<number, { title: string; responsibleId: number }> = {
+      [staleToStaffTaskId]: { title: "ПРЕТЕНЗ смена исполнителя", responsibleId: staffB24 },
+      [staffToStaleTaskId]: { title: "ПРЕТЕНЗ обратный случай", responsibleId: outsiderB24 },
+    };
+    const b24Users: Record<number, string> = {
+      [staffB24]: "Облучкова Катерина",
+      [outsiderB24]: "Лягушина И.",
+    };
+
+    setOrkB24TransportForTests(async (method, body) => {
+      if (method === "tasks.task.get") {
+        const taskId = Number((body as { taskId?: number }).taskId);
+        const t = b24Tasks[taskId];
+        if (!t) return { ok: false, code: "NOT_FOUND", message: "missing", retryable: false };
+        return {
+          ok: true,
+          result: {
+            task: {
+              ID: String(taskId),
+              TITLE: t.title,
+              RESPONSIBLE_ID: String(t.responsibleId),
+              CREATED_DATE: "2026-12-10T12:00:00+03:00",
+            },
+          },
+          next: null,
+          total: null,
+        };
+      }
+      if (method === "user.get") {
+        const id = Number((body as { id?: number }).id);
+        const name = b24Users[id];
+        if (!name) return { ok: false, code: "NOT_FOUND", message: "user", retryable: false };
+        const parts = name.split(" ");
+        return {
+          ok: true,
+          result: [{ ID: String(id), LAST_NAME: parts[0] ?? "", NAME: parts[1] ?? "" }],
+          next: null,
+          total: null,
+        };
+      }
+      return { ok: false, code: "NOT_FOUND", message: "method", retryable: false };
+    });
+    setOrkWebhookFetchForTests(async () => new Response("{}", { status: 200 }));
+
+    const ctxStale = await request(app)
+      .get(`/api/admin/tasks/${staleAdminTask}/context`)
+      .set(headers(adminCookie));
+    assert.equal(ctxStale.status, 200);
+    assert.ok(ctxStale.body.context.actions.some((a: { code: string }) => a.code === "create_claim"));
+    const executorFact = ctxStale.body.context.facts.find((f: { label: string }) => f.label === "Исполнитель");
+    assert.equal(executorFact?.value, "Облучкова Катерина");
+    const synced = await db.query<{ responsible_b24_id: string; responsible_name: string }>(
+      `SELECT responsible_b24_id::text, responsible_name FROM ork_b24_review_queue WHERE b24_task_id = $1`,
+      [staleToStaffTaskId],
+    );
+    assert.equal(Number(synced.rows[0]?.responsible_b24_id), staffB24);
+    assert.equal(synced.rows[0]?.responsible_name, "Облучкова Катерина");
+
+    const createRes = await request(app)
+      .post(`/api/admin/tasks/${staleAdminTask}/actions/create_claim`)
+      .set(headers(adminCookie))
+      .send({});
+    assert.equal(createRes.status, 200);
+    assert.equal(createRes.body.closed, true);
+
+    const ctxReverse = await request(app)
+      .get(`/api/admin/tasks/${reverseAdminTask}/context`)
+      .set(headers(adminCookie));
+    assert.equal(ctxReverse.status, 200);
+    assert.ok(!ctxReverse.body.context.actions.some((a: { code: string }) => a.code === "create_claim"));
+    assert.ok(
+      ctxReverse.body.context.facts.some(
+        (f: { label: string; value: string }) =>
+          f.label === "Создать рекламацию нельзя" && f.value.includes("сотрудников ОРК"),
+      ),
+    );
+    const reverseExecutor = ctxReverse.body.context.facts.find((f: { label: string }) => f.label === "Исполнитель");
+    assert.equal(reverseExecutor?.value, "Лягушина И.");
 
     setOrkB24TransportForTests(undefined);
   });
