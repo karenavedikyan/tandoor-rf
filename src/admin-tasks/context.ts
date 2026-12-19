@@ -1,4 +1,6 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
+
+type Db = Pool | PoolClient;
 import { toMskShort } from "../ork/format";
 import { loadAgentLinkStatus } from "../ork/agent-link-status";
 import { isUuidDedupeKey } from "./keys";
@@ -22,7 +24,7 @@ function fmtWhen(value: Date | string | null | undefined): string {
   return toMskShort(d);
 }
 
-async function kbDepartmentTitles(pool: Pool, codes: string[]): Promise<Map<string, string>> {
+async function kbDepartmentTitles(pool: Db, codes: string[]): Promise<Map<string, string>> {
   if (!codes.length) return new Map();
   const r = await pool.query<{ code: string; title: string }>(
     `SELECT code, title FROM kb_departments WHERE code = ANY($1::text[])`,
@@ -38,7 +40,7 @@ function kbAcceptAfterText(kind: string, uploadId: string | null): string {
   return "Вопрос закроется, Библиотекарь получит уведомление.";
 }
 
-async function kbQuestionContext(pool: Pool, row: AdminTaskRow): Promise<AdminTaskContext> {
+async function kbQuestionContext(pool: Db, row: AdminTaskRow): Promise<AdminTaskContext> {
   const r = await pool.query<{
     title: string;
     kind: string;
@@ -102,7 +104,7 @@ async function kbQuestionContext(pool: Pool, row: AdminTaskRow): Promise<AdminTa
   };
 }
 
-async function kbDraftContext(pool: Pool, row: AdminTaskRow): Promise<AdminTaskContext> {
+async function kbDraftContext(pool: Db, row: AdminTaskRow): Promise<AdminTaskContext> {
   const e = await pool.query<{
     title: string;
     body_text: string;
@@ -165,7 +167,7 @@ async function kbDraftContext(pool: Pool, row: AdminTaskRow): Promise<AdminTaskC
   };
 }
 
-async function orkReviewContext(pool: Pool, row: AdminTaskRow): Promise<AdminTaskContext> {
+async function orkReviewContext(pool: Db, row: AdminTaskRow): Promise<AdminTaskContext> {
   const taskId = Number(row.dedupe_key);
   const q = await pool.query<{
     title: string;
@@ -242,7 +244,7 @@ async function orkReviewContext(pool: Pool, row: AdminTaskRow): Promise<AdminTas
   };
 }
 
-async function orkDeliveryContext(pool: Pool): Promise<AdminTaskContext> {
+async function orkDeliveryContext(pool: Db): Promise<AdminTaskContext> {
   const pendingFailed = await pool.query<{ n: string }>(
     `SELECT COUNT(*)::text AS n FROM ork_agent_webhook_outbox WHERE status IN ('pending', 'failed') AND attempts > 0`,
   );
@@ -252,7 +254,7 @@ async function orkDeliveryContext(pool: Pool): Promise<AdminTaskContext> {
   const delivered = await pool.query<{ delivered_at: Date | null }>(
     `SELECT delivered_at FROM ork_agent_webhook_outbox WHERE status = 'delivered' ORDER BY delivered_at DESC NULLS LAST LIMIT 1`,
   );
-  const link = await loadAgentLinkStatus(pool);
+  const link = await loadAgentLinkStatus(pool as Pool);
   const err = failed.rows[0];
   const errLine = err
     ? `${fmtWhen(err.created_at)} · HTTP ${err.last_http_status ?? "—"}`
@@ -286,7 +288,7 @@ async function orkDeliveryContext(pool: Pool): Promise<AdminTaskContext> {
   };
 }
 
-async function orkOverdueContext(pool: Pool, row: AdminTaskRow): Promise<AdminTaskContext> {
+async function orkOverdueContext(pool: Db, row: AdminTaskRow): Promise<AdminTaskContext> {
   const r = await pool.query<{
     question: string;
     draft_text: string | null;
@@ -344,7 +346,7 @@ async function orkOverdueContext(pool: Pool, row: AdminTaskRow): Promise<AdminTa
   };
 }
 
-async function accessInviteContext(pool: Pool, row: AdminTaskRow): Promise<AdminTaskContext> {
+async function accessInviteContext(pool: Db, row: AdminTaskRow): Promise<AdminTaskContext> {
   const u = await pool.query<{ full_name: string; email: string; role: string; created_at: Date }>(
     `SELECT full_name, email, role, created_at FROM users WHERE id = $1::uuid`,
     [row.dedupe_key],
@@ -374,7 +376,7 @@ async function accessInviteContext(pool: Pool, row: AdminTaskRow): Promise<Admin
   };
 }
 
-export async function buildAdminTaskContext(pool: Pool, row: AdminTaskRow): Promise<AdminTaskContext | null> {
+export async function buildAdminTaskContext(pool: Db, row: AdminTaskRow): Promise<AdminTaskContext | null> {
   if (row.status !== "open") return null;
   if (!isUuidDedupeKey(row.dedupe_key) && row.kind !== "ork_review" && row.kind !== "ork_delivery" && row.kind !== "ork_overdue") {
     return null;

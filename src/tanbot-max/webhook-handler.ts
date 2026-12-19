@@ -38,6 +38,11 @@ import { loadCachedCatalogBotView } from "../tanbot/catalog-view-cache";
 import { readCatalogBrowseInput, buildCatalogBrowseReply } from "../tanbot/catalog-browse";
 import { isOrkApprovalCallbackPayload } from "../ork/messenger/update-parse";
 import { firstOrkMessengerDedup, handleOrkMaxCallback, handleOrkMaxPendingText } from "../ork/messenger/handlers";
+import { isAdminTaskCallbackPayload } from "../admin-tasks/messenger/update-parse";
+import {
+  firstAdminMessengerDedup,
+  handleAdminTaskMaxCallback,
+} from "../admin-tasks/messenger/handlers";
 import { resolveTanbotMaxMessageApi } from "../ork/messenger/tanbot-message-api";
 import { loadOrkConfig } from "../ork/config";
 
@@ -118,24 +123,33 @@ async function processUpdateInTransaction(
       await commitMaxUpdateReply(client, update.dedupKey, reply);
       return reply;
     }
-    if (
-      recipientChatType === "dialog" &&
-      update.updateType === "message_callback" &&
-      isOrkApprovalCallbackPayload(callbackPayload)
-    ) {
+    if (recipientChatType === "dialog" && update.updateType === "message_callback" && callbackPayload) {
       const account = await findAccountByMaxUserId(client, update.maxUserId);
       if (account) {
         const api = resolveTanbotMaxMessageApi(config.botToken, loadOrkConfig().messengerDeliveryEnabled);
-        if (api && (await firstOrkMessengerDedup(pool, `max:${update.dedupKey}`))) {
-          await handleOrkMaxCallback(pool, api, {
-            maxUserId: update.maxUserId,
-            callbackId: String(update.callbackId ?? `${update.maxUserId}:${update.dedupKey}`),
-            payload: callbackPayload!,
-            lkUserId: account.user_id,
-          });
+        if (isOrkApprovalCallbackPayload(callbackPayload)) {
+          if (api && (await firstOrkMessengerDedup(pool, `max:${update.dedupKey}`))) {
+            await handleOrkMaxCallback(pool, api, {
+              maxUserId: update.maxUserId,
+              callbackId: String(update.callbackId ?? `${update.maxUserId}:${update.dedupKey}`),
+              payload: callbackPayload,
+              lkUserId: account.user_id,
+            });
+          }
+          await commitMaxUpdateReply(client, update.dedupKey, null);
+          return null;
         }
-        await commitMaxUpdateReply(client, update.dedupKey, null);
-        return null;
+        if (isAdminTaskCallbackPayload(callbackPayload)) {
+          if (api && (await firstAdminMessengerDedup(pool, `adm:max:${update.dedupKey}`))) {
+            await handleAdminTaskMaxCallback(pool, api, {
+              callbackId: String(update.callbackId ?? `${update.maxUserId}:${update.dedupKey}`),
+              payload: callbackPayload,
+              lkUserId: account.user_id,
+            });
+          }
+          await commitMaxUpdateReply(client, update.dedupKey, null);
+          return null;
+        }
       }
     }
     if (unsignedVcfInfo !== undefined) {

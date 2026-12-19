@@ -14,8 +14,11 @@ import {
   isOrkAdminCopyOutboxEvent,
   isOrkExpertInformOutboxEvent,
   isOrkApprovalOutboxEvent,
+  isAdminTaskNotifyOutboxEvent,
 } from "../ork/messenger/outbox-presentation";
 import { recordOrkOutboxSent } from "../ork/messenger/delivery";
+import { adminTaskMessengerStillDue, recordAdminTaskOutboxSent } from "../admin-tasks/messenger/delivery";
+import { buildAdminTaskMaxOutboxDelivery } from "../admin-tasks/messenger/outbox-build";
 import { orkApprovalMessengerStillDue } from "../ork/messenger/outbox-guard";
 
 const MAX_ATTEMPTS = 8;
@@ -153,6 +156,19 @@ export async function processTanbotMaxNotificationOutbox(
         }
       }
 
+      if (isAdminTaskNotifyOutboxEvent(row.event_type)) {
+        const taskId = String(row.payload.taskId ?? "");
+        const stillDue = taskId ? await adminTaskMessengerStillDue(client, taskId) : false;
+        if (!stillDue) {
+          await client.query(
+            `UPDATE tanbot_notification_outbox SET status='cancelled', last_error_code='STALE_ADMIN_TASK' WHERE id=$1::uuid`,
+            [row.id],
+          );
+          result.cancelled += 1;
+          continue;
+        }
+      }
+
       let text: string;
       let inlineButtons: ReturnType<typeof withMaxMainMenuButton> | undefined;
       let shareUrl: string | undefined;
@@ -160,6 +176,10 @@ export async function processTanbotMaxNotificationOutbox(
         const orkDelivery = await buildOrkApprovalMaxOutboxDelivery(client, row.payload, config.appOrigin);
         text = orkDelivery.text;
         inlineButtons = orkDelivery.inlineButtons;
+      } else if (isAdminTaskNotifyOutboxEvent(row.event_type)) {
+        const adminDelivery = await buildAdminTaskMaxOutboxDelivery(client, row.payload, config.appOrigin);
+        text = adminDelivery.text;
+        inlineButtons = adminDelivery.inlineButtons;
       } else if (isOrkAdminCopyOutboxEvent(row.event_type) || isOrkExpertInformOutboxEvent(row.event_type)) {
         text = buildOrkAdminCopyOutboxText(row.payload).text;
         inlineButtons = undefined;
@@ -199,6 +219,21 @@ export async function processTanbotMaxNotificationOutbox(
             approvalId: String(row.payload.approvalId ?? ""),
             approverUserId: String(row.payload.approverUserId ?? row.user_id),
             notifyUserId: String(row.payload.notifyUserId ?? row.user_id),
+            channel: "max",
+            messengerUserId: account.max_user_id,
+            messageRef: mid,
+            chatRef: null,
+            idempotencyKey: row.idempotency_key,
+          });
+        }
+        if (isAdminTaskNotifyOutboxEvent(row.event_type) && account) {
+          const mid =
+            send.result && typeof send.result === "object"
+              ? (send.result as { message?: { body?: { mid?: string } } }).message?.body?.mid ?? null
+              : null;
+          await recordAdminTaskOutboxSent(client, {
+            taskId: String(row.payload.taskId ?? ""),
+            adminUserId: row.user_id,
             channel: "max",
             messengerUserId: account.max_user_id,
             messageRef: mid,
