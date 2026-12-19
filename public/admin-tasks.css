@@ -93,6 +93,10 @@
     align-items: stretch;
   }
 
+  .admin-tasks-item__body {
+    flex: 0 0 auto;
+  }
+
   .admin-tasks-item__actions {
     width: 100%;
   }
