@@ -4,12 +4,12 @@ import { notifyAdminsAboutTask } from "./notify";
 
 type Db = Pool | PoolClient;
 
-function isPool(db: Db): db is Pool {
-  return typeof (db as Pool).connect === "function";
+function isPoolClient(db: Db): db is PoolClient {
+  return typeof (db as PoolClient).release === "function";
 }
 
 async function withClient<T>(db: Db, fn: (client: PoolClient) => Promise<T>): Promise<T> {
-  if (!isPool(db)) return fn(db);
+  if (isPoolClient(db)) return fn(db);
   const client = await db.connect();
   try {
     return await fn(client);

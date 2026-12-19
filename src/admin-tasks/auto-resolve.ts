@@ -1,10 +1,12 @@
 import type { PoolClient } from "pg";
+import { isUuidDedupeKey } from "./keys";
 import type { AdminTaskRow } from "./service";
 import { resolveAdminTask } from "./service";
 
 export async function shouldResolveAdminTask(client: PoolClient, row: AdminTaskRow): Promise<boolean> {
   switch (row.kind) {
     case "kb_question": {
+      if (!isUuidDedupeKey(row.dedupe_key)) return false;
       const r = await client.query<{ state: string }>(
         `SELECT state FROM kb_questions WHERE id = $1::uuid`,
         [row.dedupe_key],
@@ -13,6 +15,7 @@ export async function shouldResolveAdminTask(client: PoolClient, row: AdminTaskR
       return !state || state !== "open";
     }
     case "kb_draft": {
+      if (!isUuidDedupeKey(row.dedupe_key)) return false;
       const r = await client.query<{ status: string }>(
         `SELECT status FROM kb_entries WHERE id = $1::uuid`,
         [row.dedupe_key],
@@ -48,6 +51,7 @@ export async function shouldResolveAdminTask(client: PoolClient, row: AdminTaskR
       return row0.overdue_webhook_at == null;
     }
     case "access_invite": {
+      if (!isUuidDedupeKey(row.dedupe_key)) return false;
       const r = await client.query<{ status: string }>(
         `SELECT status FROM users WHERE id = $1::uuid`,
         [row.dedupe_key],

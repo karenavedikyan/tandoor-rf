@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import request from "supertest";
 import type { PoolClient } from "pg";
 import { closePool, getPool, resetPoolForTests } from "../../src/db/pool";
 import { createTestUser, getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
+import { onKbQuestionDecided } from "../../src/admin-tasks/hooks";
 import { openAdminTask, resolveAdminTask } from "../../src/admin-tasks/service";
 import { runAdminTasksWorkerOnce, setAdminTaskClockForTests } from "../../src/admin-tasks/worker";
 import { createQuestion, decideQuestion } from "../../src/kb/service";
@@ -157,9 +159,26 @@ describe("admin tasks", { concurrency: false }, () => {
     loadOrkConfig();
   });
 
+  it("openAdminTask and hooks work on PoolClient inside a transaction", async () => {
+    const questionId = randomUUID();
+    await withClient(async (c) => {
+      const id = await openAdminTask(c, "kb_question", questionId, "В транзакции", "Шаг", "/kb/review", "kb");
+      assert.ok(id);
+      const again = await openAdminTask(c, "kb_question", questionId, "В транзакции", "Шаг", "/kb/review", "kb");
+      assert.equal(again, null);
+      await onKbQuestionDecided(c, questionId);
+      const row = await c.query<{ status: string }>(
+        `SELECT status FROM admin_tasks WHERE kind = 'kb_question' AND dedupe_key = $1`,
+        [questionId],
+      );
+      assert.equal(row.rows[0]?.status, "done");
+    });
+  });
+
   it("sends up to three daily reminders", async () => {
     const db = getPool()!;
-    const id = await openAdminTask(db, "kb_question", "q-rem", "Тест", "Шаг", "/kb/review", "kb");
+    const remKey = randomUUID();
+    const id = await openAdminTask(db, "kb_question", remKey, "Тест", "Шаг", "/kb/review", "kb");
     assert.ok(id);
     let base = Date.now();
     setAdminTaskClockForTests(() => new Date(base + 25 * 3600_000));
@@ -177,11 +196,12 @@ describe("admin tasks", { concurrency: false }, () => {
     await runAdminTasksWorkerOnce(db);
     const row4 = await db.query<{ notify_count: number }>(`SELECT notify_count FROM admin_tasks WHERE id = $1::uuid`, [id]);
     assert.equal(row4.rows[0]?.notify_count, 3);
-    await resolveAdminTask(db, "kb_question", "q-rem");
+    await resolveAdminTask(db, "kb_question", remKey);
     setAdminTaskClockForTests(() => new Date(base + 50 * 3600_000));
     await runAdminTasksWorkerOnce(db);
     const after = await db.query(
-      `SELECT COUNT(*)::text AS n FROM tt_lk_notifications WHERE idempotency_key LIKE 'admin-task:lk:kb_question:q-rem:reminder:%'`,
+      `SELECT COUNT(*)::text AS n FROM tt_lk_notifications WHERE idempotency_key LIKE $1`,
+      [`admin-task:lk:kb_question:${remKey}:reminder:%`],
     );
     assert.equal(after.rows[0]?.n, "0");
     setAdminTaskClockForTests(undefined);
