@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import type { Pool, PoolClient } from "pg";
+import { onOrkApprovalOverdueResolved } from "../admin-tasks/hooks";
 import { attemptAgentDelivery, buildDeliveryId, deliverSoon, enqueueAgentEvent } from "./agent-webhook";
 import { writeOrkAudit } from "./audit";
 import { loadOrkConfig } from "./config";
@@ -134,6 +135,7 @@ export async function finalizePendingApprovalFromDecisions(
     [approvalId, finalDecision, decidedAt],
   );
   await db.query(`DELETE FROM ork_approval_pending_replies WHERE approval_id=$1`, [approvalId]);
+  await onOrkApprovalOverdueResolved(db, approvalId);
 
   await db.query(
     `INSERT INTO ork_claim_events (claim_id, kind, text, approval_id, actor_user_id, actor_label, payload)
@@ -731,6 +733,7 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
       [input.approvalId, finalDecision, decidedAt],
     );
     await db.query("DELETE FROM ork_approval_pending_replies WHERE approval_id=$1", [input.approvalId]);
+    await onOrkApprovalOverdueResolved(db, input.approvalId);
     const claim = await db.query<{ b24_task_id: string; claim_no: string }>(
       "SELECT b24_task_id::text, claim_no FROM ork_claims WHERE id=$1::uuid",
       [approval.claim_id],
@@ -863,6 +866,7 @@ export async function cancelApproval(pool: Pool, approvalId: string): Promise<{ 
     if (row.status !== "pending") throw new OrkError(409, "ALREADY_DECIDED", "Решение уже принято, отмена невозможна.");
     await db.query("UPDATE ork_approvals SET status='cancelled', cancelled_at=NOW(), updated_at=NOW() WHERE id=$1", [approvalId]);
     await db.query("DELETE FROM ork_approval_pending_replies WHERE approval_id=$1", [approvalId]);
+    await onOrkApprovalOverdueResolved(db, approvalId);
     await db.query(
       `INSERT INTO ork_claim_events (claim_id, kind, text, approval_id, actor_label) VALUES ($1::uuid, 'approval_cancelled', 'Запрос отменён агентом', $2, 'ИИ-агент ОРК')`,
       [row.claim_id, approvalId],

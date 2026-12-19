@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { onOrkB24ReviewQueued, onOrkB24ReviewResolved } from "../../admin-tasks/hooks";
 import { buildDeliveryId, deliverSoon, enqueueAgentEvent } from "../agent-webhook";
 import { claimLkUrl, loadOrkSettings, withTx } from "../service";
 import { toMskIso } from "../format";
@@ -39,6 +40,7 @@ async function enqueueReview(
      WHERE ork_b24_review_queue.resolved_at IS NULL`,
     [task.taskId, task.title.slice(0, 500), task.responsibleId, task.responsibleName.slice(0, 200), reason.slice(0, 200)],
   );
+  await onOrkB24ReviewQueued(db, task.taskId);
 }
 
 function reviewReason(inStaff: boolean, hasPret: boolean): string {
@@ -136,6 +138,7 @@ export async function processB24TaskAdded(pool: Pool, taskId: number): Promise<v
 
   if (result?.outboxId) deliverSoon(pool, result.outboxId);
   if (result) {
+    await onOrkB24ReviewResolved(pool, taskId);
     await writeOrkAudit(pool, {
       channel: "lk",
       action: "b24.claim_draft_created",
