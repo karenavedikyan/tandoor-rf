@@ -2191,7 +2191,10 @@
     return titles[label] || label;
   }
 
-  function eventHeadline(e, titles, fallbackAgentTitle) {
+  function eventHeadline(e, titles, fallbackAgentTitle, approvals) {
+    if (e.kind === "approval_created" && window.OrkClaimTimelineUi) {
+      return window.OrkClaimTimelineUi.approvalCreatedHeadline(e, approvals);
+    }
     if (e.kind === "approval_created") return "Запрошено ваше решение";
     if (e.kind === "approval_route_changed") return "Путь согласования";
     var label = (e.actor_label || "").trim();
@@ -2210,6 +2213,9 @@
   }
 
   function eventBody(e) {
+    if (e.kind === "approval_created" && window.OrkClaimTimelineUi) {
+      return window.OrkClaimTimelineUi.approvalCreatedBody(e);
+    }
     if (e.kind === "approval_created") return "Запрос пришёл в ЛК и в мессенджер.";
     if (e.kind === "comment") {
       var p = e.payload || {};
@@ -2368,6 +2374,11 @@
   var SRV_RESP_LABELS = { investigating: "Выясняется", yes: "Да", no: "Нет" };
   var claimTimelineMode = "work";
   var claimTimelineExpanded = false;
+  var claimTimelineTextExpanded = {};
+  var claimTimelineRouteGroupExpanded = {};
+  var claimTimelinePendingNav = null;
+  var claimTimelineNavMap = {};
+  var claimTimelineUiClaimId = null;
   var claimActionPanel = null;
   var claimLifecycleModal = null;
   var claimFlashMessage = "";
@@ -2509,7 +2520,7 @@
         }).join("") + "</div>";
       }
       var tip = s.tooltip || (s.title && s.agent_title ? s.title + " — " + s.agent_title : s.title || "");
-      return '<li class="ork-stage-scale__step' + cls + '" title="' + esc(tip) + '"><span class="' + dotCls + '" aria-hidden="true"></span>' +
+      return '<li class="ork-stage-scale__step' + cls + '" data-stage-code="' + esc(s.code) + '" title="' + esc(tip) + '"><span class="' + dotCls + '" aria-hidden="true"></span>' +
         '<span class="ork-stage-scale__code">' + esc(s.code) + "</span>" +
         (s.title ? '<span class="ork-stage-scale__title">' + esc(s.title) + "</span>" : "") +
         meta + subs + "</li>";
@@ -2715,7 +2726,7 @@
     });
     if (!list.length) return '<p class="ork-muted">Пока нет записей агентов.</p>';
     return '<div class="ork-agent-grid">' + list.map(function (b) {
-      return '<article class="ork-agent-tile"><div class="ork-agent-tile__head"><div class="ork-agent-tile__title">' +
+      return '<article class="ork-agent-tile" data-agent-code="' + esc(b.agent || "") + '"><div class="ork-agent-tile__head"><div class="ork-agent-tile__title">' +
         '<span class="ork-agent-tile__icon" aria-hidden="true"></span>' + esc((b.title || b.agent || "Агент").trim()) +
         '</div><span class="ork-agent-tile__time">' + esc(fmtTimeShort(b.updated_at || b.created_at) || "") +
         '</span></div><div class="ork-pre">' + esc(String(b.text || "").trim()) + "</div></article>";
@@ -2852,7 +2863,7 @@
       var okHidden = !rowFb || rowFb.kind !== "ok";
       var errText = rowFb && rowFb.kind === "err" ? rowFb.text : "";
       var okText = rowFb && rowFb.kind === "ok" ? rowFb.text : "";
-      return '<div class="ork-route-step" data-route-step="' + esc(st.action_code) + '">' +
+      return '<div class="ork-route-step" data-route-step="' + esc(st.action_code) + '" data-route-stage="' + esc(st.stage_code || "") + '">' +
         '<span class="ork-route-dot' + dotCls + '" aria-hidden="true"></span>' +
         '<div class="ork-route-step__row">' +
         '<div class="ork-route-step__title"><span class="ork-route-step__code"><strong>' + esc(st.stage_code) + "</strong> " +
@@ -2938,7 +2949,7 @@
           '<span class="ork-approval-when">' + esc(when) + "</span></div></div>";
       }).join("");
       var stageHead = a.stage_name || a.stage_title || stageCode;
-      return '<div class="ork-approval-block"><p class="ork-approval-block__q"><span class="ork-approval-block__q-code" title="' +
+      return '<div class="ork-approval-block" data-approval-id="' + esc(a.id) + '"><p class="ork-approval-block__q"><span class="ork-approval-block__q-code" title="' +
         esc(stageCode) + '">' + esc(stageHead) + "</span>" + esc(a.question) + "</p>" + people + "</div>";
     }).join("");
   }
@@ -2949,7 +2960,7 @@
     return (events || []).filter(function (e) { return e.kind === "comment" && eventBody(e); }).length;
   }
 
-  function buildTimelineItems(events, agentBlocks, fallbackAgentTitle, commentsOnly, catalogTitles) {
+  function buildTimelineItems(events, agentBlocks, fallbackAgentTitle, commentsOnly, catalogTitles, approvals) {
     var titles = catalogTitles || blockTitleMap(agentBlocks);
     var items = [];
     var kinds = commentsOnly
@@ -2970,9 +2981,14 @@
       } else if (!body) return;
       items.push({
         at: e.created_at,
-        title: eventHeadline(e, titles, fallbackAgentTitle),
+        title: eventHeadline(e, titles, fallbackAgentTitle, approvals),
         text: body,
         eventKind: e.kind,
+        eventId: e.id,
+        approvalId: e.approval_id,
+        agentCode: e.agent_code,
+        payload: e.payload,
+        rawEvent: e,
         commentCategory: e.kind === "comment" && e.payload && e.payload.category ? e.payload.category : null,
       });
     });
@@ -2985,6 +3001,8 @@
           at: b.updated_at || b.created_at,
           title: blockTitle || (b.agent && titles[b.agent]) || resolveAgentDisplayName(fallbackAgentTitle, titles) || "Координатор",
           text: String(b.text || "").trim(),
+          eventKind: "agent_block",
+          agentCode: b.agent,
         });
       });
     }
@@ -2992,23 +3010,119 @@
     return items;
   }
 
+  function timelineTextLong(text) {
+    var s = String(text || "");
+    return s.length > 110 || s.indexOf("\n") >= 0;
+  }
+
+  function renderTimelineItemContent(it, data, itemKey, navKey, extraHtml) {
+    var ui = window.OrkClaimTimelineUi;
+    var nav = ui ? ui.resolveTimelineNav(it, data.can_view_approval_route) : null;
+    var dotCls = it.eventKind === "approval_created" ? " ork-timeline-item__dot--approval" : "";
+    var catBadge = it.commentCategory
+      ? '<span class="ork-comment-cat">' + esc(commentCategoryLabel(it.commentCategory)) + "</span>"
+      : "";
+    var longText = timelineTextLong(it.text);
+    var expanded = claimTimelineTextExpanded[itemKey];
+    var textCls = "ork-event-text" + (longText && !expanded ? " ork-event-text--clamp" : "");
+    var textToggle = longText
+      ? '<button type="button" class="pc-link ork-timeline-text-toggle" data-timeline-text-key="' + esc(itemKey) + '">' +
+        (expanded ? "Свернуть" : "Показать полностью") + "</button>"
+      : "";
+    var titleInner = '<strong class="ork-event-title">' + esc(it.title) + catBadge + "</strong>";
+    var navId = navKey || itemKey;
+    if (nav) claimTimelineNavMap[navId] = nav;
+    var titleHtml = nav
+      ? '<button type="button" class="ork-timeline-item__head-btn" data-timeline-nav="' + esc(navId) + '" aria-label="' +
+        esc(ui.navAriaLabel(nav, it.title)) + '">' + titleInner +
+        '<span class="ork-timeline-item__chev" aria-hidden="true"></span></button>'
+      : titleInner;
+    var liCls = "ork-timeline-item" + (nav ? " ork-timeline-item--nav" : "");
+    return '<li class="' + liCls + '" data-timeline-key="' + esc(itemKey) + '"><span class="ork-timeline-item__time">' +
+      esc(fmtTimeShort(it.at) || "—") +
+      '</span><span class="ork-timeline-item__rail"><span class="ork-timeline-item__dot' + dotCls + '"></span></span>' +
+      '<div class="ork-timeline-item__body">' + titleHtml +
+      '<div class="ork-event-text-wrap"><div class="' + textCls + '">' + esc(it.text) + "</div>" + textToggle + "</div>" +
+      (extraHtml || "") + "</div></li>";
+  }
+
+  function claimStickyScrollOffset() {
+    var topbar = document.getElementById("workspace-topbar");
+    return (topbar ? topbar.getBoundingClientRect().height : 0) + 8;
+  }
+
+  function flashClaimTarget(root, el) {
+    if (!el) return;
+    el.classList.remove("ork-timeline-flash");
+    void el.offsetWidth;
+    el.classList.add("ork-timeline-flash");
+    window.setTimeout(function () { el.classList.remove("ork-timeline-flash"); }, 1800);
+  }
+
+  function runTimelineNav(root, nav) {
+    if (!nav || !root) return;
+    var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    var el = nav.scrollTo ? root.querySelector(nav.scrollTo) : null;
+    if (el) {
+      var y = el.getBoundingClientRect().top + window.scrollY - claimStickyScrollOffset();
+      window.scrollTo({ top: Math.max(0, y), behavior: reduce ? "auto" : "smooth" });
+    }
+    var flashEl = nav.highlight ? root.querySelector(nav.highlight) : null;
+    if (!flashEl && nav.flashRoot) flashEl = root.querySelector(nav.flashRoot);
+    if (!flashEl) flashEl = el;
+    flashClaimTarget(root, flashEl);
+  }
+
+  function applyTimelineNav(data, nav) {
+    if (!nav) return;
+    if (nav.pane === "work" && claimPaneFromUrl() !== "work") {
+      var url = new URL(window.location.href);
+      url.searchParams.set("pane", "work");
+      window.history.replaceState({}, "", url);
+    }
+    if (nav.timelineMode) claimTimelineMode = nav.timelineMode;
+    if (nav.approvalsTab) claimApprovalsTab = nav.approvalsTab;
+    claimTimelinePendingNav = nav;
+    if (nav.needRoutePanel && data.can_view_approval_route && !claimApprovalRouteCache) {
+      request("/api/ork/claims/" + encodeURIComponent(data.claim.id) + "/approval-route").then(function (r) {
+        claimApprovalRouteCache = r;
+        renderClaim(data);
+      }).catch(function () { renderClaim(data); });
+      return;
+    }
+    renderClaim(data);
+  }
+
   function renderTimelineSection(data, c) {
+    claimTimelineNavMap = {};
     var commentN = countClaimComments(data.events);
     var catalogTitles = agentTitleMap(data, c);
-    var items = buildTimelineItems(data.events, c.agent_blocks, c.agent_title, claimTimelineMode === "comments", catalogTitles);
-    var total = items.length;
-    var visible = claimTimelineExpanded ? items : items.slice(0, 7);
+    var items = buildTimelineItems(
+      data.events, c.agent_blocks, c.agent_title, claimTimelineMode === "comments", catalogTitles, data.approvals,
+    );
+    var rows = window.OrkClaimTimelineUi
+      ? window.OrkClaimTimelineUi.packTimelineRows(items)
+      : items.map(function (it) { return { type: "single", item: it, key: it.at }; });
+    var total = rows.length;
+    var visible = claimTimelineExpanded ? rows : rows.slice(0, 7);
     var list = !visible.length
       ? '<li class="ork-muted">Пока записей нет.</li>'
-      : visible.map(function (it) {
-          var dotCls = it.eventKind === "approval_created" ? " ork-timeline-item__dot--approval" : "";
-          var catBadge = it.commentCategory
-            ? '<span class="ork-comment-cat">' + esc(commentCategoryLabel(it.commentCategory)) + "</span>"
-            : "";
-          return '<li class="ork-timeline-item"><span class="ork-timeline-item__time">' + esc(fmtTimeShort(it.at) || "—") +
-            '</span><span class="ork-timeline-item__rail"><span class="ork-timeline-item__dot' + dotCls + '"></span></span>' +
-            '<div><strong class="ork-event-title">' + esc(it.title) + catBadge + '</strong><div class="ork-event-text">' +
-            esc(it.text) + "</div></div></li>";
+      : visible.map(function (row) {
+          if (row.type === "single") return renderTimelineItemContent(row.item, data, row.key, row.key);
+          var ui = window.OrkClaimTimelineUi;
+          var groupOpen = claimTimelineRouteGroupExpanded[row.key];
+          var restHtml = "";
+          if (groupOpen && row.rest && row.rest.length) {
+            restHtml = '<ul class="ork-timeline-route-rest">' + row.rest.map(function (sub) {
+              return '<li class="ork-timeline-route-rest__item"><span class="ork-timeline-route-rest__time">' +
+                esc(fmtTimeShort(sub.at) || "—") + '</span><span class="ork-timeline-route-rest__text">' + esc(sub.text) +
+                "</span></li>";
+            }).join("") + "</ul>";
+          }
+          var moreLabel = groupOpen ? "Свернуть" : "ещё " + (ui ? ui.pluralRouteChanges(row.count) : row.count);
+          var toggleBtn = '<button type="button" class="pc-link ork-timeline-route-more" data-timeline-route-group="' +
+            esc(row.key) + '">' + esc(moreLabel) + "</button>";
+          return renderTimelineItemContent(row.lead, data, row.key + ":lead", row.key, restHtml + toggleBtn);
         }).join("");
     var more = !claimTimelineExpanded && total > 7
       ? '<button type="button" class="pc-link ork-link-more" data-claim-timeline-more>Показать все ' + total + "</button>"
@@ -3633,6 +3747,33 @@
         renderClaim(data);
       });
     }
+    root.querySelectorAll("[data-timeline-text-key]").forEach(function (btn) {
+      btn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        var key = btn.getAttribute("data-timeline-text-key") || "";
+        claimTimelineTextExpanded[key] = !claimTimelineTextExpanded[key];
+        renderClaim(data);
+      });
+    });
+    root.querySelectorAll("[data-timeline-route-group]").forEach(function (btn) {
+      btn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        var key = btn.getAttribute("data-timeline-route-group") || "";
+        claimTimelineRouteGroupExpanded[key] = !claimTimelineRouteGroupExpanded[key];
+        renderClaim(data);
+      });
+    });
+    root.querySelectorAll("[data-timeline-nav]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var key = btn.getAttribute("data-timeline-nav") || "";
+        applyTimelineNav(data, claimTimelineNavMap[key]);
+      });
+    });
+    if (claimTimelinePendingNav) {
+      var pendingNav = claimTimelinePendingNav;
+      claimTimelinePendingNav = null;
+      window.setTimeout(function () { runTimelineNav(root, pendingNav); }, 0);
+    }
     var srvSave = document.getElementById("ork-srv-save");
     if (srvSave) {
       srvSave.addEventListener("click", function () {
@@ -3887,6 +4028,11 @@
       return;
     }
     var c = data.claim;
+    if (claimTimelineUiClaimId !== c.id) {
+      claimTimelineUiClaimId = c.id;
+      claimTimelineTextExpanded = {};
+      claimTimelineRouteGroupExpanded = {};
+    }
     var mine = (data.approvals || []).filter(function (a) { return a.mine; });
     var showFull = data.card_mode !== "approver";
     var pane = showFull ? claimPaneFromUrl() : "work";
@@ -3915,8 +4061,8 @@
       var paneHtml = "";
       if (pane === "work") {
         paneHtml = '<div class="ork-claim-pane">' + renderExpertRequestCard(data) +
-          '<section class="ork-claim-card"><h2 class="ork-h2">Агенты</h2>' + renderAgentBlocks(c.agent_blocks) + "</section>" +
-          '<section class="ork-claim-card"><h2 class="ork-h2">Черновики агентов</h2>' + renderDraftsSection(data) + "</section>" +
+          '<section class="ork-claim-card" id="ork-claim-agents"><h2 class="ork-h2">Агенты</h2>' + renderAgentBlocks(c.agent_blocks) + "</section>" +
+          '<section class="ork-claim-card" id="ork-claim-drafts"><h2 class="ork-h2">Черновики агентов</h2>' + renderDraftsSection(data) + "</section>" +
           '<section class="ork-claim-card" id="ork-claim-approvals">' + renderApprovalsSection(data) + "</section>" +
           renderTimelineSection(data, c) + managerViewCard(mv, data) + "</div>";
       } else if (pane === "analysis") {
