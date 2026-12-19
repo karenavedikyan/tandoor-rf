@@ -31,6 +31,9 @@ export type AdminTaskRow = {
   done_at: Date | null;
   last_notified_at: Date | null;
   notify_count: number;
+  result_text: string | null;
+  done_by: string | null;
+  done_channel: string | null;
 };
 
 function rowFromRecord(row: Record<string, unknown>): AdminTaskRow {
@@ -47,20 +50,31 @@ function rowFromRecord(row: Record<string, unknown>): AdminTaskRow {
     done_at: (row.done_at as Date | null) ?? null,
     last_notified_at: (row.last_notified_at as Date | null) ?? null,
     notify_count: Number(row.notify_count ?? 0),
+    result_text: row.result_text != null ? String(row.result_text) : null,
+    done_by: row.done_by ? String(row.done_by) : null,
+    done_channel: row.done_channel != null ? String(row.done_channel) : null,
   };
 }
 
-export function serializeAdminTask(row: AdminTaskRow): Record<string, unknown> {
+export function serializeAdminTask(
+  row: AdminTaskRow,
+  opts?: { subject?: string; resolutionLine?: string; doneByName?: string | null },
+): Record<string, unknown> {
+  const subject = opts?.subject ?? row.title;
   return {
     id: row.id,
     kind: row.kind,
     source: row.source,
     title: row.title,
+    subject,
     todo: row.todo,
     path: row.path,
     status: row.status,
     created_at: row.created_at.toISOString(),
     done_at: row.done_at ? row.done_at.toISOString() : null,
+    result_text: row.result_text,
+    done_by_name: opts?.doneByName ?? null,
+    resolution_line: opts?.resolutionLine ?? null,
   };
 }
 
@@ -119,14 +133,16 @@ export async function markAdminTaskDoneById(db: Db, taskId: string): Promise<boo
 
 export async function listAdminTasks(db: Db): Promise<{ open: AdminTaskRow[]; done: AdminTaskRow[] }> {
   const r = await db.query(
-    `SELECT id::text, kind, dedupe_key, source, title, todo, path, status, created_at, done_at, last_notified_at, notify_count
+    `SELECT id::text, kind, dedupe_key, source, title, todo, path, status, created_at, done_at, last_notified_at, notify_count,
+            result_text, done_by::text, done_channel
        FROM admin_tasks
       WHERE status = 'open'
       ORDER BY created_at DESC
       LIMIT 200`,
   );
   const done = await db.query(
-    `SELECT id::text, kind, dedupe_key, source, title, todo, path, status, created_at, done_at, last_notified_at, notify_count
+    `SELECT id::text, kind, dedupe_key, source, title, todo, path, status, created_at, done_at, last_notified_at, notify_count,
+            result_text, done_by::text, done_channel
        FROM admin_tasks
       WHERE status = 'done'
       ORDER BY done_at DESC NULLS LAST, created_at DESC
@@ -140,12 +156,33 @@ export async function listAdminTasks(db: Db): Promise<{ open: AdminTaskRow[]; do
 
 export async function getAdminTaskById(db: Db, taskId: string): Promise<AdminTaskRow | null> {
   const r = await db.query(
-    `SELECT id::text, kind, dedupe_key, source, title, todo, path, status, created_at, done_at, last_notified_at, notify_count
+    `SELECT id::text, kind, dedupe_key, source, title, todo, path, status, created_at, done_at, last_notified_at, notify_count,
+            result_text, done_by::text, done_channel
        FROM admin_tasks WHERE id = $1::uuid`,
     [taskId],
   );
   const row = r.rows[0];
   return row ? rowFromRecord(row as Record<string, unknown>) : null;
+}
+
+export async function applyAdminTaskOutcome(
+  db: Db,
+  taskId: string,
+  opts: { resultText: string; close: boolean; doneBy: string; doneChannel: string },
+): Promise<void> {
+  if (opts.close) {
+    await db.query(
+      `UPDATE admin_tasks
+          SET status = 'done', done_at = COALESCE(done_at, NOW()), result_text = $2, done_by = $3::uuid, done_channel = $4
+        WHERE id = $1::uuid`,
+      [taskId, opts.resultText, opts.doneBy, opts.doneChannel],
+    );
+    return;
+  }
+  await db.query(
+    `UPDATE admin_tasks SET result_text = $2, done_by = $3::uuid, done_channel = $4 WHERE id = $1::uuid AND status = 'open'`,
+    [taskId, opts.resultText, opts.doneBy, opts.doneChannel],
+  );
 }
 
 export async function sendAdminTaskReminder(client: PoolClient, row: AdminTaskRow, deliverySuffix: string): Promise<void> {

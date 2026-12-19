@@ -9,11 +9,12 @@
     <link rel="stylesheet" href="/fonts/exo-2/fonts.css" />
     <link rel="stylesheet" href="/brand/legacy-shell.css" />
     <link rel="stylesheet" href="/clients.css" />
+    <link rel="stylesheet" href="/client-card-prototype.css" />
     <link rel="stylesheet" href="/brand/cabinet.css" />
     <link rel="stylesheet" href="/ork.css" />
     <link rel="stylesheet" href="/admin-tasks.css" />
   </head>
-  <body class="legacy-body work-page ork-page admin-tasks-page">
+  <body class="legacy-body work-page ork-page admin-tasks-page client-card-page">
     <div class="legacy-app">
       <div id="workspace-sidebar"></div>
       <button type="button" class="legacy-backdrop" id="legacy-backdrop" hidden aria-label="Закрыть меню"></button>
@@ -24,36 +25,36 @@
             <h1 class="clients-page-title">Задачи администратору</h1>
             <p class="ork-page-subtitle">Дела, где нужно ваше действие. Уведомления приходят по настройкам профиля.</p>
           </header>
-          <div id="at-access" class="clients-hidden" role="alert"></div>
+          <div id="at-access" class="clients-hidden ork-empty" role="alert"></div>
           <div id="at-app" class="admin-tasks-grid clients-hidden">
-            <section class="admin-tasks-main">
-              <div class="admin-tasks-tabs" role="tablist">
-                <button type="button" class="admin-tasks-tab admin-tasks-tab--active" data-at-tab="open" role="tab" aria-selected="true">
-                  Ждут вас (<span id="at-open-count">0</span>)
+            <section class="ork-panel admin-tasks-panel">
+              <div class="ork-subtabs admin-tasks-tabs" role="tablist">
+                <button type="button" class="ork-subtabs__btn ork-subtabs__btn--active" data-at-tab="open" role="tab" aria-selected="true">
+                  Ждут вас <span class="ork-tab-count" id="at-open-count">0</span>
                 </button>
-                <button type="button" class="admin-tasks-tab" data-at-tab="done" role="tab" aria-selected="false">
-                  Выполнены (<span id="at-done-count">0</span>)
+                <button type="button" class="ork-subtabs__btn" data-at-tab="done" role="tab" aria-selected="false">
+                  Выполнены <span class="ork-tab-count" id="at-done-count">0</span>
                 </button>
               </div>
-              <div id="at-list-open" class="admin-tasks-list" role="tabpanel"></div>
-              <div id="at-list-done" class="admin-tasks-list clients-hidden" role="tabpanel" hidden></div>
+              <ul id="at-list-open" class="admin-tasks-list" role="tabpanel"></ul>
+              <ul id="at-list-done" class="admin-tasks-list clients-hidden" role="tabpanel" hidden></ul>
             </section>
             <aside class="admin-tasks-aside" aria-label="Справка по уведомлениям">
-              <section class="ork-card admin-tasks-preview">
+              <section class="ork-panel admin-tasks-preview">
                 <h2 class="ork-h2">Как придёт сообщение</h2>
-                <div class="admin-tasks-preview-tabs" role="tablist">
-                  <button type="button" class="admin-tasks-preview-tab admin-tasks-preview-tab--active" data-at-preview="max">MAX</button>
-                  <button type="button" class="admin-tasks-preview-tab" data-at-preview="telegram">Telegram</button>
-                  <button type="button" class="admin-tasks-preview-tab" data-at-preview="bell">Колокольчик</button>
+                <div class="ork-segment admin-tasks-preview-segment" role="tablist" aria-label="Канал предпросмотра">
+                  <button type="button" class="ork-segment__btn ork-segment__btn--active" data-at-preview="max">MAX</button>
+                  <button type="button" class="ork-segment__btn" data-at-preview="telegram">Telegram</button>
+                  <button type="button" class="ork-segment__btn" data-at-preview="bell">Колокольчик</button>
                 </div>
                 <pre id="at-preview-text" class="admin-tasks-preview__text"></pre>
               </section>
-              <section class="ork-card admin-tasks-channels">
+              <section class="ork-panel admin-tasks-channels">
                 <h2 class="ork-h2">Куда приходит</h2>
                 <ul id="at-channels" class="admin-tasks-channels__list"></ul>
                 <p><a href="/profile#messenger-accounts">Настроить в профиле</a></p>
               </section>
-              <section class="ork-card admin-tasks-rules">
+              <section class="ork-panel admin-tasks-rules">
                 <h2 class="ork-h2">Правила</h2>
                 <ul class="admin-tasks-rules__list">
                   <li>Одно сообщение на дело при появлении.</li>

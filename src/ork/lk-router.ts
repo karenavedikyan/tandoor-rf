@@ -90,6 +90,7 @@ import {
   updateSecondRule,
 } from "./approval-settings";
 import { loadAgentLinkStatus } from "./agent-link-status";
+import { retryFailedAgentWebhookDeliveries } from "./agent-link-retry";
 import { listOpenB24ReviewItems } from "./b24-events/review-list";
 import { enqueueAgentEvent, buildDeliveryId } from "./agent-webhook";
 import { loadOrkAgentTitleCatalog } from "./agents-catalog";
@@ -533,16 +534,7 @@ export function createOrkLkRouter(): express.Router {
   router.get("/agent-link", handle(async ({ pool }) => loadAgentLinkStatus(pool)));
 
   router.post("/agent-link/retry", handle(async ({ pool, actor }) => {
-    const settings = await loadOrkSettings(pool);
-    if (settings.executor === "cowork") {
-      throw new OrkError(409, "EXECUTOR_INACTIVE", "Повторная доставка агентам недоступна: работает Cowork.");
-    }
-    const r = await pool.query<{ id: string }>(
-      `UPDATE ork_agent_webhook_outbox SET status='pending', attempts=0, next_attempt_at=NOW(), locked_until=NULL, updated_at=NOW()
-        WHERE status='failed' RETURNING id::text`,
-    );
-    if (!r.rowCount) throw new OrkError(409, "NOT_FAILED", "Нет недоставленных событий.");
-    await writeOrkAudit(pool, { channel: "lk", action: "agent_link.retry", actorUserId: actor.userId });
+    await retryFailedAgentWebhookDeliveries(pool, actor.userId);
     return loadAgentLinkStatus(pool);
   }));
 

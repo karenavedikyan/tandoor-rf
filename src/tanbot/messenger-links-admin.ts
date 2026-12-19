@@ -57,7 +57,7 @@ export type MessengerLinkSearchResult = {
   links: MessengerLinkRowDto[];
 };
 
-function positionLabel(role: string): string {
+export function lkUserRoleLabel(role: string): string {
   return LK_ROLE_LABELS[role] ?? role;
 }
 
@@ -181,7 +181,7 @@ function toDto(row: AccountRow, profileIds: Set<string>, phoneSearch: boolean): 
     holder: {
       id: row.user_id,
       fullName: row.full_name,
-      position: positionLabel(row.role),
+      position: lkUserRoleLabel(row.role),
     },
     mismatch: phoneSearch && !profileIds.has(row.user_id),
   };
@@ -200,7 +200,7 @@ export async function searchMessengerLinks(client: PoolClient, rawQuery: string)
     const profilePeople = profiles.map((p) => ({
       id: p.id,
       fullName: p.full_name,
-      position: positionLabel(p.role),
+      position: lkUserRoleLabel(p.role),
     }));
     const profileIds = new Set(profilePeople.map((p) => p.id));
     const userIds = profilePeople.map((p) => p.id);

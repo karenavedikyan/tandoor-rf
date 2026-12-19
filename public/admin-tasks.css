@@ -1,7 +1,3 @@
-.admin-tasks-layout {
-  max-width: 1120px;
-}
-
 .admin-tasks-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(260px, 320px);
@@ -15,79 +11,214 @@
   }
 }
 
-.admin-tasks-tabs {
-  display: flex;
-  gap: 0.5rem;
-  margin-bottom: 0.75rem;
-  flex-wrap: wrap;
-}
-
-.admin-tasks-tab {
-  border: 1px solid var(--shell-border, #d8dee6);
-  background: var(--shell-surface, #fff);
-  border-radius: 8px;
-  padding: 0.45rem 0.75rem;
-  font: inherit;
-  cursor: pointer;
-}
-
-.admin-tasks-tab--active {
-  background: var(--shell-nav-active-bg, #eef5e7);
-  border-color: #b9cf9f;
+.admin-tasks-panel .ork-subtabs {
+  margin-bottom: 12px;
 }
 
 .admin-tasks-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.65rem;
+  list-style: none;
+  margin: 12px -18px -16px;
+  padding: 0;
 }
 
 .admin-tasks-item {
-  border: 1px solid var(--shell-border, #d8dee6);
-  border-radius: 10px;
-  padding: 0.75rem;
-  background: var(--shell-surface, #fff);
+  padding: 14px 18px;
+  border-top: 1px solid var(--rf-border);
+  color: var(--rf-text);
 }
 
-.admin-tasks-item__head {
+.admin-tasks-item__row {
   display: flex;
-  gap: 0.5rem;
+  flex-wrap: wrap;
   align-items: flex-start;
-  margin-bottom: 0.35rem;
+  justify-content: space-between;
+  gap: 12px 16px;
 }
 
-.admin-tasks-item__source {
-  flex: 0 0 auto;
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--shell-subtitle-muted, #596774);
-  border: 1px solid #d8dee6;
-  border-radius: 6px;
-  padding: 0.1rem 0.35rem;
+.admin-tasks-item:first-child {
+  border-top: 0;
+}
+
+.admin-tasks-list .ork-empty {
+  padding: 14px 18px;
+  color: var(--rf-text-muted);
+}
+
+.admin-tasks-item--expanded {
+  background: var(--rf-green-soft);
+}
+
+.admin-tasks-item__body {
+  flex: 1 1 200px;
+  min-width: 0;
 }
 
 .admin-tasks-item__title {
-  font-weight: 600;
-  margin: 0;
+  font-weight: 700;
+  margin: 0 0 4px;
   font-size: 0.95rem;
+  color: var(--rf-text);
 }
 
 .admin-tasks-item__meta {
-  font-size: 0.8rem;
-  color: var(--shell-subtitle-muted, #596774);
-  margin: 0.2rem 0 0.5rem;
+  font-size: 0.82rem;
+  color: var(--rf-text-muted);
+  margin: 0 0 8px;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.admin-tasks-item__subject {
+  margin: 0 0 6px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--rf-text);
 }
 
 .admin-tasks-item__todo {
-  margin: 0 0 0.65rem;
+  margin: 0;
   font-size: 0.88rem;
+  color: var(--rf-text-muted);
+}
+
+.admin-tasks-item__result {
+  margin: 8px 0 0;
+  font-size: 0.88rem;
+  color: var(--rf-text);
 }
 
 .admin-tasks-item__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  align-items: center;
+  gap: 12px;
+  flex: 0 0 auto;
+}
+
+.admin-tasks-item__actions .pc-link {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  text-align: inherit;
+}
+
+@media (max-width: 640px) {
+  .admin-tasks-item__row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .admin-tasks-item__body {
+    flex: 0 0 auto;
+  }
+
+  .admin-tasks-item__actions {
+    width: 100%;
+  }
+
+  .admin-tasks-item__actions .workspace-button {
+    width: 100%;
+  }
+
+  .admin-tasks-decision__actions .workspace-button {
+    width: 100%;
+  }
+}
+
+.admin-tasks-detail {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--rf-border);
+  font-size: 0.88rem;
+}
+
+.admin-tasks-detail__heading {
+  margin: 0 0 8px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--rf-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.admin-tasks-facts {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 10px 0 12px;
+  font-size: 0.86rem;
+}
+
+.admin-tasks-facts th,
+.admin-tasks-facts td {
+  border: 1px solid var(--rf-border);
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.admin-tasks-facts th {
+  width: 38%;
+  font-weight: 600;
+  color: var(--rf-text-muted);
+  background: var(--rf-surface-muted);
+}
+
+.admin-tasks-quote {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--rf-primary);
+  background: var(--rf-surface-muted);
+  border-radius: 0 var(--rf-radius) var(--rf-radius) 0;
+}
+
+.admin-tasks-quote cite {
+  display: block;
+  font-style: normal;
+  font-weight: 600;
+  font-size: 0.82rem;
+  margin-bottom: 6px;
+  color: var(--rf-text-muted);
+}
+
+.admin-tasks-quote p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.admin-tasks-decision__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 10px;
+}
+
+.admin-tasks-decision__hints {
+  margin: 0 0 12px;
+  padding-left: 1.1rem;
+  color: var(--rf-text-muted);
+  font-size: 0.84rem;
+}
+
+.admin-tasks-decision__footer {
+  margin: 0;
+  font-size: 0.84rem;
+}
+
+.admin-tasks-decision__placeholder {
+  margin: 0 0 10px;
+  color: var(--rf-text-muted);
+  font-size: 0.84rem;
+}
+
+.admin-tasks-detail__error {
+  margin: 10px 0 0;
+  color: var(--rf-danger, #c0392b);
+}
+
+.admin-tasks-detail__note {
+  margin: 10px 0 0;
+  color: var(--rf-primary);
+  font-weight: 600;
 }
 
 .admin-tasks-preview__text {
@@ -97,35 +228,20 @@
   line-height: 1.35;
   margin: 0;
   padding: 0.65rem;
-  border-radius: 8px;
-  background: #f6f8fa;
-  border: 1px solid #e3e8ee;
+  border-radius: var(--rf-radius);
+  background: var(--rf-surface-muted);
+  border: 1px solid var(--rf-border);
+  color: var(--rf-text);
   max-height: 220px;
   overflow: auto;
 }
 
-.admin-tasks-preview-tabs {
-  display: flex;
-  gap: 0.35rem;
-  margin-bottom: 0.5rem;
+.admin-tasks-preview-segment {
+  margin-top: 0;
 }
 
-.admin-tasks-preview-tab {
-  border: 1px solid #d8dee6;
-  background: #fff;
-  border-radius: 6px;
-  padding: 0.25rem 0.5rem;
-  font: inherit;
-  font-size: 0.8rem;
-  cursor: pointer;
-}
-
-.admin-tasks-preview-tab--active {
-  background: var(--shell-nav-active-bg, #eef5e7);
-}
-
-.admin-tasks-aside .ork-card {
-  margin-bottom: 0.75rem;
+.admin-tasks-aside .ork-panel:last-child {
+  margin-bottom: 0;
 }
 
 .admin-tasks-channels__list,
@@ -133,10 +249,15 @@
   margin: 0;
   padding-left: 1.1rem;
   font-size: 0.88rem;
+  color: var(--rf-text);
 }
 
-.admin-tasks-empty {
-  color: var(--shell-subtitle-muted, #596774);
-  font-size: 0.9rem;
-  margin: 0.5rem 0;
+.admin-tasks-channels a {
+  color: var(--rf-primary);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.admin-tasks-channels a:hover {
+  color: var(--rf-primary-hover);
 }
