@@ -90,6 +90,7 @@ import {
   updateSecondRule,
 } from "./approval-settings";
 import { loadAgentLinkStatus } from "./agent-link-status";
+import { dismissB24ReviewQueueTask, reprocessB24ReviewQueueTask } from "./b24-events/review-admin";
 import { listOpenB24ReviewItems } from "./b24-events/review-list";
 import { enqueueAgentEvent, buildDeliveryId } from "./agent-webhook";
 import { loadOrkAgentTitleCatalog } from "./agents-catalog";
@@ -1599,6 +1600,18 @@ export function createOrkLkRouter(): express.Router {
   router.get("/admin/b24-review", handle(async ({ pool }) => ({
     items: await listOpenB24ReviewItems(pool),
   }), { admin: true }));
+
+  router.post("/admin/b24-review/:taskId/reprocess", handle(async ({ pool, actor, req }) => {
+    const taskId = Number(req.params.taskId);
+    if (!Number.isSafeInteger(taskId) || taskId <= 0) throw new OrkError(404, "NOT_FOUND", "Задача не найдена.");
+    return reprocessB24ReviewQueueTask(pool, taskId, actor.userId);
+  }, { admin: true }));
+
+  router.post("/admin/b24-review/:taskId/dismiss", handle(async ({ pool, actor, req }) => {
+    const taskId = Number(req.params.taskId);
+    if (!Number.isSafeInteger(taskId) || taskId <= 0) throw new OrkError(404, "NOT_FOUND", "Задача не найдена.");
+    return dismissB24ReviewQueueTask(pool, taskId, actor.userId);
+  }, { admin: true }));
 
   router.get("/admin/settings", handle(async ({ pool }) => loadOrkSettings(pool), { admin: true }));
 
