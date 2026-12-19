@@ -235,6 +235,10 @@
       : "";
     // Rendered only after /api/ork/me confirms access (server remains authoritative).
     var orkLink = '<span id="ork-nav-slot" data-active="' + (active === "ork" ? "1" : "") + '" hidden></span>';
+    var adminTasksNavSlot =
+      effectiveUser && effectiveUser.role === "admin"
+        ? '<span id="admin-tasks-nav-slot" hidden></span>'
+        : "";
     var workspaceLink = showAccessWorkspace && (!launch || launch.navigation.substitution)
       ? navLink("/access", "Назначения ассистентам", "substitution", active, "access-workspace")
       : "";
@@ -258,6 +262,7 @@
       kbReviewSlot +
       tanTrackerLink +
       orkLink +
+      adminTasksNavSlot +
       internalCatalogLink +
       workspaceLink +
       "</nav>" +
@@ -865,8 +870,16 @@
   };
 
   function syncAdminTasksNav() {
+    var slot = document.getElementById("admin-tasks-nav-slot");
     var user = getEffectiveUser(actorUser);
-    if (!user || user.role !== "admin" || !api) return;
+    if (!slot || !user || user.role !== "admin" || !api) return;
+    var active = orkSidebarActiveKey();
+    var el = document.createElement("div");
+    el.innerHTML = navLink("/admin/tasks", "Задачи администратору", "work", active, "admin-tasks", {
+      badgeHtml: '<span class="ork-nav-count" id="admin-tasks-nav-badge" hidden></span>',
+      badgeCount: 0,
+    });
+    slot.parentNode.replaceChild(el.firstChild, slot);
     api
       .apiRequest("/api/admin/tasks")
       .then(function (r) {
@@ -900,10 +913,6 @@
       var outsideLinks = [];
       if (menu.messengerLinks) {
         outsideLinks.push(navLink("/messenger-links", "Привязки мессенджеров", "orkMessengerLinks", active, "messenger-links"));
-        outsideLinks.push(navLink("/admin/tasks", "Задачи администратору", "work", active, "admin-tasks", {
-          badgeHtml: '<span class="ork-nav-count" id="admin-tasks-nav-badge" hidden></span>',
-          badgeCount: 0,
-        }));
       }
       if (menu.profile !== false) outsideLinks.push(navLink("/profile", "Мой профиль", "profile", active, "profile"));
       var html = "";
