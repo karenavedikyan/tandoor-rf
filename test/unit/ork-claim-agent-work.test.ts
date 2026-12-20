@@ -190,6 +190,7 @@ describe("buildClaimAgentWork", () => {
           to_role: "менеджер",
           addressee_user_id: "addr-1",
           agent_code: "coordinator",
+          created_at: "2026-12-10T13:00:00+03:00",
         },
       }),
     );
@@ -208,6 +209,31 @@ describe("buildClaimAgentWork", () => {
     assert.equal(r.summary.total, 2);
     assert.equal(r.summary.working, 1);
     assert.equal(r.summary.done, 1);
+  });
+
+  it("openQuestion without agent block adds synthetic waiting row", () => {
+    const r = buildClaimAgentWork(
+      base({
+        agentBlocks: [],
+        currentAgentCode: "coordinator",
+        openQuestion: {
+          text: "Нужен срок",
+          to_name: "Адресат",
+          to_role: "исполнитель",
+          addressee_user_id: "addr-2",
+          agent_code: "coordinator",
+          created_at: "2026-12-11T10:00:00+03:00",
+        },
+      }),
+    );
+    assert.equal(r.rows.length, 1);
+    assert.equal(r.rows[0]!.agent_code, "coordinator");
+    assert.equal(r.rows[0]!.status, "waiting");
+    assert.equal(r.rows[0]!.text_label, "question");
+    assert.equal(r.rows[0]!.task, null);
+    assert.equal(r.rows[0]!.at, "2026-12-11T10:00:00+03:00");
+    assert.equal(r.summary.waiting, 1);
+    assert.equal(r.summary.total, 1);
   });
 
   it("skips blocks without text and task", () => {

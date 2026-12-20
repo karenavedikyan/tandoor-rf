@@ -220,8 +220,10 @@ export async function loadOpenQuestionForAgentWork(db: Db, claimId: string): Pro
     addressee_user_id: string;
     addressee_name: string;
     ork_role: string | null;
+    created_at: Date;
   }>(
-    `SELECT q.question, q.agent_code, q.addressee_user_id::text, u.full_name AS addressee_name, p.ork_role
+    `SELECT q.question, q.agent_code, q.addressee_user_id::text, u.full_name AS addressee_name, p.ork_role,
+            q.created_at
        FROM ork_agent_questions q
        JOIN users u ON u.id = q.addressee_user_id
        LEFT JOIN ork_profiles p ON p.user_id = q.addressee_user_id AND p.active
@@ -240,6 +242,7 @@ export async function loadOpenQuestionForAgentWork(db: Db, claimId: string): Pro
     to_role: toRole,
     addressee_user_id: row.addressee_user_id,
     agent_code: row.agent_code,
+    created_at: row.created_at ? row.created_at.toISOString() : null,
   };
 }
 

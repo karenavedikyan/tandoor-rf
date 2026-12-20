@@ -936,9 +936,17 @@ export function createOrkLkRouter(): express.Router {
 
     const openExpertForAgentWork = await loadOpenExpertRequest(pool, id);
     const manualByEarly = claim.manual_by as string | null;
-    const agentLinkForWork =
-      lifecycleMode === "active" && !claim.closed_at && !manualByEarly ? await loadAgentLinkStatus(pool) : null;
-    const failureAgentLeadEarly = Boolean(
+    const enrichTeam = cardMode === "full";
+    let agentLinkForResponse: Awaited<ReturnType<typeof loadAgentLinkStatus>> | null = null;
+    if (enrichTeam) {
+      agentLinkForResponse = await loadAgentLinkStatus(pool);
+    }
+    const needAgentLinkForWork = lifecycleMode === "active" && !claim.closed_at && !manualByEarly;
+    let agentLinkForWork: Awaited<ReturnType<typeof loadAgentLinkStatus>> | null = null;
+    if (needAgentLinkForWork) {
+      agentLinkForWork = agentLinkForResponse ?? (await loadAgentLinkStatus(pool));
+    }
+    const failureAgentLeadForWork = Boolean(
       agentLinkForWork && !agentLinkForWork.healthy && agentLinkForWork.executor === "agents",
     );
     const pendingApprovalsForWork: PendingApprovalSnap[] = approvalRows
@@ -960,7 +968,7 @@ export function createOrkLkRouter(): express.Router {
       lifecycleMode,
       closedAt: claim.closed_at as Date | null,
       manualBy: manualByEarly,
-      failureAgentLead: failureAgentLeadEarly,
+      failureAgentLead: failureAgentLeadForWork,
       openExpertRequest: openExpertForAgentWork as OpenExpertRequestSnap | null,
       pendingApprovals: pendingApprovalsForWork,
       pendingDraftAction: null,
@@ -1037,7 +1045,6 @@ export function createOrkLkRouter(): express.Router {
     const mediaCount = Array.isArray((claim.fields as { media?: unknown })?.media)
       ? ((claim.fields as { media: unknown[] }).media.length)
       : 0;
-    const enrichTeam = cardMode === "full";
     const openExpertRequest = enrichTeam ? openExpertForAgentWork : null;
     const expertEngaged = enrichTeam ? await isClaimProjectExpertEngaged(pool, id) : false;
     const claimBadges = enrichTeam
@@ -1145,7 +1152,7 @@ export function createOrkLkRouter(): express.Router {
     const responsibleUserId = claim.responsible_user_id as string | null;
     const responsibleDisplay = responsibleUserId ? String(claim.responsible_full_name ?? "").trim() || null : null;
     const manualBy = claim.manual_by as string | null;
-    const agentLink = agentLinkForWork;
+    const agentLink = agentLinkForResponse;
     const agentMeta = readClaimAgentMeta((claim.fields ?? {}) as Record<string, unknown>);
     const bizLabel = agentMeta.business_line ? CLAIM_BUSINESS_LINE_LABELS[agentMeta.business_line] ?? agentMeta.business_line : null;
     const fieldsObj = (claim.fields ?? {}) as Record<string, unknown>;
@@ -1156,7 +1163,11 @@ export function createOrkLkRouter(): express.Router {
         ? manualLeadExecutorLabel(manualBy, String(claim.manual_by_name ?? ""), actor.userId)
         : agentTitle;
     const failureAgentLead = Boolean(
-      agentLink && !agentLink.healthy && agentLink.executor === "agents" && !manualBy && !claim.closed_at,
+      agentLinkForResponse &&
+        !agentLinkForResponse.healthy &&
+        agentLinkForResponse.executor === "agents" &&
+        !manualBy &&
+        !claim.closed_at,
     );
     const agentWorkFull = buildClaimAgentWork({
       agentBlocks: (claim.agent_blocks ?? []) as AgentBlockStored[],
@@ -1167,7 +1178,7 @@ export function createOrkLkRouter(): express.Router {
       lifecycleMode,
       closedAt: claim.closed_at as Date | null,
       manualBy,
-      failureAgentLead: failureAgentLead && lifecycleMode === "active",
+      failureAgentLead: failureAgentLeadForWork && lifecycleMode === "active",
       openExpertRequest: (openExpertForAgentWork ?? null) as OpenExpertRequestSnap | null,
       pendingApprovals: pendingApprovalsForWork,
       pendingDraftAction: pendingDraft,

@@ -68,6 +68,7 @@ export type OpenQuestionSnap = {
   to_role: string;
   addressee_user_id: string;
   agent_code: string | null;
+  created_at: string | null;
 };
 
 export type BuildClaimAgentWorkInput = {
@@ -131,18 +132,11 @@ function roleLabel(role: string | null | undefined): string {
   return ORK_ROLE_LABELS[r as keyof typeof ORK_ROLE_LABELS] ?? r;
 }
 
-function blockHasContent(blocks: AgentBlockStored[], code: string): boolean {
-  const b = blocks.find((x) => x.agent === code);
-  if (!b) return false;
-  return Boolean((b.text ?? "").trim() || (b.task ?? "").trim());
-}
-
 function resolveQuestionTargetAgentCode(input: BuildClaimAgentWorkInput): string | null {
   if (!input.openQuestion) return null;
-  const current = resolveCurrentAgentCode(input);
   const qCode = (input.openQuestion.agent_code ?? "").trim();
-  if (qCode && blockHasContent(input.agentBlocks ?? [], qCode)) return qCode;
-  return current;
+  if (qCode) return qCode;
+  return resolveCurrentAgentCode(input);
 }
 
 function buildNeedsForAgentRow(input: BuildClaimAgentWorkInput, agentCode: string): AgentWorkNeed[] {
@@ -274,6 +268,25 @@ export function buildClaimAgentWork(input: BuildClaimAgentWorkInput): { summary:
       needs: status === "waiting" ? needs : [],
     };
   });
+
+  const questionTargetCode = resolveQuestionTargetAgentCode(input);
+  if (input.openQuestion && questionTargetCode && !rows.some((r) => r.agent_code === questionTargetCode)) {
+    const needs = buildNeedsForAgentRow(input, questionTargetCode);
+    const catRow = catalog.find((c) => c.code === questionTargetCode);
+    const title = orkAgentDisplayTitle(questionTargetCode, catRow?.title ?? "", catalog).trim() || "Агент";
+    const qAt = input.openQuestion.created_at ?? null;
+    rows.push({
+      agent_code: questionTargetCode,
+      title,
+      status: "waiting",
+      at: qAt,
+      task: null,
+      kind: null,
+      text: (input.openQuestion.text ?? "").trim() || null,
+      text_label: "question",
+      needs,
+    });
+  }
 
   rows.sort((a, b) => {
     const aCur = currentCode && a.agent_code === currentCode ? 1 : 0;

@@ -136,6 +136,28 @@ describe("ORK agent questions", { concurrency: false }, () => {
     await resetPoolForTests();
   });
 
+  it("open question without agent_blocks row appears in agent_work", async () => {
+    const taskId = 1096111;
+    await agent("put", `/claims/${taskId}`).send({
+      ...claimBody(taskId),
+      current_agent_code: "coordinator",
+      agent_blocks: [],
+    });
+    await agent("post", "/questions").send(questionBody(taskId, { question: "Без блока агента?" }));
+    const claim = await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
+    const claimId = claim.rows[0]!.id;
+    const card = await lk("get", `/claims/${claimId}`, "coord");
+    assert.equal(card.status, 200);
+    assert.equal(card.body.agent_work.rows.length, 1);
+    const row = card.body.agent_work.rows[0];
+    assert.equal(row.agent_code, "coordinator");
+    assert.equal(row.status, "waiting");
+    assert.equal(row.text_label, "question");
+    assert.match(row.text, /Без блока/);
+    assert.equal(row.task, null);
+    assert.equal(card.body.agent_work.summary.waiting, 1);
+  });
+
   it("open question is reflected in claim agent_work rows", async () => {
     const taskId = 1096110;
     await agent("put", `/claims/${taskId}`).send({
