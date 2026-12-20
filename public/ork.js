@@ -2557,7 +2557,37 @@
     return p === "analysis" || p === "docs" ? p : "work";
   }
 
-  function claimDueHeadHtml(due, slaState, lifecycleMode, closed) {
+  function claimDueHeadAttrText(text) {
+    return String(text || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+  }
+
+  function claimDueHeadHtml(due, slaState, lifecycleMode, closed, opts) {
+    opts = opts || {};
+    var ui = window.OrkClaimNowUi;
+    if (ui && ui.buildClaimDueHeadLabels) {
+      var labels = ui.buildClaimDueHeadLabels({ due: due, slaState: slaState, lifecycleMode: lifecycleMode, closed: closed });
+      if (labels.variant === "empty") return "";
+      if (labels.variant === "chip") {
+        if (labels.chipKind === "danger") {
+          return (
+            '<span class="ork-chip ork-chip--danger-filled">' +
+            '<span class="ork-chip-ico ork-chip-ico--del" aria-hidden="true"></span>Удалена</span>'
+          );
+        }
+        return '<span class="ork-chip ork-chip--muted">Архив</span>';
+      }
+      var full = labels.full || "";
+      var short = labels.short || full;
+      var shown = opts.compact ? short : full;
+      var tone = labels.tone || "neutral";
+      var a11y = opts.compact && short !== full
+        ? ' title="' + claimDueHeadAttrText(full) + '" aria-label="' + claimDueHeadAttrText(full) + '"'
+        : "";
+      var compactCls = opts.compact ? " ork-due-badge--compact" : "";
+      return (
+        '<span class="ork-due-badge ork-due-badge--' + tone + compactCls + '"' + a11y + "><span>" + esc(shown) + "</span></span>"
+      );
+    }
     if (lifecycleMode === "archived") return '<span class="ork-chip ork-chip--muted">Архив</span>';
     if (lifecycleMode === "deleted") {
       return '<span class="ork-chip ork-chip--danger-filled"><span class="ork-chip-ico ork-chip-ico--del" aria-hidden="true"></span>Удалена</span>';
@@ -2579,6 +2609,14 @@
       }
     }
     return '<span class="ork-due-badge ork-due-badge--ok"><span>' + esc(hm) + "</span></span>";
+  }
+
+  function isMobileClaimHeadCommentOnlyRow(data, c, mine) {
+    var expertTurn = expertTurnForViewerFromData(data);
+    if (expertTurn) return false;
+    if (claimMoreMenuItems(data, c, mine || [], true)) return false;
+    if (data.isExpertViewer || data.canComment) return true;
+    return false;
   }
 
   function renderClaimFlags(badges) {
@@ -4846,12 +4884,17 @@
   function renderClaimHead(data, c, badges, mine) {
     var mobile = isClaimMobileLayout();
     var backHref = "/ork/claims" + (window.location.search || "");
-    var stateHtml = claimDueHeadHtml(c.sla_due_at, c.sla, data.lifecycle_mode, Boolean(c.closed_at));
+    var commentOnlyRow = mobile && isMobileClaimHeadCommentOnlyRow(data, c, mine);
+    var stateHtml = claimDueHeadHtml(c.sla_due_at, c.sla, data.lifecycle_mode, Boolean(c.closed_at), {
+      compact: commentOnlyRow,
+    });
     var flags = mobile ? "" : renderClaimFlags(badges);
     if (mobile) {
       return (
         '<header class="ork-claim-head ork-claim-head--mobile">' +
-        '<div class="ork-claim-head__row ork-claim-head__row--mobile">' +
+        '<div class="ork-claim-head__row ork-claim-head__row--mobile' +
+        (commentOnlyRow ? " ork-claim-head__row--mobile-comment" : "") +
+        '">' +
         '<a class="ork-claim-back-btn" href="' + esc(backHref) + '" aria-label="Все рекламации" title="Все рекламации"></a>' +
         '<span class="ork-claim-head__mobile-state">' + stateHtml + "</span>" +
         renderClaimActionBar(data, c, mine || [], true) +
