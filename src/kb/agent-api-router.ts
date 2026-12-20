@@ -10,6 +10,7 @@ import {
   orkAgentReadKeyMatches,
 } from "./config";
 import { KbError, KbValidationError } from "./errors";
+import { touchBuiltinAgentLastSeen } from "../agent-chat/last-seen";
 import {
   countEntrySources,
   createEntryFromAgent,
@@ -85,6 +86,16 @@ function run(
 export function createKbAgentApiRouter(): express.Router {
   const router = express.Router();
   router.use(express.json({ limit: "512kb" }));
+  router.use((req, res, next) => {
+    res.on("finish", () => {
+      const mode = (req as Request & { kbAgentMode?: AgentMode }).kbAgentMode;
+      if (res.statusCode >= 200 && res.statusCode < 400 && mode === "kb_write") {
+        const pool = getPool();
+        if (pool) void touchBuiltinAgentLastSeen(pool, "kb");
+      }
+    });
+    next();
+  });
 
   router.get("/uploads", (req, res, next) => requireAgent(req, res, next, true), run(true, async (pool, req) => {
     const state = String(req.query.state ?? "queue");

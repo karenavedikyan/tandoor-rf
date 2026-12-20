@@ -741,6 +741,10 @@
   flex: 1; padding: 8px 10px; border: 0; background: var(--rf-surface); color: var(--rf-text); font: inherit; cursor: pointer;
 }
 .ork-segment__btn--active { background: var(--rf-primary-hover, #507f22); color: #fff; }
+[data-theme="dark"] .ork-segment__btn--active {
+  background: var(--rf-primary, #8fbc5a);
+  color: var(--rf-primary-text, #0f172a);
+}
 .ork-segment__btn:disabled { cursor: default; opacity: 0.85; }
 .ork-executor-confirm { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--rf-border); }
 .ork-executor-confirm__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }

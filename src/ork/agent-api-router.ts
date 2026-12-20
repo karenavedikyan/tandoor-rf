@@ -34,6 +34,7 @@ import {
 } from "./api-idempotency";
 import { ensureOrkStageCache, listOrkStagesForAgentApi } from "./stage-registry";
 import { assertB24FileLinkedToTask, streamB24FileToResponse } from "./b24-events/files";
+import { touchBuiltinAgentLastSeen } from "../agent-chat/last-seen";
 
 type Handler = (pool: Pool, req: Request) => Promise<{ status: number; body: unknown }>;
 
@@ -121,6 +122,15 @@ function requireAgentKey(req: Request, res: Response, next: NextFunction): void 
 export function createOrkAgentApiRouter(): express.Router {
   const router = express.Router();
   router.use(requireAgentKey);
+  router.use((req, res, next) => {
+    res.on("finish", () => {
+      if (res.statusCode >= 200 && res.statusCode < 400) {
+        const pool = getPool();
+        if (pool) void touchBuiltinAgentLastSeen(pool, "ork");
+      }
+    });
+    next();
+  });
   router.use(express.json({ limit: ORK_AGENT_JSON_LIMIT }));
   router.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
     const e = err as { type?: string; status?: number };
