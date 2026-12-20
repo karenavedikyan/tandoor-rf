@@ -34,7 +34,7 @@
   }
 
   var STATUS_META = {
-    working: { label: "Работает", chip: "" },
+    working: { label: "Работает", chip: "ork-chip--neutral" },
     done: { label: "Готово", chip: "ork-chip--ok" },
     waiting: { label: "Ждёт людей", chip: "ork-chip--warn" },
     stalled: { label: "Не отвечает", chip: "ork-chip--no" },
@@ -84,7 +84,7 @@
     return (
       '<section class="ork-claim-card ork-agent-work" id="ork-claim-agents">' +
       '<header class="ork-agent-work__head">' +
-      '<h2 class="ork-h2 ork-agent-work__title"><span class="ork-agent-work__title-icon" aria-hidden="true"></span>Работа агентов</h2>' +
+      '<h2 class="ork-h2 ork-agent-work__title"><span class="ork-agent-work__title-icon ork-now__icon ork-now__icon--bot" aria-hidden="true"></span>Работа агентов</h2>' +
       (summaryText ? '<p class="ork-agent-work__summary">' + esc(summaryText) + "</p>" : "") +
       "</header>" +
       '<div class="ork-agent-work__list">' +
@@ -105,14 +105,13 @@
       var label = textLineLabel(row);
       textBody =
         '<div class="ork-agent-work-row__text">' +
-        '<span class="ork-agent-work-row__text-label">' +
+        '<div class="ork-agent-work-row__text-flow' +
+        (clamp ? " ork-agent-work-row__text-flow--clamp" : "") +
+        '"><span class="ork-agent-work-row__text-label">' +
         esc(label) +
-        ":</span> " +
-        '<span class="ork-agent-work-row__text-body' +
-        (clamp ? " ork-agent-work-row__text-body--clamp" : "") +
-        '">' +
+        ':</span> <span class="ork-agent-work-row__text-body">' +
         esc(text) +
-        "</span>";
+        "</span></div>";
       if (textNeedsClamp(text)) {
         textBody +=
           '<button type="button" class="ork-agent-work-row__text-toggle" data-agent-work-text="' +
@@ -150,7 +149,7 @@
           .join("") +
         "</ul>";
     }
-    var chipCls = meta.chip ? "ork-chip " + meta.chip : "ork-chip";
+    var chipCls = "ork-chip " + (meta.chip || "ork-chip--neutral");
     return (
       '<article class="ork-agent-work-row' +
       waitClass +
@@ -158,12 +157,11 @@
       esc(code) +
       '">' +
       '<header class="ork-agent-work-row__head">' +
-      '<div class="ork-agent-work-row__title">' +
-      '<span class="ork-agent-work-row__icon" aria-hidden="true"></span>' +
+      '<span class="ork-agent-work-row__icon ork-agent-tile__icon" aria-hidden="true"></span>' +
       '<span class="ork-agent-work-row__name">' +
       esc(row.title || "Агент") +
-      "</span></div>" +
-      '<span class="' +
+      "</span>" +
+      '<span class="ork-agent-work-row__status ' +
       chipCls +
       '">' +
       esc(meta.label) +

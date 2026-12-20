@@ -83,7 +83,7 @@ describe("ork-claim-agent-work-ui", () => {
       {},
     );
     assert.match(html, /Показать полностью/);
-    assert.match(html, /ork-agent-work-row__text-body--clamp/);
+    assert.match(html, /ork-agent-work-row__text-flow--clamp/);
   });
 
   it("escapes agent html", () => {

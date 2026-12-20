@@ -1084,8 +1084,24 @@ describe("ORK claims MVP", () => {
     assert.equal(row.task, "Подготовить решение");
     assert.equal(row.kind, "proposal");
     assert.equal(card.body.claim.agent_blocks[0].task, "Подготовить решение");
-    const denied = await lk("get", `/claims/${claimId}`, "outsider");
+    const stranger = await createTestUser({
+      databaseUrl: getIntegrationDatabaseUrl(),
+      email: "stranger-agent-work@ork.test",
+      password: PASSWORD,
+      fullName: "Чужой без ОРК",
+      role: "manager",
+    });
+    const strangerLogin = await request(app)
+      .post("/api/auth/login")
+      .set({ Origin: ORIGIN, "Content-Type": "application/json" })
+      .send({ email: "stranger-agent-work@ork.test", password: PASSWORD });
+    assert.equal(strangerLogin.status, 200);
+    const strangerCookie = strangerLogin.headers["set-cookie"];
+    const denied = await request(app)
+      .get(`/api/ork/claims/${claimId}`)
+      .set({ Origin: ORIGIN, Cookie: strangerCookie });
     assert.equal(denied.status, 403);
+    void stranger;
   });
 
   it("audit log stores calls without secrets", async () => {

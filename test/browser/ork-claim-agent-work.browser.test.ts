@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { Pool } from "pg";
+import type { Page } from "playwright";
+import { linkUserToEmployee } from "../helpers/access-db-fixtures";
 import { createTestUser } from "../helpers/test-db";
 import { startBrowserHttpFixture, stopBrowserHttpFixture, type BrowserHttpFixture } from "./helpers/http-integration-browser";
 
 const AGENT_KEY = "test-agent-key-0123456789abcdef-XYZ";
+const ATTACH = "test/browser/.attachments-ork-claim-agent-work";
+const CLIENT_GUID = "b2000000-0000-4000-8000-000000009902";
+const EMPLOYEE_GUID = "e2000000-0000-4000-8000-000000009902";
 
-function claimBody(taskId: number) {
+function claimBody(taskId: number, over: Record<string, unknown> = {}) {
   return {
     b24_task_id: taskId,
     claim_no: String(taskId).slice(-4),
@@ -29,6 +34,7 @@ function claimBody(taskId: number) {
     stage: "P5",
     test_mode: true,
     current_agent_code: "coordinator",
+    drafts: [{ kind: "client_reply", text: "Черновик ответа клиенту." }],
     agent_blocks: [
       {
         agent: "coordinator",
@@ -55,18 +61,34 @@ function claimBody(taskId: number) {
         updated_at: "2026-12-10T07:00:00+03:00",
       },
     ],
+    ...over,
   };
+}
+
+async function screenshotBlock(page: Page, path: string) {
+  const block = page.locator("#ork-claim-agents");
+  await block.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(150);
+  await block.screenshot({ path });
 }
 
 describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
   let fx: BrowserHttpFixture;
-  let cookie: string;
+  let pool: Pool;
+  let cookieOrk: string;
+  let cookieMgr: string;
+  let cookieApprover: string;
   let claimUrl: string;
   let claimId: string;
+  let closedUrl: string;
+  let archivedUrl: string;
+  let orkUserId: string;
+  let expertUserId: string;
+  let approverUserId: string;
 
   before(async () => {
     fx = await startBrowserHttpFixture({
-      attachmentsDir: "test/browser/.attachments-ork-claim-agent-work",
+      attachmentsDir: ATTACH,
       extraEnv: {
         ORK_ENABLED: "true",
         ORK_AGENT_API_KEY: AGENT_KEY,
@@ -75,18 +97,69 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
         TANBOT_TELEGRAM_ENABLED: "false",
       },
     });
-    const pool = new Pool({ connectionString: fx.databaseUrl, max: 2 });
-    const u = await createTestUser({
+    pool = new Pool({ connectionString: fx.databaseUrl, max: 3 });
+    const ork = await createTestUser({
       databaseUrl: fx.databaseUrl,
       email: "ork-agent-work-browser@test.local",
       password: fx.password,
       fullName: "Облучкова Ксения",
       role: "admin",
     });
+    orkUserId = ork.id;
+    const expert = await createTestUser({
+      databaseUrl: fx.databaseUrl,
+      email: "expert-agent-work@test.local",
+      password: fx.password,
+      fullName: "Эксперт Иванов",
+      role: "manager",
+    });
+    expertUserId = expert.id;
+    const mgr = await createTestUser({
+      databaseUrl: fx.databaseUrl,
+      email: "mgr-agent-work@test.local",
+      password: fx.password,
+      fullName: "Менеджер Клиента",
+      role: "manager",
+    });
+    const appr = await createTestUser({
+      databaseUrl: fx.databaseUrl,
+      email: "appr-agent-work@test.local",
+      password: fx.password,
+      fullName: "Согласующий Петров",
+      role: "manager",
+    });
+    approverUserId = appr.id;
     await pool.query(
-      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active) VALUES ($1::uuid, 'ork_head', 111318, TRUE)
-       ON CONFLICT (user_id) DO UPDATE SET ork_role='ork_head', b24_user_id=111318, active=TRUE`,
-      [u.id],
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active, expert_categories) VALUES
+       ($1::uuid, 'ork_head', 111318, TRUE, '{}'),
+       ($2::uuid, 'project_expert', 111319, TRUE, ARRAY['VH']::text[]),
+       ($3::uuid, 'client_manager', 501, TRUE, '{}')
+       ON CONFLICT (user_id) DO UPDATE SET ork_role = EXCLUDED.ork_role, b24_user_id = EXCLUDED.b24_user_id, active = TRUE`,
+      [orkUserId, expertUserId, mgr.id],
+    );
+    await pool.query(
+      `INSERT INTO onec_wholesale_employee_roster (guid_manager, name_manager, raw_json)
+       VALUES ($1::uuid, 'Морозов Алексей', '{}'::jsonb) ON CONFLICT DO NOTHING`,
+      [EMPLOYEE_GUID],
+    );
+    await pool.query(
+      `INSERT INTO onec_clients (guid_client, name_client, guid_manager, name_manager, source_sha256, manager_roster_state)
+       VALUES ($1::uuid, 'ООО «СтройДом»', $2::uuid, 'Морозов Алексей', $3, 'in_wholesale_roster')
+       ON CONFLICT (guid_client) DO NOTHING`,
+      [CLIENT_GUID, EMPLOYEE_GUID, "0".repeat(64)],
+    );
+    await pool.query(
+      `INSERT INTO onec_v3_legal_entities (guid_client, name_client, inn, type_category, managers, other_fields, last_source_sha256)
+       VALUES ($1::uuid, $2, $3, $4::json, $5::json, $6::json, 'synthetic')
+       ON CONFLICT (guid_client) DO NOTHING`,
+      [
+        CLIENT_GUID,
+        "ООО «СтройДом»",
+        "231234567890",
+        JSON.stringify({ nameCategory: "Опт" }),
+        JSON.stringify({ guidManager: EMPLOYEE_GUID, nameManager: "Морозов Алексей" }),
+        JSON.stringify({}),
+      ],
     );
     await pool.query(
       `INSERT INTO ork_agents (code, section, title, active) VALUES
@@ -95,68 +168,215 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
        ('factory_agent', 'ork', 'Агент фабрики', TRUE)
        ON CONFLICT (code) DO NOTHING`,
     );
+    const headers = { Authorization: `Bearer ${AGENT_KEY}`, "Content-Type": "application/json" };
     const taskId = 1066240;
     const put = await fetch(`${fx.baseUrl}/api/ork/v1/claims/${taskId}`, {
       method: "PUT",
-      headers: { Authorization: `Bearer ${AGENT_KEY}`, "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify(claimBody(taskId)),
     });
     assert.ok(put.status === 200 || put.status === 201);
     const row = await pool.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=$1", [taskId]);
     claimId = row.rows[0]!.id;
     claimUrl = `${fx.baseUrl}/ork/claims/${claimId}`;
-    await pool.end();
-    const login = await fetch(`${fx.baseUrl}/api/auth/login`, {
+    await pool.query(`UPDATE ork_claims SET lk_client_guid = $2::uuid WHERE id = $1::uuid`, [claimId, CLIENT_GUID]);
+    await linkUserToEmployee({
+      databaseUrl: fx.databaseUrl,
+      userId: mgr.id,
+      employeeId: EMPLOYEE_GUID,
+      confirmedByUserId: orkUserId,
+    });
+    await fetch(`${fx.baseUrl}/api/ork/v1/claims/${taskId}/log`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ text: "Запросили фото у клиента", agent_code: "coordinator" }),
+    });
+
+    await pool.query(
+      `INSERT INTO ork_claim_expert_requests (claim_id, expert_user_id, requested_by_user_id, question_text, requested_at)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 'Нужна экспертиза по ВХ', NOW())`,
+      [claimId, expertUserId, orkUserId],
+    );
+
+    const ap = await fetch(`${fx.baseUrl}/api/ork/v1/approvals`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        claim_b24_task_id: taskId,
+        stage: "P5",
+        approver_roles: ["ork_head", "sales_head"],
+        approver_b24_ids: [111320, 111318],
+        question: "Согласовать замену?",
+        options: ["ok", "no", "edit"],
+        due_at: "2026-12-10T18:00:00+03:00",
+        priority: "normal",
+      }),
+    });
+    const apText = await ap.text();
+    assert.equal(ap.status, 201, apText);
+    const apBody = JSON.parse(apText) as { approval_id: string };
+    await pool.query(
+      `UPDATE ork_approval_approvers SET user_id = $2::uuid WHERE approval_id = $1 AND approver_slot = 1`,
+      [apBody.approval_id, approverUserId],
+    );
+    await pool.query(
+      `UPDATE ork_approval_approvers SET user_id = $2::uuid, decision = 'ok' WHERE approval_id = $1 AND approver_slot = 2`,
+      [apBody.approval_id, orkUserId],
+    );
+
+    const closedId = 1066241;
+    await fetch(`${fx.baseUrl}/api/ork/v1/claims/${closedId}`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify(claimBody(closedId, { closed_at: "2026-12-11T10:00:00+03:00", current_agent_code: "coordinator" })),
+    });
+    const closedRow = await pool.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=$1", [closedId]);
+    closedUrl = `${fx.baseUrl}/ork/claims/${closedRow.rows[0]!.id}`;
+
+    const archId = 1066242;
+    await fetch(`${fx.baseUrl}/api/ork/v1/claims/${archId}`, { method: "PUT", headers, body: JSON.stringify(claimBody(archId)) });
+    const archRow = await pool.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=$1", [archId]);
+    const archClaimId = archRow.rows[0]!.id;
+    archivedUrl = `${fx.baseUrl}/ork/claims/${archClaimId}`;
+    const loginOrk = await fetch(`${fx.baseUrl}/api/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Origin: fx.baseUrl },
       body: JSON.stringify({ email: "ork-agent-work-browser@test.local", password: fx.password }),
     });
-    assert.equal(login.status, 200);
-    cookie = login.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+    cookieOrk = loginOrk.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+    const loginMgr = await fetch(`${fx.baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: fx.baseUrl },
+      body: JSON.stringify({ email: "mgr-agent-work@test.local", password: fx.password }),
+    });
+    cookieMgr = loginMgr.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+    const loginAppr = await fetch(`${fx.baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: fx.baseUrl },
+      body: JSON.stringify({ email: "appr-agent-work@test.local", password: fx.password }),
+    });
+    cookieApprover = loginAppr.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+    await pool.query(
+      `UPDATE ork_claims SET archived_at = NOW(), archive_reason = 'тест' WHERE id = $1::uuid`,
+      [archClaimId],
+    );
   });
 
   after(async () => {
+    await pool.end();
     await stopBrowserHttpFixture(fx);
   });
 
-  async function openClaim(theme: "light" | "dark", width: number, saveAs?: string) {
+  async function openPage(cookie: string, width: number, theme: "light" | "dark") {
     const page = await fx.browser.newPage({ viewport: { width, height: 900 }, extraHTTPHeaders: { Cookie: cookie } });
     const errors: string[] = [];
     page.on("console", (msg) => {
       if (msg.type() === "error") errors.push(msg.text());
     });
-    await page.goto(claimUrl, { waitUntil: "networkidle" });
-    await page.waitForSelector("#ork-app:not(.clients-hidden)", { timeout: 15_000 });
-    await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
-    await page.waitForTimeout(300);
-    await page.waitForSelector("#ork-claim-agents", { timeout: 10_000 });
-    const text = await page.locator("#ork-claim-agents").innerText();
-    assert.match(text, /Работа агентов/);
-    assert.match(text, /Поручено:/);
-    assert.match(text, /Показать полностью/);
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
-    assert.ok(overflow);
-    assert.equal(errors.filter((e) => !/favicon|403.*presentation/i.test(e)).length, 0, errors.join("; "));
-    if (saveAs) await page.screenshot({ path: saveAs, fullPage: false });
-    await page.close();
+    return {
+      page,
+      errors,
+      async assertClean() {
+        assert.equal(errors.filter((e) => !/favicon|403.*presentation/i.test(e)).length, 0, errors.join("; "));
+      },
+    };
   }
 
-  it("375px light shows agent work rows", async () => {
-    await openClaim("light", 375, "test/browser/.attachments-ork-claim-agent-work/claim-agent-work-375-light.png");
+  it("375px dark: block screenshot and waiting needs", async () => {
+    const { page, assertClean } = await openPage(cookieOrk, 375, "dark");
+    await page.goto(claimUrl, { waitUntil: "networkidle" });
+    await page.waitForSelector("#ork-claim-agents", { timeout: 15_000 });
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    const coord = page.locator('.ork-agent-work-row[data-agent-code="coordinator"]');
+    const coordText = await coord.innerText();
+    assert.match(coordText, /Ждёт людей/);
+    assert.match(coordText, /Нужно от/);
+    assert.match(coordText, /эксперт/);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
+    assert.ok(overflow);
+    await screenshotBlock(page, `${ATTACH}/claim-agent-work-375-dark.png`);
+    await assertClean();
+    await page.close();
   });
 
-  it("1366px dark shows agent work rows", async () => {
-    await openClaim("dark", 1366, "test/browser/.attachments-ork-claim-agent-work/claim-agent-work-1366-dark.png");
+  it("1366px light: block screenshot and status chips", async () => {
+    const { page, assertClean } = await openPage(cookieOrk, 1366, "light");
+    await page.goto(claimUrl, { waitUntil: "networkidle" });
+    await page.waitForSelector("#ork-claim-agents");
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    const doneChip = page.locator('.ork-agent-work-row[data-agent-code="expert"] .ork-chip--ok');
+    assert.equal(await doneChip.count(), 1);
+    await screenshotBlock(page, `${ATTACH}/claim-agent-work-1366-light.png`);
+    await assertClean();
+    await page.close();
   });
 
   it("timeline navigation highlights agent row", async () => {
-    const page = await fx.browser.newPage({ viewport: { width: 1366, height: 900 }, extraHTTPHeaders: { Cookie: cookie } });
+    const { page, assertClean } = await openPage(cookieOrk, 1366, "light");
     await page.goto(claimUrl, { waitUntil: "networkidle" });
-    await page.waitForSelector(".ork-timeline-item--nav", { timeout: 15_000 });
-    await page.locator(".ork-timeline-item--nav").first().click();
-    await page.waitForTimeout(600);
-    const flashed = await page.locator(".ork-agent-work-row.ork-timeline-flash").count();
-    assert.ok(flashed >= 1);
+    await page.waitForSelector("#ork-timeline-card button[data-timeline-nav]", { timeout: 15_000 });
+    await page.locator("#ork-timeline-card .ork-timeline-item--nav").filter({ hasText: "Координатор" }).first().locator("button[data-timeline-nav]").click();
+    await page.waitForSelector('.ork-agent-work-row[data-agent-code="coordinator"].ork-timeline-flash', { timeout: 8000 });
+    await assertClean();
+    await page.close();
+  });
+
+  it("expand text survives card re-render", async () => {
+    const { page, assertClean } = await openPage(cookieOrk, 1366, "light");
+    await page.goto(claimUrl, { waitUntil: "networkidle" });
+    const btn = page.locator('[data-agent-work-text="coordinator"]');
+    await btn.click();
+    assert.equal(await btn.getAttribute("aria-expanded"), "true");
+    await page.locator('[data-claim-pane="docs"]').click();
+    await page.waitForTimeout(250);
+    await page.locator('[data-claim-pane="work"]').click();
+    await page.waitForTimeout(250);
+    const btn2 = page.locator('[data-agent-work-text="coordinator"]');
+    assert.equal(await btn2.getAttribute("aria-expanded"), "true");
+    await assertClean();
+    await page.close();
+  });
+
+  it("manager_only shows agent work under appeal", async () => {
+    const { page, assertClean } = await openPage(cookieMgr, 1366, "light");
+    await page.goto(claimUrl, { waitUntil: "networkidle" });
+    await page.waitForSelector("#ork-claim-agents");
+    assert.equal(await page.locator("#ork-claim-drafts").count(), 0);
+    await screenshotBlock(page, `${ATTACH}/claim-agent-work-manager-only.png`);
+    await assertClean();
+    await page.close();
+  });
+
+  it("approver view shows agent work under now", async () => {
+  const { page, assertClean } = await openPage(cookieApprover, 1366, "light");
+    await page.goto(claimUrl, { waitUntil: "networkidle" });
+    await page.waitForSelector("#ork-claim-agents");
+    await page.waitForSelector(".ork-now, .ork-need-you", { timeout: 10_000 });
+    assert.equal(await page.locator(".ork-claim-tabs").count(), 0);
+    await screenshotBlock(page, `${ATTACH}/claim-agent-work-approver.png`);
+    await assertClean();
+    await page.close();
+  });
+
+  it("draft mine line for coordinator with pending draft", async () => {
+    const { page, assertClean } = await openPage(cookieOrk, 1366, "light");
+    await page.goto(claimUrl, { waitUntil: "networkidle" });
+    const need = page.locator('.ork-agent-work-row[data-agent-code="coordinator"]');
+    assert.match(await need.innerText(), /Нужно от: вас/);
+    await assertClean();
+    await page.close();
+  });
+
+  it("closed and archived claims keep agent work block", async () => {
+    const { page, assertClean } = await openPage(cookieOrk, 1366, "light");
+    await page.goto(closedUrl, { waitUntil: "networkidle" });
+    await page.waitForSelector("#ork-claim-agents");
+    assert.match(await page.locator("#ork-claim-agents").innerText(), /Готово/);
+    await page.goto(archivedUrl, { waitUntil: "networkidle" });
+    await page.waitForSelector("#ork-claim-agents");
+    assert.match(await page.locator("#ork-claim-agents").innerText(), /Остановлен/);
+    await screenshotBlock(page, `${ATTACH}/claim-agent-work-archived.png`);
+    await assertClean();
     await page.close();
   });
 });

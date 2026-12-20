@@ -3725,21 +3725,40 @@
   function runTimelineNav(root, nav) {
     if (!nav || !root) return;
     var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    var el = nav.scrollTo ? root.querySelector(nav.scrollTo) : null;
-    if (el) {
-      var y = el.getBoundingClientRect().top + window.scrollY - claimStickyScrollOffset();
-      window.scrollTo({ top: Math.max(0, y), behavior: reduce ? "auto" : "smooth" });
+    function findAgentRow() {
+      if (nav.highlight) {
+        var byHighlight = root.querySelector(nav.highlight);
+        if (byHighlight) return byHighlight;
+      }
+      var code = nav.agentCode;
+      if (code) {
+        return root.querySelector('#ork-claim-agents .ork-agent-work-row[data-agent-code="' + code + '"]');
+      }
+      return null;
     }
-    if (nav.highlightKeys && nav.highlightKeys.length) {
-      nav.highlightKeys.forEach(function (k) {
-        flashClaimTarget(root, root.querySelector('[data-timeline-key="' + k + '"]'));
-      });
-      return;
+    function runScrollAndFlash() {
+      var el = nav.scrollTo ? root.querySelector(nav.scrollTo) : null;
+      var flashEl = findAgentRow();
+      if (!flashEl && nav.highlight) flashEl = root.querySelector(nav.highlight);
+      if (!flashEl && nav.flashRoot) flashEl = root.querySelector(nav.flashRoot);
+      if (!flashEl) flashEl = el;
+      if (nav.highlightKeys && nav.highlightKeys.length) {
+        nav.highlightKeys.forEach(function (k) {
+          flashClaimTarget(root, root.querySelector('[data-timeline-key="' + k + '"]'));
+        });
+        return;
+      }
+      if (flashEl) {
+        try {
+          flashEl.scrollIntoView({ block: "center", behavior: reduce ? "auto" : "smooth" });
+        } catch (_e) {
+          var y = flashEl.getBoundingClientRect().top + window.scrollY - claimStickyScrollOffset();
+          window.scrollTo({ top: Math.max(0, y), behavior: reduce ? "auto" : "smooth" });
+        }
+        flashClaimTarget(root, flashEl);
+      }
     }
-    var flashEl = nav.highlight ? root.querySelector(nav.highlight) : null;
-    if (!flashEl && nav.flashRoot) flashEl = root.querySelector(nav.flashRoot);
-    if (!flashEl) flashEl = el;
-    flashClaimTarget(root, flashEl);
+    window.setTimeout(runScrollAndFlash, 0);
   }
 
   function applyTimelineNav(data, nav) {
@@ -3974,14 +3993,14 @@
       btn.addEventListener("click", function () {
         var key = btn.getAttribute("data-agent-work-text");
         var wrap = btn.closest(".ork-agent-work-row__text");
-        var body = wrap && wrap.querySelector(".ork-agent-work-row__text-body");
+        var body = wrap && wrap.querySelector(".ork-agent-work-row__text-flow");
         if (!body) return;
         var expanded;
-        if (body.classList.contains("ork-agent-work-row__text-body--clamp")) {
-          body.classList.remove("ork-agent-work-row__text-body--clamp");
+        if (body.classList.contains("ork-agent-work-row__text-flow--clamp")) {
+          body.classList.remove("ork-agent-work-row__text-flow--clamp");
           expanded = true;
         } else {
-          body.classList.add("ork-agent-work-row__text-body--clamp");
+          body.classList.add("ork-agent-work-row__text-flow--clamp");
           expanded = false;
         }
         if (key) claimAgentWorkTextExpanded[key] = expanded;
