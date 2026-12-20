@@ -2587,6 +2587,7 @@
     if (badges.key) parts.push('<span class="ork-claim-flag">КЛЮЧЕВОЙ</span>');
     if (badges.repeat) parts.push('<span class="ork-claim-flag">ПОВТОР</span>');
     if (badges.expert) parts.push('<span class="ork-claim-flag">ЭКСПЕРТ</span>');
+    if (!parts.length) return "";
     return '<span class="ork-claim-flags">' + parts.join("") + "</span>";
   }
 
@@ -4720,22 +4721,13 @@
       return "";
     }
     if (mobile) {
-      var commentBtn = commentBtnHtml();
       var more = moreMenuHtml();
-      if (lifecycle === "deleted" && data.canManageDeletedClaims) {
-        return wrapActions(commentBtn + more);
-      }
-      if (lifecycle === "archived" && canArchive) {
-        return wrapActions(commentBtn + more);
-      }
-      if (canEdit && !closed && more) {
-        return wrapActions(commentBtn + more);
-      }
-      if (commentBtn) {
-        return wrapActions(commentBtn + more);
-      }
       if (more) {
         return wrapActions(more);
+      }
+      var commentBtn = commentBtnHtml();
+      if (commentBtn) {
+        return wrapActions(commentBtn);
       }
       return "";
     }
