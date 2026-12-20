@@ -3,7 +3,9 @@ import { OrkError } from "../../ork/errors";
 import { firstOrkMessengerDedup } from "../../ork/messenger/handlers";
 import type { TanbotMaxMessageApi } from "../../ork/messenger/tanbot-message-api";
 import { runAdminTaskAction } from "../actions";
+import type { AdminTaskRow } from "../service";
 import { getAdminTaskById } from "../service";
+import { buildOrkReviewCreateClaimMessengerDenial } from "./ork-review-denial";
 import { parseAdminTaskCallbackPayload } from "./update-parse";
 
 async function isActiveAdmin(pool: Pool, userId: string): Promise<boolean> {
@@ -14,10 +16,23 @@ async function isActiveAdmin(pool: Pool, userId: string): Promise<boolean> {
   return (r.rowCount ?? 0) > 0;
 }
 
-function messengerReplyForActionError(error: unknown): string {
+async function messengerReplyForActionError(
+  pool: Pool,
+  error: unknown,
+  ctx: { row: AdminTaskRow; code: string },
+): Promise<string> {
   if (error instanceof OrkError) {
-    if (error.status === 409) return "Решение уже принято.";
+    if (error.status === 409 && error.code === "CONFLICT") return "Дело уже закрыто";
     if (error.status === 404) return "Кнопка устарела.";
+    if (ctx.row.kind === "ork_review" && ctx.code === "create_claim") {
+      const b24TaskId = Number(ctx.row.dedupe_key);
+      if (error.code === "B24_TASK_UNAVAILABLE") {
+        return "Не создано: не удалось прочитать задачу в Битрикс24. Повторите позже";
+      }
+      if (error.code === "EXECUTOR_NOT_ELIGIBLE" && Number.isFinite(b24TaskId)) {
+        return buildOrkReviewCreateClaimMessengerDenial(pool, b24TaskId);
+      }
+    }
   }
   throw error;
 }
@@ -31,12 +46,12 @@ async function runAdminTaskFromMessenger(
 ): Promise<string> {
   const row = await getAdminTaskById(pool, taskId);
   if (!row) return "Кнопка устарела.";
-  if (row.status !== "open") return "Решение уже принято.";
+  if (row.status !== "open") return "Дело уже закрыто";
   try {
     const outcome = await runAdminTaskAction(pool, row, code, adminUserId, channel);
     return outcome.result_text;
   } catch (error) {
-    return messengerReplyForActionError(error);
+    return messengerReplyForActionError(pool, error, { row, code });
   }
 }
 

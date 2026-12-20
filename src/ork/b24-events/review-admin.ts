@@ -1,11 +1,17 @@
 import type { Pool } from "pg";
 import { onOrkB24ReviewResolved } from "../../admin-tasks/hooks";
 import { deliverSoon } from "../agent-webhook";
-import { writeOrkAudit } from "../audit";
+import { writeOrkAudit, type OrkAuditEntry } from "../audit";
 import { OrkError } from "../service";
 import { createAutoClaimFromB24Task } from "./process";
 import { assessB24AutoClaimEligibility, orkErrorForIneligibleAutoClaim } from "./review-eligibility";
 import { fetchB24Task } from "./task-fetch";
+
+function auditChannelForAdminAction(doneChannel: string): OrkAuditEntry["channel"] {
+  if (doneChannel === "max") return "max_in";
+  if (doneChannel === "telegram") return "telegram_in";
+  return "lk";
+}
 
 async function loadOpenReviewRow(pool: Pool, taskId: number): Promise<{ b24_task_id: number }> {
   const r = await pool.query<{ b24_task_id: string }>(
@@ -28,6 +34,7 @@ export async function reprocessB24ReviewQueueTask(
   pool: Pool,
   taskId: number,
   actorUserId: string,
+  doneChannel: string = "lk",
 ): Promise<{ claim_id: string }> {
   await assertNoExistingClaim(pool, taskId);
   await loadOpenReviewRow(pool, taskId);
@@ -59,15 +66,16 @@ export async function reprocessB24ReviewQueueTask(
 
   await onOrkB24ReviewResolved(pool, taskId);
   if (created.outboxId) deliverSoon(pool, created.outboxId);
+  const auditChannel = auditChannelForAdminAction(doneChannel);
   await writeOrkAudit(pool, {
-    channel: "lk",
+    channel: auditChannel,
     action: "admin.b24_review_reprocess",
     actorUserId,
     target: String(taskId),
     details: { claim_id: created.claimId },
   });
   await writeOrkAudit(pool, {
-    channel: "lk",
+    channel: auditChannel,
     action: "b24.claim_draft_created",
     target: String(taskId),
     details: { claim_id: created.claimId, via: "b24_review_reprocess" },
@@ -80,6 +88,7 @@ export async function dismissB24ReviewQueueTask(
   pool: Pool,
   taskId: number,
   actorUserId: string,
+  doneChannel: string = "lk",
 ): Promise<{ ok: true }> {
   await loadOpenReviewRow(pool, taskId);
 
@@ -94,7 +103,7 @@ export async function dismissB24ReviewQueueTask(
 
   await onOrkB24ReviewResolved(pool, taskId);
   await writeOrkAudit(pool, {
-    channel: "lk",
+    channel: auditChannelForAdminAction(doneChannel),
     action: "admin.b24_review_dismiss",
     actorUserId,
     target: String(taskId),

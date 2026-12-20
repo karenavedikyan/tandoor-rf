@@ -11,6 +11,12 @@ const MESSENGER_DECISION_KINDS = new Set<AdminTaskKind>([
   "ork_overdue",
 ]);
 
+/** ork_review: bot always offers create + dismiss; eligibility is checked on press. */
+const ORK_REVIEW_MESSENGER_DECISIONS: ReadonlyArray<{ code: string; label: string }> = [
+  { code: "create_claim", label: "Создать рекламацию" },
+  { code: "not_claim", label: "Не претензия, убрать" },
+];
+
 export function adminTaskLkUrl(appOrigin: string, taskId: string): string {
   const origin = appOrigin.replace(/\/$/, "");
   return `${origin}/admin/tasks?task=${encodeURIComponent(taskId)}`;
@@ -25,6 +31,17 @@ export function messengerActionsForKind(
   actions: readonly AdminTaskContextAction[],
 ): AdminTaskContextAction[] {
   if (!MESSENGER_DECISION_KINDS.has(kind)) return [];
+  if (kind === "ork_review") {
+    return ORK_REVIEW_MESSENGER_DECISIONS.map(({ code, label }) => {
+      const fromContext = actions.find((a) => a.code === code);
+      return {
+        code,
+        label: fromContext?.label ?? label,
+        after: fromContext?.after ?? "",
+        type: "do" as const,
+      };
+    });
+  }
   return actions.filter((a) => a.type === "do" || a.type === "keep");
 }
 
