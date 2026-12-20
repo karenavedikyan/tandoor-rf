@@ -166,8 +166,9 @@ describe("ork claim now ui", () => {
       closed: false,
       nowMs: now,
     });
-    assert.equal(overdue.full, "Просрочено");
-    assert.equal(overdue.short, "Просрочено 3 дн");
+    assert.equal(overdue.full, "Просрочено на 3 дн");
+    assert.equal(overdue.short, "−3 дн");
+    assert.equal((overdue as { badge?: string }).badge, "Просрочено");
   });
 
   it("formats claim title without dangling separator", () => {

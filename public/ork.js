@@ -2576,12 +2576,13 @@
         }
         return '<span class="ork-chip ork-chip--muted">Архив</span>';
       }
-      var full = labels.full || "";
-      var short = labels.short || full;
-      var shown = opts.compact ? short : full;
+      var a11yFull = labels.full || "";
+      var badge = labels.badge || a11yFull;
+      var short = labels.short || badge;
+      var shown = opts.compact ? short : badge;
       var tone = labels.tone || "neutral";
-      var a11y = opts.compact && short !== full
-        ? ' title="' + claimDueHeadAttrText(full) + '" aria-label="' + claimDueHeadAttrText(full) + '"'
+      var a11y = opts.compact && a11yFull && a11yFull !== shown
+        ? ' title="' + claimDueHeadAttrText(a11yFull) + '" aria-label="' + claimDueHeadAttrText(a11yFull) + '"'
         : "";
       var compactCls = opts.compact ? " ork-due-badge--compact" : "";
       return (

@@ -436,10 +436,14 @@
   }
 }
 @media (max-width: 480px) {
-  .ork-claim-head__row--mobile-comment .ork-claim-head__mobile-state { flex: 1 1 0; min-width: 0; }
+  .ork-claim-head__row--mobile-comment .ork-claim-head__mobile-state {
+    flex: 1 1 0; min-width: 0; overflow: visible;
+  }
   .ork-claim-head__row--mobile-comment .ork-claim-head__mobile-state .ork-due-badge,
-  .ork-claim-head__row--mobile-comment .ork-claim-head__mobile-state .ork-chip { max-width: 100%; min-width: 0; }
-  .ork-claim-head__row--mobile-comment .ork-due-badge--compact > span { white-space: nowrap; }
+  .ork-claim-head__row--mobile-comment .ork-claim-head__mobile-state .ork-chip {
+    max-width: none; min-width: 0; overflow: visible; flex-shrink: 0;
+  }
+  .ork-claim-head__row--mobile-comment .ork-due-badge--compact > span { white-space: nowrap; overflow: visible; text-overflow: clip; }
   .ork-claim-head__row--mobile-comment .ork-claim-actions { flex-shrink: 0; }
 }
 .ork-action-form__btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex: 1 1 100%; }

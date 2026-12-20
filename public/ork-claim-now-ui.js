@@ -122,7 +122,7 @@
 
   /**
    * @param {{ due?: string|null, slaState?: string, lifecycleMode?: string, closed?: boolean, nowMs?: number }} input
-   * @returns {{ variant: "empty"|"chip"|"due", full?: string, short?: string, tone?: string, chipKind?: string }}
+   * @returns {{ variant: "empty"|"chip"|"due", full?: string, short?: string, badge?: string, tone?: string, chipKind?: string }}
    */
   function buildClaimDueHeadLabels(input) {
     input = input || {};
@@ -152,8 +152,9 @@
       var overdueDays = Math.max(1, Math.ceil((nowMs - d.getTime()) / 86400000));
       return {
         variant: "due",
-        full: "Просрочено",
-        short: "Просрочено " + overdueDays + " дн",
+        full: "Просрочено на " + overdueDays + " дн",
+        short: "\u2212" + overdueDays + " дн",
+        badge: "Просрочено",
         tone: "overdue",
       };
     }
