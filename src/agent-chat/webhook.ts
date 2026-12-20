@@ -150,13 +150,16 @@ export async function attemptAgentChatDelivery(pool: Pool, deliveryId: number): 
   const deliveryIdHeader = buildDeliveryId("agent-chat", ctx.message_id, ctx.agent_code);
 
   if (!targets.url || !targets.token) {
-    await pool.query(
-      `UPDATE agent_chat_deliveries
-          SET locked_until = NULL, next_attempt_at = 'infinity'::timestamptz
-        WHERE id = $1`,
-      [deliveryId],
-    );
-    return "skipped";
+    if (ctx.agent_code !== "ork" && ctx.agent_code !== "kb") {
+      await pool.query(
+        `UPDATE agent_chat_deliveries
+            SET locked_until = NULL, next_attempt_at = 'infinity'::timestamptz
+          WHERE id = $1`,
+        [deliveryId],
+      );
+      return "skipped";
+    }
+    error = "NOT_CONFIGURED";
   } else {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), AGENT_WEBHOOK_TIMEOUT_MS);

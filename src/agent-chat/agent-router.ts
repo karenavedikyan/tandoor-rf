@@ -19,9 +19,11 @@ import {
   agentIsRoomMember,
   agentMarkMessageRead,
   agentPostMessage,
+  AgentChatGoneError,
   AgentChatNotFoundError,
   getAgentByApiKeyHash,
   getAgentByCode,
+  getRoomByCode,
   listAgentMessages,
   type AgentRow,
 } from "./service";
@@ -114,6 +116,7 @@ function run(handler: Handler, mutating = false) {
         ({ status, body } = await handler(pool, req, agent));
       } catch (e) {
         if (e instanceof AgentChatValidationError) return sendError(res, 422, ERROR_CODES.VALIDATION_ERROR, e.message);
+        if (e instanceof AgentChatGoneError) return sendError(res, 422, ERROR_CODES.VALIDATION_ERROR, e.message);
         if (e instanceof AgentChatNotFoundError) return sendError(res, 404, ERROR_CODES.NOT_FOUND, "Не найдено.");
         throw e;
       }
@@ -162,7 +165,11 @@ export function createAgentChatAgentRouter(): express.Router {
     if (channel === "room") {
       const roomCode = String(body.room ?? "").trim();
       if (!roomCode) throw new AgentChatValidationError("Укажите room.");
-      if (!(await agentIsRoomMember(pool, agent.id, roomCode))) throw new AgentChatNotFoundError();
+      const room = await getRoomByCode(pool, roomCode);
+      if (!room || !(await agentIsRoomMember(pool, agent.id, roomCode, { includeArchived: true }))) {
+        throw new AgentChatNotFoundError();
+      }
+      if (room.archived_at || room.deleted_at) throw new AgentChatGoneError("Группа удалена.");
     }
     const out = await agentPostMessage(pool, agent, {
       channel,

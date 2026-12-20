@@ -3,9 +3,10 @@
 
   var api = window.TandoorRf;
   var shell = window.ClientsShell;
+  var logic = window.AgentChatLogic;
   var rootEl = document.getElementById("ac-root");
   var accessEl = document.getElementById("ac-access");
-  if (!api || !shell || !rootEl) return;
+  if (!api || !shell || !rootEl || !logic) return;
 
   var esc = shell.escapeHtml;
   var ORIGIN = window.location.origin;
@@ -35,12 +36,9 @@
     return '<i data-lucide="' + n + '" aria-hidden="true"></i>';
   }
 
-  function kindOf(key) {
-    return (key || "").split(":")[0];
-  }
-  function codeOf(key) {
-    return (key || "").split(":")[1] || "";
-  }
+  var kindOf = logic.kindOf;
+  var codeOf = logic.codeOf;
+  var pluralAgents = logic.pluralAgents;
 
   function agentByCode(code) {
     return st.agents.find(function (a) {
@@ -53,12 +51,6 @@
     });
   }
 
-  function pluralAgents(n) {
-    if (n % 10 === 1 && n % 100 !== 11) return n + " агент";
-    if (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14)) return n + " агента";
-    return n + " агентов";
-  }
-
   function formatTime(iso) {
     if (!iso) return "";
     var d = new Date(iso);
@@ -67,35 +59,7 @@
   }
 
   function deliveryFoot(m, inGroup) {
-    if (!m || !m.author || m.author.kind !== "admin") return "";
-    if (inGroup && m.group_delivery) {
-      return (
-        '<span class="ac-st is-read">' +
-        ico("check") +
-        "Доставлено: " +
-        esc(String(m.group_delivery.delivered)) +
-        " из " +
-        esc(String(m.group_delivery.total)) +
-        "</span>"
-      );
-    }
-    if (inGroup && m.delivery_status === "queued") {
-      return '<span class="ac-st is-queued">' + ico("clock") + "В очереди</span>";
-    }
-    if (!inGroup && m.group_name) {
-      if (m.delivery_status === "read")
-        return '<span class="ac-st is-read">' + ico("check-check") + "Прочитано</span>";
-      if (m.delivery_status === "delivered")
-        return '<span class="ac-st is-read">' + ico("check") + "Доставлено</span>';
-      return '<span class="ac-st is-queued">' + ico("clock") + "В очереди</span>";
-    }
-    if (!inGroup && m.delivery_status === "read")
-      return '<span class="ac-st is-read">' + ico("check-check") + "Прочитано</span>";
-    if (!inGroup && m.delivery_status === "delivered")
-      return '<span class="ac-st is-read">' + ico("check") + "Доставлено</span>";
-    if (!inGroup && m.delivery_status === "queued")
-      return '<span class="ac-st is-queued">' + ico("clock") + "В очереди</span>";
-    return "";
+    return logic.deliveryFoot(m, inGroup, ico);
   }
 
   function previewFor(key, row, fallback) {
@@ -159,23 +123,23 @@
                     })
                     .join(", ")
                 : "В группе нет агентов";
-            return rowHtml("group:" + g.code, g.name, "users", g, null);
+            return rowHtml("group:" + g.code, g.name, "users", g, undefined);
           })
           .join("")
-      : '<p class="ac-none">Группа нужна, чтобы отправить одно сообщение сразу нескольким агентам.</p>";
+      : '<p class="ac-none">Группа нужна, чтобы отправить одно сообщение сразу нескольким агентам.</p>';
     return (
       '<aside class="ac-nav"><div class="ac-scroll" id="ac-scroll">' +
       '<div class="ac-sec"><h3>Агенты<span>' +
       st.agents.length +
       '</span></h3><button type="button" class="ac-plus" data-ac-add="1">' +
       ico("plus") +
-      "Добавить</button></div><div class="ac-rows">' +
+      'Добавить</button></div><div class="ac-rows">' +
       al +
       '</div><div class="ac-sec"><h3>Группы<span>' +
       st.groups.length +
       '</span></h3><button type="button" class="ac-plus" data-ac-gnew="1">' +
       ico("plus") +
-      "Создать</button></div><div class="ac-rows">' +
+      'Создать</button></div><div class="ac-rows">' +
       gl +
       "</div></div></aside>"
     );
@@ -194,7 +158,7 @@
         : "";
     var grp =
       !inGroup && m.group_name
-        ? '<span class="ac-grp">' + ico("users") + "Группа «" + esc(m.group_name) + "»</span>"
+        ? '<span class="ac-grp">' + ico("users") + 'Группа «' + esc(m.group_name) + '»</span>'
         : "";
     return (
       '<div class="ac-msg' +
@@ -282,6 +246,7 @@
         esc(a.connection) +
         (a.role_note ? " · " + esc(a.role_note.toLowerCase()) : "");
     var locked = isG && (!g.members || !g.members.length);
+    var showMenu = Boolean(isG || (a && !a.builtin));
     var ph = isG ? "Сообщение группе" : "Сообщение агенту";
     var body = st.messages.length
       ? '<div class="ac-sys"><span>Сегодня</span></div>' + st.messages.map(function (m) { return msgHtml(m, isG); }).join("")
@@ -304,13 +269,16 @@
       '</strong><span class="ac-sub">' +
       sub +
       "</span></div>" +
-      '<div class="ac-mw"><button type="button" class="ac-ib" data-ac-menu="1" aria-expanded="' +
-      (st.menu ? "true" : "false") +
-      '">' +
-      ico("ellipsis") +
-      "</button>" +
-      menuHtml(isG, isG ? g : a) +
-      "</div></header>" +
+      (showMenu
+        ? '<div class="ac-mw"><button type="button" class="ac-ib" data-ac-menu="1" aria-expanded="' +
+          (st.menu ? "true" : "false") +
+          '">' +
+          ico("ellipsis") +
+          "</button>" +
+          menuHtml(isG, isG ? g : a) +
+          "</div>"
+        : "") +
+      "</header>" +
       '<div class="ac-log" id="ac-log" role="log">' +
       body +
       "</div>" +
@@ -442,6 +410,7 @@
   function paint(focusSel) {
     rootEl.innerHTML = screenHtml();
     document.body.classList.add("ac-screen");
+    document.body.classList.toggle("ac-chat-mobile-full", !wide() && st.pane === "chat");
     if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
     fit();
     grow();
@@ -805,11 +774,4 @@
       });
   });
 
-  /* Exported for unit tests (Node can read file and eval helpers). */
-  window.AgentChatUi = {
-    deliveryFoot: deliveryFoot,
-    kindOf: kindOf,
-    codeOf: codeOf,
-    pluralAgents: pluralAgents,
-  };
 })();

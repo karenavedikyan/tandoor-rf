@@ -133,11 +133,18 @@
   letter-spacing: 0;
   opacity: 0.8;
 }
+.ac-wh {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+}
 .ac-root button.ac-plus {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-height: 36px;
+  min-height: 44px;
   padding: 0 10px;
   border: 0;
   border-radius: 10px;
@@ -695,6 +702,20 @@
 }
 
 @media (max-width: 760px) {
+  body.ac-chat-mobile-full .work-page-header,
+  body.ac-chat-mobile-full .agent-chat-admin-badge {
+    display: none;
+  }
+  body.ac-chat-mobile-full .agent-chat-layout {
+    padding-top: 0;
+  }
+  body.ac-chat-mobile-full .ac-shell {
+    height: calc(100dvh - var(--ac-top, 72px) - 12px);
+    max-height: none;
+    border-radius: 0;
+    border-left: 0;
+    border-right: 0;
+  }
   .ac-shell {
     grid-template-columns: minmax(0, 1fr);
     height: clamp(440px, calc(100dvh - var(--ac-top, 200px) - 16px), 820px);

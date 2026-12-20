@@ -178,6 +178,15 @@ describe("agent chat part 1", { concurrency: false }, () => {
     assert.equal(post.status, 404);
   });
 
+  it("ork agent gets 422 when posting to archived ork room", async () => {
+    const post = await request(app)
+      .post("/api/agent-chat/v1/messages")
+      .set(agentHeaders(ORK_KEY))
+      .send({ channel: "room", room: "ork", text: "в архив" });
+    assert.equal(post.status, 422);
+    assert.match(post.body.error.message, /удалена/i);
+  });
+
   it("admin posts to dm and room; validates text", async () => {
     const empty = await request(app)
       .post("/api/admin/agent-chat/messages")

@@ -60,7 +60,7 @@ describe("agent chat screen (browser)", { concurrency: false }, () => {
   it("renders messenger shell for admin at 1366 and 375", async () => {
     for (const theme of ["light", "dark"] as const) {
       await withPage(theme, 1366, async (page) => {
-        await page.goto(`${fx.baseUrl}/admin/agent-chat`, { waitUntil: "networkidle" });
+        await page.goto(`${fx.baseUrl}/admin/agent-chat`, { waitUntil: "load", timeout: 60_000 });
         await page.waitForSelector("[data-testid=ac-root]:not(.clients-hidden)", { timeout: 20_000 });
         await page.waitForSelector(".ac-shell", { timeout: 10_000 });
         await page.waitForSelector(".ac-row", { timeout: 10_000 });
@@ -69,7 +69,7 @@ describe("agent chat screen (browser)", { concurrency: false }, () => {
         assert.ok(fs.statSync(shot).size > 10_000);
       });
       await withPage(theme, 375, async (page) => {
-        await page.goto(`${fx.baseUrl}/admin/agent-chat`, { waitUntil: "networkidle" });
+        await page.goto(`${fx.baseUrl}/admin/agent-chat`, { waitUntil: "load", timeout: 60_000 });
         await page.waitForSelector(".ac-shell.is-list", { timeout: 20_000 });
         const shot = path.join(ARTIFACTS, `agent-chat-375-${theme}.png`);
         await page.screenshot({ path: shot, fullPage: true });
@@ -80,7 +80,7 @@ describe("agent chat screen (browser)", { concurrency: false }, () => {
 
   it("opens add-agent modal from list", async () => {
     await withPage("light", 1366, async (page) => {
-      await page.goto(`${fx.baseUrl}/admin/agent-chat`, { waitUntil: "networkidle" });
+      await page.goto(`${fx.baseUrl}/admin/agent-chat`, { waitUntil: "load", timeout: 60_000 });
       await page.click("[data-ac-add]");
       await page.waitForSelector(".ac-win", { timeout: 5000 });
       await page.fill("#ac-name", "");

@@ -256,7 +256,7 @@ function serializeMessage(
   if (row.room_id && row.room_name && options.showDmDelivery && row.author_user_id != null) {
     out.group_name = row.room_name;
   }
-  if (options.showDmDelivery && row.author_user_id != null && row.delivery_status && !row.room_id) {
+  if (options.showDmDelivery && row.author_user_id != null && row.delivery_status) {
     out.delivery_status = row.delivery_status;
   }
   if (options.inGroupChat && row.author_user_id != null && options.groupDelivery) {
@@ -695,11 +695,17 @@ export async function agentGetMe(db: Db, agent: AgentRow): Promise<{
   return { code: agent.code, name: agent.name, rooms: r.rows };
 }
 
-export async function agentIsRoomMember(db: Db, agentId: string, roomCode: string): Promise<boolean> {
+export async function agentIsRoomMember(
+  db: Db,
+  agentId: string,
+  roomCode: string,
+  opts?: { includeArchived?: boolean },
+): Promise<boolean> {
+  const archivedSql = opts?.includeArchived ? "" : "AND r.archived_at IS NULL";
   const r = await db.query<{ ok: string }>(
     `SELECT '1' AS ok FROM agent_chat_room_members rm
       JOIN agent_chat_rooms r ON r.id = rm.room_id
-     WHERE rm.agent_id = $1::uuid AND r.code = $2 AND r.deleted_at IS NULL AND r.archived_at IS NULL`,
+     WHERE rm.agent_id = $1::uuid AND r.code = $2 AND r.deleted_at IS NULL ${archivedSql}`,
     [agentId, roomCode],
   );
   return Boolean(r.rows[0]);
@@ -788,7 +794,9 @@ export async function agentPostMessage(
       const roomCode = input.roomCode?.trim();
       if (!roomCode) throw new Error("room");
       const room = await getRoomByCode(client, roomCode);
-      if (!room || !(await agentIsRoomMember(client, agent.id, roomCode))) throw new AgentChatNotFoundError();
+      if (!room || !(await agentIsRoomMember(client, agent.id, roomCode, { includeArchived: true }))) {
+        throw new AgentChatNotFoundError();
+      }
       assertRoomPostable(room);
       const ins = await client.query<{ id: string }>(
         `INSERT INTO agent_chat_messages (room_id, author_agent_id, text, needs_reply)
