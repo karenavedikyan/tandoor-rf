@@ -283,14 +283,62 @@ describe("ORK agent questions", { concurrency: false }, () => {
       });
       assert.equal(reply, "Ответ принят.");
       assert.ok(fetchCalls >= 2);
-      const row = await db.query<{ status: string; answered_channel: string | null }>(
-        `SELECT status, answered_channel FROM ork_agent_questions WHERE id = $1`,
+      const row = await db.query<{ status: string; answered_channel: string | null; answer_text: string }>(
+        `SELECT status, answered_channel, answer_text FROM ork_agent_questions WHERE id = $1`,
         [qid],
       );
       assert.equal(row.rows[0]?.status, "answered");
       assert.equal(row.rows[0]?.answered_channel, "telegram");
+      assert.equal(row.rows[0]?.answer_text, "Комментарий к файлу");
       const files = await db.query(`SELECT 1 FROM ork_agent_question_files WHERE question_id = $1`, [qid]);
       assert.ok(files.rowCount && files.rowCount > 0);
+    } finally {
+      globalThis.fetch = prevFetch;
+      delete process.env.TANBOT_TELEGRAM_BOT_TOKEN;
+      delete process.env.TANBOT_TELEGRAM_ENABLED;
+      delete process.env.TANBOT_TELEGRAM_LINK_TOKEN_PEPPER;
+    }
+  });
+
+  it("Telegram pending attachment without caption uses default answer text", async () => {
+    const taskId = 1096106;
+    const prevFetch = globalThis.fetch;
+    const tgUser = "884423";
+    process.env.TANBOT_TELEGRAM_ENABLED = "true";
+    process.env.TANBOT_TELEGRAM_BOT_TOKEN = "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11";
+    process.env.TANBOT_TELEGRAM_LINK_TOKEN_PEPPER = "test-link-pepper-16b";
+    await agent("put", `/claims/${taskId}`).send(claimBody(taskId));
+    const created = await agent("post", "/questions").send(questionBody(taskId));
+    const qid = created.body.question_id as string;
+    const expires = new Date(Date.now() + 60 * 60_000);
+    await db.query(
+      `INSERT INTO ork_agent_question_pending_replies
+        (channel, messenger_user_id, question_id, lk_user_id, addressee_user_id, expires_at)
+       VALUES ('telegram', $1, $2, $3::uuid, $3::uuid, $4)`,
+      [tgUser, qid, addresseeId, expires],
+    );
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("getFile")) {
+        return new Response(JSON.stringify({ ok: true, result: { file_path: "documents/plain.pdf" } }), { status: 200 });
+      }
+      if (url.includes("documents/plain.pdf")) {
+        return new Response(Buffer.from("%PDF-1.4 nocap"), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    };
+    try {
+      const reply = await handleOrkTelegramQuestionPendingAttachment(db, {
+        telegramUserId: tgUser,
+        lkUserId: addresseeId,
+        lkUserName: "Адресат вопроса",
+        fileId: "AgACAgIAAxdoc",
+        fileName: "plain.pdf",
+        kind: "file",
+      });
+      assert.equal(reply, "Ответ принят.");
+      const row = await db.query<{ answer_text: string }>(`SELECT answer_text FROM ork_agent_questions WHERE id = $1`, [qid]);
+      assert.equal(row.rows[0]?.answer_text, "См. вложение");
     } finally {
       globalThis.fetch = prevFetch;
       delete process.env.TANBOT_TELEGRAM_BOT_TOKEN;

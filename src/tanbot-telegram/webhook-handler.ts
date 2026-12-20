@@ -224,6 +224,7 @@ async function processParsedUpdate(
           fileId,
           fileName,
           kind,
+          ownText: parsed.update.caption ?? undefined,
         });
         if (aqReply) {
           const reply: WebhookReply = { chatId: update.chatId, text: aqReply };
