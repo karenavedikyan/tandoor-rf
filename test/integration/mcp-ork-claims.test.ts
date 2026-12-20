@@ -7,6 +7,7 @@ import { createMcpToken } from "../../src/mcp/tokens";
 import { resetMcpRateLimitForTests } from "../../src/mcp/rate-limit";
 import { resetMcpProtocolStateForTests } from "../../src/mcp/protocol";
 import { createTestUser, getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
+import { MCP_ORK_CLAIM_UPSERT_SCHEMA } from "../../src/mcp/tools/ork-executor-schemas";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const PASSWORD = "StrongPass123!";
@@ -161,6 +162,14 @@ describe("MCP ork_claims filters and dates", { concurrency: false }, () => {
     const ids = parseItems(r.body).map((row) => row.id);
     assert.ok(ids.includes(claimVhId));
     assert.ok(ids.includes(claimMkId));
+  });
+
+  it("upsert schema documents agent_blocks task status kind", () => {
+    const props = (MCP_ORK_CLAIM_UPSERT_SCHEMA.properties as { agent_blocks: { items: { properties: Record<string, unknown> } } })
+      .agent_blocks.items.properties;
+    assert.ok(props.task);
+    assert.ok(props.status);
+    assert.ok(props.kind);
   });
 
   it("returns created_at and updated_at as ISO strings", async () => {

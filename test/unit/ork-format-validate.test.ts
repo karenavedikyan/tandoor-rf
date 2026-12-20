@@ -29,6 +29,36 @@ describe("ork validate", () => {
     assert.throws(() => parseClaimAgentMetaPatch({ fault: "aliens" }));
   });
 
+  it("validates agent_blocks task status and kind", () => {
+    const body = {
+      b24_task_id: 1,
+      claim_no: "1",
+      agent_blocks: [
+        { agent: "coordinator", task: "x".repeat(301) },
+      ],
+    };
+    assert.throws(() => parseClaimInput("1", body), OrkValidationError);
+    assert.throws(
+      () => parseClaimInput("1", { ...body, agent_blocks: [{ agent: "coordinator", status: "busy" }] }),
+      OrkValidationError,
+    );
+    assert.throws(
+      () => parseClaimInput("1", { ...body, agent_blocks: [{ agent: "coordinator", kind: "ask" }] }),
+      OrkValidationError,
+    );
+    const ok = parseClaimInput("1", {
+      b24_task_id: 1,
+      claim_no: "1",
+      agent_blocks: [{ agent: "coordinator", task: "Поручение", status: "working", kind: "proposal", text: "t" }],
+    });
+    assert.equal(ok.agentBlocks[0]!.task, "Поручение");
+    assert.equal(ok.agentBlocks[0]!.status, "working");
+    assert.equal(ok.agentBlocks[0]!.kind, "proposal");
+    const legacy = parseClaimInput("1", { b24_task_id: 1, claim_no: "1", agent_blocks: [{ agent: "coordinator", text: "t" }] });
+    assert.equal(legacy.agentBlocks[0]!.task, "");
+    assert.equal(legacy.agentBlocks[0]!.status, undefined);
+  });
+
   it("requires path/body task id match and known stage", () => {
     assert.throws(() => parseClaimInput("1", { b24_task_id: 2 }), OrkValidationError);
     assert.throws(() => parseApprovalInput({ claim_b24_task_id: 1, stage: "ZZ", question: "?" }), OrkValidationError);

@@ -750,6 +750,38 @@ describe("ORK claims MVP", () => {
     assert.equal(foreignCard.status, 404);
   });
 
+  it("claim card agent_link: approver null; full view keeps link on closed claim", async () => {
+    await db.query(`UPDATE ork_settings SET executor = 'agents' WHERE id = 1`);
+    await db.query(`DELETE FROM ork_agent_webhook_outbox WHERE delivery_id = 'agent-link-card-fail'`);
+    await db.query(
+      `INSERT INTO ork_agent_webhook_outbox (delivery_id, event_type, payload, status, attempts, last_http_status, created_at)
+       VALUES ('agent-link-card-fail', 'ping', '{}'::jsonb, 'failed', 1, 502, NOW())`,
+    );
+    const taskId = 1056297;
+    await agent("put", `/claims/${taskId}`).send(claimBody(taskId));
+    const claimId = (await db.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=$1", [taskId])).rows[0]!.id;
+    const apr = await agent("post", "/approvals").send(approvalBody(taskId, { question: "Согласование связи?" }));
+    const aprId = apr.body.approval_id as string;
+    await db.query(
+      `UPDATE ork_approval_approvers SET user_id = $2::uuid WHERE approval_id = $1 AND approver_slot = 1`,
+      [aprId, users.mgrB!.id],
+    );
+    const approverCard = await lk("get", `/claims/${claimId}`, "mgrB");
+    assert.equal(approverCard.status, 200);
+    assert.equal(approverCard.body.card_mode, "approver");
+    assert.equal(approverCard.body.agent_link, null);
+
+    const fullOpen = await lk("get", `/claims/${claimId}`, "ork");
+    assert.ok(fullOpen.body.agent_link);
+    assert.equal(fullOpen.body.agent_link.healthy, false);
+
+    await db.query(`UPDATE ork_claims SET closed_at = NOW() WHERE id = $1::uuid`, [claimId]);
+    const fullClosed = await lk("get", `/claims/${claimId}`, "ork");
+    assert.equal(fullClosed.body.card_mode, "full");
+    assert.ok(fullClosed.body.agent_link);
+    assert.equal(fullClosed.body.agent_link.healthy, false);
+  });
+
   it("claim card GET: repeat_of b24 ids resolve similar repeat without 500", async () => {
     await agent("put", "/claims/1056282").send(claimBody(1056282));
     await agent("put", "/claims/1056283").send(claimBody(1056283));
@@ -1049,6 +1081,59 @@ describe("ORK claims MVP", () => {
     const clientNew = afterRewrite.body.enriched_drafts.find((d: { kind: string }) => d.kind === "client_reply");
     assert.equal(clientNew.status, "draft");
     assert.equal(afterRewrite.body.pending_draft_action?.kind, "client_reply");
+  });
+
+  it("claim card exposes agent_work and persists agent block extensions", async () => {
+    await db.query(
+      `INSERT INTO ork_agents (code, section, title, responsibility, active) VALUES ('coordinator', 'ork', 'Координатор', 'Вести претензию', TRUE)
+       ON CONFLICT (code) DO UPDATE SET responsibility = EXCLUDED.responsibility`,
+    );
+    const taskId = 10_562_96;
+    const put = await agent("put", `/claims/${taskId}`).send(
+      claimBody(taskId, {
+        stage: "P4",
+        current_agent_code: "coordinator",
+        agent_blocks: [
+          {
+            agent: "coordinator",
+            title: "Координатор",
+            task: "Подготовить решение",
+            status: "working",
+            kind: "proposal",
+            text: "Предлагаем замену.",
+            updated_at: "2026-12-10T12:00:00+03:00",
+          },
+        ],
+      }),
+    );
+    assert.equal(put.status, 201);
+    const claimId = put.body.claim_id as string;
+    const card = await lk("get", `/claims/${claimId}`, "ork");
+    assert.equal(card.status, 200);
+    assert.equal(card.body.card_mode, "full");
+    assert.ok(card.body.agent_work?.summary?.total >= 1);
+    const row = card.body.agent_work.rows.find((r: { agent_code: string }) => r.agent_code === "coordinator");
+    assert.equal(row.task, "Подготовить решение");
+    assert.equal(row.kind, "proposal");
+    assert.equal(card.body.claim.agent_blocks[0].task, "Подготовить решение");
+    const stranger = await createTestUser({
+      databaseUrl: getIntegrationDatabaseUrl(),
+      email: "stranger-agent-work@ork.test",
+      password: PASSWORD,
+      fullName: "Чужой без ОРК",
+      role: "manager",
+    });
+    const strangerLogin = await request(app)
+      .post("/api/auth/login")
+      .set({ Origin: ORIGIN, "Content-Type": "application/json" })
+      .send({ email: "stranger-agent-work@ork.test", password: PASSWORD });
+    assert.equal(strangerLogin.status, 200);
+    const strangerCookie = strangerLogin.headers["set-cookie"];
+    const denied = await request(app)
+      .get(`/api/ork/claims/${claimId}`)
+      .set({ Origin: ORIGIN, Cookie: strangerCookie });
+    assert.equal(denied.status, 403);
+    void stranger;
   });
 
   it("audit log stores calls without secrets", async () => {

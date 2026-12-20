@@ -8,6 +8,8 @@ import {
 import { addWorkMinutes } from "./agent-questions-work-deadline";
 import { canReassignAgentQuestion, resolveQuestionActor } from "./agent-questions";
 import type { AgentQuestionOption } from "./validate";
+import type { OpenQuestionSnap } from "./claim-agent-work";
+import { ORK_ROLE_LABELS } from "./format";
 import { loadUserWorkSettings } from "./work-settings";
 
 type Db = Pool | PoolClient;
@@ -209,6 +211,39 @@ export async function listOpenAgentQuestionsForActor(db: Db, actor: OrkActor): P
     kind: row.kind,
     question_preview: row.question.length > 120 ? `${row.question.slice(0, 117)}…` : row.question,
   }));
+}
+
+export async function loadOpenQuestionForAgentWork(db: Db, claimId: string): Promise<OpenQuestionSnap | null> {
+  const r = await db.query<{
+    question: string;
+    agent_code: string | null;
+    addressee_user_id: string;
+    addressee_name: string;
+    ork_role: string | null;
+    created_at: Date;
+  }>(
+    `SELECT q.question, q.agent_code, q.addressee_user_id::text, u.full_name AS addressee_name, p.ork_role,
+            q.created_at
+       FROM ork_agent_questions q
+       JOIN users u ON u.id = q.addressee_user_id
+       LEFT JOIN ork_profiles p ON p.user_id = q.addressee_user_id AND p.active
+      WHERE q.claim_id = $1::uuid AND q.status = 'open'
+      ORDER BY q.created_at DESC
+      LIMIT 1`,
+    [claimId],
+  );
+  const row = r.rows[0];
+  if (!row) return null;
+  const roleKey = (row.ork_role ?? "").trim();
+  const toRole = roleKey ? (ORK_ROLE_LABELS[roleKey as keyof typeof ORK_ROLE_LABELS] ?? roleKey) : "";
+  return {
+    text: row.question,
+    to_name: row.addressee_name,
+    to_role: toRole,
+    addressee_user_id: row.addressee_user_id,
+    agent_code: row.agent_code,
+    created_at: row.created_at ? row.created_at.toISOString() : null,
+  };
 }
 
 export async function userMayViewQuestionFile(

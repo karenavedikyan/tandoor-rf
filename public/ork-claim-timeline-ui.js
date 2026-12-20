@@ -104,7 +104,10 @@
         approvalsTab: null,
         timelineMode: null,
         scrollTo: "#ork-claim-agents",
-        highlight: item.agentCode ? '[data-agent-code="' + item.agentCode + '"]' : null,
+        agentCode: item.agentCode || null,
+        highlight: item.agentCode
+          ? '.ork-agent-work-row[data-agent-code="' + item.agentCode + '"]'
+          : null,
         flashRoot: "#ork-claim-agents",
         labelPrefix: "Перейти",
       };
@@ -146,7 +149,10 @@
         approvalsTab: null,
         timelineMode: null,
         scrollTo: "#ork-claim-agents",
-        highlight: item.agentCode ? '[data-agent-code="' + item.agentCode + '"]' : null,
+        agentCode: item.agentCode || null,
+        highlight: item.agentCode
+          ? '.ork-agent-work-row[data-agent-code="' + item.agentCode + '"]'
+          : null,
         flashRoot: "#ork-claim-agents",
         labelPrefix: "Перейти",
       };

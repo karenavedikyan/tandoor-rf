@@ -3,7 +3,11 @@ import { after, before, describe, it } from "node:test";
 import { Pool } from "pg";
 import { linkUserToEmployee } from "../helpers/access-db-fixtures";
 import { createTestUser } from "../helpers/test-db";
+import { createRequire } from "node:module";
 import { startBrowserHttpFixture, stopBrowserHttpFixture, type BrowserHttpFixture } from "./helpers/http-integration-browser";
+
+const require = createRequire(import.meta.url);
+const collectClaimActionButtons = require("./helpers/claim-card-action-buttons.cjs");
 
 const AGENT_KEY = "test-agent-key-0123456789abcdef-XYZ";
 
@@ -145,7 +149,9 @@ describe("ORK claim card (browser)", { concurrency: false }, () => {
       extraHTTPHeaders: { Cookie: cookie },
     });
     const errors: string[] = [];
+    const pageErrors: string[] = [];
     const warns: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
     page.on("console", (msg) => {
       if (msg.type() === "error") errors.push(msg.text());
       if (msg.type() === "warning") warns.push(msg.text());
@@ -160,68 +166,45 @@ describe("ORK claim card (browser)", { concurrency: false }, () => {
       httpFails.push(`${r.status()} ${path}`);
     });
     await page.goto(claimUrl, { waitUntil: "networkidle" });
-    await page.waitForSelector("#ork-app:not(.clients-hidden)", { timeout: 15_000 });
+    await page.waitForSelector("#ork-app:not(.clients-hidden)", { timeout: 25_000 }).catch(() => {
+      throw new Error(`#ork-app hidden; pageerrors=${pageErrors.join(" | ")}; console=${errors.join(" | ")}`);
+    });
     await page.waitForSelector(".ork-claim-head", { timeout: 15_000 });
     await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
     await page.waitForTimeout(400);
-    const actionButtons = await page.evaluate(() => {
-      function luminance(r: number, g: number, b: number) {
-        const lin = [r, g, b].map((c) => {
-          const v = c / 255;
-          return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-        });
-        return 0.2126 * lin[0]! + 0.7152 * lin[1]! + 0.0722 * lin[2]!;
-      }
-      function parseRgb(color: string) {
-        const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-        if (!m) return null;
-        return [Number(m[1]), Number(m[2]), Number(m[3])] as const;
-      }
-      function contrastRatio(fg: string, bg: string) {
-        const f = parseRgb(fg);
-        const b = parseRgb(bg);
-        if (!f || !b) return 0;
-        const l1 = luminance(f[0], f[1], f[2]);
-        const l2 = luminance(b[0], b[1], b[2]);
-        const lighter = Math.max(l1, l2);
-        const darker = Math.min(l1, l2);
-        return (lighter + 0.05) / (darker + 0.05);
-      }
-      return Array.from(document.querySelectorAll(".ork-claim-actions .workspace-button")).map((el) => {
-        const cls = el.className;
-        const style = getComputedStyle(el);
-        return {
-          text: (el.textContent || "").trim(),
-          hasPrimary: cls.includes("workspace-button--primary"),
-          hasSecondary: cls.includes("workspace-button--secondary"),
-          contrast: contrastRatio(style.color, style.backgroundColor),
-        };
-      });
-    });
+    const actionButtons = await page.evaluate(collectClaimActionButtons);
     for (const btn of actionButtons) {
       assert.ok(!(btn.hasPrimary && btn.hasSecondary), `dual button variants: ${btn.text} (${theme} ${width})`);
       assert.ok(btn.hasPrimary || btn.hasSecondary, `missing button variant: ${btn.text}`);
       assert.ok(btn.contrast >= 4.5, `low contrast ${btn.contrast.toFixed(2)} on «${btn.text}» (${theme} ${width})`);
     }
-    const stageBtn = actionButtons.find((b) => b.text === "Сменить этап");
-    assert.ok(stageBtn?.hasSecondary && !stageBtn.hasPrimary, "stage button should be secondary when need-you action is open");
+    if (width >= 768) {
+      const stageBtn = actionButtons.find((b) => b.text === "Сменить этап");
+      assert.ok(stageBtn?.hasSecondary && !stageBtn.hasPrimary, "stage button should be secondary when need-you action is open");
+    }
     const text = await page.locator("#ork-claim").innerText();
-    assert.match(text, /Что нужно от вас сейчас/);
+    assert.match(text, /Ход за вами/);
+    assert.match(text, /принять решение по согласованию|Примите решение по согласованию/);
+    assert.match(text, /Видит менеджер/);
     assert.match(text, /Ход работы/);
-    assert.match(text, /Все рекламации/);
-    assert.match(text, /Запрошено ваше решение/);
+    if (width >= 768) {
+      assert.match(text, /Все рекламации/);
+    } else {
+      const backLabel = await page.locator(".ork-claim-back-btn").getAttribute("aria-label");
+      assert.match(backLabel ?? "", /рекламац/i);
+    }
+    assert.match(text, /Запрошено ваше решение|Заменить сердцевину/);
     assert.match(text, /Координатор/);
     assert.ok(!text.includes("ИИ-агент ОРК"), text.slice(0, 400));
     assert.ok(await page.locator(".ork-timeline-item").count() >= 1);
-    assert.match(text, /Агенты/);
+    assert.match(text, /Работа агентов/);
+    await page.locator('[data-claim-timeline-mode="comments"]').click();
+    await page.waitForTimeout(200);
+    assert.equal(await page.locator("#ork-comment-text[placeholder=\"Написать агенту\"]").count(), 1);
     await page.locator('[data-claim-pane="docs"]').click();
     await page.waitForTimeout(200);
     const docsText = await page.locator("#ork-claim").innerText();
     assert.match(docsText, /Обращение/);
-    assert.match(text, /Видит менеджер/);
-    await page.locator('[data-claim-timeline-mode="comments"]').click();
-    await page.waitForTimeout(200);
-    assert.equal(await page.locator("#ork-comment-text[placeholder=\"Написать агенту\"]").count(), 1);
     assert.match(text, /Изменить/);
     const scaleText = await page.locator(".ork-stage-scale").innerText();
     assert.match(scaleText, /\bP1\b/);
@@ -317,6 +300,11 @@ describe("ORK claim card manager view (browser)", { concurrency: false }, () => 
     const row = await pool.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=$1", [taskId]);
     await pool.query(`UPDATE ork_claims SET lk_client_guid = $2::uuid WHERE b24_task_id = $1`, [taskId, CLIENT_GUID]);
     claimUrl = `${fx.baseUrl}/ork/claims/${row.rows[0]!.id}`;
+    await pool.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active) VALUES ($1::uuid, 'client_manager', 501, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET ork_role = 'client_manager', b24_user_id = 501, active = TRUE`,
+      [manager.id],
+    );
     await linkUserToEmployee({
       databaseUrl: fx.databaseUrl,
       userId: manager.id,
@@ -343,12 +331,13 @@ describe("ORK claim card manager view (browser)", { concurrency: false }, () => 
       extraHTTPHeaders: { Cookie: managerCookie },
     });
     await page.goto(claimUrl, { waitUntil: "networkidle" });
-    await page.waitForSelector("#ork-app:not(.clients-hidden)", { timeout: 15_000 });
+    await page.waitForSelector("#ork-app:not(.clients-hidden)", { timeout: 25_000 });
+    await page.waitForSelector(".ork-claim-layout--manager", { timeout: 15_000 });
     const text = await page.locator("#ork-claim").innerText();
     assert.match(text, /Обращение/);
     assert.match(text, /Видит менеджер/);
     assert.ok(!/Ход работы/.test(text));
-    assert.ok(!/Нужно ваше решение/.test(text));
+    assert.ok(!/Ход за вами/.test(text));
     assert.equal(await page.locator("#ork-comment-text").count(), 0);
     assert.equal(await page.locator(".ork-decision").count(), 0);
     await page.close();

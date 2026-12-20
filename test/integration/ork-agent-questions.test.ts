@@ -101,9 +101,13 @@ describe("ORK agent questions", { concurrency: false }, () => {
     coordinatorId = coord.id;
     await db.query(
       `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active)
-       VALUES ($1::uuid, 'ork_executor', 501102, TRUE)
-       ON CONFLICT (user_id) DO UPDATE SET ork_role='ork_executor', b24_user_id=501102, active=TRUE`,
-      [addresseeId],
+       VALUES ($1::uuid, 'ork_executor', 501102, TRUE), ($2::uuid, 'ork_head', 111318, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET ork_role=EXCLUDED.ork_role, b24_user_id=EXCLUDED.b24_user_id, active=TRUE`,
+      [addresseeId, coordinatorId],
+    );
+    await db.query(
+      `INSERT INTO ork_agents (code, section, title, active) VALUES ('coordinator', 'ork', 'Координатор', TRUE)
+       ON CONFLICT (code) DO NOTHING`,
     );
     await db.query(`UPDATE users SET b24_user_id = 501102 WHERE id = $1::uuid`, [addresseeId]);
     await resetPoolForTests();
@@ -130,6 +134,68 @@ describe("ORK agent questions", { concurrency: false }, () => {
     setOrkWebhookFetchForTests(undefined);
     await db.end();
     await resetPoolForTests();
+  });
+
+  it("open question without agent_blocks row appears in agent_work", async () => {
+    const taskId = 1096111;
+    await agent("put", `/claims/${taskId}`).send({
+      ...claimBody(taskId),
+      current_agent_code: "coordinator",
+      agent_blocks: [],
+    });
+    await agent("post", "/questions").send(questionBody(taskId, { question: "Без блока агента?" }));
+    const claim = await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
+    const claimId = claim.rows[0]!.id;
+    const card = await lk("get", `/claims/${claimId}`, "coord");
+    assert.equal(card.status, 200);
+    assert.equal(card.body.agent_work.rows.length, 1);
+    const row = card.body.agent_work.rows[0];
+    assert.equal(row.agent_code, "coordinator");
+    assert.equal(row.status, "waiting");
+    assert.equal(row.text_label, "question");
+    assert.match(row.text, /Без блока/);
+    assert.equal(row.task, null);
+    assert.equal(card.body.agent_work.summary.waiting, 1);
+  });
+
+  it("open question is reflected in claim agent_work rows", async () => {
+    const taskId = 1096110;
+    await agent("put", `/claims/${taskId}`).send({
+      ...claimBody(taskId),
+      current_agent_code: "coordinator",
+      agent_blocks: [
+        {
+          agent: "coordinator",
+          title: "Координатор",
+          text: "Ведём претензию",
+          updated_at: "2026-12-10T12:00:00+03:00",
+          status: "working",
+        },
+      ],
+    });
+    const created = await agent("post", "/questions").send(questionBody(taskId, { question: "Уточните срок поставки?" }));
+    assert.equal(created.status, 201, created.text);
+    const qid = created.body.question_id as string;
+    const claim = await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
+    const claimId = claim.rows[0]!.id;
+    const card = await lk("get", `/claims/${claimId}`, "coord");
+    assert.equal(card.status, 200);
+    const row = card.body.agent_work.rows.find((r: { agent_code: string }) => r.agent_code === "coordinator");
+    assert.ok(row);
+    assert.equal(row.status, "waiting");
+    assert.equal(row.text_label, "question");
+    assert.match(row.text, /Уточните срок/);
+    assert.equal(row.needs.length, 1);
+    assert.equal(row.needs[0].what, "ответить на вопрос агента");
+    assert.equal(row.needs[0].mine, false);
+    const cardAddr = await lk("get", `/claims/${claimId}`, "addr");
+    const rowAddr = cardAddr.body.agent_work.rows.find((r: { agent_code: string }) => r.agent_code === "coordinator");
+    assert.equal(rowAddr.needs[0].mine, true);
+    await lk("post", `/agent-questions/${qid}/answer`, "addr").send({ option_key: "o1", remember: false });
+    const after = await lk("get", `/claims/${claimId}`, "coord");
+    const rowAfter = after.body.agent_work.rows.find((r: { agent_code: string }) => r.agent_code === "coordinator");
+    assert.notEqual(rowAfter.text_label, "question");
+    assert.ok(!rowAfter.needs.some((n: { what: string }) => n.what === "ответить на вопрос агента"));
   });
 
   it("POST /questions creates open question (SQL addressee profile join)", async () => {

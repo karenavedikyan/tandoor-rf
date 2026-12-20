@@ -2420,6 +2420,7 @@
   var claimDraftEdit = null;
   var claimNowMoreExpanded = false;
   var claimNowTextExpanded = {};
+  var claimAgentWorkTextExpanded = {};
   var claimAqUi = {
     choice: null,
     ownText: "",
@@ -3662,17 +3663,14 @@
       '<p class="ork-need-you__body--idle">От вас ничего не требуется</p>' + waitLine + "</section>";
   }
 
-  function renderAgentBlocks(blocks) {
-    var list = (blocks || []).slice().sort(function (a, b) {
-      return new Date(b.updated_at || b.created_at || 0).getTime() - new Date(a.updated_at || a.created_at || 0).getTime();
-    });
-    if (!list.length) return '<p class="ork-muted">Пока нет записей агентов.</p>';
-    return '<div class="ork-agent-grid">' + list.map(function (b) {
-      return '<article class="ork-agent-tile" data-agent-code="' + esc(b.agent || "") + '"><div class="ork-agent-tile__head"><div class="ork-agent-tile__title">' +
-        '<span class="ork-agent-tile__icon" aria-hidden="true"></span>' + esc((b.title || b.agent || "Агент").trim()) +
-        '</div><span class="ork-agent-tile__time">' + esc(fmtTimeShort(b.updated_at || b.created_at) || "") +
-        '</span></div><div class="ork-pre">' + esc(String(b.text || "").trim()) + "</div></article>";
-    }).join("") + "</div>";
+  function renderAgentWorkBlock(data) {
+    if (!window.OrkClaimAgentWorkUi || !data || !data.agent_work) return "";
+    return window.OrkClaimAgentWorkUi.renderAgentWorkSection(
+      data.agent_work,
+      esc,
+      fmtTimeShort,
+      claimAgentWorkTextExpanded,
+    );
   }
 
   function renderDraftsSection(data) {
@@ -4004,21 +4002,37 @@
   function runTimelineNav(root, nav) {
     if (!nav || !root) return;
     var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    var el = nav.scrollTo ? root.querySelector(nav.scrollTo) : null;
-    if (el) {
+    function scrollElToStickyTop(el) {
+      if (!el) return;
       var y = el.getBoundingClientRect().top + window.scrollY - claimStickyScrollOffset();
       window.scrollTo({ top: Math.max(0, y), behavior: reduce ? "auto" : "smooth" });
     }
-    if (nav.highlightKeys && nav.highlightKeys.length) {
-      nav.highlightKeys.forEach(function (k) {
-        flashClaimTarget(root, root.querySelector('[data-timeline-key="' + k + '"]'));
-      });
-      return;
+    function runNav() {
+      var sectionEl = nav.scrollTo ? root.querySelector(nav.scrollTo) : null;
+      if (nav.agentCode) {
+        var agentRow = root.querySelector(
+          '#ork-claim-agents .ork-agent-work-row[data-agent-code="' + nav.agentCode + '"]',
+        );
+        if (!agentRow && nav.highlight) agentRow = root.querySelector(nav.highlight);
+        if (agentRow) {
+          scrollElToStickyTop(agentRow);
+          flashClaimTarget(root, agentRow);
+          return;
+        }
+      }
+      scrollElToStickyTop(sectionEl);
+      if (nav.highlightKeys && nav.highlightKeys.length) {
+        nav.highlightKeys.forEach(function (k) {
+          flashClaimTarget(root, root.querySelector('[data-timeline-key="' + k + '"]'));
+        });
+        return;
+      }
+      var flashEl = nav.highlight ? root.querySelector(nav.highlight) : null;
+      if (!flashEl && nav.flashRoot) flashEl = root.querySelector(nav.flashRoot);
+      if (!flashEl) flashEl = sectionEl;
+      flashClaimTarget(root, flashEl);
     }
-    var flashEl = nav.highlight ? root.querySelector(nav.highlight) : null;
-    if (!flashEl && nav.flashRoot) flashEl = root.querySelector(nav.flashRoot);
-    if (!flashEl) flashEl = el;
-    flashClaimTarget(root, flashEl);
+    window.setTimeout(runNav, 0);
   }
 
   function applyTimelineNav(data, nav) {
@@ -4245,6 +4259,29 @@
       return '<button type="button" class="ork-claim-segment__btn' + cls + '" data-claim-pane="' + t.id + '" role="tab">' +
         esc(t.label) + cnt + "</button>";
     }).join("") + "</div>";
+  }
+
+  function bindClaimAgentWorkInteractions(root) {
+    if (!root) return;
+    root.querySelectorAll("[data-agent-work-text]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var key = btn.getAttribute("data-agent-work-text");
+        var wrap = btn.closest(".ork-agent-work-row__text");
+        var body = wrap && wrap.querySelector(".ork-agent-work-row__text-flow");
+        if (!body) return;
+        var expanded;
+        if (body.classList.contains("ork-agent-work-row__text-flow--clamp")) {
+          body.classList.remove("ork-agent-work-row__text-flow--clamp");
+          expanded = true;
+        } else {
+          body.classList.add("ork-agent-work-row__text-flow--clamp");
+          expanded = false;
+        }
+        if (key) claimAgentWorkTextExpanded[key] = expanded;
+        btn.setAttribute("aria-expanded", expanded ? "true" : "false");
+        btn.textContent = expanded ? "Свернуть" : "Показать полностью";
+      });
+    });
   }
 
   function bindClaimInteractions(root, data) {
@@ -4475,6 +4512,7 @@
         btn.textContent = expanded ? "Свернуть текст" : "Показать весь текст";
       });
     });
+    bindClaimAgentWorkInteractions(root);
     (function bindAgentQuestionUi() {
       var aq = data.agent_question;
       if (!aq) return;
@@ -5419,12 +5457,18 @@
         window.OrkClaimNowUi && window.OrkClaimNowUi.formatClaimPageTitle
           ? esc(window.OrkClaimNowUi.formatClaimPageTitle(mc.claim_no, mc.client_name))
           : "№" + esc(mc.claim_no) + (String(mc.client_name || "").trim() ? " · " + esc(mc.client_name) : "");
+      var mgrAgentWork = renderAgentWorkBlock(data);
       root.innerHTML =
         '<header class="ork-claim-head ork-claim-head--compact"><h1 class="clients-page-title">' +
         mgrTitle + "</h1>" +
         (sub ? '<p class="ork-muted">' + esc(sub) + "</p>" : "") +
         "</header>" +
-        '<div class="ork-claim-layout ork-claim-layout--manager">' + renderAppealCard(mc) + managerViewCard(mv, data) + "</div>";
+        '<div class="ork-claim-layout ork-claim-layout--manager">' +
+        renderAppealCard(mc) +
+        (mgrAgentWork || "") +
+        managerViewCard(mv, data) +
+        "</div>";
+      bindClaimAgentWorkInteractions(root);
       return;
     }
     var c = data.claim;
@@ -5436,6 +5480,7 @@
       claimStagePanelTextExpanded = {};
       claimNowMoreExpanded = false;
       claimNowTextExpanded = {};
+      claimAgentWorkTextExpanded = {};
       resetClaimAqUi(true);
       claimAqAssigneesCache = null;
       claimDetailsExpanded = null;
@@ -5480,15 +5525,12 @@
     if (showFull) {
       var paneHtml = "";
       if (pane === "work") {
-        var agentsInner = renderAgentBlocks(c.agent_blocks);
+        var agentWorkHtml = renderAgentWorkBlock(data);
         var draftsInner = renderDraftsSection(data);
         var approvalsInner = renderApprovalsSection(data);
-        var hasAgents = (c.agent_blocks || []).some(function (b) { return b && String(b.text || "").trim(); });
         var hasDrafts = (data.enriched_drafts || []).length > 0;
         var workParts = [renderExpertRequestCard(data)];
-        if (hasAgents) {
-          workParts.push('<section class="ork-claim-card" id="ork-claim-agents"><h2 class="ork-h2">Агенты</h2>' + agentsInner + "</section>");
-        }
+        if (agentWorkHtml) workParts.push(agentWorkHtml);
         if (hasDrafts) {
           workParts.push('<section class="ork-claim-card" id="ork-claim-drafts"><h2 class="ork-h2">Черновики агентов</h2>' + draftsInner + "</section>");
         }
@@ -5509,12 +5551,15 @@
     } else {
       body = '<div class="ork-claim-layout ork-claim-layout--manager">' + managerViewCard(mv, data) + "</div>";
     }
+    var agentWorkBelowNow = !showFull ? renderAgentWorkBlock(data) : "";
     var lcModal = claimLifecycleModal && window.OrkClaimLifecycleUi
       ? window.OrkClaimLifecycleUi.renderModalHtml(esc, claimLifecycleModal, meCache)
       : "";
     root.classList.toggle("ork-claim-root--mobile", mobileLayout);
     document.body.classList.toggle("ork-claim-page--mobile", mobileLayout);
-    root.innerHTML = renderClaimFlash() + testBanner + titleBlock + headShell + actionCard + nowBlock + scaleShell + detailsBlock + body + lcModal;
+    root.innerHTML =
+      renderClaimFlash() + testBanner + titleBlock + headShell + actionCard + nowBlock +
+      agentWorkBelowNow + scaleShell + detailsBlock + body + lcModal;
     bindClaimInteractions(root, data);
     restoreClaimUiState(root, uiSnap);
     if (root.querySelector(".ork-decision")) {

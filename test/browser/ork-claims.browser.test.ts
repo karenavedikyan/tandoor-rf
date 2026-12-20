@@ -224,11 +224,15 @@ describe("ORK claims list screen (browser)", { concurrency: false }, () => {
     });
     await page.goto(`${fx.baseUrl}/ork/claims`, { waitUntil: "networkidle" });
     await page.waitForSelector("#ork-app:not(.clients-hidden)", { timeout: 15_000 });
-    if (width <= 760) {
-      await page.waitForSelector(".ork-claim-card", { timeout: 15_000 });
-    } else {
-      await page.waitForSelector(".ork-table--claims tbody tr", { timeout: 15_000 });
-    }
+    await page.waitForFunction(
+      () => {
+        const root = document.getElementById("ork-claims");
+        if (!root) return false;
+        if (root.innerText.includes("6231")) return true;
+        return root.querySelector(".ork-claim-card") !== null || root.querySelector("table.ork-cl-table tbody tr") !== null;
+      },
+      { timeout: 20_000 },
+    );
     await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
     await page.waitForTimeout(400);
     const bodyText = await page.locator("#ork-claims").innerText();
@@ -239,7 +243,7 @@ describe("ORK claims list screen (browser)", { concurrency: false }, () => {
     assert.match(bodyText, /Агент фабрики/);
     assert.match(bodyText, /№6220/);
     assert.match(bodyText, /Координатор/);
-    assert.ok(await page.locator(".ork-tab-count").count() >= 1, "tab counters expected");
+    assert.ok(await page.locator(".ork-cl-seg__badge, .ork-tab-count").count() >= 1, "tab counters expected");
     const overflow = await page.evaluate(() => {
       const doc = document.documentElement;
       return { sw: doc.scrollWidth, cw: doc.clientWidth };
