@@ -19,3 +19,30 @@ export function parseLimit(raw: unknown, fallback: number, max: number): number 
   if (!Number.isFinite(n) || n < 1) return fallback;
   return Math.min(Math.floor(n), max);
 }
+
+export function normalizeAgentOrGroupName(raw: unknown): string {
+  return String(raw ?? "")
+    .trim()
+    .replace(/\s+/g, " ");
+}
+
+export function parseAgentName(raw: unknown): string {
+  const name = normalizeAgentOrGroupName(raw);
+  if (!name) throw new AgentChatValidationError("Введите имя агента.");
+  if (name.length > 40) throw new AgentChatValidationError("Имя агента не длиннее 40 символов.");
+  return name;
+}
+
+export function parseGroupName(raw: unknown): string {
+  const name = normalizeAgentOrGroupName(raw);
+  if (!name) throw new AgentChatValidationError("Введите название группы.");
+  if (name.length > 40) throw new AgentChatValidationError("Название группы не длиннее 40 символов.");
+  return name;
+}
+
+export function parseGroupMemberCodes(raw: unknown): string[] {
+  if (!Array.isArray(raw)) throw new AgentChatValidationError("Выберите хотя бы одного агента.");
+  const codes = [...new Set(raw.map((x) => String(x ?? "").trim()).filter(Boolean))];
+  if (!codes.length) throw new AgentChatValidationError("Выберите хотя бы одного агента.");
+  return codes;
+}

@@ -9,13 +9,11 @@
     <link rel="stylesheet" href="/fonts/exo-2/fonts.css" />
     <link rel="stylesheet" href="/brand/legacy-shell.css" />
     <link rel="stylesheet" href="/clients.css" />
-    <link rel="stylesheet" href="/client-card-prototype.css" />
     <link rel="stylesheet" href="/brand/cabinet.css" />
     <link rel="stylesheet" href="/ork.css" />
-    <link rel="stylesheet" href="/admin-tasks.css" />
-    <link rel="stylesheet" href="/agent-chat.css" />
+    <link rel="stylesheet" href="/agent-chat.css?v=20261220-7" />
   </head>
-  <body class="legacy-body work-page ork-page agent-chat-page client-card-page">
+  <body class="legacy-body work-page ork-page agent-chat-page">
     <div class="legacy-app">
       <div id="workspace-sidebar"></div>
       <button type="button" class="legacy-backdrop" id="legacy-backdrop" hidden aria-label="Закрыть меню"></button>
@@ -26,56 +24,21 @@
             <div class="agent-chat-header-row">
               <div>
                 <h1 class="clients-page-title">Чат агентов</h1>
-                <p class="ork-page-subtitle">Напишите агенту лично или в общую комнату.</p>
+                <p class="ork-page-subtitle">Личная переписка с каждым агентом и общие сообщения группам.</p>
               </div>
               <span class="ork-badge agent-chat-admin-badge">Только администратор</span>
             </div>
           </header>
           <div id="ac-access" class="clients-hidden ork-empty" role="alert"></div>
-          <div id="ac-mobile-toggle-wrap" class="agent-chat-mobile-toggle-wrap clients-hidden">
-            <div role="tablist" aria-label="Раздел экрана" class="ork-segment agent-chat-mobile-toggle">
-              <button type="button" class="ork-segment__btn ork-segment__btn--active" data-ac-mobile="chat" role="tab" aria-selected="true">Чат</button>
-              <button type="button" class="ork-segment__btn" data-ac-mobile="agents" role="tab" aria-selected="false">Агенты</button>
-            </div>
-          </div>
-          <div id="ac-app" class="agent-chat-grid clients-hidden">
-            <section class="ork-panel agent-chat-panel" data-ac-pane="chat">
-              <div class="agent-chat-tabs-row">
-                <div id="ac-room-tabs" class="ork-subtabs agent-chat-tabs" role="tablist" aria-label="Комнаты"></div>
-              </div>
-              <div id="ac-context" class="agent-chat-context"></div>
-              <div id="ac-feed-panel" class="agent-chat-feed" aria-live="polite" role="log" aria-label="Лента сообщений"></div>
-              <form id="ac-compose" class="agent-chat-compose">
-                <label class="agent-chat-compose__label" for="ac-text" id="ac-compose-label"></label>
-                <textarea id="ac-text" class="agent-chat-compose__input" rows="3" maxlength="4000"></textarea>
-                <p id="ac-compose-error" class="agent-chat-compose__error clients-hidden" role="alert"></p>
-                <div class="agent-chat-compose__actions">
-                  <button type="submit" class="workspace-button workspace-button--primary" id="ac-send">Отправить</button>
-                </div>
-              </form>
-            </section>
-            <aside class="agent-chat-aside" data-ac-pane="agents" aria-label="Агенты и правила">
-              <section class="ork-panel agent-chat-agents-card">
-                <h2 class="ork-h2">Агенты <span class="ork-tab-count" id="ac-agent-count">0</span></h2>
-                <p class="agent-chat-hint">Нажмите на агента, чтобы написать ему лично.</p>
-                <ul id="ac-agents" class="agent-chat-agents-list"></ul>
-              </section>
-              <section class="ork-panel agent-chat-rules">
-                <h2 class="ork-h2">Правила</h2>
-                <ul class="admin-tasks-rules__list">
-                  <li>Личное сообщение получает только выбранный агент.</li>
-                  <li>Без персональных данных клиентов: только номера рекламаций и задач.</li>
-                  <li>Сообщение агента не является разрешением. Слияние, выкат и письма клиентам разрешает только владелец.</li>
-                </ul>
-              </section>
-            </aside>
-          </div>
+          <div id="ac-root" class="ac-root clients-hidden" data-testid="ac-root"></div>
         </main>
       </div>
     </div>
     <script src="/common.js" defer></script>
     <script src="/brand/shell-icons.js" defer></script>
+    <script src="/tan-tracker/assets/lucide.js" defer></script>
     <script src="/clients-shell.js" defer></script>
-    <script src="/agent-chat.js" defer></script>
+    <script src="/agent-chat-logic.js?v=20261220-5" defer></script>
+    <script src="/agent-chat.js?v=20261220-7" defer></script>
   </body>
 </html>

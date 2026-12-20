@@ -13,13 +13,17 @@ import {
 } from "./idempotency";
 import { touchAgentLastSeenById } from "./last-seen";
 import { checkAgentChatRateLimit } from "./rate-limit";
+import { hashAgentApiKey } from "./keys";
 import {
   agentGetMe,
   agentIsRoomMember,
   agentMarkMessageRead,
   agentPostMessage,
+  AgentChatGoneError,
   AgentChatNotFoundError,
+  getAgentByApiKeyHash,
   getAgentByCode,
+  getRoomByCode,
   listAgentMessages,
   type AgentRow,
 } from "./service";
@@ -33,7 +37,10 @@ function sendError(res: Response, status: number, code: string, message: string)
   res.status(status).json(apiError(code, message));
 }
 
-function resolveAgentFromBearer(req: Request): AgentRow | "unauthorized" | "misconfigured" {
+async function resolveAgentFromBearer(
+  req: Request,
+  pool: Pool,
+): Promise<AgentRow | "unauthorized" | "misconfigured"> {
   const header = req.header("authorization") ?? "";
   const match = /^Bearer\s+(\S+)$/i.exec(header);
   if (!match) return "unauthorized";
@@ -41,31 +48,25 @@ function resolveAgentFromBearer(req: Request): AgentRow | "unauthorized" | "misc
   const ork = loadOrkConfig();
   const kb = loadKbConfig();
   if (ork.agentApiKey && constantTimeEqual(token, ork.agentApiKey)) {
-    return { id: "", code: "ork", name: "", role_note: "", builtin: true, last_seen_at: null } as AgentRow;
+    const row = await getAgentByCode(pool, "ork");
+    return row ?? "unauthorized";
   }
   if (kbAgentKeyMatches(token)) {
     if (!kb.agentApiKey) return "misconfigured";
-    return { id: "", code: "kb", name: "", role_note: "", builtin: true, last_seen_at: null } as AgentRow;
+    const row = await getAgentByCode(pool, "kb");
+    return row ?? "unauthorized";
   }
-  return "unauthorized";
-}
-
-async function loadAgent(req: Request, pool: Pool): Promise<AgentRow | null> {
-  const stub = resolveAgentFromBearer(req);
-  if (stub === "unauthorized" || stub === "misconfigured") return null;
-  const row = await getAgentByCode(pool, stub.code);
-  return row;
+  const byHash = await getAgentByApiKeyHash(pool, hashAgentApiKey(token));
+  return byHash ?? "unauthorized";
 }
 
 function requireAgent(req: Request, res: Response, next: NextFunction): void {
   void (async () => {
     const pool = getPool();
     if (!pool) return sendError(res, 503, ERROR_CODES.SERVICE_UNAVAILABLE, "База данных недоступна.");
-    const stub = resolveAgentFromBearer(req);
-    if (stub === "unauthorized") return sendError(res, 401, ERROR_CODES.UNAUTHORIZED, "Неверный ключ API.");
-    if (stub === "misconfigured") return sendError(res, 503, ERROR_CODES.SERVICE_UNAVAILABLE, "API не настроено.");
-    const agent = await loadAgent(req, pool);
-    if (!agent) return sendError(res, 401, ERROR_CODES.UNAUTHORIZED, "Неверный ключ API.");
+    const agent = await resolveAgentFromBearer(req, pool);
+    if (agent === "unauthorized") return sendError(res, 401, ERROR_CODES.UNAUTHORIZED, "Неверный ключ API.");
+    if (agent === "misconfigured") return sendError(res, 503, ERROR_CODES.SERVICE_UNAVAILABLE, "API не настроено.");
     const rl = checkAgentChatRateLimit(agent.id, RATE_PER_MINUTE);
     if (!rl.ok) {
       res.set("Retry-After", String(rl.retryAfterSec));
@@ -115,6 +116,7 @@ function run(handler: Handler, mutating = false) {
         ({ status, body } = await handler(pool, req, agent));
       } catch (e) {
         if (e instanceof AgentChatValidationError) return sendError(res, 422, ERROR_CODES.VALIDATION_ERROR, e.message);
+        if (e instanceof AgentChatGoneError) return sendError(res, 422, ERROR_CODES.VALIDATION_ERROR, e.message);
         if (e instanceof AgentChatNotFoundError) return sendError(res, 404, ERROR_CODES.NOT_FOUND, "Не найдено.");
         throw e;
       }
@@ -163,7 +165,11 @@ export function createAgentChatAgentRouter(): express.Router {
     if (channel === "room") {
       const roomCode = String(body.room ?? "").trim();
       if (!roomCode) throw new AgentChatValidationError("Укажите room.");
-      if (!(await agentIsRoomMember(pool, agent.id, roomCode))) throw new AgentChatNotFoundError();
+      const room = await getRoomByCode(pool, roomCode);
+      if (!room || !(await agentIsRoomMember(pool, agent.id, roomCode, { includeInactive: true }))) {
+        throw new AgentChatNotFoundError();
+      }
+      if (room.archived_at || room.deleted_at) throw new AgentChatGoneError("Группа удалена.");
     }
     const out = await agentPostMessage(pool, agent, {
       channel,

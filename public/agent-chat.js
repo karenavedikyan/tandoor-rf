@@ -3,418 +3,863 @@
 
   var api = window.TandoorRf;
   var shell = window.ClientsShell;
-  var appEl = document.getElementById("ac-app");
+  var logic = window.AgentChatLogic;
+  var rootEl = document.getElementById("ac-root");
   var accessEl = document.getElementById("ac-access");
-  if (!api || !shell || !appEl) return;
+  if (!api || !shell || !rootEl || !logic) return;
 
   var esc = shell.escapeHtml;
   var ORIGIN = window.location.origin;
   var pollTimer = null;
+  var scrollLogToBottomNext = false;
 
-  var state = {
-    rooms: [],
+  var st = {
     agents: [],
-    view: { kind: "room", code: "general" },
+    groups: [],
     messages: [],
+    sel: "",
+    pane: "list",
+    menu: false,
+    modal: null,
+    toast: "",
     draft: "",
-    composeError: "",
-    mobile: "chat",
-    tabScrollViewKey: "",
+    err: "",
+    name: "",
+    pick: [],
+    loading: false,
   };
 
   function jsonHeaders() {
     return { Origin: ORIGIN, "Content-Type": "application/json" };
   }
 
-  function formatWhen(iso) {
-    if (!iso) return "—";
+  function ico(n) {
+    return '<i data-lucide="' + n + '" aria-hidden="true"></i>';
+  }
+
+  var kindOf = logic.kindOf;
+  var codeOf = logic.codeOf;
+  var pluralAgents = logic.pluralAgents;
+
+  function agentByCode(code) {
+    return st.agents.find(function (a) {
+      return a.code === code;
+    });
+  }
+  function groupByCode(code) {
+    return st.groups.find(function (g) {
+      return g.code === code;
+    });
+  }
+
+  function formatTime(iso) {
+    if (!iso) return "";
     var d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return "—";
-    return d.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+    if (Number.isNaN(d.getTime())) return "";
+    return d.toLocaleString("ru-RU", { hour: "2-digit", minute: "2-digit" });
   }
 
-  function deliveryLabel(status) {
-    if (status === "read") return "Прочитано";
-    if (status === "delivered") return "Доставлено";
-    return "В очереди: агент получит при подключении";
+  function deliveryFoot(m, inGroup) {
+    return logic.deliveryFoot(m, inGroup, ico);
   }
 
-  function currentRoom() {
-    return state.view.kind === "room" ? state.rooms.find(function (r) { return r.code === state.view.code; }) : null;
+  function previewFor(key, row, fallback) {
+    if (!row || !row.last_message_text) return fallback;
+    var mine = row.last_message_text;
+    return mine.length > 80 ? mine.slice(0, 77) + "…" : mine;
   }
 
-  function currentAgent() {
-    return state.view.kind === "agent" ? state.agents.find(function (a) { return a.code === state.view.code; }) : null;
+  function rowHtml(key, title, icon, row, dot) {
+    var active = st.sel === key;
+    var un = (row && row.unread) || 0;
+    var prev = previewFor(key, row, "Сообщений пока нет");
+    return (
+      '<button type="button" class="ac-row' +
+      (active ? " is-sel" : "") +
+      '" data-ac-sel="' +
+      esc(key) +
+      '">' +
+      '<span class="ac-ava">' +
+      ico(icon) +
+      (dot === undefined ? "" : '<i class="ac-dot' + (dot ? " on" : "") + '"></i>') +
+      "</span>" +
+      '<span class="ac-rt"><strong>' +
+      esc(title) +
+      '</strong><span class="ac-time">' +
+      esc(formatTime(row && row.last_message_at)) +
+      "</span></span>" +
+      '<span class="ac-rb"><span class="ac-prev">' +
+      esc(prev) +
+      "</span>" +
+      (un ? '<b class="ac-un">' + un + "</b>" : "") +
+      "</span></button>"
+    );
   }
 
-  function renderTabs() {
-    var tabs = document.getElementById("ac-room-tabs");
-    if (!tabs) return;
-    var html = state.rooms
-      .map(function (room) {
-        var active = state.view.kind === "room" && state.view.code === room.code;
-        var unread = room.unread > 0 ? '<span class="ork-tab-count">' + room.unread + "</span>" : "";
-        return (
-          '<button type="button" class="ork-subtabs__btn' +
-          (active ? " ork-subtabs__btn--active" : "") +
-          '" data-ac-room="' +
-          esc(room.code) +
-          '" role="tab" aria-selected="' +
-          (active ? "true" : "false") +
-          '">' +
-          esc(room.name) +
-          unread +
-          "</button>"
-        );
-      })
-      .join("");
-    if (state.view.kind === "agent") {
-      var ag = currentAgent();
-      if (ag) {
-        html +=
-          '<button type="button" class="ork-subtabs__btn ork-subtabs__btn--active" role="tab" aria-selected="true">' +
-          esc(ag.name) +
-          "</button>";
-      }
+  function navHtml() {
+    var al = st.agents.length
+      ? st.agents
+          .map(function (a) {
+            var fresh = a.connection === "ещё не подключался";
+            return rowHtml(
+              "dm:" + a.code,
+              a.name,
+              "bot",
+              a,
+              a.online && !fresh,
+            );
+          })
+          .join("")
+      : '<p class="ac-none">Агентов пока нет.</p>';
+    var gl = st.groups.length
+      ? st.groups
+          .map(function (g) {
+            var sub =
+              g.members && g.members.length
+                ? pluralAgents(g.members.length) +
+                  ": " +
+                  g.members
+                    .map(function (m) {
+                      return m.name;
+                    })
+                    .join(", ")
+                : "В группе нет агентов";
+            return rowHtml("group:" + g.code, g.name, "users", g, undefined);
+          })
+          .join("")
+      : '<p class="ac-none">Группа нужна, чтобы отправить одно сообщение сразу нескольким агентам.</p>';
+    return (
+      '<aside class="ac-nav"><div class="ac-scroll" id="ac-scroll">' +
+      '<div class="ac-sec"><h3>Агенты<span>' +
+      st.agents.length +
+      '</span></h3><button type="button" class="ac-plus" data-ac-add="1">' +
+      ico("plus") +
+      'Добавить</button></div><div class="ac-rows">' +
+      al +
+      '</div><div class="ac-sec"><h3>Группы<span>' +
+      st.groups.length +
+      '</span></h3><button type="button" class="ac-plus" data-ac-gnew="1">' +
+      ico("plus") +
+      'Создать</button></div><div class="ac-rows">' +
+      gl +
+      "</div></div></aside>"
+    );
+  }
+
+  function msgHtml(m, inGroup) {
+    var mine = m.author && m.author.kind === "admin";
+    var off = !mine && m.author && m.author.deleted;
+    var stat = deliveryFoot(m, inGroup);
+  var from =
+      !mine && inGroup
+        ? '<span class="ac-from">' +
+          esc((m.author && m.author.name) || "Агент") +
+          (off ? " · удалён" : "") +
+          "</span>"
+        : "";
+    var grp =
+      !inGroup && m.group_name
+        ? '<span class="ac-grp">' + ico("users") + 'Группа «' + esc(m.group_name) + '»</span>'
+        : "";
+    return (
+      '<div class="ac-msg' +
+      (mine ? " is-me" : "") +
+      (off ? " is-off" : "") +
+      '">' +
+      (!mine && inGroup ? '<span class="ac-ava ac-ava-s">' + ico("bot") + "</span>" : "") +
+      '<div class="ac-b">' +
+      from +
+      '<div class="ac-text">' +
+      grp +
+      esc(m.text) +
+      "</div>" +
+      '<div class="ac-foot"><span>' +
+      esc(formatTime(m.created_at)) +
+      "</span>" +
+      stat +
+      "</div></div></div>"
+    );
+  }
+
+  function menuHtml(isG, entity) {
+    if (!st.menu || !entity) return "";
+    if (isG) {
+      return (
+        '<div class="ac-menu" role="menu">' +
+        '<button type="button" role="menuitem" data-ac-gedit="' +
+        esc(entity.id) +
+        '">' +
+        ico("users") +
+        "Изменить состав</button>" +
+        '<button type="button" role="menuitem" class="is-bad" data-ac-gdel="' +
+        esc(entity.id) +
+        '">' +
+        ico("trash-2") +
+        "Удалить группу</button></div>"
+      );
     }
-    tabs.innerHTML = html;
-  }
-
-  function currentViewKey() {
-    return state.view.kind + ":" + state.view.code;
-  }
-
-  function scrollActiveChatTabHorizontally() {
-    var row = document.querySelector(".agent-chat-tabs-row");
-    var tabs = document.getElementById("ac-room-tabs");
-    if (!row || !tabs) return;
-    var active = tabs.querySelector(".ork-subtabs__btn--active");
-    if (!active) return;
-    var rowRect = row.getBoundingClientRect();
-    var tabRect = active.getBoundingClientRect();
-    if (tabRect.left < rowRect.left) {
-      row.scrollLeft -= rowRect.left - tabRect.left;
-    } else if (tabRect.right > rowRect.right) {
-      row.scrollLeft += tabRect.right - rowRect.right;
+    var items = "";
+    if (!entity.builtin) {
+      items +=
+        '<button type="button" role="menuitem" data-ac-rekey="' +
+        esc(entity.id) +
+        '">' +
+        ico("key-round") +
+        "Новый ключ</button>";
+      items +=
+        '<button type="button" role="menuitem" class="is-bad" data-ac-rm="' +
+        esc(entity.id) +
+        '">' +
+        ico("trash-2") +
+        "Удалить агента</button>";
     }
+    return items ? '<div class="ac-menu" role="menu">' + items + "</div>" : "";
   }
 
-  function maybeScrollActiveChatTab(force) {
-    var key = currentViewKey();
-    if (!force && key === state.tabScrollViewKey) return;
-    state.tabScrollViewKey = key;
-    requestAnimationFrame(scrollActiveChatTabHorizontally);
-  }
-
-  function renderContext() {
-    var el = document.getElementById("ac-context");
-    if (!el) return;
-    if (state.view.kind === "room") {
-      var room = currentRoom();
-      if (!room) {
-        el.textContent = "";
-        return;
-      }
-      var members =
-        room.members && room.members.length
-          ? room.members.map(function (m) { return m.name; }).join(", ")
-          : "В комнате нет агентов";
-      el.innerHTML =
-        "<strong>" +
-        esc(room.name) +
-        "</strong> — " +
-        esc(room.note) +
-        "<br />Состав: " +
-        esc(members);
-      return;
-    }
-    var agent = currentAgent();
-    if (!agent) {
-      el.textContent = "";
-      return;
-    }
-    el.innerHTML =
-      "Личные сообщения: <strong>" +
-      esc(agent.name) +
-      "</strong><br />Состояние связи: " +
-      esc(agent.connection);
-  }
-
-  function renderFeed() {
-    var feed = document.getElementById("ac-feed-panel");
-    if (!feed) return;
-    if (!state.messages.length) {
-      var hint =
-        state.view.kind === "agent"
-          ? "Сообщений пока нет. Напишите агенту: текст получит только он."
-          : "Сообщений пока нет. Напишите в комнату.";
-      feed.innerHTML = '<p class="ork-empty">' + esc(hint) + "</p>";
-      return;
-    }
-    feed.innerHTML = state.messages
-      .map(function (m) {
-        var isAdmin = m.author && m.author.kind === "admin";
-        var cls = isAdmin ? "agent-chat-msg agent-chat-msg--self" : "agent-chat-msg agent-chat-msg--agent";
-        if (m.needs_reply) cls += " agent-chat-msg--needs-reply";
-        var who =
-          isAdmin
-            ? "Вы"
-            : esc(m.author.name) + ' <span class="agent-chat-msg__agent-tag">агент</span>';
-        var delivery =
-          isAdmin && state.view.kind === "agent" && m.delivery_status
-            ? '<div class="agent-chat-msg__delivery">' + esc(deliveryLabel(m.delivery_status)) + "</div>"
-            : "";
-        var tag = m.needs_reply ? '<span class="agent-chat-msg__tag">Нужен ответ</span>' : "";
-        return (
-          '<article class="' +
-          cls +
-          '">' +
-          '<div class="agent-chat-msg__meta">' +
-          who +
-          " · " +
-          formatWhen(m.created_at) +
-          "</div>" +
-          '<div class="agent-chat-msg__bubble">' +
-          esc(m.text) +
-          "</div>" +
-          tag +
-          delivery +
-          "</article>"
-        );
-      })
-      .join("");
-    feed.scrollTop = feed.scrollHeight;
-  }
-
-  function renderAgents() {
-    var list = document.getElementById("ac-agents");
-    var countEl = document.getElementById("ac-agent-count");
-    if (countEl) countEl.textContent = String(state.agents.length);
-    if (!list) return;
-    list.innerHTML = state.agents
-      .map(function (a) {
-        var selected = state.view.kind === "agent" && state.view.code === a.code;
-        var unread = a.unread > 0 ? '<span class="ork-tab-count">' + a.unread + "</span>" : "";
-        return (
-          '<li><button type="button" class="agent-chat-agent-btn' +
-          (selected ? " is-selected" : "") +
-          '" data-ac-agent="' +
-          esc(a.code) +
-          '" aria-label="Написать агенту: ' +
-          esc(a.name) +
-          ", непрочитанных " +
-          a.unread +
-          '">' +
-          '<div class="agent-chat-agent-btn__name">' +
-          esc(a.name) +
-          unread +
-          "</div>" +
-          '<div class="agent-chat-agent-btn__note">' +
-          esc(a.role_note) +
-          "</div>" +
-          '<div class="agent-chat-agent-btn__row"><span>' +
+  function chatContext() {
+    var isG = kindOf(st.sel) === "group";
+    var code = codeOf(st.sel);
+    var a = isG ? null : agentByCode(code);
+    var g = isG ? groupByCode(code) : null;
+    if (!a && !g) return null;
+    return {
+      isG: isG,
+      a: a,
+      g: g,
+      title: isG ? g.name : a.name,
+      sub: isG
+        ? esc(
+            g.members && g.members.length
+              ? pluralAgents(g.members.length) +
+                  ": " +
+                  g.members
+                    .map(function (m) {
+                      return m.name;
+                    })
+                    .join(", ")
+              : "В группе нет агентов",
+          )
+        : '<i class="ac-live' +
+          (a.online && a.connection !== "ещё не подключался" ? " on" : "") +
+          '"></i>' +
           esc(a.connection) +
-          "</span></div>" +
-          "</button></li>"
-        );
-      })
-      .join("");
+          (a.role_note ? " · " + esc(a.role_note.toLowerCase()) : ""),
+      locked: isG && (!g.members || !g.members.length),
+      showMenu: Boolean(isG || (a && !a.builtin)),
+      ph: isG ? "Сообщение группе" : "Сообщение агенту",
+    };
   }
 
-  function composeHasText() {
-    var textarea = document.getElementById("ac-text");
-    return Boolean(textarea && String(textarea.value || "").trim());
+  function chatLogBodyHtml(isG) {
+    return st.messages.length
+      ? '<div class="ac-sys"><span>Сегодня</span></div>' + st.messages.map(function (m) { return msgHtml(m, isG); }).join("")
+      : '<div class="ac-blank">' +
+          ico(isG ? "users" : "bot") +
+          "<strong>Сообщений пока нет</strong><span>" +
+          (isG ? "Сообщение получит каждый агент группы." : "Сообщение получит только этот агент.") +
+          "</span></div>";
   }
 
-  function renderComposeLabel() {
-    var label = document.getElementById("ac-compose-label");
-    var textarea = document.getElementById("ac-text");
-    var sendBtn = document.getElementById("ac-send");
-    if (textarea && document.activeElement !== textarea && state.draft !== textarea.value) {
-      textarea.value = state.draft;
+  function chatTopHtml(ctx) {
+    return (
+      '<header class="ac-top">' +
+      '<button type="button" class="ac-ib ac-back" data-ac-back="1" aria-label="Назад">' +
+      ico("arrow-left") +
+      "</button>" +
+      '<span class="ac-ava">' +
+      ico(ctx.isG ? "users" : "bot") +
+      "</span>" +
+      '<div class="ac-tt"><strong>' +
+      esc(ctx.title) +
+      '</strong><span class="ac-sub">' +
+      ctx.sub +
+      "</span></div>" +
+      (ctx.showMenu
+        ? '<div class="ac-mw"><button type="button" class="ac-ib" data-ac-menu="1" aria-label="Меню" aria-expanded="' +
+          (st.menu ? "true" : "false") +
+          '">' +
+          ico("ellipsis") +
+          "</button>" +
+          menuHtml(ctx.isG, ctx.isG ? ctx.g : ctx.a) +
+          "</div>"
+        : "") +
+      "</header>"
+    );
+  }
+
+  function chatFormHtml(ctx) {
+    return (
+      '<form class="ac-form" data-ac-send="1">' +
+      '<textarea id="ac-in" rows="1" maxlength="4000" placeholder="' +
+      esc(ctx.ph) +
+      '"' +
+      (ctx.locked ? " disabled" : "") +
+      ">" +
+      esc(st.draft) +
+      '</textarea><button type="submit" class="ac-send" aria-label="Отправить"' +
+      (ctx.locked || !st.draft.trim() ? " disabled" : "") +
+      ">" +
+      ico("arrow-up") +
+      "</button></form>"
+    );
+  }
+
+  function chatHtml() {
+    var ctx = chatContext();
+    if (!ctx) {
+      return (
+        '<section class="ac-chat"><div class="ac-blank">' +
+        ico("messages-square") +
+        "<strong>Выберите агента или группу</strong><span>Переписка откроется здесь.</span></div></section>"
+      );
     }
-    if (sendBtn) sendBtn.disabled = !composeHasText();
-    if (!label) return;
-    if (state.view.kind === "agent") {
-      var ag = currentAgent();
-      label.textContent = ag ? 'Сообщение агенту «' + ag.name + "»" : "Сообщение агенту";
-    } else {
-      var room = currentRoom();
-      label.textContent = room ? 'Сообщение в комнату «' + room.name + "»" : "Сообщение в комнату";
+    return (
+      '<section class="ac-chat">' +
+      chatTopHtml(ctx) +
+      '<div class="ac-log" id="ac-log" role="log">' +
+      chatLogBodyHtml(ctx.isG) +
+      "</div>" +
+      chatFormHtml(ctx) +
+      "</section>"
+    );
+  }
+
+  function modalHtml() {
+    if (!st.modal) return "";
+    var err = st.err ? '<p class="ac-err" role="alert">' + esc(st.err) + "</p>" : "";
+    var x =
+      '<button type="button" class="ac-ib ac-x" data-ac-close="1" aria-label="Закрыть">' + ico("x") + "</button>";
+    var title = "";
+    var body = "";
+    var m = st.modal;
+    if (m.t === "agent") {
+      title = "Новый агент";
+      body =
+        '<form class="ac-f" data-ac-addform="1"><label class="ac-fg"><span>Имя агента</span><input id="ac-name" type="text" maxlength="40" value="' +
+        esc(st.name) +
+        '"></label><p class="ac-note">После добавления покажем ключ для подключения. Он виден один раз.</p>' +
+        err +
+        '<div class="ac-acts"><button type="button" data-ac-close="1">Отмена</button><button type="submit" class="primary">Добавить</button></div></form>';
+    } else if (m.t === "group") {
+      title = m.id ? "Состав группы" : "Новая группа";
+      var picks = st.agents.length
+        ? st.agents
+            .map(function (a) {
+              var on = st.pick.indexOf(a.code) >= 0;
+              return (
+                '<label class="ac-ck' +
+                (on ? " on" : "") +
+                '"><span class="ac-ava ac-ava-sm">' +
+                ico("bot") +
+                '</span><span class="ac-ckn">' +
+                esc(a.name) +
+                '</span><input type="checkbox" data-ac-gpick="' +
+                esc(a.code) +
+                '"' +
+                (on ? " checked" : "") +
+                '><span class="ac-box">' +
+                (on ? ico("check") : "") +
+                "</span></label>"
+              );
+            })
+            .join("")
+        : '<p class="ac-note">Сначала добавьте агентов.</p>';
+      body =
+        '<form class="ac-f" data-ac-gform="1"><label class="ac-fg"><span>Название</span><input id="ac-gname" type="text" maxlength="40" value="' +
+        esc(st.name) +
+        '"></label><div class="ac-fg"><span>Кто в группе</span><div class="ac-cks" role="group" aria-label="Состав группы">' +
+        picks +
+        "</div></div>" +
+        err +
+        '<div class="ac-acts"><button type="button" data-ac-close="1">Отмена</button><button type="submit" class="primary">' +
+        (m.id ? "Сохранить" : "Создать") +
+        "</button></div></form>";
+    } else if (m.t === "key") {
+      title = "Ключ для «" + esc(m.name) + "»";
+      body =
+        '<div class="ac-f"><p class="ac-note">' +
+        esc(m.why) +
+        '</p><code class="ac-code" data-testid="ac-key">' +
+        esc(m.value) +
+        '</code><p class="ac-note">Ключ показывается один раз. Агенты из интерфейса читают сообщения только через GET /api/agent-chat/v1/messages — вебхука у них нет. Не вставляйте ключ в переписку.</p><div class="ac-acts"><button type="button" class="ac-btn-ico" data-ac-copy="1">' +
+        ico(m.copied ? "check" : "copy") +
+        (m.copied ? "Скопировано" : "Скопировать") +
+        '</button><button type="button" class="primary" data-ac-keydone="1">Готово</button></div></div>';
+    } else if (m.t === "rm-agent") {
+      title = "Удалить «" + esc(m.name) + "»?";
+      body =
+        '<div class="ac-f"><p class="ac-note">Ключ перестанет работать сразу. Сообщения агента останутся в переписке групп.</p><div class="ac-acts"><button type="button" data-ac-close="1">Отмена</button><button type="button" class="ac-danger" data-ac-rmyes="' +
+        esc(m.id) +
+        '">Удалить</button></div></div>';
+    } else if (m.t === "rm-group") {
+      title = "Удалить группу «" + esc(m.name) + "»?";
+      body =
+        '<div class="ac-f"><p class="ac-note">Агенты и личные переписки останутся. Исчезнет только переписка группы.</p><div class="ac-acts"><button type="button" data-ac-close="1">Отмена</button><button type="button" class="ac-danger" data-ac-gdelyes="' +
+        esc(m.id) +
+        '">Удалить</button></div></div>';
     }
-    var err = document.getElementById("ac-compose-error");
-    if (err) {
-      if (state.composeError) {
-        err.textContent = state.composeError;
-        err.classList.remove("clients-hidden");
-      } else {
-        err.textContent = "";
-        err.classList.add("clients-hidden");
-      }
+    return (
+      '<div class="ac-modal" data-ac-shade="1"><div class="ac-win" role="dialog" aria-modal="true"><div class="ac-wh"><h3>' +
+      title +
+      "</h3>" +
+      (m.t === "key" ? "" : x) +
+      "</div>" +
+      body +
+      "</div></div>"
+    );
+  }
+
+  function screenHtml() {
+    var toast =
+      st.toast && !st.modal
+        ? '<div class="ac-toast" id="ac-toast" role="status">' + ico("check") + "<span>" + esc(st.toast) + "</span></div>"
+        : "";
+    return (
+      '<div class="ac-shell is-' +
+      st.pane +
+      '" id="ac-shell">' +
+      navHtml() +
+      chatHtml() +
+      toast +
+      "</div>" +
+      modalHtml()
+    );
+  }
+
+  function fit() {
+    var sh = document.getElementById("ac-shell");
+    if (!sh) return;
+    var top = sh.getBoundingClientRect().top + window.scrollY;
+    sh.style.setProperty("--ac-top", Math.round(top) + "px");
+  }
+  function grow() {
+    var ta = document.getElementById("ac-in");
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = Math.min(140, ta.scrollHeight) + "px";
+  }
+
+  function paintBackground() {
+    var shell = document.getElementById("ac-shell");
+    if (!shell) {
+      paint();
+      return;
     }
-  }
+    shell.className = "ac-shell is-" + st.pane;
+    document.body.classList.add("ac-screen");
+    document.body.classList.toggle("ac-chat-mobile-full", !wide() && st.pane === "chat");
 
-  function applyMobilePaneUi() {
-    document.querySelectorAll("[data-ac-mobile]").forEach(function (btn) {
-      var pane = btn.getAttribute("data-ac-mobile") || "chat";
-      var on = pane === state.mobile;
-      btn.classList.toggle("ork-segment__btn--active", on);
-      btn.setAttribute("aria-selected", on ? "true" : "false");
-    });
-    if (appEl) {
-      appEl.classList.remove("agent-chat-grid--mobile-chat", "agent-chat-grid--mobile-agents");
-      appEl.classList.add(state.mobile === "chat" ? "agent-chat-grid--mobile-chat" : "agent-chat-grid--mobile-agents");
+    var navWrap = document.createElement("div");
+    navWrap.innerHTML = navHtml();
+    var nextNav = navWrap.firstElementChild;
+    var curNav = shell.querySelector("aside.ac-nav");
+    if (nextNav && curNav) curNav.replaceWith(nextNav);
+
+    var ctx = chatContext();
+    var chat = shell.querySelector("section.ac-chat");
+    if (!ctx || !chat) {
+      scrollLogToBottomNext = false;
+      if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: shell });
+      fit();
+      return;
     }
+
+    var topWrap = document.createElement("div");
+    topWrap.innerHTML = chatTopHtml(ctx);
+    var nextTop = topWrap.firstElementChild;
+    var curTop = chat.querySelector("header.ac-top");
+    if (nextTop && curTop) curTop.replaceWith(nextTop);
+
+    var lg = document.getElementById("ac-log");
+    var prevTop = lg ? lg.scrollTop : 0;
+    var atBottom = lg ? lg.scrollHeight - lg.scrollTop - lg.clientHeight < 48 : true;
+    if (lg) lg.innerHTML = chatLogBodyHtml(ctx.isG);
+    if (lg) {
+      if (scrollLogToBottomNext || atBottom) lg.scrollTop = lg.scrollHeight;
+      else lg.scrollTop = prevTop;
+    }
+
+    var ta = document.getElementById("ac-in");
+    if (ta) {
+      ta.disabled = ctx.locked;
+      ta.placeholder = ctx.ph;
+    }
+    var sendBtn = chat.querySelector(".ac-send");
+    if (sendBtn) sendBtn.disabled = ctx.locked || !st.draft.trim();
+
+    scrollLogToBottomNext = false;
+    if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: shell });
+    fit();
   }
 
-  function setMobilePane(mode) {
-    state.mobile = mode === "agents" ? "agents" : "chat";
-    applyMobilePaneUi();
+  function paint(focusSel) {
+    rootEl.innerHTML = screenHtml();
+    document.body.classList.add("ac-screen");
+    document.body.classList.toggle("ac-chat-mobile-full", !wide() && st.pane === "chat");
+    if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
+    fit();
+    grow();
+    var lg = document.getElementById("ac-log");
+    if (lg) lg.scrollTop = lg.scrollHeight;
+    if (focusSel) {
+      var el = rootEl.querySelector(focusSel);
+      if (el) el.focus();
+    }
+    scrollLogToBottomNext = false;
   }
 
-  function renderAll() {
-    renderTabs();
-    renderContext();
-    renderFeed();
-    renderAgents();
-    renderComposeLabel();
-    applyMobilePaneUi();
+  function wide() {
+    return window.matchMedia("(min-width:761px)").matches;
   }
 
-  function messagesQuery() {
-    if (state.view.kind === "room") return "/api/admin/agent-chat/messages?room=" + encodeURIComponent(state.view.code);
-    return "/api/admin/agent-chat/messages?agent=" + encodeURIComponent(state.view.code);
+  function closeModal() {
+    st.modal = null;
+    st.err = "";
+    st.name = "";
+    st.pick = [];
   }
 
-  function readBody() {
-    if (!state.messages.length) return null;
-    var last = state.messages[state.messages.length - 1];
-    return { up_to_id: Number(last.id) };
+  function toast(text) {
+    st.toast = text;
+    paint();
+    setTimeout(function () {
+      st.toast = "";
+      var el = document.getElementById("ac-toast");
+      if (el) el.remove();
+    }, 4000);
   }
 
-  function markRead() {
-    var body = readBody();
-    if (!body) return Promise.resolve();
-    var payload =
-      state.view.kind === "room"
-        ? Object.assign({ room: state.view.code }, body)
-        : Object.assign({ agent: state.view.code }, body);
-    return api
-      .apiRequest("/api/admin/agent-chat/read", { method: "POST", headers: jsonHeaders(), body: payload })
-      .catch(function () {});
+  function hideMenu() {
+    st.menu = false;
+    var m = rootEl.querySelector(".ac-menu");
+    if (m) m.remove();
   }
 
-  function loadMessages() {
-    return api.apiRequest(messagesQuery()).then(function (r) {
-      if (!r.response.ok) throw new Error(api.extractErrorMessage(r.data, "Не удалось загрузить сообщения."));
-      state.messages = r.data.items || [];
-      renderFeed();
-      return markRead().then(refreshState);
-    });
+  function messagesPath() {
+    if (kindOf(st.sel) === "group") return "/api/admin/agent-chat/messages?room=" + encodeURIComponent(codeOf(st.sel));
+    return "/api/admin/agent-chat/messages?agent=" + encodeURIComponent(codeOf(st.sel));
   }
 
   function refreshState() {
     return api.apiRequest("/api/admin/agent-chat/state").then(function (r) {
-      if (!r.response.ok) throw new Error(api.extractErrorMessage(r.data, "Не удалось обновить состояние."));
-      state.rooms = r.data.rooms || [];
-      state.agents = r.data.agents || [];
-      renderAll();
-    });
-  }
-
-  function refresh() {
-    return refreshState().then(loadMessages);
-  }
-
-  function setView(kind, code) {
-    state.view = { kind: kind, code: code };
-    state.composeError = "";
-    return refresh().then(function () {
-      maybeScrollActiveChatTab(true);
-    });
-  }
-
-  function sendMessage(text) {
-    var payload =
-      state.view.kind === "room"
-        ? { room: state.view.code, text: text }
-        : { agent: state.view.code, text: text };
-    return api
-      .apiRequest("/api/admin/agent-chat/messages", { method: "POST", headers: jsonHeaders(), body: payload })
-      .then(function (r) {
-        if (!r.response.ok) throw new Error(api.extractErrorMessage(r.data, "Не удалось отправить сообщение."));
-        state.draft = "";
-        state.composeError = "";
-        var ta = document.getElementById("ac-text");
-        if (ta) ta.value = "";
-        return refresh();
-      })
-      .then(function () {
-        var ta = document.getElementById("ac-text");
-        if (ta) ta.focus();
-      });
-  }
-
-  function startPoll() {
-    if (pollTimer) clearInterval(pollTimer);
-    pollTimer = setInterval(function () {
-      if (document.hidden) return;
-      refresh().catch(function () {});
-    }, 12000);
-  }
-
-  document.getElementById("ac-room-tabs").addEventListener("click", function (ev) {
-    var code = ev.target && ev.target.getAttribute && ev.target.getAttribute("data-ac-room");
-    if (code) setView("room", code).catch(function (err) { state.composeError = err.message; renderComposeLabel(); });
-  });
-
-  document.getElementById("ac-agents").addEventListener("click", function (ev) {
-    var btn = ev.target && ev.target.closest && ev.target.closest("[data-ac-agent]");
-    if (!btn) return;
-    var code = btn.getAttribute("data-ac-agent");
-    setMobilePane("chat");
-    setView("agent", code).catch(function (err) { state.composeError = err.message; renderComposeLabel(); });
-  });
-
-  document.querySelectorAll("[data-ac-mobile]").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      setMobilePane(btn.getAttribute("data-ac-mobile") || "chat");
-      renderAll();
-    });
-  });
-
-  var compose = document.getElementById("ac-compose");
-  var textarea = document.getElementById("ac-text");
-  if (textarea) {
-    textarea.addEventListener("input", function () {
-      state.draft = textarea.value;
-      renderComposeLabel();
-    });
-    textarea.addEventListener("keydown", function (ev) {
-      if (ev.key === "Enter" && !ev.shiftKey) {
-        ev.preventDefault();
-        compose.dispatchEvent(new Event("submit", { cancelable: true }));
+      if (!r.response.ok) throw new Error(api.extractErrorMessage(r.data, "Не удалось загрузить состояние."));
+      st.agents = r.data.agents || [];
+      st.groups = r.data.groups || [];
+      if (!st.sel) {
+        if (st.agents[0]) st.sel = "dm:" + st.agents[0].code;
+        else if (st.groups[0]) st.sel = "group:" + st.groups[0].code;
       }
     });
   }
 
-  if (compose) {
-    compose.addEventListener("submit", function (ev) {
-      ev.preventDefault();
-      var text = (textarea && textarea.value ? textarea.value : "").trim();
-      if (!text) return;
-      state.composeError = "";
-      sendMessage(text).catch(function (err) {
-        state.composeError = err.message || "Ошибка отправки";
-        renderComposeLabel();
-      });
+  function markRead() {
+    if (!st.messages.length || !st.sel) return Promise.resolve();
+    var last = st.messages[st.messages.length - 1];
+    var body = { up_to_id: Number(last.id) };
+    if (kindOf(st.sel) === "group") body.room = codeOf(st.sel);
+    else body.agent = codeOf(st.sel);
+    return api.apiRequest("/api/admin/agent-chat/read", { method: "POST", headers: jsonHeaders(), body: body }).catch(function () {});
+  }
+
+  function loadMessages() {
+    if (!st.sel) return Promise.resolve();
+    return api.apiRequest(messagesPath()).then(function (r) {
+      if (!r.response.ok) throw new Error(api.extractErrorMessage(r.data, "Не удалось загрузить сообщения."));
+      st.messages = r.data.items || [];
     });
   }
+
+  function refresh(opts) {
+    opts = opts || {};
+    return refreshState()
+      .then(loadMessages)
+      .then(markRead)
+      .then(refreshState)
+      .then(function () {
+        if (opts.background) {
+          paintBackground();
+          return;
+        }
+        if (opts.scrollBottom) scrollLogToBottomNext = true;
+        var focus = opts.focus;
+        if (focus === undefined) focus = wide() || st.pane === "chat" ? "#ac-in" : "";
+        paint(focus || null);
+      });
+  }
+
+  function apiMutate(path, options) {
+    return api.apiRequest(path, options).then(function (r) {
+      if (!r.response.ok) {
+        var msg = api.extractErrorMessage(r.data, "Ошибка запроса.");
+        throw new Error(msg);
+      }
+      return r.data;
+    });
+  }
+
+  function send() {
+    var text = st.draft.trim();
+    if (!text || !st.sel) return Promise.resolve();
+    var body = { text: text };
+    if (kindOf(st.sel) === "group") body.room = codeOf(st.sel);
+    else body.agent = codeOf(st.sel);
+    st.draft = "";
+    return apiMutate("/api/admin/agent-chat/messages", { method: "POST", headers: jsonHeaders(), body: body }).then(function () {
+      return refresh({ scrollBottom: true, focus: wide() || st.pane === "chat" ? "#ac-in" : "" });
+    });
+  }
+
+  document.addEventListener("input", function (e) {
+    if (!rootEl.contains(e.target)) return;
+    if (e.target.id === "ac-in") {
+      st.draft = e.target.value;
+      grow();
+      var b = rootEl.querySelector(".ac-send");
+      if (b) b.disabled = !st.draft.trim();
+    } else if (e.target.id === "ac-name" || e.target.id === "ac-gname") st.name = e.target.value;
+  });
+
+  document.addEventListener("change", function (e) {
+    var d = e.target.dataset || {};
+    if (d.acGpick) {
+      if (e.target.checked) st.pick.push(d.acGpick);
+      else st.pick = st.pick.filter(function (x) { return x !== d.acGpick; });
+      var lbl = e.target.closest && e.target.closest(".ac-ck");
+      if (lbl) {
+        lbl.classList.toggle("on", e.target.checked);
+        var box = lbl.querySelector(".ac-box");
+        if (box) {
+          box.innerHTML = e.target.checked ? ico("check") : "";
+          if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: box });
+        }
+      }
+    }
+  });
+
+  document.addEventListener("keydown", function (e) {
+    if (!rootEl.parentElement || rootEl.classList.contains("clients-hidden")) return;
+    if (e.key === "Enter" && !e.shiftKey && e.target.id === "ac-in") {
+      e.preventDefault();
+      send().catch(function (err) {
+        st.err = err.message;
+        paint("#ac-in");
+      });
+    }
+    if (e.key === "Escape") {
+      if (st.modal) {
+        closeModal();
+        paint(wide() || st.pane === "chat" ? "#ac-in" : "");
+      } else if (st.menu) {
+        hideMenu();
+        paint('[data-ac-menu="1"]');
+      }
+    }
+  });
+
+  document.addEventListener("submit", function (e) {
+    if (!rootEl.contains(e.target)) return;
+    if (e.target.matches("[data-ac-send]")) {
+      e.preventDefault();
+      send().catch(function (err) {
+        st.err = err.message;
+        paint("#ac-in");
+      });
+    } else if (e.target.matches("[data-ac-addform]")) {
+      e.preventDefault();
+      var name = (st.name || "").trim().replace(/\s+/g, " ");
+      if (!name) {
+        st.err = "Введите имя агента.";
+        paint("#ac-name");
+        return;
+      }
+      apiMutate("/api/admin/agent-chat/agents", { method: "POST", headers: jsonHeaders(), body: { name: name } })
+        .then(function (data) {
+          closeModal();
+          st.sel = "dm:" + data.code;
+          st.pane = wide() ? st.pane : "chat";
+          st.modal = {
+            t: "key",
+            name: data.name,
+            value: data.api_key,
+            why: "Агент добавлен. Чтобы он подключился к чату, передайте ему этот ключ.",
+          };
+          return refresh();
+        })
+        .then(function () { paint("[data-ac-copy]"); })
+        .catch(function (err) {
+          st.err = err.message;
+          paint("#ac-name");
+        });
+    } else if (e.target.matches("[data-ac-gform]")) {
+      e.preventDefault();
+      var gname = (st.name || "").trim().replace(/\s+/g, " ");
+      if (!gname) {
+        st.err = "Введите название группы.";
+        paint("#ac-gname");
+        return;
+      }
+      if (!st.pick.length) {
+        st.err = "Выберите хотя бы одного агента.";
+        paint();
+        return;
+      }
+      var editing = st.modal && st.modal.id;
+      var req = editing
+        ? apiMutate("/api/admin/agent-chat/groups/" + encodeURIComponent(editing), {
+            method: "PATCH",
+            headers: jsonHeaders(),
+            body: { name: gname, members: st.pick },
+          })
+        : apiMutate("/api/admin/agent-chat/groups", {
+            method: "POST",
+            headers: jsonHeaders(),
+            body: { name: gname, members: st.pick },
+          });
+      req
+        .then(function (data) {
+          closeModal();
+          st.sel = "group:" + data.code;
+          st.pane = wide() ? st.pane : "chat";
+          toast(editing ? "Состав группы сохранён." : "Группа создана.");
+          return refresh();
+        })
+        .catch(function (err) {
+          st.err = err.message;
+          paint("#ac-gname");
+        });
+    }
+  });
+
+  document.addEventListener("click", function (e) {
+    if (!rootEl.contains(e.target) && !e.target.closest(".ac-modal")) return;
+    if (e.target.dataset && e.target.dataset.acShade && st.modal && st.modal.t !== "key") {
+      closeModal();
+      paint("#ac-in");
+      return;
+    }
+    var b = e.target.closest && e.target.closest("button");
+    if (st.menu && b && !b.dataset.acMenu && !b.closest(".ac-menu")) hideMenu();
+    if (!b) return;
+    var d = b.dataset;
+    if (d.acSel) {
+      if (st.sel !== d.acSel) st.draft = "";
+      st.sel = d.acSel;
+      st.pane = "chat";
+      st.menu = false;
+      refresh().catch(function () {});
+    } else if (d.acBack) {
+      st.pane = "list";
+      st.menu = false;
+      paint();
+    } else if (d.acMenu) {
+      st.menu = !st.menu;
+      paint(st.menu ? ".ac-menu button" : '[data-ac-menu="1"]');
+    } else if (d.acClose) {
+      closeModal();
+      paint("#ac-in");
+    } else if (d.acAdd) {
+      st.menu = false;
+      closeModal();
+      st.modal = { t: "agent" };
+      paint("#ac-name");
+    } else if (d.acGnew) {
+      st.menu = false;
+      closeModal();
+      st.modal = { t: "group" };
+      st.pick = st.agents.map(function (a) { return a.code; });
+      paint("#ac-gname");
+    } else if (d.acGedit) {
+      var g1 = st.groups.find(function (g) { return g.id === d.acGedit; });
+      if (!g1) return;
+      st.menu = false;
+      closeModal();
+      st.modal = { t: "group", id: g1.id };
+      st.name = g1.name;
+      st.pick = (g1.members || []).map(function (m) { return m.code; });
+      paint("#ac-gname");
+    } else if (d.acRm) {
+      var ag = st.agents.find(function (a) { return a.id === d.acRm; });
+      if (!ag) return;
+      st.menu = false;
+      closeModal();
+      st.modal = { t: "rm-agent", id: ag.id, name: ag.name };
+      paint();
+    } else if (d.acGdel) {
+      var g2 = st.groups.find(function (g) { return g.id === d.acGdel; });
+      if (!g2) return;
+      st.menu = false;
+      closeModal();
+      st.modal = { t: "rm-group", id: g2.id, name: g2.name };
+      paint();
+    } else if (d.acRmyes) {
+      var ag2 = st.agents.find(function (a) { return a.id === d.acRmyes; });
+      apiMutate("/api/admin/agent-chat/agents/" + encodeURIComponent(d.acRmyes), { method: "DELETE", headers: jsonHeaders() })
+        .then(function () {
+          closeModal();
+          if (st.sel === "dm:" + (ag2 && ag2.code)) st.sel = "";
+          toast("Агент удалён.");
+          return refresh();
+        })
+        .catch(function (err) {
+          st.err = err.message;
+          paint();
+        });
+    } else if (d.acGdelyes) {
+      var g3 = st.groups.find(function (g) { return g.id === d.acGdelyes; });
+      apiMutate("/api/admin/agent-chat/groups/" + encodeURIComponent(d.acGdelyes), { method: "DELETE", headers: jsonHeaders() })
+        .then(function () {
+          closeModal();
+          if (st.sel === "group:" + (g3 && g3.code)) st.sel = "";
+          toast("Группа удалена.");
+          return refresh();
+        })
+        .catch(function (err) {
+          st.err = err.message;
+          paint();
+        });
+    } else if (d.acRekey) {
+      var ag3 = st.agents.find(function (a) { return a.id === d.acRekey; });
+      if (!ag3) return;
+      st.menu = false;
+      apiMutate("/api/admin/agent-chat/agents/" + encodeURIComponent(d.acRekey) + "/key", {
+        method: "POST",
+        headers: jsonHeaders(),
+        body: {},
+      })
+        .then(function (data) {
+          closeModal();
+          st.modal = {
+            t: "key",
+            name: data.name,
+            value: data.api_key,
+            why: "Выпущен новый ключ. Прежний больше не работает.",
+          };
+          paint("[data-ac-copy]");
+        })
+        .catch(function (err) {
+          st.err = err.message;
+          paint();
+        });
+    } else if (d.acCopy && st.modal) {
+      try {
+        if (navigator.clipboard && st.modal.value) navigator.clipboard.writeText(st.modal.value);
+      } catch (err) { /* ignore */ }
+      st.modal.copied = true;
+      paint('[data-ac-keydone="1"]');
+    } else if (d.acKeydone) {
+      closeModal();
+      paint("#ac-in");
+    }
+  });
+
+  window.addEventListener("resize", fit);
 
   shell.ensureAuthenticated(function (user, reason) {
     if (reason === "forbidden" || !user) return;
     if (user.role !== "admin") {
-      accessEl.textContent = "Недоступно для вашей роли";
+      accessEl.innerHTML =
+        '<div class="ork-empty">' + ico("lock") + "<strong>Недоступно для вашей роли</strong><span>Чат агентов читает и ведёт только администратор.</span></div>";
+      if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
       accessEl.classList.remove("clients-hidden");
       return;
     }
@@ -423,15 +868,25 @@
       showAdminAccess: true,
       showAccessWorkspace: true,
     });
-    appEl.classList.remove("clients-hidden");
-  refresh()
+    rootEl.classList.remove("clients-hidden");
+    refresh()
       .then(function () {
-        maybeScrollActiveChatTab(true);
-        startPoll();
+        if (!pollTimer) pollTimer = setInterval(function () {
+          if (document.hidden) return;
+          refresh({ background: true }).catch(function () {});
+        }, 12000);
       })
       .catch(function (err) {
         accessEl.textContent = err.message || "Ошибка загрузки";
         accessEl.classList.remove("clients-hidden");
       });
   });
+
+  if (/\bacTestHooks=1\b/.test(window.location.search)) {
+    window.__agentChatTestHooks = {
+      refreshBackground: function () {
+        return refresh({ background: true });
+      },
+    };
+  }
 })();

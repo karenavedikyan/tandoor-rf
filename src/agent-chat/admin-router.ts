@@ -5,14 +5,53 @@ import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { requireAdmin } from "../middleware/require-admin";
 import { csrfProtection } from "../middleware/csrf";
 import { apiError, ERROR_CODES } from "../shared/errors";
+import { writeAgentChatAudit } from "./audit";
 import {
+  adminCreateAgent,
+  adminCreateGroup,
+  adminDeleteAgent,
+  adminDeleteGroup,
   adminMarkRead,
   adminPostMessage,
+  adminRegenerateAgentKey,
+  adminUpdateGroup,
+  AgentChatConflictError,
+  AgentChatGoneError,
   AgentChatNotFoundError,
   buildAdminState,
   listAdminMessages,
 } from "./service";
-import { AgentChatValidationError, parseLimit, parseMessageText } from "./validate";
+import {
+  AgentChatValidationError,
+  parseAgentName,
+  parseGroupMemberCodes,
+  parseGroupName,
+  parseLimit,
+  parseMessageText,
+} from "./validate";
+
+function handleAgentChatError(
+  res: express.Response,
+  e: unknown,
+): boolean {
+  if (e instanceof AgentChatValidationError) {
+    res.status(422).json(apiError(ERROR_CODES.VALIDATION_ERROR, e.message));
+    return true;
+  }
+  if (e instanceof AgentChatGoneError) {
+    res.status(422).json(apiError(ERROR_CODES.VALIDATION_ERROR, e.message));
+    return true;
+  }
+  if (e instanceof AgentChatNotFoundError) {
+    res.status(404).json(apiError(ERROR_CODES.NOT_FOUND, "Не найдено."));
+    return true;
+  }
+  if (e instanceof AgentChatConflictError) {
+    res.status(e.status).json(apiError("CONFLICT", e.message));
+    return true;
+  }
+  return false;
+}
 
 export function createAgentChatAdminRouter(): express.Router {
   const router = express.Router();
@@ -40,7 +79,7 @@ export function createAgentChatAdminRouter(): express.Router {
       const room = String(req.query.room ?? "").trim() || undefined;
       const agent = String(req.query.agent ?? "").trim() || undefined;
       if (room && agent) {
-        res.status(422).json(apiError(ERROR_CODES.VALIDATION_ERROR, "Укажите комнату или агента, не оба."));
+        res.status(422).json(apiError(ERROR_CODES.VALIDATION_ERROR, "Укажите группу или агента, не оба."));
         return;
       }
       if (!room && !agent) {
@@ -54,10 +93,7 @@ export function createAgentChatAdminRouter(): express.Router {
         const data = await listAdminMessages(pool, req.authUser!.id, { roomCode: room, agentCode: agent, before, limit });
         res.json(data);
       } catch (e) {
-        if (e instanceof AgentChatNotFoundError) {
-          res.status(404).json(apiError(ERROR_CODES.NOT_FOUND, "Не найдено."));
-          return;
-        }
+        if (handleAgentChatError(res, e)) return;
         throw e;
       }
     })().catch(next);
@@ -74,7 +110,7 @@ export function createAgentChatAdminRouter(): express.Router {
       const room = String(body.room ?? "").trim() || undefined;
       const agent = String(body.agent ?? "").trim() || undefined;
       if (room && agent) {
-        res.status(422).json(apiError(ERROR_CODES.VALIDATION_ERROR, "Укажите комнату или агента."));
+        res.status(422).json(apiError(ERROR_CODES.VALIDATION_ERROR, "Укажите группу или агента."));
         return;
       }
       if (!room && !agent) {
@@ -85,10 +121,7 @@ export function createAgentChatAdminRouter(): express.Router {
       try {
         text = parseMessageText(body.text);
       } catch (e) {
-        if (e instanceof AgentChatValidationError) {
-          res.status(422).json(apiError(ERROR_CODES.VALIDATION_ERROR, e.message));
-          return;
-        }
+        if (handleAgentChatError(res, e)) return;
         throw e;
       }
       try {
@@ -99,10 +132,7 @@ export function createAgentChatAdminRouter(): express.Router {
         });
         res.status(201).json(out);
       } catch (e) {
-        if (e instanceof AgentChatNotFoundError) {
-          res.status(404).json(apiError(ERROR_CODES.NOT_FOUND, "Не найдено."));
-          return;
-        }
+        if (handleAgentChatError(res, e)) return;
         throw e;
       }
     })().catch(next);
@@ -124,7 +154,7 @@ export function createAgentChatAdminRouter(): express.Router {
         return;
       }
       if (room && agent) {
-        res.status(422).json(apiError(ERROR_CODES.VALIDATION_ERROR, "Укажите комнату или агента."));
+        res.status(422).json(apiError(ERROR_CODES.VALIDATION_ERROR, "Укажите группу или агента."));
         return;
       }
       if (!room && !agent) {
@@ -135,10 +165,183 @@ export function createAgentChatAdminRouter(): express.Router {
         await adminMarkRead(pool, req.authUser!.id, { roomCode: room, agentCode: agent, upToId });
         res.json({ ok: true });
       } catch (e) {
-        if (e instanceof AgentChatNotFoundError) {
-          res.status(404).json(apiError(ERROR_CODES.NOT_FOUND, "Не найдено."));
-          return;
+        if (handleAgentChatError(res, e)) return;
+        throw e;
+      }
+    })().catch(next);
+  });
+
+  router.post("/agents", csrfProtection, ...chain, (req: AuthenticatedRequest, res, next) => {
+    void (async () => {
+      const pool = getPool();
+      if (!pool) {
+        res.status(503).json(apiError(ERROR_CODES.SERVICE_UNAVAILABLE, "База данных недоступна."));
+        return;
+      }
+      try {
+        const name = parseAgentName((req.body as { name?: string }).name);
+        const created = await adminCreateAgent(pool, req.authUser!.id, name);
+        await writeAgentChatAudit(pool, {
+          action: "agent_chat.agent_create",
+          actorUserId: req.authUser!.id,
+          target: created.code,
+          details: { name: created.name },
+        });
+        res.status(201).json({
+          id: created.id,
+          code: created.code,
+          name: created.name,
+          api_key: created.api_key,
+        });
+      } catch (e) {
+        if (handleAgentChatError(res, e)) return;
+        throw e;
+      }
+    })().catch(next);
+  });
+
+  router.post("/agents/:id/key", csrfProtection, ...chain, (req: AuthenticatedRequest, res, next) => {
+    void (async () => {
+      const pool = getPool();
+      if (!pool) {
+        res.status(503).json(apiError(ERROR_CODES.SERVICE_UNAVAILABLE, "База данных недоступна."));
+        return;
+      }
+      const agentId = String(req.params.id ?? "").trim();
+      if (!agentId) {
+        res.status(404).json(apiError(ERROR_CODES.NOT_FOUND, "Не найдено."));
+        return;
+      }
+      try {
+        const out = await adminRegenerateAgentKey(pool, agentId);
+        await writeAgentChatAudit(pool, {
+          action: "agent_chat.agent_key_rotate",
+          actorUserId: req.authUser!.id,
+          target: out.code,
+          details: { name: out.name },
+        });
+        res.json({ api_key: out.api_key, code: out.code, name: out.name });
+      } catch (e) {
+        if (handleAgentChatError(res, e)) return;
+        throw e;
+      }
+    })().catch(next);
+  });
+
+  router.delete("/agents/:id", csrfProtection, ...chain, (req: AuthenticatedRequest, res, next) => {
+    void (async () => {
+      const pool = getPool();
+      if (!pool) {
+        res.status(503).json(apiError(ERROR_CODES.SERVICE_UNAVAILABLE, "База данных недоступна."));
+        return;
+      }
+      const agentId = String(req.params.id ?? "").trim();
+      if (!agentId) {
+        res.status(404).json(apiError(ERROR_CODES.NOT_FOUND, "Не найдено."));
+        return;
+      }
+      try {
+        const before = await pool.query<{ code: string; name: string }>(
+          `SELECT code, name FROM agent_chat_agents WHERE id = $1::uuid AND deleted_at IS NULL`,
+          [agentId],
+        );
+        await adminDeleteAgent(pool, agentId);
+        const row = before.rows[0];
+        if (row) {
+          await writeAgentChatAudit(pool, {
+            action: "agent_chat.agent_delete",
+            actorUserId: req.authUser!.id,
+            target: row.code,
+            details: { name: row.name },
+          });
         }
+        res.json({ ok: true });
+      } catch (e) {
+        if (handleAgentChatError(res, e)) return;
+        throw e;
+      }
+    })().catch(next);
+  });
+
+  router.post("/groups", csrfProtection, ...chain, (req: AuthenticatedRequest, res, next) => {
+    void (async () => {
+      const pool = getPool();
+      if (!pool) {
+        res.status(503).json(apiError(ERROR_CODES.SERVICE_UNAVAILABLE, "База данных недоступна."));
+        return;
+      }
+      const body = req.body as { name?: string; members?: unknown };
+      try {
+        const name = parseGroupName(body.name);
+        const members = parseGroupMemberCodes(body.members);
+        const created = await adminCreateGroup(pool, name, members);
+        await writeAgentChatAudit(pool, {
+          action: "agent_chat.group_create",
+          actorUserId: req.authUser!.id,
+          target: created.code,
+          details: { name: created.name, members },
+        });
+        res.status(201).json(created);
+      } catch (e) {
+        if (handleAgentChatError(res, e)) return;
+        throw e;
+      }
+    })().catch(next);
+  });
+
+  router.patch("/groups/:id", csrfProtection, ...chain, (req: AuthenticatedRequest, res, next) => {
+    void (async () => {
+      const pool = getPool();
+      if (!pool) {
+        res.status(503).json(apiError(ERROR_CODES.SERVICE_UNAVAILABLE, "База данных недоступна."));
+        return;
+      }
+      const groupId = String(req.params.id ?? "").trim();
+      const body = req.body as { name?: string; members?: unknown };
+      try {
+        const name = parseGroupName(body.name);
+        const members = parseGroupMemberCodes(body.members);
+        const updated = await adminUpdateGroup(pool, groupId, name, members);
+        await writeAgentChatAudit(pool, {
+          action: "agent_chat.group_update",
+          actorUserId: req.authUser!.id,
+          target: updated.code,
+          details: { name: updated.name, members },
+        });
+        res.json(updated);
+      } catch (e) {
+        if (handleAgentChatError(res, e)) return;
+        throw e;
+      }
+    })().catch(next);
+  });
+
+  router.delete("/groups/:id", csrfProtection, ...chain, (req: AuthenticatedRequest, res, next) => {
+    void (async () => {
+      const pool = getPool();
+      if (!pool) {
+        res.status(503).json(apiError(ERROR_CODES.SERVICE_UNAVAILABLE, "База данных недоступна."));
+        return;
+      }
+      const groupId = String(req.params.id ?? "").trim();
+      try {
+        const before = await pool.query<{ code: string; name: string }>(
+          `SELECT code, name FROM agent_chat_rooms WHERE id = $1::uuid AND deleted_at IS NULL`,
+          [groupId],
+        );
+        await adminDeleteGroup(pool, groupId);
+        const row = before.rows[0];
+        if (row) {
+          await writeAgentChatAudit(pool, {
+            action: "agent_chat.group_delete",
+            actorUserId: req.authUser!.id,
+            target: row.code,
+            details: { name: row.name },
+          });
+        }
+        res.json({ ok: true });
+      } catch (e) {
+        if (handleAgentChatError(res, e)) return;
         throw e;
       }
     })().catch(next);
