@@ -1,8 +1,12 @@
+import crypto from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { generateAgentApiKey, hashAgentApiKey } from "./keys";
 import { formatAgentConnectionStatus, isAgentOnline } from "./presence";
 import { deliverAgentChatSoon } from "./webhook";
 
 type Db = Pool | PoolClient;
+
+const ACTIVE_ROOM_SQL = `deleted_at IS NULL AND archived_at IS NULL`;
 
 export type AgentRow = {
   id: string;
@@ -22,9 +26,38 @@ export async function getAgentByCode(db: Db, code: string): Promise<AgentRow | n
   return r.rows[0] ?? null;
 }
 
-export async function getRoomByCode(db: Db, code: string): Promise<{ id: string; code: string; name: string; note: string } | null> {
-  const r = await db.query<{ id: string; code: string; name: string; note: string }>(
-    `SELECT id::text, code, name, note FROM agent_chat_rooms WHERE code = $1`,
+export async function getAgentById(db: Db, id: string): Promise<AgentRow | null> {
+  const r = await db.query<AgentRow>(
+    `SELECT id::text, code, name, role_note, builtin, last_seen_at
+       FROM agent_chat_agents WHERE id = $1::uuid AND deleted_at IS NULL`,
+    [id],
+  );
+  return r.rows[0] ?? null;
+}
+
+export async function getAgentByApiKeyHash(db: Db, keyHash: string): Promise<AgentRow | null> {
+  const r = await db.query<AgentRow>(
+    `SELECT id::text, code, name, role_note, builtin, last_seen_at
+       FROM agent_chat_agents
+      WHERE api_key_hash = $1 AND deleted_at IS NULL`,
+    [keyHash],
+  );
+  return r.rows[0] ?? null;
+}
+
+export async function getRoomByCode(
+  db: Db,
+  code: string,
+): Promise<{ id: string; code: string; name: string; note: string; archived_at: Date | null; deleted_at: Date | null } | null> {
+  const r = await db.query<{
+    id: string;
+    code: string;
+    name: string;
+    note: string;
+    archived_at: Date | null;
+    deleted_at: Date | null;
+  }>(
+    `SELECT id::text, code, name, note, archived_at, deleted_at FROM agent_chat_rooms WHERE code = $1`,
     [code],
   );
   return r.rows[0] ?? null;
@@ -47,25 +80,35 @@ async function getAdminLastRead(db: Db, userId: string, roomId: string | null, d
   return Number(r.rows[0]?.last_read_message_id ?? 0);
 }
 
+function isPgUniqueViolation(e: unknown): boolean {
+  return typeof e === "object" && e !== null && (e as { code?: string }).code === "23505";
+}
+
 export async function buildAdminState(db: Db, userId: string): Promise<{
-  rooms: Array<{
+  groups: Array<{
+    id: string;
     code: string;
     name: string;
-    note: string;
     unread: number;
     members: Array<{ code: string; name: string }>;
+    last_message_text: string | null;
+    last_message_at: string | null;
   }>;
   agents: Array<{
+    id: string;
     code: string;
     name: string;
     role_note: string;
+    builtin: boolean;
     connection: string;
     online: boolean;
     unread: number;
+    last_message_text: string | null;
+    last_message_at: string | null;
   }>;
 }> {
-  const roomsR = await db.query<{ id: string; code: string; name: string; note: string }>(
-    `SELECT id::text, code, name, note FROM agent_chat_rooms ORDER BY code`,
+  const roomsR = await db.query<{ id: string; code: string; name: string }>(
+    `SELECT id::text, code, name FROM agent_chat_rooms WHERE ${ACTIVE_ROOM_SQL} ORDER BY name`,
   );
   const agentsR = await db.query<AgentRow>(
     `SELECT id::text, code, name, role_note, builtin, last_seen_at
@@ -84,7 +127,7 @@ export async function buildAdminState(db: Db, userId: string): Promise<{
     membersByRoom.set(m.room_id, list);
   }
 
-  const rooms = [];
+  const groups = [];
   for (const room of roomsR.rows) {
     const lastRead = await getAdminLastRead(db, userId, room.id, null);
     const unreadR = await db.query<{ c: string }>(
@@ -92,12 +135,19 @@ export async function buildAdminState(db: Db, userId: string): Promise<{
         WHERE m.room_id = $1::uuid AND m.id > $2 AND m.author_agent_id IS NOT NULL`,
       [room.id, lastRead],
     );
-    rooms.push({
+    const lastR = await db.query<{ text: string; created_at: Date }>(
+      `SELECT text, created_at FROM agent_chat_messages
+        WHERE room_id = $1::uuid ORDER BY id DESC LIMIT 1`,
+      [room.id],
+    );
+    groups.push({
+      id: room.id,
       code: room.code,
       name: room.name,
-      note: room.note,
       unread: Number(unreadR.rows[0]?.c ?? 0),
       members: membersByRoom.get(room.id) ?? [],
+      last_message_text: lastR.rows[0]?.text ?? null,
+      last_message_at: lastR.rows[0]?.created_at.toISOString() ?? null,
     });
   }
 
@@ -109,17 +159,30 @@ export async function buildAdminState(db: Db, userId: string): Promise<{
         WHERE m.dm_agent_id = $1::uuid AND m.id > $2 AND m.author_agent_id IS NOT NULL`,
       [a.id, lastRead],
     );
+    const lastR = await db.query<{ text: string; created_at: Date }>(
+      `SELECT text, created_at FROM agent_chat_messages
+        WHERE dm_agent_id = $1::uuid OR (
+          room_id IN (SELECT room_id FROM agent_chat_room_members WHERE agent_id = $1::uuid)
+          AND author_user_id IS NOT NULL
+        )
+        ORDER BY id DESC LIMIT 1`,
+      [a.id],
+    );
     agents.push({
+      id: a.id,
       code: a.code,
       name: a.name,
       role_note: a.role_note,
+      builtin: a.builtin,
       connection: formatAgentConnectionStatus(a.last_seen_at),
       online: isAgentOnline(a.last_seen_at),
       unread: Number(unreadR.rows[0]?.c ?? 0),
+      last_message_text: lastR.rows[0]?.text ?? null,
+      last_message_at: lastR.rows[0]?.created_at.toISOString() ?? null,
     });
   }
 
-  return { rooms, agents };
+  return { groups, agents };
 }
 
 type MessageRow = {
@@ -132,17 +195,57 @@ type MessageRow = {
   admin_name: string | null;
   agent_code: string | null;
   agent_name: string | null;
+  agent_deleted: boolean | null;
   delivery_status: string | null;
   room_code: string | null;
+  room_name: string | null;
   dm_agent_id: string | null;
   room_id: string | null;
+  audience_count: number | null;
 };
 
-function serializeMessage(row: MessageRow, options: { showDelivery: boolean }): Record<string, unknown> {
+type GroupDeliverySummary = { delivered: number; total: number };
+
+async function loadGroupDeliverySummaries(db: Db, messageIds: number[]): Promise<Map<number, GroupDeliverySummary>> {
+  const map = new Map<number, GroupDeliverySummary>();
+  if (!messageIds.length) return map;
+  const r = await db.query<{ message_id: string; delivered: string; total: string; audience: string | null }>(
+    `SELECT m.id::text AS message_id,
+            COUNT(*) FILTER (WHERE d.status IN ('delivered', 'read'))::text AS delivered,
+            COUNT(*)::text AS total,
+            m.audience_count::text AS audience
+       FROM agent_chat_messages m
+       LEFT JOIN agent_chat_deliveries d ON d.message_id = m.id
+      WHERE m.id = ANY($1::bigint[])
+      GROUP BY m.id, m.audience_count`,
+    [messageIds],
+  );
+  for (const row of r.rows) {
+    const id = Number(row.message_id);
+    const total = Number(row.audience ?? row.total ?? 0);
+    map.set(id, { delivered: Number(row.delivered ?? 0), total });
+  }
+  return map;
+}
+
+function serializeMessage(
+  row: MessageRow,
+  options: {
+    showDmDelivery: boolean;
+    inGroupChat: boolean;
+    groupDelivery?: GroupDeliverySummary;
+  },
+): Record<string, unknown> {
+  const authorAgentDeleted = Boolean(row.agent_deleted);
   const author =
     row.author_user_id != null
       ? { kind: "admin", name: row.admin_name ?? "Вы" }
-      : { kind: "agent", code: row.agent_code ?? "", name: row.agent_name ?? "Агент" };
+      : {
+          kind: "agent",
+          code: row.agent_code ?? "",
+          name: row.agent_name ?? "Агент",
+          deleted: authorAgentDeleted,
+        };
   const out: Record<string, unknown> = {
     id: row.id,
     text: row.text,
@@ -150,8 +253,19 @@ function serializeMessage(row: MessageRow, options: { showDelivery: boolean }): 
     created_at: row.created_at.toISOString(),
     author,
   };
-  if (options.showDelivery && row.author_user_id != null && row.delivery_status) {
+  if (row.room_id && row.room_name && options.showDmDelivery && row.author_user_id != null) {
+    out.group_name = row.room_name;
+  }
+  if (options.showDmDelivery && row.author_user_id != null && row.delivery_status && !row.room_id) {
     out.delivery_status = row.delivery_status;
+  }
+  if (options.inGroupChat && row.author_user_id != null && options.groupDelivery) {
+    const { delivered, total } = options.groupDelivery;
+    if (total > 0 && delivered === 0) {
+      out.delivery_status = "queued";
+    } else if (total > 0) {
+      out.group_delivery = { delivered, total };
+    }
   }
   return out;
 }
@@ -162,10 +276,17 @@ function agentMessageChannelFields(row: MessageRow): { channel: "dm" | "room"; r
 }
 
 function serializeAgentApiMessage(row: MessageRow): Record<string, unknown> {
-  const base = serializeMessage(row, { showDelivery: false });
+  const base = serializeMessage(row, { showDmDelivery: false, inGroupChat: false });
   const ch = agentMessageChannelFields(row);
   return { ...base, channel: ch.channel, room: ch.room };
 }
+
+const ADMIN_MESSAGE_SELECT = `
+  SELECT m.id::text, m.text, m.needs_reply, m.created_at, m.author_user_id::text, m.author_agent_id::text,
+         m.room_id::text, m.dm_agent_id::text, m.audience_count,
+         u.full_name AS admin_name, a.code AS agent_code, a.name AS agent_name,
+         (a.id IS NOT NULL AND a.deleted_at IS NOT NULL) AS agent_deleted,
+         r.code AS room_code, r.name AS room_name`;
 
 export async function listAdminMessages(
   db: Db,
@@ -173,12 +294,11 @@ export async function listAdminMessages(
   input: { roomCode?: string; agentCode?: string; before?: number; limit: number },
 ): Promise<{ items: Record<string, unknown>[] }> {
   const limit = input.limit;
-  const showDelivery = Boolean(input.agentCode);
   let rows: MessageRow[] = [];
 
   if (input.roomCode) {
     const room = await getRoomByCode(db, input.roomCode);
-    if (!room) throw new AgentChatNotFoundError();
+    if (!room || room.deleted_at || room.archived_at) throw new AgentChatNotFoundError();
     const params: unknown[] = [room.id];
     let where = `m.room_id = $1::uuid`;
     if (input.before) {
@@ -187,34 +307,50 @@ export async function listAdminMessages(
     }
     params.push(limit);
     const r = await db.query<MessageRow>(
-      `SELECT m.id::text, m.text, m.needs_reply, m.created_at, m.author_user_id::text, m.author_agent_id::text,
-              u.full_name AS admin_name, a.code AS agent_code, a.name AS agent_name, NULL::text AS delivery_status
+      `${ADMIN_MESSAGE_SELECT}, NULL::text AS delivery_status
          FROM agent_chat_messages m
          LEFT JOIN users u ON u.id = m.author_user_id
          LEFT JOIN agent_chat_agents a ON a.id = m.author_agent_id
+         LEFT JOIN agent_chat_rooms r ON r.id = m.room_id
         WHERE ${where}
         ORDER BY m.id DESC
         LIMIT $${params.length}`,
       params,
     );
     rows = r.rows;
-  } else if (input.agentCode) {
+    const adminIds = rows.filter((x) => x.author_user_id != null).map((x) => Number(x.id));
+    const summaries = await loadGroupDeliverySummaries(db, adminIds);
+    const items = rows.reverse().map((row) =>
+      serializeMessage(row, {
+        showDmDelivery: false,
+        inGroupChat: true,
+        groupDelivery: summaries.get(Number(row.id)),
+      }),
+    );
+    void userId;
+    return { items };
+  }
+
+  if (input.agentCode) {
     const agent = await getAgentByCode(db, input.agentCode);
     if (!agent) throw new AgentChatNotFoundError();
     const params: unknown[] = [agent.id, agent.id];
-    let where = `m.dm_agent_id = $1::uuid`;
+    let where = `(m.dm_agent_id = $1::uuid OR (
+      m.room_id IN (SELECT room_id FROM agent_chat_room_members WHERE agent_id = $1::uuid)
+      AND m.author_user_id IS NOT NULL
+    ))`;
     if (input.before) {
       params.push(input.before);
       where += ` AND m.id < $${params.length}`;
     }
     params.push(limit);
     const r = await db.query<MessageRow>(
-      `SELECT m.id::text, m.text, m.needs_reply, m.created_at, m.author_user_id::text, m.author_agent_id::text,
-              u.full_name AS admin_name, a.code AS agent_code, a.name AS agent_name,
+      `${ADMIN_MESSAGE_SELECT},
               d.status AS delivery_status
          FROM agent_chat_messages m
          LEFT JOIN users u ON u.id = m.author_user_id
          LEFT JOIN agent_chat_agents a ON a.id = m.author_agent_id
+         LEFT JOIN agent_chat_rooms r ON r.id = m.room_id
          LEFT JOIN agent_chat_deliveries d ON d.message_id = m.id AND d.agent_id = $2::uuid
         WHERE ${where}
         ORDER BY m.id DESC
@@ -222,17 +358,37 @@ export async function listAdminMessages(
       params,
     );
     rows = r.rows;
+    const items = rows.reverse().map((row) =>
+      serializeMessage(row, { showDmDelivery: true, inGroupChat: false }),
+    );
+    void userId;
+    return { items };
   }
 
-  const items = rows.reverse().map((row) => serializeMessage(row, { showDelivery }));
-  void userId;
-  return { items };
+  return { items: [] };
 }
 
 export class AgentChatNotFoundError extends Error {
   constructor() {
     super("Not found");
     this.name = "AgentChatNotFoundError";
+  }
+}
+
+export class AgentChatConflictError extends Error {
+  constructor(
+    message: string,
+    readonly status = 409,
+  ) {
+    super(message);
+    this.name = "AgentChatConflictError";
+  }
+}
+
+export class AgentChatGoneError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AgentChatGoneError";
   }
 }
 
@@ -253,10 +409,17 @@ async function insertDeliveries(db: Db, messageId: number, agentIds: string[]): 
 
 async function roomMemberAgentIds(db: Db, roomId: string): Promise<string[]> {
   const r = await db.query<{ agent_id: string }>(
-    `SELECT agent_id::text FROM agent_chat_room_members WHERE room_id = $1::uuid`,
+    `SELECT rm.agent_id::text
+       FROM agent_chat_room_members rm
+       JOIN agent_chat_agents a ON a.id = rm.agent_id
+      WHERE rm.room_id = $1::uuid AND a.deleted_at IS NULL`,
     [roomId],
   );
   return r.rows.map((x) => x.agent_id);
+}
+
+function assertRoomPostable(room: NonNullable<Awaited<ReturnType<typeof getRoomByCode>>>): void {
+  if (room.archived_at || room.deleted_at) throw new AgentChatGoneError("Группа удалена.");
 }
 
 export async function adminPostMessage(
@@ -285,14 +448,15 @@ export async function adminPostMessage(
     } else if (input.roomCode) {
       const room = await getRoomByCode(client, input.roomCode);
       if (!room) throw new AgentChatNotFoundError();
+      assertRoomPostable(room);
+      deliveryAgentIds = await roomMemberAgentIds(client, room.id);
       const ins = await client.query<{ id: string }>(
-        `INSERT INTO agent_chat_messages (room_id, author_user_id, text)
-         VALUES ($1::uuid, $2::uuid, $3)
+        `INSERT INTO agent_chat_messages (room_id, author_user_id, text, audience_count)
+         VALUES ($1::uuid, $2::uuid, $3, $4)
          RETURNING id::text`,
-        [room.id, userId, input.text],
+        [room.id, userId, input.text, deliveryAgentIds.length],
       );
       messageId = Number(ins.rows[0]!.id);
-      deliveryAgentIds = await roomMemberAgentIds(client, room.id);
     } else {
       throw new Error("target");
     }
@@ -344,7 +508,7 @@ export async function adminMarkRead(
 ): Promise<void> {
   if (input.roomCode) {
     const room = await getRoomByCode(db, input.roomCode);
-    if (!room) throw new AgentChatNotFoundError();
+    if (!room || room.deleted_at || room.archived_at) throw new AgentChatNotFoundError();
     await upsertAdminRead(db, userId, { roomId: room.id, dmAgentId: null, upToId: input.upToId });
     return;
   }
@@ -353,6 +517,166 @@ export async function adminMarkRead(
     if (!agent) throw new AgentChatNotFoundError();
     await upsertAdminRead(db, userId, { roomId: null, dmAgentId: agent.id, upToId: input.upToId });
   }
+}
+
+async function newAgentCode(db: Db): Promise<string> {
+  for (let i = 0; i < 8; i += 1) {
+    const code = `a_${crypto.randomBytes(6).toString("hex")}`;
+    const r = await db.query(`SELECT 1 FROM agent_chat_agents WHERE code = $1`, [code]);
+    if (!r.rowCount) return code;
+  }
+  throw new Error("code");
+}
+
+async function newGroupCode(db: Db): Promise<string> {
+  for (let i = 0; i < 8; i += 1) {
+    const code = `g_${crypto.randomBytes(6).toString("hex")}`;
+    const r = await db.query(`SELECT 1 FROM agent_chat_rooms WHERE code = $1`, [code]);
+    if (!r.rowCount) return code;
+  }
+  throw new Error("code");
+}
+
+async function resolveMemberIds(db: Db, codes: string[]): Promise<string[]> {
+  const ids: string[] = [];
+  for (const code of codes) {
+    const agent = await getAgentByCode(db, code);
+    if (!agent) throw new AgentChatNotFoundError();
+    ids.push(agent.id);
+  }
+  return ids;
+}
+
+export async function adminCreateAgent(
+  db: Db,
+  userId: string,
+  name: string,
+): Promise<{ id: string; code: string; name: string; api_key: string }> {
+  const dup = await db.query(
+    `SELECT 1 FROM agent_chat_agents WHERE lower(name) = lower($1) AND deleted_at IS NULL`,
+    [name],
+  );
+  if (dup.rowCount) throw new AgentChatConflictError("Агент с таким именем уже есть.", 422);
+
+  const apiKey = generateAgentApiKey();
+  const code = await newAgentCode(db);
+  try {
+    const r = await db.query<{ id: string }>(
+      `INSERT INTO agent_chat_agents (code, name, role_note, builtin, api_key_hash)
+       VALUES ($1, $2, '', false, $3)
+       RETURNING id::text`,
+      [code, name, hashAgentApiKey(apiKey)],
+    );
+    return { id: r.rows[0]!.id, code, name, api_key: apiKey };
+  } catch (e) {
+    if (isPgUniqueViolation(e)) throw new AgentChatConflictError("Агент с таким именем уже есть.", 422);
+    throw e;
+  }
+}
+
+export async function adminRegenerateAgentKey(db: Db, agentId: string): Promise<{ api_key: string; code: string; name: string }> {
+  const agent = await getAgentById(db, agentId);
+  if (!agent) throw new AgentChatNotFoundError();
+  if (agent.builtin) throw new AgentChatConflictError("Встроенный агент не поддерживает смену ключа.", 409);
+  const apiKey = generateAgentApiKey();
+  await db.query(`UPDATE agent_chat_agents SET api_key_hash = $2 WHERE id = $1::uuid`, [agentId, hashAgentApiKey(apiKey)]);
+  return { api_key: apiKey, code: agent.code, name: agent.name };
+}
+
+export async function adminDeleteAgent(db: Db, agentId: string): Promise<void> {
+  const agent = await getAgentById(db, agentId);
+  if (!agent) throw new AgentChatNotFoundError();
+  if (agent.builtin) throw new AgentChatConflictError("Встроенного агента удалить нельзя.", 409);
+  await db.query(`UPDATE agent_chat_agents SET deleted_at = NOW(), api_key_hash = NULL WHERE id = $1::uuid`, [agentId]);
+  await db.query(`DELETE FROM agent_chat_room_members WHERE agent_id = $1::uuid`, [agentId]);
+}
+
+export async function adminCreateGroup(
+  pool: Pool,
+  name: string,
+  memberCodes: string[],
+): Promise<{ id: string; code: string; name: string }> {
+  const dup = await pool.query(
+    `SELECT 1 FROM agent_chat_rooms WHERE lower(name) = lower($1) AND ${ACTIVE_ROOM_SQL}`,
+    [name],
+  );
+  if (dup.rowCount) throw new AgentChatConflictError("Группа с таким названием уже есть.", 422);
+  const memberIds = await resolveMemberIds(pool, memberCodes);
+  const code = await newGroupCode(pool);
+  const conn = await pool.connect();
+  try {
+    await conn.query("BEGIN");
+    const ins = await conn.query<{ id: string }>(
+      `INSERT INTO agent_chat_rooms (code, name, note) VALUES ($1, $2, '') RETURNING id::text`,
+      [code, name],
+    );
+    const roomId = ins.rows[0]!.id;
+    for (const agentId of memberIds) {
+      await conn.query(`INSERT INTO agent_chat_room_members (room_id, agent_id) VALUES ($1::uuid, $2::uuid)`, [
+        roomId,
+        agentId,
+      ]);
+    }
+    await conn.query("COMMIT");
+    return { id: roomId, code, name };
+  } catch (e) {
+    await conn.query("ROLLBACK");
+    if (isPgUniqueViolation(e)) throw new AgentChatConflictError("Группа с таким названием уже есть.", 422);
+    throw e;
+  } finally {
+    conn.release();
+  }
+}
+
+export async function adminUpdateGroup(
+  pool: Pool,
+  groupId: string,
+  name: string,
+  memberCodes: string[],
+): Promise<{ id: string; code: string; name: string }> {
+  const roomR = await pool.query<{ id: string; code: string; name: string; archived_at: Date | null; deleted_at: Date | null }>(
+    `SELECT id::text, code, name, archived_at, deleted_at FROM agent_chat_rooms WHERE id = $1::uuid`,
+    [groupId],
+  );
+  const room = roomR.rows[0];
+  if (!room || room.deleted_at || room.archived_at) throw new AgentChatNotFoundError();
+  const dup = await pool.query(
+    `SELECT 1 FROM agent_chat_rooms WHERE lower(name) = lower($1) AND id <> $2::uuid AND ${ACTIVE_ROOM_SQL}`,
+    [name, groupId],
+  );
+  if (dup.rowCount) throw new AgentChatConflictError("Группа с таким названием уже есть.", 422);
+  const memberIds = await resolveMemberIds(pool, memberCodes);
+
+  const conn = await pool.connect();
+  try {
+    await conn.query("BEGIN");
+    await conn.query(`UPDATE agent_chat_rooms SET name = $2 WHERE id = $1::uuid`, [groupId, name]);
+    await conn.query(`DELETE FROM agent_chat_room_members WHERE room_id = $1::uuid`, [groupId]);
+    for (const agentId of memberIds) {
+      await conn.query(`INSERT INTO agent_chat_room_members (room_id, agent_id) VALUES ($1::uuid, $2::uuid)`, [
+        groupId,
+        agentId,
+      ]);
+    }
+    await conn.query("COMMIT");
+  } catch (e) {
+    await conn.query("ROLLBACK");
+    if (isPgUniqueViolation(e)) throw new AgentChatConflictError("Группа с таким названием уже есть.", 422);
+    throw e;
+  } finally {
+    conn.release();
+  }
+  return { id: groupId, code: room.code, name };
+}
+
+export async function adminDeleteGroup(db: Db, groupId: string): Promise<void> {
+  const roomR = await db.query<{ deleted_at: Date | null; archived_at: Date | null }>(
+    `SELECT deleted_at, archived_at FROM agent_chat_rooms WHERE id = $1::uuid`,
+    [groupId],
+  );
+  const room = roomR.rows[0];
+  if (!room || room.deleted_at || room.archived_at) throw new AgentChatNotFoundError();
+  await db.query(`UPDATE agent_chat_rooms SET deleted_at = NOW() WHERE id = $1::uuid`, [groupId]);
 }
 
 export async function agentGetMe(db: Db, agent: AgentRow): Promise<{
@@ -364,8 +688,8 @@ export async function agentGetMe(db: Db, agent: AgentRow): Promise<{
     `SELECT r.code, r.name
        FROM agent_chat_room_members rm
        JOIN agent_chat_rooms r ON r.id = rm.room_id
-      WHERE rm.agent_id = $1::uuid
-      ORDER BY r.code`,
+      WHERE rm.agent_id = $1::uuid AND r.deleted_at IS NULL AND r.archived_at IS NULL
+      ORDER BY r.name`,
     [agent.id],
   );
   return { code: agent.code, name: agent.name, rooms: r.rows };
@@ -375,7 +699,7 @@ export async function agentIsRoomMember(db: Db, agentId: string, roomCode: strin
   const r = await db.query<{ ok: string }>(
     `SELECT '1' AS ok FROM agent_chat_room_members rm
       JOIN agent_chat_rooms r ON r.id = rm.room_id
-     WHERE rm.agent_id = $1::uuid AND r.code = $2`,
+     WHERE rm.agent_id = $1::uuid AND r.code = $2 AND r.deleted_at IS NULL AND r.archived_at IS NULL`,
     [agentId, roomCode],
   );
   return Boolean(r.rows[0]);
@@ -389,18 +713,23 @@ export async function listAgentMessages(
 ): Promise<{ items: Array<Record<string, unknown>> }> {
   const r = await db.query<MessageRow & { delivery_id: string | null }>(
     `SELECT m.id::text, m.text, m.needs_reply, m.created_at, m.author_user_id::text, m.author_agent_id::text,
-            m.room_id::text, m.dm_agent_id::text, ar.code AS room_code,
+            m.room_id::text, m.dm_agent_id::text, m.audience_count, ar.code AS room_code, ar.name AS room_name,
             u.full_name AS admin_name, aa.code AS agent_code, aa.name AS agent_name,
+            (aa.id IS NOT NULL AND aa.deleted_at IS NOT NULL) AS agent_deleted,
             d.id::text AS delivery_id, d.status AS delivery_status
        FROM agent_chat_messages m
        LEFT JOIN users u ON u.id = m.author_user_id
        LEFT JOIN agent_chat_agents aa ON aa.id = m.author_agent_id
-       LEFT JOIN agent_chat_rooms ar ON ar.id = m.room_id
+       LEFT JOIN agent_chat_rooms ar ON ar.id = m.room_id AND ar.deleted_at IS NULL AND ar.archived_at IS NULL
        LEFT JOIN agent_chat_deliveries d ON d.message_id = m.id AND d.agent_id = $1::uuid
       WHERE m.id > $2
         AND (
           (m.dm_agent_id = $1::uuid AND (m.author_user_id IS NOT NULL OR m.author_agent_id IS DISTINCT FROM $1::uuid))
-          OR (m.room_id IN (SELECT room_id FROM agent_chat_room_members WHERE agent_id = $1::uuid)
+          OR (m.room_id IN (
+                SELECT rm.room_id FROM agent_chat_room_members rm
+                  JOIN agent_chat_rooms gr ON gr.id = rm.room_id
+                 WHERE rm.agent_id = $1::uuid AND gr.deleted_at IS NULL AND gr.archived_at IS NULL
+              )
               AND (m.author_agent_id IS NULL OR m.author_agent_id IS DISTINCT FROM $1::uuid))
         )
       ORDER BY m.id ASC
@@ -460,6 +789,7 @@ export async function agentPostMessage(
       if (!roomCode) throw new Error("room");
       const room = await getRoomByCode(client, roomCode);
       if (!room || !(await agentIsRoomMember(client, agent.id, roomCode))) throw new AgentChatNotFoundError();
+      assertRoomPostable(room);
       const ins = await client.query<{ id: string }>(
         `INSERT INTO agent_chat_messages (room_id, author_agent_id, text, needs_reply)
          VALUES ($1::uuid, $2::uuid, $3, $4)
@@ -499,5 +829,5 @@ export async function agentMarkMessageRead(db: Db, agent: AgentRow, messageId: n
 export function deliveryStatusLabel(status: string): string {
   if (status === "read") return "Прочитано";
   if (status === "delivered") return "Доставлено";
-  return "В очереди: агент получит при подключении";
+  return "В очереди";
 }

@@ -205,8 +205,17 @@ describe("agent chat part 1", { concurrency: false }, () => {
     const proto = await request(app)
       .post("/api/admin/agent-chat/messages")
       .set(headers(adminCookie))
-      .send({ room: "proto", text: "Пустая комната агентов" });
-    assert.equal(proto.status, 201);
+      .send({ room: "proto", text: "Архивная группа" });
+    assert.equal(proto.status, 422);
+    assert.match(proto.body.error.message, /удалена/i);
+
+    const state = await request(app).get("/api/admin/agent-chat/state").set(headers(adminCookie));
+    assert.equal(state.status, 200);
+    assert.ok(Array.isArray(state.body.groups));
+    assert.ok(!state.body.groups.some((g: { code: string }) => g.code === "proto"));
+    const general = state.body.groups.find((g: { code: string }) => g.code === "general");
+    assert.ok(general);
+    assert.equal(general.name, "Все агенты");
   });
 
   it("webhook delivers on 2xx and stays queued on error", async () => {
@@ -400,9 +409,91 @@ describe("agent chat part 1", { concurrency: false }, () => {
     void formatAgentConnectionStatus;
   });
 
-  it("rolls back migration 110", async () => {
-    const downSql = fs.readFileSync(path.join(resolveMigrationsDir(), "110_agent_chat.down.sql"), "utf8");
+  it("custom agent key, group CRUD, dm shows group posts", async () => {
+    const noOrigin = await request(app)
+      .post("/api/admin/agent-chat/agents")
+      .set({ Cookie: adminCookie, "Content-Type": "application/json" })
+      .send({ name: "Склад" });
+    assert.equal(noOrigin.status, 403);
+
+    const created = await request(app)
+      .post("/api/admin/agent-chat/agents")
+      .set(headers(adminCookie))
+      .send({ name: "Склад" });
+    assert.equal(created.status, 201);
+    const customKey = created.body.api_key as string;
+    assert.ok(customKey.length > 20);
+
+    const dup = await request(app)
+      .post("/api/admin/agent-chat/agents")
+      .set(headers(adminCookie))
+      .send({ name: "склад" });
+    assert.equal(dup.status, 422);
+
+    const me = await request(app).get("/api/agent-chat/v1/me").set(agentHeaders(customKey));
+    assert.equal(me.status, 200);
+    assert.equal(me.body.code, created.body.code);
+
+    const regroup = await request(app)
+      .post("/api/admin/agent-chat/groups")
+      .set(headers(adminCookie))
+      .send({ name: "Склад и ОРК", members: ["ork", created.body.code] });
+    assert.equal(regroup.status, 201);
+
+    const emptyGroup = await request(app)
+      .post("/api/admin/agent-chat/groups")
+      .set(headers(adminCookie))
+      .send({ name: "Пустая", members: [] });
+    assert.equal(emptyGroup.status, 422);
+
+    const grpMsg = await request(app)
+      .post("/api/admin/agent-chat/messages")
+      .set(headers(adminCookie))
+      .send({ room: regroup.body.code, text: "Всем в складской" });
+    assert.equal(grpMsg.status, 201);
+
+    const dmList = await request(app)
+      .get("/api/admin/agent-chat/messages?agent=" + encodeURIComponent(created.body.code))
+      .set(headers(adminCookie));
+    assert.ok(dmList.body.items.some((m: { group_name?: string }) => m.group_name === "Склад и ОРК"));
+
+    const grpList = await request(app)
+      .get("/api/admin/agent-chat/messages?room=" + encodeURIComponent(regroup.body.code))
+      .set(headers(adminCookie));
+    const mine = grpList.body.items.filter((m: { author: { kind: string } }) => m.author.kind === "admin").pop();
+    assert.ok(mine.group_delivery);
+    assert.equal(mine.group_delivery.total, 2);
+
+    const rekey = await request(app)
+      .post(`/api/admin/agent-chat/agents/${created.body.id}/key`)
+      .set(headers(adminCookie))
+      .send({});
+    assert.equal(rekey.status, 200);
+    const newKey = rekey.body.api_key as string;
+    const oldAuth = await request(app).get("/api/agent-chat/v1/me").set(agentHeaders(customKey));
+    assert.equal(oldAuth.status, 401);
+    const newAuth = await request(app).get("/api/agent-chat/v1/me").set(agentHeaders(newKey));
+    assert.equal(newAuth.status, 200);
+
     const pool = getPool()!;
+    const orkRow = await pool.query<{ id: string }>(`SELECT id::text FROM agent_chat_agents WHERE code = 'ork' AND deleted_at IS NULL`);
+    const delBuiltin = await request(app)
+      .delete(`/api/admin/agent-chat/agents/${orkRow.rows[0]!.id}`)
+      .set(headers(adminCookie));
+    assert.equal(delBuiltin.status, 409);
+
+    await request(app)
+      .delete(`/api/admin/agent-chat/agents/${created.body.id}`)
+      .set(headers(adminCookie));
+    const afterDel = await request(app).get("/api/agent-chat/v1/me").set(agentHeaders(newKey));
+    assert.equal(afterDel.status, 401);
+  });
+
+  it("rolls back migrations 111 and 110", async () => {
+    const dir = resolveMigrationsDir();
+    const pool = getPool()!;
+    await pool.query(fs.readFileSync(path.join(dir, "111_agent_chat_groups.down.sql"), "utf8"));
+    const downSql = fs.readFileSync(path.join(dir, "110_agent_chat.down.sql"), "utf8");
     await pool.query(downSql);
     const reg = await pool.query<{ rel: string | null }>("SELECT to_regclass('public.agent_chat_agents') AS rel");
     assert.equal(reg.rows[0]?.rel, null);
