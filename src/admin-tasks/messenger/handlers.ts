@@ -22,16 +22,22 @@ async function messengerReplyForActionError(
   ctx: { row: AdminTaskRow; code: string },
 ): Promise<string> {
   if (error instanceof OrkError) {
-    if (error.status === 409 && error.code === "CONFLICT") return "Дело уже закрыто";
     if (error.status === 404) return "Кнопка устарела.";
-    if (ctx.row.kind === "ork_review" && ctx.code === "create_claim") {
-      const b24TaskId = Number(ctx.row.dedupe_key);
-      if (error.code === "B24_TASK_UNAVAILABLE") {
-        return "Не создано: не удалось прочитать задачу в Битрикс24. Повторите позже";
+    if (error.status === 409) {
+      if (error.code === "CONFLICT" || error.code === "REVIEW_CLOSED") return "Дело уже закрыто";
+      if (ctx.row.kind === "ork_review" && ctx.code === "create_claim") {
+        if (error.code === "CLAIM_EXISTS") {
+          return "Не создано: по этой задаче рекламация уже есть";
+        }
+        const b24TaskId = Number(ctx.row.dedupe_key);
+        if (error.code === "B24_TASK_UNAVAILABLE") {
+          return "Не создано: не удалось прочитать задачу в Битрикс24. Повторите позже";
+        }
+        if (error.code === "EXECUTOR_NOT_ELIGIBLE" && Number.isFinite(b24TaskId)) {
+          return buildOrkReviewCreateClaimMessengerDenial(pool, b24TaskId);
+        }
       }
-      if (error.code === "EXECUTOR_NOT_ELIGIBLE" && Number.isFinite(b24TaskId)) {
-        return buildOrkReviewCreateClaimMessengerDenial(pool, b24TaskId);
-      }
+      return "Решение уже принято.";
     }
   }
   throw error;
