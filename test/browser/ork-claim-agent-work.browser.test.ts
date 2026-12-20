@@ -532,7 +532,7 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
         stage: "P5",
         kind: "decision",
         question: "Можно ли отгрузить без предоплаты?",
-        options: [{ key: "yes", label: "Да" }, { key: "no", label: "Нет" }],
+        options: [{ key: "o1", label: "Да" }, { key: "o2", label: "Нет" }],
         addressee_b24_id: 111320,
       }),
     });
