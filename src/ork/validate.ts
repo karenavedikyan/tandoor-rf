@@ -127,7 +127,15 @@ export type ClaimInput = {
   sla: Record<string, string | null>;
   amountEstimate: number | null;
   repeatOf: number[];
-  agentBlocks: Array<{ agent: string; title: string; text: string; updated_at: string | null }>;
+  agentBlocks: Array<{
+    agent: string;
+    title: string;
+    text: string;
+    updated_at: string | null;
+    task: string;
+    status?: "working" | "done";
+    kind?: "result" | "proposal";
+  }>;
   drafts: Array<{ kind: string; text: string }>;
   testMode: boolean | null;
   currentAgentCode: string | null;
@@ -195,13 +203,38 @@ export function parseClaimInput(pathTaskId: string, body: unknown): ClaimInput {
     const agent = str(b.agent, `agent_blocks[${i}].agent`, 32, { required: true });
     if (!AGENT_KEYS.test(agent)) throw new OrkValidationError(`agent_blocks[${i}].agent: латиница и _.`);
     const updated = b.updated_at;
-    return {
+    const taskRaw = b.task;
+    const task =
+      taskRaw === undefined || taskRaw === null || taskRaw === ""
+        ? ""
+        : str(taskRaw, `agent_blocks[${i}].task`, 300);
+    const statusRaw = b.status;
+    let status: "working" | "done" | undefined;
+    if (statusRaw !== undefined && statusRaw !== null && statusRaw !== "") {
+      const s = String(statusRaw).trim();
+      if (s !== "working" && s !== "done") {
+        throw new OrkValidationError(`agent_blocks[${i}].status: working или done.`);
+      }
+      status = s;
+    }
+    const kindRaw = b.kind;
+    let kind: "result" | "proposal" | undefined;
+    if (kindRaw !== undefined && kindRaw !== null && kindRaw !== "") {
+      const k = String(kindRaw).trim();
+      if (k !== "result" && k !== "proposal") {
+        throw new OrkValidationError(`agent_blocks[${i}].kind: result или proposal.`);
+      }
+      kind = k;
+    }
+    const row = {
       agent,
       title: str(b.title, `agent_blocks[${i}].title`, 120),
       text: str(b.text, `agent_blocks[${i}].text`, 20000),
+      task,
       updated_at: typeof updated === "string" && updated.trim() && updated.trim() !== "..."
         ? dateTime(updated, `agent_blocks[${i}].updated_at`) : null,
     };
+    return { ...row, ...(status !== undefined ? { status } : {}), ...(kind !== undefined ? { kind } : {}) };
   });
   const draftsRaw = body.drafts === undefined ? [] : body.drafts;
   if (!Array.isArray(draftsRaw) || draftsRaw.length > 20) throw new OrkValidationError("drafts: до 20 черновиков.");

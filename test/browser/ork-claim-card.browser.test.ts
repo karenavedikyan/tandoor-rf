@@ -213,7 +213,7 @@ describe("ORK claim card (browser)", { concurrency: false }, () => {
     assert.match(text, /Координатор/);
     assert.ok(!text.includes("ИИ-агент ОРК"), text.slice(0, 400));
     assert.ok(await page.locator(".ork-timeline-item").count() >= 1);
-    assert.match(text, /Агенты/);
+    assert.match(text, /Работа агентов/);
     await page.locator('[data-claim-pane="docs"]').click();
     await page.waitForTimeout(200);
     const docsText = await page.locator("#ork-claim").innerText();

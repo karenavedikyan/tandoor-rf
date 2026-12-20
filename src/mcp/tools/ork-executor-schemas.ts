@@ -17,6 +17,9 @@ const agentBlock = {
     title: { type: "string", description: "Заголовок блока, до 120 символов." },
     text: { type: "string", description: "Текст блока, до 20000 символов." },
     updated_at: { type: "string", description: "Дата обновления ISO 8601." },
+    task: { type: "string", description: "Поручение агенту, до 300 символов." },
+    status: { type: "string", enum: ["working", "done"], description: "Статус работы агента." },
+    kind: { type: "string", enum: ["result", "proposal"], description: "Вывод (result) или предложение (proposal)." },
   },
 };
 

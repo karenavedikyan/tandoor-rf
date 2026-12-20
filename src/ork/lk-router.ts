@@ -114,6 +114,12 @@ import {
   buildClaimStageScale,
   buildClaimWaitingOn,
 } from "./claim-stage-scale";
+import {
+  buildClaimAgentWork,
+  type AgentBlockStored,
+  type OpenExpertRequestSnap,
+  type PendingApprovalSnap,
+} from "./claim-agent-work";
 import { srvPaymentHint } from "./srv";
 import { loadOrkClaimsList } from "./claims-list";
 import {
@@ -900,6 +906,41 @@ export function createOrkLkRouter(): express.Router {
       }
     }
 
+    const openExpertForAgentWork = await loadOpenExpertRequest(pool, id);
+    const manualByEarly = claim.manual_by as string | null;
+    const agentLinkForWork =
+      lifecycleMode === "active" && !claim.closed_at && !manualByEarly ? await loadAgentLinkStatus(pool) : null;
+    const failureAgentLeadEarly = Boolean(
+      agentLinkForWork && !agentLinkForWork.healthy && agentLinkForWork.executor === "agents",
+    );
+    const pendingApprovalsForWork: PendingApprovalSnap[] = approvalRows
+      .filter((a) => a.status === "pending")
+      .map((a) => ({
+        status: String(a.status),
+        stage_name: a.stage_name as string | null,
+        stage_title: a.stage_title as string | null,
+        stage: a.stage as string | null,
+        approvers: (a.approvers as Array<{ userId: string; name: string; role?: string | null; decision: string | null }>) ?? [],
+      }));
+    const agentWork = buildClaimAgentWork({
+      agentBlocks: (claim.agent_blocks ?? []) as AgentBlockStored[],
+      catalog: catalogRes.rows,
+      currentAgentCode: (claim.current_agent_code as string | null) ?? null,
+      stage: claim.stage as string | null,
+      category: claimCategory,
+      lifecycleMode,
+      closedAt: claim.closed_at as Date | null,
+      manualBy: manualByEarly,
+      failureAgentLead: failureAgentLeadEarly,
+      openExpertRequest: openExpertForAgentWork as OpenExpertRequestSnap | null,
+      pendingApprovals: pendingApprovalsForWork,
+      pendingDraftAction: null,
+      canEditClaimActions: false,
+      viewerUserId: actor.userId,
+      viewerName: actor.fullName,
+      openQuestion: null, // PR #246: open agent question wired later
+    });
+
     if (cardMode === "manager_only") {
       return {
         card_mode: cardMode,
@@ -915,6 +956,7 @@ export function createOrkLkRouter(): express.Router {
           appeal_created_at: claim.appeal_created_at,
           b24_url: claim.b24_url,
         },
+        agent_work: agentWork,
         manager_view: managerView,
         approvals: [],
         events: [],
@@ -967,7 +1009,7 @@ export function createOrkLkRouter(): express.Router {
       ? ((claim.fields as { media: unknown[] }).media.length)
       : 0;
     const enrichTeam = cardMode === "full";
-    const openExpertRequest = enrichTeam ? await loadOpenExpertRequest(pool, id) : null;
+    const openExpertRequest = enrichTeam ? openExpertForAgentWork : null;
     const expertEngaged = enrichTeam ? await isClaimProjectExpertEngaged(pool, id) : false;
     const claimBadges = enrichTeam
       ? {
@@ -1062,7 +1104,7 @@ export function createOrkLkRouter(): express.Router {
     const responsibleUserId = claim.responsible_user_id as string | null;
     const responsibleDisplay = responsibleUserId ? String(claim.responsible_full_name ?? "").trim() || null : null;
     const manualBy = claim.manual_by as string | null;
-    const agentLink = enrichTeam ? await loadAgentLinkStatus(pool) : null;
+    const agentLink = agentLinkForWork;
     const agentMeta = readClaimAgentMeta((claim.fields ?? {}) as Record<string, unknown>);
     const bizLabel = agentMeta.business_line ? CLAIM_BUSINESS_LINE_LABELS[agentMeta.business_line] ?? agentMeta.business_line : null;
     const fieldsObj = (claim.fields ?? {}) as Record<string, unknown>;
@@ -1075,8 +1117,27 @@ export function createOrkLkRouter(): express.Router {
     const failureAgentLead = Boolean(
       agentLink && !agentLink.healthy && agentLink.executor === "agents" && !manualBy && !claim.closed_at,
     );
+    const agentWorkFull = buildClaimAgentWork({
+      agentBlocks: (claim.agent_blocks ?? []) as AgentBlockStored[],
+      catalog: catalogRes.rows,
+      currentAgentCode: (claim.current_agent_code as string | null) ?? null,
+      stage: claim.stage as string | null,
+      category: claimCategory,
+      lifecycleMode,
+      closedAt: claim.closed_at as Date | null,
+      manualBy,
+      failureAgentLead: failureAgentLead && lifecycleMode === "active",
+      openExpertRequest: (openExpertForAgentWork ?? null) as OpenExpertRequestSnap | null,
+      pendingApprovals: pendingApprovalsForWork,
+      pendingDraftAction: pendingDraft,
+      canEditClaimActions: canEditActions,
+      viewerUserId: actor.userId,
+      viewerName: actor.fullName,
+      openQuestion: null, // PR #246: open agent question wired later
+    });
     return {
       card_mode: cardMode,
+      agent_work: agentWorkFull,
       payment_hint: paymentHint,
       payment_hint_text: paymentHint ? "Не оплачивать подрядчику до решения по претензии" : null,
       claim: {

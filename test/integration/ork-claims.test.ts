@@ -1051,6 +1051,43 @@ describe("ORK claims MVP", () => {
     assert.equal(afterRewrite.body.pending_draft_action?.kind, "client_reply");
   });
 
+  it("claim card exposes agent_work and persists agent block extensions", async () => {
+    await db.query(
+      `INSERT INTO ork_agents (code, section, title, responsibility, active) VALUES ('coordinator', 'ork', 'Координатор', 'Вести претензию', TRUE)
+       ON CONFLICT (code) DO UPDATE SET responsibility = EXCLUDED.responsibility`,
+    );
+    const taskId = 10_562_96;
+    const put = await agent("put", `/claims/${taskId}`).send(
+      claimBody(taskId, {
+        stage: "P4",
+        current_agent_code: "coordinator",
+        agent_blocks: [
+          {
+            agent: "coordinator",
+            title: "Координатор",
+            task: "Подготовить решение",
+            status: "working",
+            kind: "proposal",
+            text: "Предлагаем замену.",
+            updated_at: "2026-12-10T12:00:00+03:00",
+          },
+        ],
+      }),
+    );
+    assert.equal(put.status, 201);
+    const claimId = put.body.claim_id as string;
+    const card = await lk("get", `/claims/${claimId}`, "ork");
+    assert.equal(card.status, 200);
+    assert.equal(card.body.card_mode, "full");
+    assert.ok(card.body.agent_work?.summary?.total >= 1);
+    const row = card.body.agent_work.rows.find((r: { agent_code: string }) => r.agent_code === "coordinator");
+    assert.equal(row.task, "Подготовить решение");
+    assert.equal(row.kind, "proposal");
+    assert.equal(card.body.claim.agent_blocks[0].task, "Подготовить решение");
+    const denied = await lk("get", `/claims/${claimId}`, "outsider");
+    assert.equal(denied.status, 403);
+  });
+
   it("audit log stores calls without secrets", async () => {
     const r = await db.query<{ details: unknown; target: string | null }>("SELECT details, target FROM ork_audit_log");
     assert.ok(r.rowCount! > 10);
