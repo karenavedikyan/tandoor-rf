@@ -16,6 +16,10 @@ type NowUi = {
   textNeedsClamp: (text: string, threshold?: number) => boolean;
   hasPendingDraftForViewer: (input: Record<string, unknown>) => boolean;
   expertTurnForViewer: (input: Record<string, unknown>) => boolean;
+  shouldOmitStageLine: (input: Record<string, unknown>) => boolean;
+  approvalWaitingAlsoNames: (label: string, skipFirst: boolean) => string[];
+  buildAlsoWaitingLabels: (input: Record<string, unknown>) => string[];
+  closedWhatLine: (closedDay: string, outcome: string) => string | null;
 };
 
 const ui = require("../../public/ork-claim-now-ui.js") as NowUi;
@@ -24,9 +28,10 @@ const scale = [
   { code: "P1", kind: "main", state: "done" },
   { code: "P2", kind: "main", state: "done" },
   { code: "P3", kind: "main", state: "done" },
-  { code: "P4", kind: "main", state: "current" },
-  { code: "BRANCH", kind: "branch", state: "pending", branch: { variant: "M", sub_codes: ["M1", "M2", "M3"], current_sub: "M3" } },
-  { code: "P5", kind: "main", state: "pending" },
+  { code: "P4", kind: "main", state: "done" },
+  { code: "P5", kind: "main", state: "done" },
+  { code: "P6", kind: "main", state: "done" },
+  { code: "P7", kind: "main", state: "current" },
 ];
 
 describe("ork claim now ui", () => {
@@ -35,9 +40,20 @@ describe("ork claim now ui", () => {
     assert.equal(line, "Этап 4 из 7 · Решение");
   });
 
-  it("builds branch stage line", () => {
-    const line = ui.buildStageLine(scale, "M3");
-    assert.equal(line, "Механика · шаг 3 из 5 · Чья вина");
+  it("omits stage line for closed claim via claim.closed_at", () => {
+    const pres = ui.resolveNowPresentation({
+      lifecycleMode: "active",
+      claim: { closed_at: "2026-12-10T12:00:00.000Z", stage: "P7" },
+      stageScale: scale,
+      formatDayShort: () => "10.12",
+      formatTimeShort: () => "12:00",
+      draftLabelForKind: () => "",
+      closeOutcome: "Возврат",
+    });
+    assert.equal(pres.stageLine, null);
+    assert.equal(pres.state, "closed");
+    assert.match(pres.whatLine || "", /10\.12/);
+    assert.match(pres.whatLine || "", /Возврат/);
   });
 
   it("detects viewer draft turn", () => {
@@ -58,24 +74,52 @@ describe("ork claim now ui", () => {
     assert.match(pres.whatLine || "", /Ответ клиенту/);
   });
 
+  it("lists other approvers in also-waiting", () => {
+    const also = ui.approvalWaitingAlsoNames("Иванов И., Петров П.", true);
+    assert.deepEqual(also, ["Петров П. · согласование"]);
+    const built = ui.buildAlsoWaitingLabels({
+      lifecycleMode: "active",
+      claim: { stage: "P4" },
+      stageScale: scale,
+      waitingOn: { kind: "approval", label: "Иванов И., Петров П." },
+      formatDayShort: () => "",
+      formatTimeShort: () => "",
+      draftLabelForKind: () => "",
+    });
+    assert.deepEqual(built, ["Петров П. · согласование"]);
+  });
+
+  it("manual lead headline for other viewer", () => {
+    const pres = ui.resolveNowPresentation({
+      lifecycleMode: "active",
+      claim: { stage: "P4" },
+      stageScale: scale,
+      manualLead: { active: true, manual_user_id: "other", executor_label: "Сидоров" },
+      viewerUserId: "me",
+      formatDayShort: () => "",
+      formatTimeShort: () => "",
+      draftLabelForKind: () => "",
+    });
+    assert.equal(pres.headline, "Ведёт вручную: Сидоров");
+    assert.equal(pres.whatLine, null);
+  });
+
+  it("archived line without double dot after name", () => {
+    const pres = ui.resolveNowPresentation({
+      lifecycleMode: "archived",
+      lifecycleBanner: { at: "2026-12-11T10:00:00.000Z", by: "Аведикян К." },
+      claim: { stage: "P4" },
+      stageScale: scale,
+      formatDayShort: () => "11.12",
+      formatTimeShort: () => "",
+      draftLabelForKind: () => "",
+    });
+    assert.equal(pres.whatLine, "В архиве с 11.12, Аведикян К.");
+  });
+
   it("clamps long quote text", () => {
     assert.equal(ui.textNeedsClamp("x".repeat(111)), true);
     assert.equal(ui.textNeedsClamp("коротко"), false);
-  });
-
-  it("hides stage line for archived claims", () => {
-    const pres = ui.resolveNowPresentation({
-      lifecycleMode: "archived",
-      lifecycleBanner: { at: "2026-12-11T10:00:00.000Z", by: "Иван" },
-      claim: { stage: "P4" },
-      stageScale: scale,
-      canArchive: true,
-      formatDayShort: () => "11.12",
-      formatTimeShort: () => "12:00",
-      draftLabelForKind: () => "",
-    });
-    assert.equal(pres.stageLine, null);
-    assert.equal(pres.headline, "Рекламация в архиве");
   });
 
   it("expertTurnForViewer", () => {

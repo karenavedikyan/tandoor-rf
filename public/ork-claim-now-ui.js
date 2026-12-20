@@ -97,8 +97,28 @@
   function shouldOmitStageLine(input) {
     var lc = input.lifecycleMode;
     if (lc === "archived" || lc === "deleted") return true;
-    if (input.closedAt) return true;
+    var claim = input.claim || {};
+    if (claim.closed_at || input.closedAt) return true;
     return false;
+  }
+
+  function trimTrailingDots(text) {
+    return String(text || "").trim().replace(/\.+$/, "");
+  }
+
+  function lifecycleStamp(prefix, day, personName) {
+    if (!day) return prefix ? dotSentence(prefix) : null;
+    if (!personName) return prefix + day + ".";
+    return prefix + day + ", " + trimTrailingDots(personName) + ".";
+  }
+
+  function closedWhatLine(closedDay, outcome) {
+    var parts = [];
+    if (closedDay) parts.push("Закрыта " + closedDay);
+    if (outcome) parts.push(trimTrailingDots(outcome));
+    if (!parts.length) return null;
+    if (parts.length === 1) return dotSentence(parts[0]);
+    return parts[0] + ". " + parts[1] + ".";
   }
 
   function hasPendingDraftForViewer(input) {
@@ -178,7 +198,11 @@
         state: "deleted",
         icon: "trash",
         headline: "Рекламация удалена",
-        whatLine: "Удалена " + delDay + (delHm ? " в " + delHm : "") + (banner.by ? ", " + banner.by : "") + ".",
+        whatLine: (function () {
+          var base = "Удалена " + delDay + (delHm ? " в " + delHm : "");
+          if (!banner.by) return base + ".";
+          return base + ", " + trimTrailingDots(banner.by) + ".";
+        })(),
         noteLine: purgeDay ? "Удалится окончательно " + purgeDay + ", через " + leftDays + " дн." : null,
         showRestore: Boolean(input.canManageDeleted),
       });
@@ -190,7 +214,11 @@
         state: "archived",
         icon: "archive",
         headline: "Рекламация в архиве",
-        whatLine: "В архиве с " + archDay + (banner.by ? ", " + banner.by : "") + ".",
+        whatLine: archDay
+          ? banner.by
+            ? "В архиве с " + archDay + ", " + trimTrailingDots(banner.by) + "."
+            : "В архиве с " + archDay + "."
+          : null,
         noteLine: "Только для просмотра.",
         showRestore: Boolean(input.canArchive),
       });
@@ -203,7 +231,7 @@
         state: "closed",
         icon: "check",
         headline: "Рекламация закрыта",
-        whatLine: outcome || (closedDay ? "Закрыта " + closedDay + "." : null),
+        whatLine: closedWhatLine(closedDay, outcome),
         noteLine: null,
       });
     }
@@ -278,11 +306,21 @@
     }
 
     if (ml.active) {
+      var selfLead = input.viewerUserId && ml.manual_user_id && ml.manual_user_id === input.viewerUserId;
+      if (selfLead) {
+        return base({
+          state: "manual_self",
+          icon: "hand",
+          headline: "Вы ведёте вручную",
+          whatLine: null,
+        });
+      }
+      var leadName = ml.executor_label || ml.manual_user_name || claim.responsible_name || "—";
       return base({
-        state: "manual",
+        state: "manual_other",
         icon: "hand",
-        headline: "Вы ведёте вручную",
-        whatLine: dotSentence(ml.executor_label || claim.responsible_name || "Ведение вручную"),
+        headline: "Ведёт вручную: " + leadName,
+        whatLine: null,
       });
     }
 
@@ -317,14 +355,20 @@
     } else if (ex && !ex.closed_at && pres.state !== "wait_expert") {
       list.push((ex.expert_name || "Эксперт") + " · ответ эксперта");
     }
-    if (wait.kind === "approval" && wait.label && pres.state !== "wait_approval") {
-      String(wait.label)
-        .split(",")
-        .map(function (x) { return x.trim(); })
-        .filter(Boolean)
-        .forEach(function (name) { list.push(name + " · согласование"); });
+    if (wait.kind === "approval" && wait.label) {
+      list = list.concat(approvalWaitingAlsoNames(wait.label, pres.state === "wait_approval"));
     }
     return list;
+  }
+
+  function approvalWaitingAlsoNames(label, skipFirst) {
+    if (!label) return [];
+    var names = String(label)
+      .split(",")
+      .map(function (x) { return x.trim(); })
+      .filter(Boolean);
+    if (skipFirst && names.length) names = names.slice(1);
+    return names.map(function (name) { return name + " · согласование"; });
   }
 
   var api = {
@@ -338,6 +382,9 @@
     hasPendingDraftForViewer: hasPendingDraftForViewer,
     expertTurnForViewer: expertTurnForViewer,
     stageSubTitle: stageSubTitle,
+    shouldOmitStageLine: shouldOmitStageLine,
+    approvalWaitingAlsoNames: approvalWaitingAlsoNames,
+    closedWhatLine: closedWhatLine,
   };
 
   global.OrkClaimNowUi = api;
