@@ -381,11 +381,23 @@
 }
 .ac-msg.is-me {
   align-self: flex-end;
+  width: max-content;
+}
+.ac-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+.ac-msg.is-me .ac-stack {
+  align-items: flex-end;
 }
 .ac-b {
   display: grid;
   gap: 3px;
   min-width: 0;
+  max-width: 100%;
 }
 .ac-from {
   padding-left: 2px;
@@ -442,17 +454,19 @@
   font-size: 12px;
   line-height: 1.4;
   white-space: nowrap;
+  width: max-content;
   max-width: 100%;
-  min-width: 0;
+  flex-shrink: 0;
 }
-.ac-foot > span:first-child {
-  flex-shrink: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.ac-foot .ac-time,
+.ac-foot .ac-st {
+  flex-shrink: 0;
 }
 .ac-msg.is-me .ac-foot {
   justify-content: flex-end;
+}
+.ac-msg:not(.is-me) .ac-foot {
+  padding-left: 2px;
 }
 .ac-copy {
   display: inline-flex;
@@ -610,6 +624,10 @@
 .ac-toast svg {
   width: 16px;
   height: 16px;
+}
+.ac-toast.is-warn {
+  background: var(--warn);
+  color: var(--surface);
 }
 
 .ac-modal {
@@ -817,6 +835,12 @@
   .ac-toast {
     left: 50%;
     bottom: 80px;
+  }
+  .ac-msg.is-me {
+    max-width: 100%;
+  }
+  .ac-msg.is-me .ac-stack {
+    width: 100%;
   }
 }
 

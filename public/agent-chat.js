@@ -179,13 +179,14 @@
       (off ? " is-off" : "") +
       '">' +
       (!mine && inGroup ? '<span class="ac-ava ac-ava-s">' + ico("bot") + "</span>" : "") +
+      '<div class="ac-stack">' +
       '<div class="ac-b">' +
       from +
       '<div class="ac-text">' +
       grp +
       esc(m.text) +
-      "</div>" +
-      '<div class="ac-foot"><span>' +
+      "</div></div>" +
+      '<div class="ac-foot"><span class="ac-time">' +
       esc(formatTime(m.created_at)) +
       "</span>" +
       stat +
@@ -549,10 +550,10 @@
     var prev = document.getElementById("ac-toast");
     if (prev) prev.remove();
     var el = document.createElement("div");
-    el.className = "ac-toast";
+    el.className = "ac-toast is-warn";
     el.id = "ac-toast";
     el.setAttribute("role", "status");
-    el.innerHTML = ico("check") + "<span>" + esc(text) + "</span>";
+    el.innerHTML = ico("triangle-alert") + "<span>" + esc(text) + "</span>";
     shell.appendChild(el);
     if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: el });
     setTimeout(function () {
@@ -562,13 +563,7 @@
     }, 4000);
   }
 
-  function copyTextSync(text) {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      try {
-        navigator.clipboard.writeText(text);
-        return true;
-      } catch (err) { /* fallback */ }
-    }
+  function copyViaExecCommand(text) {
     try {
       var area = document.createElement("textarea");
       area.value = text;
@@ -589,6 +584,33 @@
     } catch (err2) {
       return false;
     }
+  }
+
+  /** Starts in click handler; calls done(ok) when copy result is known. */
+  function copyMessageText(text, done) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      var p;
+      try {
+        p = navigator.clipboard.writeText(text);
+      } catch (err) {
+        done(copyViaExecCommand(text));
+        return;
+      }
+      if (p && typeof p.then === "function") {
+        p.then(
+          function () {
+            done(true);
+          },
+          function () {
+            done(copyViaExecCommand(text));
+          },
+        );
+        return;
+      }
+      done(true);
+      return;
+    }
+    done(copyViaExecCommand(text));
   }
 
   function scheduleCopyFeedbackClear(until) {
@@ -920,13 +942,15 @@
       });
       if (!msg) return;
       var raw = msg.text == null ? "" : String(msg.text);
-      if (!copyTextSync(raw)) {
-        showToastNoRepaint("Не удалось скопировать. Выделите текст вручную.");
-        return;
-      }
-      st.copyFeedback = logic.copyFeedbackAfterClick(mid, Date.now());
-      scheduleCopyFeedbackClear(st.copyFeedback.until);
-      paintBackground();
+      copyMessageText(raw, function (ok) {
+        if (!ok) {
+          showToastNoRepaint("Не удалось скопировать. Выделите текст вручную.");
+          return;
+        }
+        st.copyFeedback = logic.copyFeedbackAfterClick(mid, Date.now());
+        scheduleCopyFeedbackClear(st.copyFeedback.until);
+        paintBackground();
+      });
     } else if (d.acCopy && st.modal) {
       try {
         if (navigator.clipboard && st.modal.value) navigator.clipboard.writeText(st.modal.value);

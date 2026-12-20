@@ -78,6 +78,10 @@ describe("agent chat screen (browser)", { concurrency: false }, () => {
       method: "POST",
       body: JSON.stringify({ room: "general", text: "Групповое от админа" }),
     });
+    await adminJson("/api/admin/agent-chat/messages", {
+      method: "POST",
+      body: JSON.stringify({ room: "general", text: "Ок" }),
+    });
     await fetch(`${fx.baseUrl}/api/agent-chat/v1/messages?after_id=0`, {
       headers: { Authorization: `Bearer ${ORK_KEY}`, Origin: fx.baseUrl },
     });
@@ -91,13 +95,22 @@ describe("agent chat screen (browser)", { concurrency: false }, () => {
     theme: "light" | "dark",
     width: number,
     fn: (page: import("playwright").Page) => Promise<void>,
-    opts?: { clipboard?: boolean },
+    opts?: { clipboard?: boolean; clipboardReject?: boolean; execCommandOk?: boolean },
   ) {
     const context = await fx.browser.newContext({
       viewport: { width, height: 900 },
       colorScheme: theme,
     });
-    if (opts?.clipboard === false) {
+    if (opts?.clipboardReject) {
+      const execOk = Boolean(opts.execCommandOk);
+      await context.addInitScript((ok: boolean) => {
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: { writeText: () => Promise.reject(new Error("clipboard denied")) },
+        });
+        document.execCommand = () => ok;
+      }, execOk);
+    } else if (opts?.clipboard === false) {
       await context.addInitScript(() => {
         Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
         document.execCommand = () => false;
@@ -125,6 +138,27 @@ describe("agent chat screen (browser)", { concurrency: false }, () => {
       await page.waitForSelector(".ac-shell.is-chat");
     }
     await page.waitForTimeout(400);
+  }
+
+  async function assertFootTimeWhole(page: import("playwright").Page, msgLocator: import("playwright").Locator) {
+    const time = msgLocator.locator(".ac-foot .ac-time");
+    const timeText = (await time.innerText()).trim();
+    assert.match(timeText, /^\d{1,2}:\d{2}$/);
+    const metrics = await time.evaluate((el) => {
+      const foot = el.closest(".ac-foot") as HTMLElement | null;
+      return {
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+        width: el.getBoundingClientRect().width,
+        footFits: !!foot && foot.scrollWidth <= foot.clientWidth + 1,
+      };
+    });
+    assert.ok(metrics.width > 0);
+    assert.ok(metrics.scrollWidth <= metrics.clientWidth + 1);
+    assert.equal(metrics.footFits, true);
+    const log = page.locator("#ac-log");
+    const overflow = await log.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+    assert.equal(overflow, false);
   }
 
   async function openGroupGeneral(page: import("playwright").Page) {
@@ -255,6 +289,7 @@ describe("agent chat screen (browser)", { concurrency: false }, () => {
       await page.evaluate((id) => {
         (document.querySelector(`[data-ac-msgcopy="${id}"]`) as HTMLButtonElement | null)?.click();
       }, copyId);
+      await page.waitForSelector(`${sel}.is-done`, { timeout: 3000 });
       const clip = await page.evaluate(() => navigator.clipboard.readText());
       assert.equal(clip, AGENT_MULTILINE);
       assert.match(await page.locator(`${sel}.is-done`).innerText(), /Скопировано/);
@@ -270,6 +305,9 @@ describe("agent chat screen (browser)", { concurrency: false }, () => {
       await openDmOrk(page);
       const mine = page.locator('.ac-msg.is-me:has-text("Свой текст для копирования") [data-ac-msgcopy]');
       await mine.click();
+      await page.waitForSelector('.ac-msg.is-me:has-text("Свой текст для копирования") .ac-copy.is-done', {
+        timeout: 3000,
+      });
       const clip = await page.evaluate(() => navigator.clipboard.readText());
       assert.equal(clip, "Свой текст для копирования");
     });
@@ -331,7 +369,7 @@ describe("agent chat screen (browser)", { concurrency: false }, () => {
     });
   });
 
-  it("shows toast when clipboard fails without scrolling", async () => {
+  it("shows toast when writeText rejects and execCommand fails", async () => {
     await withPage(
       "light",
       1366,
@@ -339,6 +377,7 @@ describe("agent chat screen (browser)", { concurrency: false }, () => {
         await openDmOrk(page);
         const copyId = await page.locator(".ac-msg [data-ac-msgcopy]").nth(5).getAttribute("data-ac-msgcopy");
         assert.ok(copyId);
+        const sel = `[data-ac-msgcopy="${copyId}"]`;
         const scrollBefore = await page.evaluate(() => {
           const lg = document.getElementById("ac-log")!;
           lg.scrollTop = 150;
@@ -351,11 +390,67 @@ describe("agent chat screen (browser)", { concurrency: false }, () => {
         await page.waitForSelector("#ac-toast");
         const toast = await page.locator("#ac-toast").innerText();
         assert.match(toast, /Не удалось скопировать/);
+        assert.equal(await page.locator(`${sel}.is-done`).count(), 0);
         const scrollAfter = await page.evaluate(() => document.getElementById("ac-log")!.scrollTop);
         assert.equal(scrollAfter, scrollBefore);
       },
       { clipboard: false },
     );
+  });
+
+  it("shows copied when writeText rejects but execCommand succeeds", async () => {
+    await withPage(
+      "light",
+      1366,
+      async (page) => {
+        await openDmOrk(page);
+        await page.evaluate(
+          new Function(`
+          window.__acWriteTextCalls = 0;
+          Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: {
+              writeText: function () {
+                window.__acWriteTextCalls = (window.__acWriteTextCalls || 0) + 1;
+                return Promise.reject(new Error("clipboard denied"));
+              },
+            },
+          });
+          document.execCommand = function (cmd) { return cmd === "copy"; };
+        `) as () => void,
+        );
+        const copyId = await page.locator(".ac-msg [data-ac-msgcopy]").nth(3).getAttribute("data-ac-msgcopy");
+        assert.ok(copyId);
+        const sel = `[data-ac-msgcopy="${copyId}"]`;
+        await page.evaluate((id) => {
+          (document.querySelector(`[data-ac-msgcopy="${id}"]`) as HTMLButtonElement | null)?.click();
+        }, copyId);
+        await page.waitForSelector(`${sel}.is-done`, { timeout: 3000 });
+        const calls = await page.evaluate(() => (window as unknown as { __acWriteTextCalls?: number }).__acWriteTextCalls);
+        assert.ok((calls ?? 0) >= 1);
+        assert.equal(await page.locator("#ac-toast").count(), 0);
+        assert.match(await page.locator(`${sel}.is-done`).innerText(), /Скопировано/);
+      },
+    );
+  });
+
+  it("keeps full time visible on short group admin message at 360 and 375", async () => {
+    for (const width of [360, 375] as const) {
+      await withPage("light", width, async (page) => {
+        await openGroupGeneral(page);
+        const short = page.locator('.ac-msg.is-me:has-text("Ок")');
+        await assertFootTimeWhole(page, short);
+        const copyId = await short.locator("[data-ac-msgcopy]").getAttribute("data-ac-msgcopy");
+        assert.ok(copyId);
+        const sel = `[data-ac-msgcopy="${copyId}"]`;
+        await page.evaluate((id) => {
+          (document.querySelector(`[data-ac-msgcopy="${id}"]`) as HTMLButtonElement | null)?.click();
+        }, copyId);
+        await page.waitForSelector(`${sel}.is-done`, { timeout: 3000 });
+        await assertFootTimeWhole(page, short);
+        assert.match(await page.locator(sel).innerText(), /Скопировано/);
+      });
+    }
   });
 
   it("copy control meets touch target and layout constraints", async () => {
