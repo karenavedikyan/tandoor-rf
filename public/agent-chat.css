@@ -366,6 +366,7 @@
   flex-direction: column;
   gap: 10px;
   padding: 18px 24px;
+  overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
 }
@@ -433,15 +434,58 @@
 }
 .ac-foot {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
   padding: 0 4px;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.4;
+  white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+}
+.ac-foot > span:first-child {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ac-msg.is-me .ac-foot {
   justify-content: flex-end;
+}
+.ac-copy {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  margin: -16px 0;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ac-copy svg {
+  width: 14px;
+  height: 14px;
+}
+.ac-copy:hover,
+.ac-copy:focus-visible {
+  color: var(--green);
+  outline: none;
+}
+.ac-copy:focus-visible {
+  box-shadow: 0 0 0 2px var(--green);
+  border-radius: 4px;
+}
+.ac-copy.is-done {
+  color: var(--green);
 }
 .ac-st {
   display: inline-flex;

@@ -21,13 +21,56 @@
    * @param {string} nextSel
    * @returns {{ changed: boolean, draftCleared: boolean }}
    */
+  var MESSAGE_COPY_FEEDBACK_MS = 2000;
+
   function selectConversation(state, nextSel) {
     var prev = state.sel || "";
     var next = nextSel == null ? "" : String(nextSel);
     var changed = prev !== next;
-    if (changed) state.draft = "";
+    if (changed) {
+      state.draft = "";
+      if ("copyFeedback" in state) state.copyFeedback = null;
+    }
     state.sel = next;
     return { changed: changed, draftCleared: changed };
+  }
+
+  function attrEsc(s) {
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/"/g, "&quot;")
+      .replace(/</g, "&lt;");
+  }
+
+  /** @param {{ id: string, until: number }|null|undefined} copyFeedback */
+  function messageCopyShowsCopied(messageId, copyFeedback, nowMs) {
+    if (!copyFeedback || messageId == null) return false;
+    if (String(copyFeedback.id) !== String(messageId)) return false;
+    return Number(nowMs) < Number(copyFeedback.until);
+  }
+
+  function copyFeedbackAfterClick(messageId, nowMs) {
+    return { id: String(messageId), until: Number(nowMs) + MESSAGE_COPY_FEEDBACK_MS };
+  }
+
+  /** @param {{ id: string, until: number }|null|undefined} copyFeedback */
+  function messageCopyButtonHtml(messageId, copyFeedback, nowMs, ico) {
+    var copied = messageCopyShowsCopied(messageId, copyFeedback, nowMs);
+    var label = copied ? "Скопировано" : "Копировать";
+    var aria = copied ? "Скопировано" : "Копировать сообщение";
+    var icon = copied ? "check" : "copy";
+    return (
+      '<button type="button" class="ac-copy' +
+      (copied ? " is-done" : "") +
+      '" data-ac-msgcopy="' +
+      attrEsc(messageId) +
+      '" aria-label="' +
+      attrEsc(aria) +
+      '">' +
+      ico(icon) +
+      label +
+      "</button>"
+    );
   }
 
   /**
@@ -84,6 +127,10 @@
     selectConversation: selectConversation,
     mobileShellLayout: mobileShellLayout,
     deliveryFoot: deliveryFoot,
+    MESSAGE_COPY_FEEDBACK_MS: MESSAGE_COPY_FEEDBACK_MS,
+    messageCopyShowsCopied: messageCopyShowsCopied,
+    copyFeedbackAfterClick: copyFeedbackAfterClick,
+    messageCopyButtonHtml: messageCopyButtonHtml,
   };
 
   root.AgentChatLogic = api;
