@@ -190,6 +190,7 @@
     if (p.indexOf("/ork/agents") === 0) return "ork-agents";
     if (p.indexOf("/ork/settings") === 0) return "ork-settings";
     if (p.indexOf("/messenger-links") === 0) return "messenger-links";
+    if (p.indexOf("/admin/agent-chat") === 0) return "admin-agent-chat";
     if (p.indexOf("/admin/tasks") === 0) return "admin-tasks";
     if (p.indexOf("/admin/employees") === 0) return "admin-employees";
     if (p.indexOf("/ork") === 0) return "ork-approvals";
@@ -918,6 +919,9 @@
       }
       if (menu.messengerLinks) {
         outsideLinks.push(navLink("/messenger-links", "Привязки мессенджеров", "orkMessengerLinks", active, "messenger-links"));
+      }
+      if (sidebarAdmin && sidebarAdmin.role === "admin") {
+        outsideLinks.push(navLink("/admin/agent-chat", "Чат агентов", "orkAgents", active, "admin-agent-chat"));
       }
       if (menu.profile !== false) outsideLinks.push(navLink("/profile", "Мой профиль", "profile", active, "profile"));
       var html = "";

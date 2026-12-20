@@ -57,6 +57,9 @@ import { startOrkClaimPurgeWorker } from "./ork/claim-lifecycle";
 import { loadOrkConfig } from "./ork/config";
 import { createAdminTasksRouter } from "./admin-tasks/router";
 import { startAdminTasksWorker } from "./admin-tasks/worker";
+import { createAgentChatAdminRouter } from "./agent-chat/admin-router";
+import { createAgentChatAgentRouter } from "./agent-chat/agent-router";
+import { startAgentChatWebhookWorker } from "./agent-chat/webhook";
 import { stageAttachmentHandler } from "./tan-tracker/attachments";
 import { publicHolderStageAttachmentHandler } from "./tan-tracker/public-holder";
 import { uploadExternalWebDraftPhotoHandler } from "./tan-tracker/external-person/web-draft-handlers";
@@ -220,6 +223,7 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
   // ORK agent API parses its own (larger, 256 KB) JSON body after the Bearer check.
   const orkAgentApiRouter = createOrkAgentApiRouter();
   app.use("/api/ork/v1", orkAgentApiRouter);
+  app.use("/api/agent-chat/v1", createAgentChatAgentRouter());
   app.use("/api/ork/agent", orkAgentApiRouter);
   app.use("/api/kb/agent", createKbAgentApiRouter());
   app.use("/api/mcp", createMcpRouter());
@@ -351,6 +355,7 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
   app.use("/api/admin/tanbot-max", createTanbotMaxAdminRouter());
   app.use("/api/admin/messenger-links", createMessengerLinksAdminRouter());
   app.use("/api/admin/tasks", createAdminTasksRouter());
+  app.use("/api/admin/agent-chat", createAgentChatAdminRouter());
   app.use("/api/access", createAccessRouter());
   app.use("/api/work", createWorkRouter());
   app.use("/api/lk-analyst-chat", createLkAnalystChatRouter());
@@ -429,6 +434,10 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
 
   app.get("/admin/employees", (_req: Request, res: Response) => {
     sendHtmlPage(res, publicDir, "admin-employees.html");
+  });
+
+  app.get("/admin/agent-chat", (_req: Request, res: Response) => {
+    sendHtmlPage(res, publicDir, "agent-chat.html");
   });
 
   app.get("/access", (_req: Request, res: Response) => {
@@ -528,6 +537,7 @@ let stopOrkAgentWebhookWorker: (() => void) | null = null;
 let stopOrkApprovalReminderWorker: (() => void) | null = null;
 let stopOrkClaimPurgeWorker: (() => void) | null = null;
 let stopAdminTasksWorker: (() => void) | null = null;
+let stopAgentChatWebhookWorker: (() => void) | null = null;
 
 /** 1C / Bitrix background chain (isolated from Tanbot workers). */
 export async function runOneCBackgroundIntegrationStartup(
@@ -602,6 +612,8 @@ export function startServer(): ReturnType<express.Application["listen"]> {
       }
       stopAdminTasksWorker = startAdminTasksWorker(pool).stop;
       console.log("Admin tasks worker enabled");
+      stopAgentChatWebhookWorker = startAgentChatWebhookWorker(pool).stop;
+      console.log("Agent chat webhook worker enabled");
       void ensureApprovedTechnicalWebhooks(pool).catch(() =>
         console.error("Technical bot webhook: startup verification failed"),
       );
@@ -617,6 +629,7 @@ export function startServer(): ReturnType<express.Application["listen"]> {
     stopOrkApprovalReminderWorker?.();
     stopOrkClaimPurgeWorker?.();
     stopAdminTasksWorker?.();
+    stopAgentChatWebhookWorker?.();
     server.close(() => {
       void closePool()
         .catch(() => undefined)
