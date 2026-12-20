@@ -117,7 +117,7 @@ export async function runAdminTaskAction(
       if (!Number.isFinite(b24TaskId)) break;
       if (code === "create_claim") {
         try {
-          const created = await reprocessB24ReviewQueueTask(pool, b24TaskId, adminUserId);
+          const created = await reprocessB24ReviewQueueTask(pool, b24TaskId, adminUserId, doneChannel);
           const noRow = await pool.query<{ claim_no: string }>(
             `SELECT claim_no FROM ork_claims WHERE id = $1::uuid`,
             [created.claim_id],
@@ -152,7 +152,7 @@ export async function runAdminTaskAction(
         }
       }
       if (code === "not_claim") {
-        await dismissB24ReviewQueueTask(pool, b24TaskId, adminUserId);
+        await dismissB24ReviewQueueTask(pool, b24TaskId, adminUserId, doneChannel);
         const resultText = "Не претензия";
         await applyAdminTaskOutcome(pool, row.id, {
           resultText,

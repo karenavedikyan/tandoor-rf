@@ -9,6 +9,9 @@ import { setTanbotMaxMessageApiForTests, type TanbotMaxMessageApi } from "../../
 import { processTanbotMaxNotificationOutbox } from "../../src/tanbot-max/outbox-worker";
 import { loadTanbotMaxStage2Config } from "../../src/tanbot-max/stage2-config";
 import { loadOrkConfig } from "../../src/ork/config";
+import { setOrkB24TransportForTests } from "../../src/ork/b24-events/b24-read";
+import { setOrkWebhookFetchForTests } from "../../src/ork/agent-webhook";
+import { handleAdminTaskTelegramCallback } from "../../src/admin-tasks/messenger/handlers";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const PASSWORD = "StrongPass123!";
@@ -132,6 +135,8 @@ describe("admin tasks messenger buttons", { concurrency: false }, () => {
 
   after(async () => {
     setTanbotMaxMessageApiForTests(undefined);
+    setOrkB24TransportForTests(undefined);
+    setOrkWebhookFetchForTests(undefined);
     await closePool();
   });
 
@@ -203,7 +208,29 @@ describe("admin tasks messenger buttons", { concurrency: false }, () => {
     assert.ok(edit, "message edited after decision");
     assert.match(edit!.text, /Решено: Принято/);
     await callback(8101, `adm:${taskId}:accept`, "cb-repeat");
-    assert.equal(maxCalls.filter((c) => c.kind === "answer").at(-1)?.text, "Решение уже принято.");
+    assert.equal(maxCalls.filter((c) => c.kind === "answer").at(-1)?.text, "Дело уже закрыто");
+  });
+
+  it("ork_review message always has create_claim and not_claim buttons", async () => {
+    const db = getPool()!;
+    maxCalls.length = 0;
+    const b24TaskId = 905200;
+    await db.query(
+      `INSERT INTO ork_b24_review_queue (b24_task_id, title, responsible_b24_id, responsible_name, reason)
+       VALUES ($1, 'Обычная без претенз', 999001, 'Кто-то', 'pretension_executor_not_staff')`,
+      [b24TaskId],
+    );
+    const taskId = await openAdminTask(db, "ork_review", String(b24TaskId), "Б24 без метки", "Шаг", "/ork/claims", "ork");
+    assert.ok(taskId);
+    await flushAdminMaxOutbox();
+    const msg = maxCalls.find((c) => c.kind === "send" && c.text.includes("Б24 без метки"));
+    assert.ok(msg);
+    const payload = JSON.stringify(msg!.buttons);
+    assert.ok(payload.includes(`adm:${taskId}:create_claim`));
+    assert.ok(payload.includes(`adm:${taskId}:not_claim`));
+    const createIdx = payload.indexOf("create_claim");
+    const notIdx = payload.indexOf("not_claim");
+    assert.ok(createIdx >= 0 && notIdx > createIdx, "create_claim before not_claim in payload");
   });
 
   it("edits messenger message after LK action", async () => {
@@ -228,6 +255,214 @@ describe("admin tasks messenger buttons", { concurrency: false }, () => {
     const edit = maxCalls.find((c) => c.kind === "edit" && c.messageId === sent.messageId);
     assert.ok(edit);
     assert.match(edit!.text, /Решено: Отклонено/);
+  });
+
+  it("ork_review create_claim refusal keeps task open with reason (MAX)", async () => {
+    const db = getPool()!;
+    maxCalls.length = 0;
+    const outsiderB24 = 884001;
+    const b24TaskId = 905301;
+    await db.query(
+      `INSERT INTO ork_b24_review_queue (b24_task_id, title, responsible_b24_id, responsible_name, reason)
+       VALUES ($1, 'ПРЕТЕНЗ чужой', $2, 'Не ОРК', 'pretension_executor_not_staff')`,
+      [b24TaskId, outsiderB24],
+    );
+    const taskId = await openAdminTask(db, "ork_review", String(b24TaskId), "Отказ", "Шаг", "/ork/claims", "ork");
+    assert.ok(taskId);
+    setOrkB24TransportForTests(async (_method, body) => {
+      const id = Number((body as { taskId?: number }).taskId);
+      if (id !== b24TaskId) return { ok: false, code: "NOT_FOUND", message: "missing", retryable: false };
+      return {
+        ok: true,
+        result: {
+          task: {
+            ID: String(b24TaskId),
+            TITLE: "ПРЕТЕНЗ чужой",
+            RESPONSIBLE_ID: String(outsiderB24),
+            CREATED_DATE: "2026-12-10T12:00:00+03:00",
+          },
+        },
+        next: null,
+        total: null,
+      };
+    });
+    const res = await callback(8101, `adm:${taskId}:create_claim`, "cb-ork-deny");
+    assert.equal(res.status, 200);
+    assert.match(maxCalls.filter((c) => c.kind === "answer").at(-1)?.text ?? "", /Не создано: исполнитель не входит в список сотрудников ОРК/);
+    const open = await db.query<{ status: string }>(`SELECT status FROM admin_tasks WHERE id = $1::uuid`, [taskId]);
+    assert.equal(open.rows[0]?.status, "open");
+    setOrkB24TransportForTests(undefined);
+  });
+
+  it("ork_review create_claim success via Telegram handler mock", async () => {
+    const db = getPool()!;
+    const staffB24 = 884002;
+    const staffUser = await createTestUser({
+      databaseUrl: getIntegrationDatabaseUrl(),
+      email: `ork-messenger-staff-${randomUUID().slice(0, 6)}@test.local`,
+      password: PASSWORD,
+      fullName: "ОРК messenger",
+      role: "manager",
+    });
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active)
+       VALUES ($1::uuid, 'ork_executor', $2, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET b24_user_id = $2, active = TRUE`,
+      [staffUser.id, staffB24],
+    );
+    const b24TaskId = 905302;
+    await db.query(
+      `INSERT INTO ork_b24_review_queue (b24_task_id, title, responsible_b24_id, responsible_name, reason)
+       VALUES ($1, 'ПРЕТЕНЗ создать', $2, 'ОРК', 'pretension_executor_not_staff')`,
+      [b24TaskId, staffB24],
+    );
+    const taskId = await openAdminTask(db, "ork_review", String(b24TaskId), "Успех", "Шаг", "/ork/claims", "ork");
+    assert.ok(taskId);
+    setOrkWebhookFetchForTests(async () => new Response("{}", { status: 200 }));
+    setOrkB24TransportForTests(async (_method, body) => {
+      const id = Number((body as { taskId?: number }).taskId);
+      if (id !== b24TaskId) return { ok: false, code: "NOT_FOUND", message: "missing", retryable: false };
+      return {
+        ok: true,
+        result: {
+          task: {
+            ID: String(b24TaskId),
+            TITLE: "ПРЕТЕНЗ создать",
+            RESPONSIBLE_ID: String(staffB24),
+            CREATED_DATE: "2026-12-10T12:00:00+03:00",
+          },
+        },
+        next: null,
+        total: null,
+      };
+    });
+    const ok = await handleAdminTaskTelegramCallback(db, { payload: `adm:${taskId}:create_claim`, lkUserId: adminId });
+    assert.ok(ok);
+    assert.match(ok!.text, /Рекламация создана, №905302/);
+    const done = await db.query<{ status: string; done_channel: string }>(
+      `SELECT status, done_channel FROM admin_tasks WHERE id = $1::uuid`,
+      [taskId],
+    );
+    assert.equal(done.rows[0]?.status, "done");
+    assert.equal(done.rows[0]?.done_channel, "telegram");
+    const auditTg = await db.query<{ channel: string }>(
+      `SELECT channel FROM ork_audit_log
+        WHERE target = $1 AND action = 'admin.b24_review_reprocess'
+        ORDER BY created_at DESC LIMIT 1`,
+      [String(b24TaskId)],
+    );
+    assert.equal(auditTg.rows[0]?.channel, "telegram_in");
+    const again = await handleAdminTaskTelegramCallback(db, { payload: `adm:${taskId}:create_claim`, lkUserId: adminId });
+    assert.equal(again?.text, "Дело уже закрыто");
+    setOrkB24TransportForTests(undefined);
+    setOrkWebhookFetchForTests(undefined);
+  });
+
+  it("ork_review create_claim CLAIM_EXISTS with open queue informs admin (MAX)", async () => {
+    const db = getPool()!;
+    maxCalls.length = 0;
+    const b24TaskId = 905303;
+    const claimId = randomUUID();
+    await db.query(
+      `INSERT INTO ork_b24_review_queue (b24_task_id, title, responsible_b24_id, responsible_name, reason)
+       VALUES ($1, 'ПРЕТЕНЗ дубль', 884003, 'Кто-то', 'pretension_executor_not_staff')`,
+      [b24TaskId],
+    );
+    await db.query(
+      `INSERT INTO ork_claims (id, b24_task_id, claim_no, client_name) VALUES ($1::uuid, $2, $3, 'Клиент')`,
+      [claimId, b24TaskId, String(b24TaskId)],
+    );
+    const taskId = await openAdminTask(db, "ork_review", String(b24TaskId), "Уже есть рекл", "Шаг", "/ork/claims", "ork");
+    assert.ok(taskId);
+    const res = await callback(8101, `adm:${taskId}:create_claim`, "cb-claim-exists");
+    assert.equal(res.status, 200);
+    assert.equal(
+      maxCalls.filter((c) => c.kind === "answer").at(-1)?.text,
+      "Не создано: по этой задаче рекламация уже есть",
+    );
+    const open = await db.query<{ status: string }>(`SELECT status FROM admin_tasks WHERE id = $1::uuid`, [taskId]);
+    assert.equal(open.rows[0]?.status, "open");
+  });
+
+  it("ork_review create_claim CLAIM_EXISTS with open queue informs admin (Telegram)", async () => {
+    const db = getPool()!;
+    const b24TaskId = 905304;
+    const claimId = randomUUID();
+    await db.query(
+      `INSERT INTO ork_b24_review_queue (b24_task_id, title, responsible_b24_id, responsible_name, reason)
+       VALUES ($1, 'ПРЕТЕНЗ дубль tg', 884004, 'Кто-то', 'pretension_executor_not_staff')`,
+      [b24TaskId],
+    );
+    await db.query(
+      `INSERT INTO ork_claims (id, b24_task_id, claim_no, client_name) VALUES ($1::uuid, $2, $3, 'Клиент')`,
+      [claimId, b24TaskId, String(b24TaskId)],
+    );
+    const taskId = await openAdminTask(db, "ork_review", String(b24TaskId), "Уже есть рекл tg", "Шаг", "/ork/claims", "ork");
+    assert.ok(taskId);
+    const reply = await handleAdminTaskTelegramCallback(db, {
+      payload: `adm:${taskId}:create_claim`,
+      lkUserId: adminId,
+    });
+    assert.equal(reply?.text, "Не создано: по этой задаче рекламация уже есть");
+    const open = await db.query<{ status: string }>(`SELECT status FROM admin_tasks WHERE id = $1::uuid`, [taskId]);
+    assert.equal(open.rows[0]?.status, "open");
+  });
+
+  it("ork_review create_claim success via MAX records max_in audit", async () => {
+    const db = getPool()!;
+    maxCalls.length = 0;
+    const staffB24 = 884005;
+    const staffUser = await createTestUser({
+      databaseUrl: getIntegrationDatabaseUrl(),
+      email: `ork-messenger-max-${randomUUID().slice(0, 6)}@test.local`,
+      password: PASSWORD,
+      fullName: "ОРК MAX audit",
+      role: "manager",
+    });
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active)
+       VALUES ($1::uuid, 'ork_executor', $2, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET b24_user_id = $2, active = TRUE`,
+      [staffUser.id, staffB24],
+    );
+    const b24TaskId = 905305;
+    await db.query(
+      `INSERT INTO ork_b24_review_queue (b24_task_id, title, responsible_b24_id, responsible_name, reason)
+       VALUES ($1, 'ПРЕТЕНЗ max audit', $2, 'ОРК', 'pretension_executor_not_staff')`,
+      [b24TaskId, staffB24],
+    );
+    const taskId = await openAdminTask(db, "ork_review", String(b24TaskId), "MAX audit", "Шаг", "/ork/claims", "ork");
+    assert.ok(taskId);
+    setOrkWebhookFetchForTests(async () => new Response("{}", { status: 200 }));
+    setOrkB24TransportForTests(async (_method, body) => {
+      const id = Number((body as { taskId?: number }).taskId);
+      if (id !== b24TaskId) return { ok: false, code: "NOT_FOUND", message: "missing", retryable: false };
+      return {
+        ok: true,
+        result: {
+          task: {
+            ID: String(b24TaskId),
+            TITLE: "ПРЕТЕНЗ max audit",
+            RESPONSIBLE_ID: String(staffB24),
+            CREATED_DATE: "2026-12-10T12:00:00+03:00",
+          },
+        },
+        next: null,
+        total: null,
+      };
+    });
+    const res = await callback(8101, `adm:${taskId}:create_claim`, "cb-max-audit");
+    assert.equal(res.status, 200);
+    assert.match(maxCalls.filter((c) => c.kind === "answer").at(-1)?.text ?? "", /Рекламация создана, №905305/);
+    const auditMax = await db.query<{ channel: string }>(
+      `SELECT channel FROM ork_audit_log
+        WHERE target = $1 AND action = 'admin.b24_review_reprocess'
+        ORDER BY created_at DESC LIMIT 1`,
+      [String(b24TaskId)],
+    );
+    assert.equal(auditMax.rows[0]?.channel, "max_in");
+    setOrkB24TransportForTests(undefined);
+    setOrkWebhookFetchForTests(undefined);
   });
 
   it("stale payload returns устарела", async () => {
