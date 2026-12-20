@@ -665,12 +665,17 @@
   width: 18px;
   height: 18px;
 }
+.ac-ckn {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
 .ac-box {
   display: grid;
   place-items: center;
   width: 22px;
   height: 22px;
-  margin-left: auto;
+  margin-left: 0;
   border: 2px solid var(--line);
   border-radius: 6px;
   flex-shrink: 0;

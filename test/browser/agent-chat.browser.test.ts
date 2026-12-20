@@ -78,6 +78,51 @@ describe("agent chat screen (browser)", { concurrency: false }, () => {
     }
   });
 
+  it("keeps focus in input and modal through background refresh at 375px", async () => {
+    await withPage("light", 375, async (page) => {
+      await page.goto(`${fx.baseUrl}/admin/agent-chat?acTestHooks=1`, { waitUntil: "load", timeout: 60_000 });
+      await page.waitForSelector("[data-ac-sel]", { timeout: 20_000 });
+      await page.click('[data-ac-sel^="dm:"]');
+      await page.waitForSelector("#ac-in", { timeout: 10_000 });
+      await page.click("#ac-in");
+      await page.keyboard.type("тест фокуса");
+      await page.evaluate(async () => {
+        const hooks = (window as unknown as { __agentChatTestHooks?: { refreshBackground: () => Promise<void> } })
+          .__agentChatTestHooks;
+        if (!hooks) throw new Error("missing __agentChatTestHooks");
+        await hooks.refreshBackground();
+      });
+      const ta = await page.evaluate(() => {
+        const el = document.activeElement as HTMLTextAreaElement | null;
+        return el && el.id === "ac-in"
+          ? { id: el.id, value: el.value, start: el.selectionStart, end: el.selectionEnd }
+          : null;
+      });
+      assert.ok(ta);
+      assert.match(ta.value, /тест фокуса/);
+      assert.equal(ta.start, ta.end);
+      assert.ok(ta.start >= 4);
+
+      await page.click('[data-ac-back="1"]');
+      await page.waitForSelector(".ac-shell.is-list");
+      await page.click("[data-ac-gnew]");
+      await page.waitForSelector("#ac-gname");
+      await page.click("#ac-gname");
+      await page.keyboard.type("Группа X");
+      await page.evaluate(async () => {
+        const hooks = (window as Window & { __agentChatTestHooks?: { refreshBackground: () => Promise<void> } })
+          .__agentChatTestHooks;
+        await hooks!.refreshBackground();
+      });
+      const gname = await page.evaluate(() => {
+        const el = document.activeElement as HTMLInputElement | null;
+        return el && el.id === "ac-gname" ? { id: el.id, value: el.value } : null;
+      });
+      assert.ok(gname);
+      assert.match(gname.value, /Группа X/);
+    });
+  });
+
   it("opens add-agent modal from list", async () => {
     await withPage("light", 1366, async (page) => {
       await page.goto(`${fx.baseUrl}/admin/agent-chat`, { waitUntil: "load", timeout: 60_000 });

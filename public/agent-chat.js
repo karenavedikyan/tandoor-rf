@@ -216,85 +216,111 @@
     return items ? '<div class="ac-menu" role="menu">' + items + "</div>" : "";
   }
 
-  function chatHtml() {
+  function chatContext() {
     var isG = kindOf(st.sel) === "group";
     var code = codeOf(st.sel);
     var a = isG ? null : agentByCode(code);
     var g = isG ? groupByCode(code) : null;
-    if (!a && !g) {
+    if (!a && !g) return null;
+    return {
+      isG: isG,
+      a: a,
+      g: g,
+      title: isG ? g.name : a.name,
+      sub: isG
+        ? esc(
+            g.members && g.members.length
+              ? pluralAgents(g.members.length) +
+                  ": " +
+                  g.members
+                    .map(function (m) {
+                      return m.name;
+                    })
+                    .join(", ")
+              : "В группе нет агентов",
+          )
+        : '<i class="ac-live' +
+          (a.online && a.connection !== "ещё не подключался" ? " on" : "") +
+          '"></i>' +
+          esc(a.connection) +
+          (a.role_note ? " · " + esc(a.role_note.toLowerCase()) : ""),
+      locked: isG && (!g.members || !g.members.length),
+      showMenu: Boolean(isG || (a && !a.builtin)),
+      ph: isG ? "Сообщение группе" : "Сообщение агенту",
+    };
+  }
+
+  function chatLogBodyHtml(isG) {
+    return st.messages.length
+      ? '<div class="ac-sys"><span>Сегодня</span></div>' + st.messages.map(function (m) { return msgHtml(m, isG); }).join("")
+      : '<div class="ac-blank">' +
+          ico(isG ? "users" : "bot") +
+          "<strong>Сообщений пока нет</strong><span>" +
+          (isG ? "Сообщение получит каждый агент группы." : "Сообщение получит только этот агент.") +
+          "</span></div>";
+  }
+
+  function chatTopHtml(ctx) {
+    return (
+      '<header class="ac-top">' +
+      '<button type="button" class="ac-ib ac-back" data-ac-back="1" aria-label="Назад">' +
+      ico("arrow-left") +
+      "</button>" +
+      '<span class="ac-ava">' +
+      ico(ctx.isG ? "users" : "bot") +
+      "</span>" +
+      '<div class="ac-tt"><strong>' +
+      esc(ctx.title) +
+      '</strong><span class="ac-sub">' +
+      ctx.sub +
+      "</span></div>" +
+      (ctx.showMenu
+        ? '<div class="ac-mw"><button type="button" class="ac-ib" data-ac-menu="1" aria-label="Меню" aria-expanded="' +
+          (st.menu ? "true" : "false") +
+          '">' +
+          ico("ellipsis") +
+          "</button>" +
+          menuHtml(ctx.isG, ctx.isG ? ctx.g : ctx.a) +
+          "</div>"
+        : "") +
+      "</header>"
+    );
+  }
+
+  function chatFormHtml(ctx) {
+    return (
+      '<form class="ac-form" data-ac-send="1">' +
+      '<textarea id="ac-in" rows="1" maxlength="4000" placeholder="' +
+      esc(ctx.ph) +
+      '"' +
+      (ctx.locked ? " disabled" : "") +
+      ">" +
+      esc(st.draft) +
+      '</textarea><button type="submit" class="ac-send" aria-label="Отправить"' +
+      (ctx.locked || !st.draft.trim() ? " disabled" : "") +
+      ">" +
+      ico("arrow-up") +
+      "</button></form>"
+    );
+  }
+
+  function chatHtml() {
+    var ctx = chatContext();
+    if (!ctx) {
       return (
         '<section class="ac-chat"><div class="ac-blank">' +
         ico("messages-square") +
         "<strong>Выберите агента или группу</strong><span>Переписка откроется здесь.</span></div></section>"
       );
     }
-    var title = isG ? g.name : a.name;
-    var sub = isG
-      ? esc(
-          g.members && g.members.length
-            ? pluralAgents(g.members.length) +
-                ": " +
-                g.members
-                  .map(function (m) {
-                    return m.name;
-                  })
-                  .join(", ")
-            : "В группе нет агентов",
-        )
-      : '<i class="ac-live' +
-        (a.online && a.connection !== "ещё не подключался" ? " on" : "") +
-        '"></i>' +
-        esc(a.connection) +
-        (a.role_note ? " · " + esc(a.role_note.toLowerCase()) : "");
-    var locked = isG && (!g.members || !g.members.length);
-    var showMenu = Boolean(isG || (a && !a.builtin));
-    var ph = isG ? "Сообщение группе" : "Сообщение агенту";
-    var body = st.messages.length
-      ? '<div class="ac-sys"><span>Сегодня</span></div>' + st.messages.map(function (m) { return msgHtml(m, isG); }).join("")
-      : '<div class="ac-blank">' +
-        ico(isG ? "users" : "bot") +
-        "<strong>Сообщений пока нет</strong><span>" +
-        (isG ? "Сообщение получит каждый агент группы." : "Сообщение получит только этот агент.") +
-        "</span></div>";
     return (
       '<section class="ac-chat">' +
-      '<header class="ac-top">' +
-      '<button type="button" class="ac-ib ac-back" data-ac-back="1" aria-label="Назад">' +
-      ico("arrow-left") +
-      "</button>" +
-      '<span class="ac-ava">' +
-      ico(isG ? "users" : "bot") +
-      "</span>" +
-      '<div class="ac-tt"><strong>' +
-      esc(title) +
-      '</strong><span class="ac-sub">' +
-      sub +
-      "</span></div>" +
-      (showMenu
-        ? '<div class="ac-mw"><button type="button" class="ac-ib" data-ac-menu="1" aria-label="Меню" aria-expanded="' +
-          (st.menu ? "true" : "false") +
-          '">' +
-          ico("ellipsis") +
-          "</button>" +
-          menuHtml(isG, isG ? g : a) +
-          "</div>"
-        : "") +
-      "</header>" +
+      chatTopHtml(ctx) +
       '<div class="ac-log" id="ac-log" role="log">' +
-      body +
+      chatLogBodyHtml(ctx.isG) +
       "</div>" +
-      '<form class="ac-form" data-ac-send="1">' +
-      '<textarea id="ac-in" rows="1" maxlength="4000" placeholder="' +
-      esc(ph) +
-      '"' +
-      (locked ? " disabled" : "") +
-      ">" +
-      esc(st.draft) +
-      '</textarea><button type="submit" class="ac-send" aria-label="Отправить"' +
-      (locked || !st.draft.trim() ? " disabled" : "") +
-      ">" +
-      ico("arrow-up") +
-      "</button></form></section>"
+      chatFormHtml(ctx) +
+      "</section>"
     );
   }
 
@@ -325,14 +351,14 @@
                 (on ? " on" : "") +
                 '"><span class="ac-ava ac-ava-sm">' +
                 ico("bot") +
+                '</span><span class="ac-ckn">' +
+                esc(a.name) +
                 '</span><input type="checkbox" data-ac-gpick="' +
                 esc(a.code) +
                 '"' +
                 (on ? " checked" : "") +
                 '><span class="ac-box">' +
                 (on ? ico("check") : "") +
-                '</span><span class="ac-ckn">' +
-                esc(a.name) +
                 "</span></label>"
               );
             })
@@ -413,80 +439,73 @@
     ta.style.height = Math.min(140, ta.scrollHeight) + "px";
   }
 
-  function capturePaintRestore() {
-    var ae = document.activeElement;
-    var inRoot = ae && rootEl.contains(ae);
-    var inModal = Boolean(ae && ae.closest && ae.closest(".ac-modal"));
-    var ta = document.getElementById("ac-in");
+  function paintBackground() {
+    var shell = document.getElementById("ac-shell");
+    if (!shell) {
+      paint();
+      return;
+    }
+    shell.className = "ac-shell is-" + st.pane;
+    document.body.classList.add("ac-screen");
+    document.body.classList.toggle("ac-chat-mobile-full", !wide() && st.pane === "chat");
+
+    var navWrap = document.createElement("div");
+    navWrap.innerHTML = navHtml();
+    var nextNav = navWrap.firstElementChild;
+    var curNav = shell.querySelector("aside.ac-nav");
+    if (nextNav && curNav) curNav.replaceWith(nextNav);
+
+    var ctx = chatContext();
+    var chat = shell.querySelector("section.ac-chat");
+    if (!ctx || !chat) {
+      scrollLogToBottomNext = false;
+      if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: shell });
+      fit();
+      return;
+    }
+
+    var topWrap = document.createElement("div");
+    topWrap.innerHTML = chatTopHtml(ctx);
+    var nextTop = topWrap.firstElementChild;
+    var curTop = chat.querySelector("header.ac-top");
+    if (nextTop && curTop) curTop.replaceWith(nextTop);
+
     var lg = document.getElementById("ac-log");
-    return {
-      focusEl: inRoot ? ae : null,
-      focusInModal: inModal,
-      taStart: ta && ae === ta ? ta.selectionStart : null,
-      taEnd: ta && ae === ta ? ta.selectionEnd : null,
-      logTop: lg ? lg.scrollTop : null,
-      logAtBottom: lg ? lg.scrollHeight - lg.scrollTop - lg.clientHeight < 48 : false,
-    };
+    var prevTop = lg ? lg.scrollTop : 0;
+    var atBottom = lg ? lg.scrollHeight - lg.scrollTop - lg.clientHeight < 48 : true;
+    if (lg) lg.innerHTML = chatLogBodyHtml(ctx.isG);
+    if (lg) {
+      if (scrollLogToBottomNext || atBottom) lg.scrollTop = lg.scrollHeight;
+      else lg.scrollTop = prevTop;
+    }
+
+    var ta = document.getElementById("ac-in");
+    if (ta) {
+      ta.disabled = ctx.locked;
+      ta.placeholder = ctx.ph;
+    }
+    var sendBtn = chat.querySelector(".ac-send");
+    if (sendBtn) sendBtn.disabled = ctx.locked || !st.draft.trim();
+
+    scrollLogToBottomNext = false;
+    if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: shell });
+    fit();
   }
 
-  function restoreFocusAfterPaint(saved, focusSel) {
-    if (focusSel) {
-      var target = rootEl.querySelector(focusSel);
-      if (target) target.focus();
-      return;
-    }
-    if (!saved || !saved.focusEl || saved.focusInModal) return;
-    if (saved.focusEl.id === "ac-in") {
-      if (!wide()) return;
-      if (!saved.focusEl.isConnected) {
-        var ta = document.getElementById("ac-in");
-        if (!ta) return;
-        ta.focus();
-        if (saved.taStart != null && saved.taEnd != null) ta.setSelectionRange(saved.taStart, saved.taEnd);
-        return;
-      }
-      saved.focusEl.focus();
-      if (saved.taStart != null && saved.taEnd != null) saved.focusEl.setSelectionRange(saved.taStart, saved.taEnd);
-      return;
-    }
-    if (saved.focusEl.isConnected) saved.focusEl.focus();
-  }
-
-  function paint(focusSel, opts) {
-    opts = opts || {};
-    var preserve = Boolean(opts.preserve);
-    var saved = preserve ? capturePaintRestore() : null;
-    var keepModal = preserve && st.modal;
-    var modalNode = keepModal ? rootEl.querySelector(".ac-modal") : null;
-    if (modalNode) modalNode.remove();
-
-    if (keepModal && modalNode) {
-      var toast =
-        st.toast && !st.modal
-          ? '<div class="ac-toast" id="ac-toast" role="status">' + ico("check") + "<span>" + esc(st.toast) + "</span></div>"
-          : "";
-      rootEl.innerHTML =
-        '<div class="ac-shell is-' + st.pane + '" id="ac-shell">' + navHtml() + chatHtml() + toast + "</div>";
-      rootEl.appendChild(modalNode);
-    } else {
-      rootEl.innerHTML = screenHtml();
-    }
-
+  function paint(focusSel) {
+    rootEl.innerHTML = screenHtml();
     document.body.classList.add("ac-screen");
     document.body.classList.toggle("ac-chat-mobile-full", !wide() && st.pane === "chat");
     if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
     fit();
     grow();
     var lg = document.getElementById("ac-log");
-    if (lg) {
-      if (scrollLogToBottomNext || !preserve || (saved && saved.logAtBottom)) {
-        lg.scrollTop = lg.scrollHeight;
-      } else if (saved && saved.logTop != null) {
-        lg.scrollTop = saved.logTop;
-      }
+    if (lg) lg.scrollTop = lg.scrollHeight;
+    if (focusSel) {
+      var el = rootEl.querySelector(focusSel);
+      if (el) el.focus();
     }
     scrollLogToBottomNext = false;
-    restoreFocusAfterPaint(saved, focusSel);
   }
 
   function wide() {
@@ -558,7 +577,7 @@
       .then(refreshState)
       .then(function () {
         if (opts.background) {
-          paint(null, { preserve: true });
+          paintBackground();
           return;
         }
         if (opts.scrollBottom) scrollLogToBottomNext = true;
@@ -863,4 +882,11 @@
       });
   });
 
+  if (/\bacTestHooks=1\b/.test(window.location.search)) {
+    window.__agentChatTestHooks = {
+      refreshBackground: function () {
+        return refresh({ background: true });
+      },
+    };
+  }
 })();
