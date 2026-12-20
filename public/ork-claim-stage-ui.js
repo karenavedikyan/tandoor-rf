@@ -223,7 +223,8 @@
 
   function formatDurationHuman(ms) {
     var totalMin = Math.max(0, Math.floor(ms / 60000));
-    if (totalMin < 60) return Math.max(1, totalMin) + " мин";
+    if (totalMin < 1) return "меньше минуты";
+    if (totalMin < 60) return totalMin + " мин";
     var totalH = Math.floor(totalMin / 60);
     var min = totalMin % 60;
     var d = Math.floor(totalH / 24);
@@ -464,11 +465,13 @@
       : timelineKeysInStage(timelineItems, segments, codes, keyFn);
     var recordCount = skipped ? 0 : recordKeys.length;
     var approvals = approvalsForStage(input.approvals, codes);
+    var noTimestamps = !isBranch && step.state === "done" && visits.length === 0;
     return {
       step: step,
       skipped: skipped,
       isFuture: isFuture,
       isCurrent: isCurrent,
+      noTimestamps: noTimestamps,
       visitCount: visitCount,
       lastReached: last,
       branchOpened: step.kind === "branch" ? firstBranchOpenedAt(input.stage_history, step) : null,
