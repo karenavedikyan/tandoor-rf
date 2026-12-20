@@ -40,6 +40,7 @@ import { isOrkAgentQuestionCallbackPayload, isOrkApprovalCallbackPayload } from 
 import { firstOrkMessengerDedup, handleOrkTelegramCallback, handleOrkTelegramPendingText } from "../ork/messenger/handlers";
 import {
   handleOrkTelegramQuestionCallback,
+  handleOrkTelegramQuestionPendingAttachment,
   handleOrkTelegramQuestionPendingText,
 } from "../ork/messenger/question-handlers";
 import { isAdminTaskCallbackPayload } from "../admin-tasks/messenger/update-parse";
@@ -208,6 +209,28 @@ async function processParsedUpdate(
     if (claim.kind === "ignore") return null;
     if (claim.kind === "resend") return claim.reply;
     try {
+      const linkedStaff = await findAccountByTelegramUserId(client, update.telegramUserId);
+      if (linkedStaff) {
+        const nameRow = await pool.query<{ full_name: string }>("SELECT full_name FROM users WHERE id=$1::uuid", [
+          linkedStaff.user_id,
+        ]);
+        const fileId = parsed.update.fileId;
+        const fileName = parsed.update.fileName ?? "file";
+        const kind = parsed.kind === "photo" ? "image" : parsed.kind === "video" ? "video" : "file";
+        const aqReply = await handleOrkTelegramQuestionPendingAttachment(pool, {
+          telegramUserId: update.telegramUserId.toString(),
+          lkUserId: linkedStaff.user_id,
+          lkUserName: nameRow.rows[0]?.full_name ?? "",
+          fileId,
+          fileName,
+          kind,
+        });
+        if (aqReply) {
+          const reply: WebhookReply = { chatId: update.chatId, text: aqReply };
+          await commitTelegramUpdateReply(client, update.updateId, reply);
+          return reply;
+        }
+      }
       let ext: Awaited<ReturnType<typeof handleExternalPersonTelegramPhoto>> = null;
       if (isExternalMessengerFeatureEnabled()) {
         if (parsed.kind === "photo") {

@@ -11,6 +11,8 @@ import {
   setOrkReminderClockForTests,
 } from "../../src/ork/reminder-scheduler";
 import { ORK_QUESTION_ESCALATE_MINUTES, ORK_QUESTION_REMIND_MINUTES } from "../../src/ork/agent-questions/constants";
+import { addWorkMinutes } from "../../src/ork/agent-questions-work-deadline";
+import { handleOrkTelegramQuestionPendingAttachment } from "../../src/ork/messenger/question-handlers";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const PASSWORD = "StrongPass123!";
@@ -20,7 +22,7 @@ const AGENT_TOKEN = "agent-webhook-token-123";
 let db: Pool;
 let app: express.Application;
 const cookies: Record<string, string> = {};
-const hookBodies: Array<Record<string, unknown>> = {};
+const hookBodies: Array<Record<string, unknown>> = [];
 
 function agent(method: "put" | "post" | "get", path: string) {
   return request(app)[method](`/api/ork/v1${path}`)
@@ -156,15 +158,26 @@ describe("ORK agent questions", { concurrency: false }, () => {
     });
     assert.equal(answer.status, 200, answer.text);
 
-    const second = await agent("post", "/questions").send(questionBody(taskId));
-    assert.equal(second.status, 409);
+    const second = await agent("post", "/questions").send({
+      ...questionBody(taskId),
+      question: "Уточните срок поставки",
+    });
+    assert.equal(second.status, 201, second.text);
+    const qid2 = second.body.question_id as string;
 
-    const card = await lk("get", `/claims/${claimId}`, "addr");
-    assert.equal(card.body.agent_question?.status, "answered");
+    const cardOpen = await lk("get", `/claims/${claimId}`, "addr");
+    assert.equal(cardOpen.body.agent_question?.status, "open");
+    assert.equal(cardOpen.body.agent_question?.id, qid2);
 
     await lk("post", "/claims/archive", "coord").send({ claim_ids: [claimId], reason: "тест" });
-    const open = await db.query(`SELECT status FROM ork_agent_questions WHERE id = $1`, [qid]);
-    assert.equal(open.rows[0]?.status, "answered");
+    const statuses = await db.query<{ id: string; status: string }>(
+      `SELECT id, status FROM ork_agent_questions WHERE id = ANY($1::text[]) ORDER BY created_at`,
+      [[qid, qid2]],
+    );
+    assert.deepEqual(
+      statuses.rows.map((r) => r.status),
+      ["answered", "cancelled"],
+    );
   });
 
   it("manual remind and reassignment", async () => {
@@ -194,22 +207,95 @@ describe("ORK agent questions", { concurrency: false }, () => {
        ON CONFLICT (user_id) DO UPDATE SET work_start='09:00', work_end='18:00'`,
       [addresseeId],
     );
-    const qRow = await db.query<{ created_at: Date }>(`SELECT created_at FROM ork_agent_questions WHERE id = $1`, [qid]);
-    const createdAt = qRow.rows[0]!.created_at;
-    const remindAt = new Date(createdAt.getTime() + ORK_QUESTION_REMIND_MINUTES * 60_000 + 60_000);
-    setOrkReminderClockForTests(() => remindAt);
-    const s1 = await runOrkAgentQuestionRemindersOnce(db);
-    assert.equal(s1.reminded, 1);
-    const s2 = await runOrkAgentQuestionRemindersOnce(db);
-    assert.equal(s2.reminded, 0);
-    const escAt = new Date(createdAt.getTime() + ORK_QUESTION_ESCALATE_MINUTES * 60_000 + 60_000);
-    setOrkReminderClockForTests(() => escAt);
+    const workStart = "09:00";
+    const workEnd = "18:00";
+    const createdAt = new Date("2026-06-15T07:00:00.000Z");
+    await db.query(`UPDATE ork_agent_questions SET created_at = $2, test_mode = FALSE WHERE id = $1`, [qid, createdAt]);
+    const remindAt = addWorkMinutes(createdAt, ORK_QUESTION_REMIND_MINUTES, workStart, workEnd);
+    setOrkReminderClockForTests(() => new Date(remindAt.getTime() + 60_000));
+    await runOrkAgentQuestionRemindersOnce(db);
+    const afterRemind = await db.query<{ reminded_at: Date | null }>(
+      `SELECT reminded_at FROM ork_agent_questions WHERE id = $1`,
+      [qid],
+    );
+    assert.ok(afterRemind.rows[0]?.reminded_at, "expected reminded_at on question");
+    const remindedOnce = afterRemind.rows[0]!.reminded_at!;
+    setOrkReminderClockForTests(() => new Date(remindAt.getTime() + 120_000));
+    await runOrkAgentQuestionRemindersOnce(db);
+    const afterSecond = await db.query<{ reminded_at: Date }>(
+      `SELECT reminded_at FROM ork_agent_questions WHERE id = $1`,
+      [qid],
+    );
+    assert.equal(afterSecond.rows[0]?.reminded_at?.getTime(), remindedOnce.getTime());
+    const escalateAt = addWorkMinutes(createdAt, ORK_QUESTION_ESCALATE_MINUTES, workStart, workEnd);
+    setOrkReminderClockForTests(() => new Date(escalateAt.getTime() + 60_000));
     hookBodies.length = 0;
-    const s3 = await runOrkAgentQuestionRemindersOnce(db);
-    assert.equal(s3.escalated, 1);
+    await runOrkAgentQuestionRemindersOnce(db);
+    const afterEsc = await db.query<{ escalated_at: Date | null }>(
+      `SELECT escalated_at FROM ork_agent_questions WHERE id = $1`,
+      [qid],
+    );
+    assert.ok(afterEsc.rows[0]?.escalated_at, "expected escalated_at on question");
     const pool = (await import("../../src/db/pool")).getPool()!;
     await deliverDueAgentEvents(pool);
     assert.ok(hookBodies.some((h) => h.event === "question.escalated" && h.question_id === qid));
     setOrkReminderClockForTests(undefined);
+  });
+
+  it("Telegram pending attachment answers with file", async () => {
+    const taskId = 1096105;
+    const prevFetch = globalThis.fetch;
+    const tgUser = "884422";
+    process.env.TANBOT_TELEGRAM_ENABLED = "true";
+    process.env.TANBOT_TELEGRAM_BOT_TOKEN = "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11";
+    process.env.TANBOT_TELEGRAM_LINK_TOKEN_PEPPER = "test-link-pepper-16b";
+    await agent("put", `/claims/${taskId}`).send(claimBody(taskId));
+    const created = await agent("post", "/questions").send(questionBody(taskId));
+    const qid = created.body.question_id as string;
+    const expires = new Date(Date.now() + 60 * 60_000);
+    await db.query(
+      `INSERT INTO ork_agent_question_pending_replies
+        (channel, messenger_user_id, question_id, lk_user_id, addressee_user_id, expires_at)
+       VALUES ('telegram', $1, $2, $3::uuid, $3::uuid, $4)`,
+      [tgUser, qid, addresseeId, expires],
+    );
+    let fetchCalls = 0;
+    globalThis.fetch = async (input) => {
+      fetchCalls += 1;
+      const url = String(input);
+      if (url.includes("getFile")) {
+        return new Response(JSON.stringify({ ok: true, result: { file_path: "documents/answer.pdf" } }), { status: 200 });
+      }
+      if (url.includes("documents/answer.pdf")) {
+        return new Response(Buffer.from("%PDF-1.4 test"), { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    };
+    try {
+      const reply = await handleOrkTelegramQuestionPendingAttachment(db, {
+        telegramUserId: tgUser,
+        lkUserId: addresseeId,
+        lkUserName: "Адресат вопроса",
+        fileId: "AgACAgIAAxk",
+        fileName: "answer.pdf",
+        kind: "file",
+        ownText: "Комментарий к файлу",
+      });
+      assert.equal(reply, "Ответ принят.");
+      assert.ok(fetchCalls >= 2);
+      const row = await db.query<{ status: string; answered_channel: string | null }>(
+        `SELECT status, answered_channel FROM ork_agent_questions WHERE id = $1`,
+        [qid],
+      );
+      assert.equal(row.rows[0]?.status, "answered");
+      assert.equal(row.rows[0]?.answered_channel, "telegram");
+      const files = await db.query(`SELECT 1 FROM ork_agent_question_files WHERE question_id = $1`, [qid]);
+      assert.ok(files.rowCount && files.rowCount > 0);
+    } finally {
+      globalThis.fetch = prevFetch;
+      delete process.env.TANBOT_TELEGRAM_BOT_TOKEN;
+      delete process.env.TANBOT_TELEGRAM_ENABLED;
+      delete process.env.TANBOT_TELEGRAM_LINK_TOKEN_PEPPER;
+    }
   });
 });

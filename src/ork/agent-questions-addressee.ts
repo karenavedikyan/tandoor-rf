@@ -31,6 +31,7 @@ type ClaimBrief = {
 async function activeUserByB24Id(db: Db, b24Id: number): Promise<string | null> {
   const r = await db.query<{ id: string }>(
     `SELECT u.id::text FROM users u
+      LEFT JOIN ork_profiles p ON p.user_id = u.id AND p.active
       WHERE u.status = 'active' AND ${EFFECTIVE_USER_B24_SQL} = $1::bigint
       LIMIT 1`,
     [b24Id],

@@ -9,7 +9,6 @@ import { addWorkMinutes } from "./agent-questions-work-deadline";
 import { canReassignAgentQuestion, resolveQuestionActor } from "./agent-questions";
 import type { AgentQuestionOption } from "./validate";
 import { loadUserWorkSettings } from "./work-settings";
-import { EFFECTIVE_USER_B24_SQL } from "../shared/b24-user-id";
 
 type Db = Pool | PoolClient;
 

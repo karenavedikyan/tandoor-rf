@@ -164,6 +164,57 @@ export async function handleOrkTelegramQuestionCallback(
   }
 }
 
+export async function handleOrkTelegramQuestionPendingAttachment(
+  pool: Pool,
+  input: {
+    telegramUserId: string;
+    lkUserId: string;
+    lkUserName: string;
+    fileId: string;
+    fileName: string;
+    kind: "image" | "file" | "video";
+    ownText?: string;
+  },
+): Promise<string | null> {
+  const pending = await pool.query<{ question_id: string }>(
+    `DELETE FROM ork_agent_question_pending_replies
+      WHERE channel='telegram' AND messenger_user_id=$1 AND lk_user_id=$2::uuid AND expires_at > NOW()
+      RETURNING question_id`,
+    [input.telegramUserId, input.lkUserId],
+  );
+  const row = pending.rows[0];
+  if (!row) return null;
+  const q = await pool.query<{ kind: string }>(`SELECT kind FROM ork_agent_questions WHERE id = $1 AND status = 'open'`, [
+    row.question_id,
+  ]);
+  if (q.rows[0]?.kind === "client_text") {
+    return "К тексту клиента нельзя прикреплять файлы. Напишите ответ текстом.";
+  }
+  const { fetchTelegramNativeAttachmentBytes } = await import("../../tanbot/native-create/native-attachment-fetch");
+  const fetched = await fetchTelegramNativeAttachmentBytes(
+    input.fileId,
+    input.kind === "image" ? "image" : input.kind === "video" ? "video" : "file",
+  );
+  if (!fetched.ok) return fetched.message;
+  const actorStub = actorFromLk(input.lkUserId, input.lkUserName);
+  const text = (input.ownText ?? "").trim();
+  try {
+    await answerAgentQuestion(pool, {
+      questionId: row.question_id,
+      actor: actorStub,
+      optionKey: "own",
+      ownText: text || "См. вложение",
+      remember: true,
+      channel: "telegram",
+      files: [{ name: input.fileName || "file", mime: fetched.mimeType, content: fetched.buffer }],
+    });
+    return "Ответ принят.";
+  } catch (error) {
+    if (error instanceof OrkError) return error.message;
+    throw error;
+  }
+}
+
 export async function handleOrkTelegramQuestionPendingText(
   pool: Pool,
   input: { telegramUserId: string; lkUserId: string; lkUserName: string; text: string },
