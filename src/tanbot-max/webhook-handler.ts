@@ -38,6 +38,11 @@ import { loadCachedCatalogBotView } from "../tanbot/catalog-view-cache";
 import { readCatalogBrowseInput, buildCatalogBrowseReply } from "../tanbot/catalog-browse";
 import { isOrkApprovalCallbackPayload } from "../ork/messenger/update-parse";
 import { firstOrkMessengerDedup, handleOrkMaxCallback, handleOrkMaxPendingText } from "../ork/messenger/handlers";
+import {
+  handleOrkMaxQuestionCallback,
+  handleOrkMaxQuestionPendingText,
+} from "../ork/messenger/question-handlers";
+import { isOrkAgentQuestionCallbackPayload } from "../ork/messenger/update-parse";
 import { isAdminTaskCallbackPayload } from "../admin-tasks/messenger/update-parse";
 import {
   firstAdminMessengerDedup,
@@ -134,6 +139,22 @@ async function processUpdateInTransaction(
               callbackId: String(update.callbackId ?? `${update.maxUserId}:${update.dedupKey}`),
               payload: callbackPayload,
               lkUserId: account.user_id,
+            });
+          }
+          await commitMaxUpdateReply(client, update.dedupKey, null);
+          return null;
+        }
+        if (isOrkAgentQuestionCallbackPayload(callbackPayload)) {
+          if (api && (await firstOrkMessengerDedup(pool, `max:q:${update.dedupKey}`))) {
+            const nameRow = await pool.query<{ full_name: string }>("SELECT full_name FROM users WHERE id=$1::uuid", [
+              account.user_id,
+            ]);
+            await handleOrkMaxQuestionCallback(pool, api, {
+              maxUserId: update.maxUserId,
+              callbackId: String(update.callbackId ?? `${update.maxUserId}:${update.dedupKey}`),
+              payload: callbackPayload,
+              lkUserId: account.user_id,
+              lkUserName: nameRow.rows[0]?.full_name ?? "",
             });
           }
           await commitMaxUpdateReply(client, update.dedupKey, null);
@@ -562,6 +583,20 @@ async function processUpdateInTransaction(
             lkUserId: linkedStaff.user_id,
           });
           if (handled) {
+            await commitMaxUpdateReply(client, update.dedupKey, null);
+            return null;
+          }
+          const nameRow = await pool.query<{ full_name: string }>("SELECT full_name FROM users WHERE id=$1::uuid", [
+            linkedStaff.user_id,
+          ]);
+          const qReply = await handleOrkMaxQuestionPendingText(pool, {
+            maxUserId: update.maxUserId,
+            text: commandText,
+            lkUserId: linkedStaff.user_id,
+            lkUserName: nameRow.rows[0]?.full_name ?? "",
+          });
+          if (qReply) {
+            await api.sendMessage({ userId: update.maxUserId, text: qReply });
             await commitMaxUpdateReply(client, update.dedupKey, null);
             return null;
           }
