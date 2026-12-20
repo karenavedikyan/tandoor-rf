@@ -2109,3 +2109,68 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
   .ork-route-slot-cell { flex-basis: 100%; max-width: 100%; }
   .ork-route-slot-source { max-width: 100%; }
 }
+
+/* Карточка рекламации: блок «Сейчас», строка действий на телефоне, сведения */
+.ork-claim-shell-card--head { padding-bottom: 10px; }
+.ork-claim-shell-card--scale { margin-top: 10px; }
+.ork-claim-shell-card--scale .ork-claim-head__row--meta { margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--rf-border); }
+.ork-now { margin: 10px 0 14px; }
+.ork-now__grid { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+.ork-now__main { flex: 1 1 220px; min-width: 0; }
+.ork-now__aside { flex: 0 1 280px; min-width: 200px; align-self: flex-end; }
+.ork-now__stage { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--rf-text-muted); line-height: 1.3; }
+.ork-now--accent .ork-now__stage { color: var(--rf-primary); }
+.ork-now__title { display: flex; align-items: flex-start; gap: 10px; margin: 0 0 6px; font-size: 18px; font-weight: 700; line-height: 1.25; }
+.ork-now__title-hint { font-weight: 500; color: var(--rf-text-muted); font-size: 16px; }
+.ork-now__icon { flex: 0 0 auto; width: 22px; height: 22px; margin-top: 2px; border-radius: 6px; background: color-mix(in srgb, var(--rf-text-muted) 22%, transparent); }
+.ork-now--accent .ork-now__icon { background: color-mix(in srgb, var(--rf-primary) 35%, transparent); }
+.ork-now__icon--hand { clip-path: polygon(50% 0%, 62% 38%, 100% 45%, 70% 70%, 80% 100%, 50% 82%, 20% 100%, 30% 70%, 0% 45%, 38% 38%); }
+.ork-now__what { margin: 0 0 8px; font-size: 14px; line-height: 1.45; }
+.ork-now__note { margin: 0; font-size: 13px; color: var(--rf-text-muted); }
+.ork-now__note--idle { margin-top: 6px; }
+.ork-now__quote { margin: 8px 0 0; padding: 10px 12px; border-left: 3px solid var(--rf-primary); border-radius: 0 10px 10px 0; background: var(--rf-surface-alt); }
+.ork-now:not(.ork-now--accent) .ork-now__quote { border-left-color: var(--rf-border); background: var(--rf-surface); }
+.ork-now__quote p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.45; }
+.ork-now__quote--clamp p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.ork-now__text-toggle { margin: 4px 0 0; padding: 0; border: 0; background: none; color: var(--rf-primary); font: inherit; font-size: 14px; cursor: pointer; min-height: 44px; }
+.ork-now__edit { width: 100%; margin-top: 8px; font-size: 14px; }
+.ork-now__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.ork-now__approval + .ork-now__approval { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--rf-border); }
+.ork-now__more { display: flex; align-items: center; justify-content: space-between; width: 100%; margin: 8px 0 0; padding: 0; border: 0; background: none; color: var(--rf-text-muted); font: inherit; font-size: 14px; cursor: pointer; min-height: 44px; }
+.ork-now__more-chev { width: 18px; height: 18px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg); margin-top: -4px; }
+.ork-now__details { display: grid; gap: 8px; margin: 4px 0 0; padding: 10px 0 0; border-top: 1px solid var(--rf-border); list-style: none; font-size: 13px; color: var(--rf-text-muted); }
+.ork-claim-details { padding: 0; overflow: hidden; }
+.ork-claim-details__toggle { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px 16px; border: 0; background: none; font: inherit; font-size: 15px; font-weight: 600; text-align: left; cursor: pointer; min-height: 48px; }
+.ork-claim-details__toggle-label { flex: 1; }
+.ork-claim-details__chev { width: 16px; height: 16px; border-right: 2px solid var(--rf-text-muted); border-bottom: 2px solid var(--rf-text-muted); transform: rotate(45deg); }
+.ork-claim-details__dl { display: grid; gap: 0; margin: 0; padding: 0 16px 12px; border-top: 1px solid var(--rf-border); }
+.ork-claim-details__dl > div { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 10px; align-items: center; min-height: 40px; padding: 6px 0; border-bottom: 1px solid var(--rf-border); }
+.ork-claim-details__dl > div:last-child { border-bottom: 0; }
+.ork-claim-details__dl dt { margin: 0; font-size: 13px; color: var(--rf-text-muted); }
+.ork-claim-details__dl dd { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.ork-srv-hint--compact .ork-srv-hint__tail { display: none; }
+.ork-claim-head--mobile { margin-bottom: 0; }
+.ork-claim-head__row--mobile { display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; min-width: 0; }
+.ork-claim-back-btn { flex: 0 0 44px; width: 44px; height: 44px; border-radius: 10px; border: 1px solid var(--rf-border); background: var(--rf-surface); position: relative; }
+.ork-claim-back-btn::before { content: ""; position: absolute; left: 17px; top: 50%; width: 10px; height: 10px; border-left: 2px solid var(--rf-text); border-bottom: 2px solid var(--rf-text); transform: translateY(-50%) rotate(45deg); }
+.ork-claim-head__mobile-state { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; }
+.ork-claim-head__row--mobile .ork-claim-actions { flex: 0 0 auto; margin: 0; }
+.ork-claim-head__row--mobile .workspace-button { min-height: 44px; white-space: nowrap; }
+@media (max-width: 600px) {
+  body.ork-claim-page--mobile .lk-tan-fab { display: none !important; }
+  .ork-claim-head__row--meta#ork-claim-meta-strip { display: none !important; }
+  .ork-now--mobile .ork-now__stage { font-size: 14px; }
+  .ork-now--mobile .ork-now__title { font-size: 21px; }
+  .ork-now--mobile .ork-now__what { font-size: 16px; }
+  .ork-now--mobile .ork-now__quote p { font-size: 16px; line-height: 1.5; }
+  .ork-now--mobile .ork-now__edit { font-size: 16px; line-height: 1.5; }
+  .ork-now--mobile .ork-now__actions { display: grid; gap: 10px; }
+  .ork-now--mobile .ork-now__actions .workspace-button { width: 100%; min-height: 50px; font-size: 16px; font-weight: 600; justify-content: center; }
+  .ork-now--mobile .ork-now__aside { display: none; }
+  .ork-dropdown button[role="menuitem"] { min-height: 46px; font-size: 15px; text-align: left; }
+  .ork-claim-details__toggle { min-height: 52px; font-size: 16px; }
+  .ork-claim-details__dl > div { min-height: 44px; }
+}
+@media (min-width: 601px) {
+  .ork-claim-head__row--mobile { display: none; }
+}
