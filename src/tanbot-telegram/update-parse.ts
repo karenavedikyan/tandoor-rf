@@ -38,6 +38,7 @@ export type ParsedTelegramPhotoUpdate = {
   telegramUserId: bigint;
   fileId: string;
   fileName: string | null;
+  caption: string | null;
 };
 
 export type ParsedTelegramDocumentUpdate = {
@@ -47,6 +48,7 @@ export type ParsedTelegramDocumentUpdate = {
   fileId: string;
   fileName: string | null;
   mimeType: string | null;
+  caption: string | null;
 };
 
 export type ParsedTelegramVideoUpdate = {
@@ -56,7 +58,15 @@ export type ParsedTelegramVideoUpdate = {
   fileId: string;
   fileName: string | null;
   mimeType: string | null;
+  caption: string | null;
 };
+
+function messageMediaCaption(msg: Record<string, unknown>): string | null {
+  const raw = typeof msg.caption === "string" ? msg.caption : null;
+  if (!raw) return null;
+  const trimmed = raw.trim().slice(0, MAX_MESSAGE_TEXT_LEN);
+  return trimmed.length ? trimmed : null;
+}
 
 export type ParsedTelegramWebhookUpdate =
   | { kind: "message"; update: ParsedPrivateMessageUpdate }
@@ -148,6 +158,7 @@ function parseMessageUpdate(row: Record<string, unknown>): ParsedTelegramWebhook
           telegramUserId: BigInt(userId),
           fileId,
           fileName: `${fileUniqueId}.jpg`,
+          caption: messageMediaCaption(msg),
         },
       };
     }
@@ -169,6 +180,7 @@ function parseMessageUpdate(row: Record<string, unknown>): ParsedTelegramWebhook
           fileId,
           fileName,
           mimeType,
+          caption: messageMediaCaption(msg),
         },
       };
     }
@@ -190,6 +202,7 @@ function parseMessageUpdate(row: Record<string, unknown>): ParsedTelegramWebhook
           fileId,
           fileName,
           mimeType,
+          caption: messageMediaCaption(msg),
         },
       };
     }

@@ -208,6 +208,7 @@ export function createKbLkRouter(): express.Router {
           type: req.body?.type,
           departments: req.body?.departments,
           tags: req.body?.tags,
+          validUntil: req.body?.valid_until,
         },
         "Администратор",
         req.authUser!.id,

@@ -64,6 +64,34 @@ describe("ork claim now ui", () => {
     assert.match(pres.whatLine || "", /Возврат/);
   });
 
+  it("prioritises open agent question for addressee", () => {
+    const pres = ui.resolveNowPresentation({
+      lifecycleMode: "active",
+      claim: { stage: "P4" },
+      stageScale: scale,
+      agentQuestion: { status: "open", kind: "decision", can_answer: true },
+      formatDayShort: () => "11.12",
+      formatTimeShort: () => "12:00",
+      draftLabelForKind: () => "",
+    });
+    assert.equal(pres.state, "your_turn_agent_question");
+    assert.equal(pres.accent, true);
+  });
+
+  it("shows wait state for agent question addressed to another person", () => {
+    const pres = ui.resolveNowPresentation({
+      lifecycleMode: "active",
+      claim: { stage: "P4" },
+      stageScale: scale,
+      waitingOn: { kind: "agent_question", label: "Иван Иванов" },
+      agentQuestion: { status: "open", kind: "decision", can_answer: false, addressee: { name: "Иван Иванов" } },
+      formatDayShort: () => "11.12",
+      formatTimeShort: () => "12:00",
+      draftLabelForKind: () => "",
+    });
+    assert.equal(pres.state, "wait_agent_question");
+  });
+
   it("detects viewer draft turn", () => {
     const pres = ui.resolveNowPresentation({
       lifecycleMode: "active",

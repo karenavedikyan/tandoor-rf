@@ -1,5 +1,9 @@
 import type { Pool, PoolClient } from "pg";
-import { onOrkApprovalOverdue } from "../admin-tasks/hooks";
+import { onOrkApprovalOverdue, onOrkQuestionWaitingEscalation } from "../admin-tasks/hooks";
+import { ORK_QUESTION_ESCALATE_MINUTES, ORK_QUESTION_REMIND_MINUTES } from "./agent-questions/constants";
+import { addWorkMinutes } from "./agent-questions-work-deadline";
+import { enqueueAgentQuestionReminderMessenger } from "./messenger/question-delivery";
+import { isWithinWorkHours, loadUserWorkSettings } from "./work-settings";
 import { apiApproverRole } from "./approver-role";
 import { buildDeliveryId, enqueueAgentEvent } from "./agent-webhook";
 import { maybeSendAdminCopy } from "./admin-copy";
@@ -13,6 +17,7 @@ import {
 } from "./reminder-hours";
 import { enqueueApprovalReminderMessenger } from "./reminder-messenger";
 import { loadOrkSettings, type OrkSettings } from "./service";
+import { archiveExpiredKbEntries } from "../kb/service";
 
 type ReminderType = "pre_due" | "overdue";
 
@@ -311,12 +316,101 @@ export async function runOrkApprovalRemindersOnce(pool: Pool): Promise<ReminderR
   return stats;
 }
 
+export async function runOrkAgentQuestionRemindersOnce(pool: Pool): Promise<{ reminded: number; escalated: number }> {
+  const config = loadOrkConfig();
+  if (!config.enabled) return { reminded: 0, escalated: 0 };
+  const now = await nowMs(pool);
+  const stats = { reminded: 0, escalated: 0 };
+  const rows = await pool.query<{
+    id: string;
+    claim_id: string;
+    claim_no: string;
+    b24_task_id: string;
+    addressee_user_id: string;
+    created_at: Date;
+    reminded_at: Date | null;
+    escalated_at: Date | null;
+    test_mode: boolean;
+  }>(
+    `SELECT q.id, q.claim_id::text, c.claim_no, c.b24_task_id::text, q.addressee_user_id::text, q.created_at,
+            q.reminded_at, q.escalated_at, q.test_mode
+       FROM ork_agent_questions q
+       JOIN ork_claims c ON c.id = q.claim_id
+      WHERE q.status = 'open' AND c.archived_at IS NULL AND c.deleted_at IS NULL AND c.closed_at IS NULL`,
+  );
+  for (const q of rows.rows) {
+    const settings = await loadUserWorkSettings(pool, q.addressee_user_id);
+    if (!q.test_mode && !isWithinWorkHours(now, settings.workStart, settings.workEnd)) continue;
+    const remindAt = addWorkMinutes(q.created_at, ORK_QUESTION_REMIND_MINUTES, settings.workStart, settings.workEnd);
+    const escalateAt = addWorkMinutes(q.created_at, ORK_QUESTION_ESCALATE_MINUTES, settings.workStart, settings.workEnd);
+    let didRemind = false;
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const locked = await client.query<{ reminded_at: Date | null; escalated_at: Date | null }>(
+        `SELECT reminded_at, escalated_at FROM ork_agent_questions WHERE id = $1 AND status = 'open' FOR UPDATE`,
+        [q.id],
+      );
+      const row = locked.rows[0];
+      if (!row) {
+        await client.query("ROLLBACK");
+        continue;
+      }
+      if (!row.reminded_at && now.getTime() >= remindAt.getTime()) {
+        await client.query(`UPDATE ork_agent_questions SET reminded_at = NOW(), updated_at = NOW() WHERE id = $1`, [q.id]);
+        await client.query(
+          `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, payload)
+           VALUES ($1::uuid, 'agent_question_reminded', '', 'Система', $2::jsonb)`,
+          [q.claim_id, JSON.stringify({ question_id: q.id })],
+        );
+        await client.query(
+          `INSERT INTO ork_approver_reminder_inbox (user_id, claim_id, reminder_type, summary)
+           VALUES ($1::uuid, $2::uuid, 'agent_question', $3)`,
+          [q.addressee_user_id, q.claim_id, `Напоминание: ответьте на вопрос агента · №${q.claim_no}`],
+        );
+        stats.reminded += 1;
+        didRemind = true;
+      }
+      if (!row.escalated_at && now.getTime() >= escalateAt.getTime()) {
+        await client.query(`UPDATE ork_agent_questions SET escalated_at = NOW(), updated_at = NOW() WHERE id = $1`, [q.id]);
+        await client.query(
+          `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, payload)
+           VALUES ($1::uuid, 'agent_question_escalated', '', 'Система', $2::jsonb)`,
+          [q.claim_id, JSON.stringify({ question_id: q.id })],
+        );
+        await onOrkQuestionWaitingEscalation(client, q.id, q.claim_no, q.claim_id);
+        await enqueueAgentEvent(client, buildDeliveryId(q.id, "escalated"), "question.escalated", {
+          event: "question.escalated",
+          question_id: q.id,
+          claim_b24_task_id: Number(q.b24_task_id),
+          claim_no: q.claim_no,
+        });
+        stats.escalated += 1;
+      }
+      await client.query("COMMIT");
+    } catch (e) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw e;
+    } finally {
+      client.release();
+    }
+    if (didRemind) {
+      await enqueueAgentQuestionReminderMessenger(pool, q.id, `auto:${q.id}`);
+    }
+  }
+  return stats;
+}
+
 export function startOrkApprovalReminderWorker(pool: Pool, intervalMs = 60_000): { stop: () => void } {
   let running = false;
   const timer = setInterval(() => {
     if (running) return;
     running = true;
-    void runOrkApprovalRemindersOnce(pool)
+    void Promise.all([
+      runOrkApprovalRemindersOnce(pool),
+      runOrkAgentQuestionRemindersOnce(pool),
+      archiveExpiredKbEntries(pool).catch(() => 0),
+    ])
       .catch(() => console.error("ORK approval reminder worker: tick failed"))
       .finally(() => {
         running = false;

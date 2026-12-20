@@ -83,6 +83,27 @@ export async function onOrkApprovalOverdueResolved(db: Db, approvalId: string): 
   await resolveAdminTask(db, "ork_overdue", approvalId);
 }
 
+export async function onOrkQuestionWaitingEscalation(
+  db: Db,
+  questionId: string,
+  claimNo: string,
+  claimId: string,
+): Promise<void> {
+  await openAdminTask(
+    db,
+    "ork_question",
+    questionId,
+    `Агент ждёт ответа, №${claimNo}`,
+    "Откройте рекламацию и ответьте на вопрос агента или передайте его другому сотруднику",
+    `/ork/claims/${claimId}`,
+    "ork",
+  );
+}
+
+export async function onOrkQuestionEscalationResolved(db: Db, questionId: string): Promise<void> {
+  await resolveAdminTask(db, "ork_question", questionId);
+}
+
 export async function onAccessEmployeeInvited(db: Db, userId: string): Promise<void> {
   await openAdminTask(
     db,

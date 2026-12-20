@@ -4,6 +4,7 @@ export const ADMIN_TASK_KINDS = [
   "ork_review",
   "ork_delivery",
   "ork_overdue",
+  "ork_question",
   "access_invite",
 ] as const;
 

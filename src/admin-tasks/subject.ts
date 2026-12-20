@@ -17,6 +17,7 @@ export async function enrichAdminTasksWithSubjects(pool: Db, rows: AdminTaskRow[
     .map((r) => Number(r.dedupe_key))
     .filter((n) => Number.isFinite(n));
   const overdueIds = rows.filter((r) => r.kind === "ork_overdue").map((r) => r.dedupe_key);
+  const orkQuestionIds = rows.filter((r) => r.kind === "ork_question").map((r) => r.dedupe_key);
 
   const qTitles = new Map<string, string>();
   if (kbQuestionKeys.length) {
@@ -53,6 +54,14 @@ export async function enrichAdminTasksWithSubjects(pool: Db, rows: AdminTaskRow[
     );
     for (const row of r.rows) claimNos.set(row.id, row.claim_no);
   }
+  const questionClaimNos = new Map<string, string>();
+  if (orkQuestionIds.length) {
+    const r = await pool.query<{ id: string; claim_no: string }>(
+      `SELECT q.id, c.claim_no FROM ork_agent_questions q JOIN ork_claims c ON c.id = q.claim_id WHERE q.id = ANY($1::text[])`,
+      [orkQuestionIds],
+    );
+    for (const row of r.rows) questionClaimNos.set(row.id, row.claim_no);
+  }
 
   const accessNames = new Map<string, string>();
   if (accessKeys.length) {
@@ -87,6 +96,11 @@ export async function enrichAdminTasksWithSubjects(pool: Db, rows: AdminTaskRow[
         break;
       case "ork_overdue": {
         const no = claimNos.get(row.dedupe_key);
+        out.set(row.id, no ? `Рекламация №${no}` : row.title);
+        break;
+      }
+      case "ork_question": {
+        const no = questionClaimNos.get(row.dedupe_key);
         out.set(row.id, no ? `Рекламация №${no}` : row.title);
         break;
       }

@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from "pg";
 import type { OrkActor } from "./access";
 import { buildClaimVisibilitySql, userCanAccessClientGuid } from "./client-zone";
 import { userHasOpenApprovalOnClaimSql } from "./pending-approval-sql";
+import { userHasOpenAgentQuestionOnClaimSql } from "./pending-agent-question-sql";
 import { actorIncludesFactoryClaims, claimCategoryVisibleToExpert, expertClaimVisibilitySql } from "./expert-scope";
 
 type Db = Pool | PoolClient;
@@ -22,7 +23,17 @@ export async function loadOrkNavAccess(db: Db, userId: string, lkRole: string, o
         AND aa.decision IS NULL AND aa.closed_without_decision = FALSE`,
     [userId],
   );
-  const hasPending = Number(pending.rows[0]?.n ?? 0) > 0;
+  const pendingQ = await db.query<{ n: string }>(
+    `SELECT COUNT(*)::text AS n FROM ork_agent_questions q
+      JOIN ork_claims c ON c.id = q.claim_id
+     WHERE q.status = 'open' AND c.archived_at IS NULL AND c.deleted_at IS NULL
+       AND (q.addressee_user_id = $1::uuid OR EXISTS (
+         SELECT 1 FROM user_work_settings ws
+         WHERE ws.user_id = q.addressee_user_id AND ws.absent AND ws.deputy_user_id = $1::uuid
+       ))`,
+    [userId],
+  );
+  const hasPending = Number(pending.rows[0]?.n ?? 0) > 0 || Number(pendingQ.rows[0]?.n ?? 0) > 0;
   const orkTeam = Boolean(orkRole && ORK_FULL_ROLES.has(orkRole)) || lkRole === "admin";
   const canEnter =
     orkTeam || hasPending || canSettings || orkRole === "factory_coordinator" || orkRole === "project_expert";
@@ -83,7 +94,9 @@ export async function canViewClaim(
   }
   if (!actor.isOrkParticipant) {
     const open = await db.query(
-      `SELECT 1 FROM ork_claims c WHERE c.id = $1::uuid AND ${userHasOpenApprovalOnClaimSql("c.id", 2)}`,
+      `SELECT 1 FROM ork_claims c WHERE c.id = $1::uuid AND (
+        ${userHasOpenApprovalOnClaimSql("c.id", 2)} OR ${userHasOpenAgentQuestionOnClaimSql("c.id", 2)}
+      )`,
       [claim.id, actor.userId],
     );
     return (open.rowCount ?? 0) > 0;
@@ -114,7 +127,9 @@ export async function canCommentOnClaim(
     return canViewClaim(db, actor, claim);
   }
   const open = await db.query(
-    `SELECT 1 FROM ork_claims c WHERE c.id = $1::uuid AND ${userHasOpenApprovalOnClaimSql("c.id", 2)}`,
+    `SELECT 1 FROM ork_claims c WHERE c.id = $1::uuid AND (
+      ${userHasOpenApprovalOnClaimSql("c.id", 2)} OR ${userHasOpenAgentQuestionOnClaimSql("c.id", 2)}
+    )`,
     [claim.id, actor.userId],
   );
   return (open.rowCount ?? 0) > 0;

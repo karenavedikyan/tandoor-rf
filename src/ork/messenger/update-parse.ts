@@ -1,7 +1,12 @@
 export const ORK_CALLBACK_PAYLOAD = /^ork:(apr_[A-Za-z0-9]{8,40}):(ok|no|edit|skip)$/;
+export const ORK_QUESTION_CALLBACK = /^orkq:(aq_[A-Za-z0-9]{8,40}):(o[1-4]|own)$/;
 
 export function isOrkApprovalCallbackPayload(payload: string | null | undefined): boolean {
   return Boolean(payload && ORK_CALLBACK_PAYLOAD.test(payload.trim()));
+}
+
+export function isOrkAgentQuestionCallbackPayload(payload: string | null | undefined): boolean {
+  return Boolean(payload && ORK_QUESTION_CALLBACK.test(payload.trim()));
 }
 
 type Update =
@@ -29,7 +34,9 @@ export function parseOrkMaxUpdate(raw: unknown): Update {
     if (!cb || !userId || user?.is_bot === true) return { type: "ignored" };
     const callbackId = typeof cb.callback_id === "string" ? cb.callback_id.slice(0, 512) : "";
     const payload = typeof cb.payload === "string" ? cb.payload.trim().slice(0, 128) : "";
-    if (!callbackId || !isOrkApprovalCallbackPayload(payload)) return { type: "ignored" };
+    if (!callbackId || (!isOrkApprovalCallbackPayload(payload) && !isOrkAgentQuestionCallbackPayload(payload))) {
+      return { type: "ignored" };
+    }
     return { type: "callback", dedup: `ork:cb:${callbackId}`, userId, callbackId, payload, channelUserId: userId };
   }
   if (row.update_type === "message_created") {

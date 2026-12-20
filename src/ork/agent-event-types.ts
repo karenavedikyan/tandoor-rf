@@ -20,6 +20,44 @@ export type ClaimB24CommentAttachment = {
   kind: "image" | "document" | "other";
 };
 
+export type AgentQuestionAttachment = {
+  file_id: string;
+  name: string;
+  size: number;
+  mime: string;
+  kind: "image" | "document" | "other";
+};
+
+export type AgentQuestionAnsweredEvent = {
+  event: "question.answered";
+  question_id: string;
+  claim_b24_task_id: number;
+  claim_no: string;
+  kind: "decision" | "client_text";
+  option_key: string | null;
+  option_label: string | null;
+  answer_text: string;
+  attachments: AgentQuestionAttachment[];
+  answered_by: { name: string; b24_user_id: number | null };
+  channel: "lk" | "max" | "telegram";
+  remember: boolean;
+  test_mode: boolean;
+};
+
+export type AgentQuestionReassignedEvent = {
+  event: "question.reassigned";
+  question_id: string;
+  from: { name: string };
+  to: { name: string };
+};
+
+export type AgentQuestionEscalatedEvent = {
+  event: "question.escalated";
+  question_id: string;
+  claim_b24_task_id: number;
+  claim_no: string;
+};
+
 export type ClaimB24CommentEvent = {
   event: "claim.b24_comment";
   claim_b24_task_id: number;

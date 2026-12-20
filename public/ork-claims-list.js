@@ -29,6 +29,34 @@
     { id: "rep", label: "Доля повторов" },
   ];
 
+  function renderAgentQuestionBanner(esc, items) {
+    if (!items || !items.length) return "";
+    var rows = items
+      .map(function (it) {
+        var action = it.kind === "client_text" ? "выбрать текст клиенту" : "ответить на вопрос";
+        return (
+          '<a class="ork-cl-aq-banner__item" href="/ork/claims/' +
+          esc(it.claim_id) +
+          '"><span class="ork-cl-aq-banner__line1">№' +
+          esc(it.claim_no) +
+          " · " +
+          esc(action) +
+          '</span><span class="ork-cl-aq-banner__line2">' +
+          esc(it.question_preview || "") +
+          "</span></a>"
+        );
+      })
+      .join("");
+    return (
+      '<section class="ork-cl-aq-banner" aria-label="Вопросы агента">' +
+      '<p class="ork-cl-aq-banner__title">Агент ждёт ответа · ' +
+      items.length +
+      "</p>" +
+      rows +
+      "</section>"
+    );
+  }
+
   var ui = {
     panel: null, colPop: null, colPopAnchor: null, colsDraft: null, escBound: false,
     fpGroupsOpen: false, fpFieldPick: null, fpSearch: "", docClickBound: false, colPopLayoutBound: false,
@@ -750,7 +778,14 @@
           sessionStorage.removeItem("orkListFlash");
         }
       } catch (e) { /* ignore */ }
-      return ctx.request("/api/ork/claims").then(function (data) {
+      return Promise.all([
+        ctx.request("/api/ork/claims"),
+        ctx.request("/api/ork/agent-questions/open").catch(function () {
+          return { items: [] };
+        }),
+      ]).then(function (parts) {
+        var data = parts[0];
+        data.open_agent_questions = (parts[1] && parts[1].items) || [];
         var store = readStore();
         window.OrkClaimsList.render(ctx, data);
       });
@@ -1027,7 +1062,8 @@
 
         var flash = ui.listFlash ? '<p class="ork-claim-flash" role="status">' + esc(ui.listFlash) + "</p>" : "";
         if (ui.listFlash) ui.listFlash = "";
-        root.innerHTML = newForm + flash + toolbar + body + overlays;
+        var aqBanner = renderAgentQuestionBanner(esc, data.open_agent_questions);
+        root.innerHTML = newForm + flash + aqBanner + toolbar + body + overlays;
         removeColPopoverPortal();
         if (ui.colPop && ui.colPopAnchor === "header" && state.view === "list") {
           window.OrkClaimsList.mountColPopoverPortal(ctx, state, fields, fieldsCtx, root);

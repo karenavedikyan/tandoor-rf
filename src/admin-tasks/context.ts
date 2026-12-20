@@ -408,6 +408,46 @@ async function orkOverdueContext(pool: Db, row: AdminTaskRow): Promise<AdminTask
   };
 }
 
+async function orkQuestionContext(pool: Db, row: AdminTaskRow): Promise<AdminTaskContext> {
+  const r = await pool.query<{
+    question: string;
+    claim_no: string;
+    claim_id: string;
+    addressee_name: string;
+    created_at: Date;
+    escalated_at: Date | null;
+  }>(
+    `SELECT q.question, c.claim_no, c.id::text AS claim_id, u.full_name AS addressee_name, q.created_at, q.escalated_at
+       FROM ork_agent_questions q
+       JOIN ork_claims c ON c.id = q.claim_id
+       JOIN users u ON u.id = q.addressee_user_id
+      WHERE q.id = $1`,
+    [row.dedupe_key],
+  );
+  const q = r.rows[0];
+  return {
+    why: "Агент ОРК задал вопрос сотруднику и ждёт ответа дольше двух часов рабочего времени.",
+    facts: [
+      { label: "Рекламация", value: q ? `№${q.claim_no}` : row.title },
+      { label: "Адресат", value: q?.addressee_name?.trim() || "—" },
+      { label: "Вопрос задан", value: fmtWhen(q?.created_at ?? null) },
+      { label: "Эскалация", value: fmtWhen(q?.escalated_at ?? null) },
+    ],
+    quote: q?.question ? { label: "Вопрос агента", text: q.question } : null,
+    ext_link: null,
+    question: "Ответить или передать вопрос другому сотруднику?",
+    actions: [
+      {
+        code: "open_claim",
+        label: "Открыть рекламацию",
+        after: "Карточка рекламации с блоком вопроса агента.",
+        type: "go",
+        href: q ? `/ork/claims/${q.claim_id}` : row.path,
+      },
+    ],
+  };
+}
+
 async function accessInviteContext(pool: Db, row: AdminTaskRow): Promise<AdminTaskContext> {
   const u = await pool.query<{ full_name: string; email: string; role: string; created_at: Date }>(
     `SELECT full_name, email, role, created_at FROM users WHERE id = $1::uuid`,
@@ -440,7 +480,13 @@ async function accessInviteContext(pool: Db, row: AdminTaskRow): Promise<AdminTa
 
 export async function buildAdminTaskContext(pool: Db, row: AdminTaskRow): Promise<AdminTaskContext | null> {
   if (row.status !== "open") return null;
-  if (!isUuidDedupeKey(row.dedupe_key) && row.kind !== "ork_review" && row.kind !== "ork_delivery" && row.kind !== "ork_overdue") {
+  if (
+    !isUuidDedupeKey(row.dedupe_key) &&
+    row.kind !== "ork_review" &&
+    row.kind !== "ork_delivery" &&
+    row.kind !== "ork_overdue" &&
+    row.kind !== "ork_question"
+  ) {
     return null;
   }
   switch (row.kind) {
@@ -454,6 +500,8 @@ export async function buildAdminTaskContext(pool: Db, row: AdminTaskRow): Promis
       return orkDeliveryContext(pool);
     case "ork_overdue":
       return orkOverdueContext(pool, row);
+    case "ork_question":
+      return orkQuestionContext(pool, row);
     case "access_invite":
       return isUuidDedupeKey(row.dedupe_key) ? accessInviteContext(pool, row) : null;
     default:

@@ -19,6 +19,10 @@ export type KbEntryRow = {
   created_by: string | null;
   created_at: Date;
   updated_at: Date;
+  valid_until: Date | null;
+  origin: string;
+  used_count: number;
+  last_used_at: Date | null;
 };
 
 function parseFields(raw: unknown): Record<string, unknown> {
@@ -40,6 +44,10 @@ function rowToEntry(row: Record<string, unknown>): KbEntryRow {
     created_by: row.created_by ? String(row.created_by) : null,
     created_at: row.created_at as Date,
     updated_at: row.updated_at as Date,
+    valid_until: row.valid_until ? (row.valid_until as Date) : null,
+    origin: String(row.origin ?? "librarian"),
+    used_count: Number(row.used_count ?? 0),
+    last_used_at: row.last_used_at ? (row.last_used_at as Date) : null,
   };
 }
 
@@ -60,7 +68,11 @@ export function serializeEntry(row: KbEntryRow, opts: { forAgent?: boolean } = {
     merged_count: row.merged_count,
     created_at: row.created_at.toISOString(),
     updated_at: row.updated_at.toISOString(),
+    origin: row.origin,
+    used_count: row.used_count,
+    last_used_at: row.last_used_at ? row.last_used_at.toISOString() : null,
   };
+  if (row.valid_until) base.valid_until = row.valid_until.toISOString().slice(0, 10);
   if (opts.forAgent || entryIsUnconfirmed(row.status)) {
     base.unconfirmed = entryIsUnconfirmed(row.status);
   }
@@ -217,7 +229,8 @@ export async function loadUploadForAgent(db: Db, uploadId: string) {
 
 export async function listAgentQueue(db: Db, publicOrigin: string) {
   const r = await db.query(
-    `SELECT u.id::text, u.kind, u.name, u.url, u.note_text, u.mime_type, u.byte_size, u.created_at
+    `SELECT u.id::text, u.kind, u.name, u.url, u.note_text, u.mime_type, u.byte_size, u.created_at,
+            u.upload_origin, u.agent_question_id
        FROM kb_uploads u
       WHERE u.state = 'queue' AND (u.blocked_by_question_id IS NULL)
       ORDER BY u.created_at ASC
@@ -230,7 +243,9 @@ export async function listAgentQueue(db: Db, publicOrigin: string) {
       kind: row.kind,
       name: row.name,
       created_at: (row.created_at as Date).toISOString(),
+      origin: row.upload_origin ?? "lk",
     };
+    if (row.agent_question_id) item.question_id = row.agent_question_id;
     if (row.kind === "note") item.note_text = row.note_text;
     if (row.kind === "link") item.url = row.url;
     if (row.kind === "file") {
@@ -248,7 +263,7 @@ export async function setUploadResult(
   state: string,
   result: string | null,
 ): Promise<void> {
-  if (!["done", "ask", "conf", "queue"].includes(state)) throw new KbValidationError("Недопустимый state.");
+  if (!["done", "ask", "conf", "queue", "skipped"].includes(state)) throw new KbValidationError("Недопустимый state.");
   const r = await db.query(
     `UPDATE kb_uploads SET state = $2, result_text = $3, updated_at = NOW() WHERE id = $1::uuid`,
     [uploadId, state, result],
@@ -372,6 +387,13 @@ function assertEntryType(type: string): void {
   if (!allEntryTypes().includes(type)) throw new KbValidationError("Недопустимый раздел записи.");
 }
 
+function parseValidUntil(raw: unknown): Date | null {
+  if (raw === undefined || raw === null || raw === "") return null;
+  const s = String(raw).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) throw new KbValidationError("valid_until: дата YYYY-MM-DD.");
+  return new Date(`${s}T12:00:00.000Z`);
+}
+
 export async function createEntryFromAgent(
   db: Db,
   input: {
@@ -383,6 +405,8 @@ export async function createEntryFromAgent(
     tags?: string[];
     uploadId?: string | null;
     webSource?: { name: string; url: string } | null;
+    validUntil?: string | null;
+    origin?: string | null;
   },
 ): Promise<string> {
   assertEntryType(input.type);
@@ -408,9 +432,24 @@ export async function createEntryFromAgent(
         }
       }
     }
+    let entryStatus = "draft";
+    let entryOrigin = input.origin === "staff_answer" ? "staff_answer" : "librarian";
+    let skipDraftAdminTask = false;
+    if (input.uploadId) {
+      const upO = await work.query<{ upload_origin: string }>(
+        `SELECT upload_origin FROM kb_uploads WHERE id = $1::uuid`,
+        [input.uploadId],
+      );
+      if (upO.rows[0]?.upload_origin === "agent_question") {
+        entryStatus = "approved";
+        entryOrigin = "staff_answer";
+        skipDraftAdminTask = true;
+      }
+    }
+    const validUntil = parseValidUntil(input.validUntil);
     const ins = await work.query<{ id: string }>(
-      `INSERT INTO kb_entries (title, body_text, fields, entry_type, departments, tags, status)
-       VALUES ($1, $2, $3::jsonb, $4, $5::text[], $6::text[], 'draft')
+      `INSERT INTO kb_entries (title, body_text, fields, entry_type, departments, tags, status, origin, valid_until)
+       VALUES ($1, $2, $3::jsonb, $4, $5::text[], $6::text[], $7, $8, $9)
        RETURNING id::text`,
       [
         title,
@@ -419,6 +458,9 @@ export async function createEntryFromAgent(
         input.type,
         input.departments ?? [],
         input.tags ?? [],
+        entryStatus,
+        entryOrigin,
+        validUntil,
       ],
     );
     const entryId = ins.rows[0]!.id;
@@ -451,7 +493,7 @@ export async function createEntryFromAgent(
       );
     }
     await work.query("COMMIT");
-    await onKbDraftEntry(work, entryId, title);
+    if (!skipDraftAdminTask) await onKbDraftEntry(work, entryId, title);
     return entryId;
   } catch (e) {
     await work.query("ROLLBACK").catch(() => {});
@@ -471,6 +513,7 @@ export async function patchEntry(
     type?: string;
     departments?: string[];
     tags?: string[];
+    validUntil?: string | null;
   },
   authorLabel: string,
   authorUserId: string | null,
@@ -494,6 +537,7 @@ export async function patchEntry(
   if (patch.type !== undefined) add("entry_type", patch.type);
   if (patch.departments !== undefined) add("departments", patch.departments);
   if (patch.tags !== undefined) add("tags", patch.tags);
+  if (patch.validUntil !== undefined) add("valid_until", patch.validUntil ? parseValidUntil(patch.validUntil) : null);
   if (opts.allowStatus && opts.status) add("status", opts.status);
   await db.query(`UPDATE kb_entries SET ${sets.join(", ")} WHERE id = $1::uuid`, params);
   await bumpVersion(db, entryId, authorLabel, authorUserId, "Изменение записи");
@@ -586,7 +630,7 @@ export async function createQuestion(
     hint?: string | null;
   },
 ): Promise<string> {
-  const kinds = ["conflict", "dup", "private", "web"];
+  const kinds = ["conflict", "dup", "private", "web", "stale"];
   if (!kinds.includes(input.kind)) throw new KbValidationError("Недопустимый тип вопроса.");
   const r = await db.query<{ id: string }>(
     `INSERT INTO kb_questions (kind, title, entry_id, upload_id, variant_a, variant_b, url, hint_text, state)
@@ -656,7 +700,9 @@ export async function decideQuestion(
      WHERE id = $1::uuid`,
     [questionId, result, comment, adminId],
   );
-  if (row.upload_id && row.kind === "private" && decision === "accepted") {
+  if (row.kind === "stale" && row.entry_id && decision === "accepted") {
+    await archiveEntry(db, String(row.entry_id), adminId);
+  } else if (row.upload_id && row.kind === "private" && decision === "accepted") {
     await db.query(
       `UPDATE kb_uploads SET blocked_by_question_id = NULL, state = 'queue', updated_at = NOW() WHERE id = $1::uuid`,
       [row.upload_id],
@@ -674,4 +720,44 @@ export async function decideQuestion(
 export async function countOpenQuestions(db: Db): Promise<number> {
   const r = await db.query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM kb_questions WHERE state = 'open'`);
   return Number(r.rows[0]?.n ?? 0);
+}
+
+export async function confirmStaffAnswerEntry(db: Db, entryId: string, uploadId: string): Promise<void> {
+  const entry = await getEntryById(db, entryId);
+  if (!entry) throw new KbError(404, "NOT_FOUND", "Запись не найдена.");
+  const up = await loadUploadForAgent(db, uploadId);
+  if (!up) throw new KbError(404, "NOT_FOUND", "Загрузка не найдена.");
+  await db.query(
+    `INSERT INTO kb_entry_sources (entry_id, kind, name, url, author_label, author_user_id, upload_id)
+     SELECT $1::uuid, 'note', name, url, $2, author_user_id, id::uuid FROM kb_uploads WHERE id = $3::uuid`,
+    [entryId, KB_LIBRARIAN_AUTHOR, uploadId],
+  );
+  await db.query(
+    `UPDATE kb_uploads SET state = 'done', updated_at = NOW() WHERE id = $1::uuid`,
+    [uploadId],
+  );
+  await bumpVersion(db, entryId, KB_LIBRARIAN_AUTHOR, null, "Ответ сотрудника совпал по смыслу, повтор не создан");
+}
+
+export async function incrementEntryUsed(db: Db, entryId: string): Promise<void> {
+  const r = await db.query(
+    `UPDATE kb_entries SET used_count = used_count + 1, last_used_at = NOW(), updated_at = NOW()
+      WHERE id = $1::uuid AND status = 'approved'`,
+    [entryId],
+  );
+  if (!r.rowCount) throw new KbError(404, "NOT_FOUND", "Запись не найдена или недоступна.");
+}
+
+export async function archiveExpiredKbEntries(db: Db): Promise<number> {
+  const r = await db.query<{ id: string }>(
+    `UPDATE kb_entries SET status = 'archive', updated_at = NOW()
+      WHERE status = 'approved'
+        AND valid_until IS NOT NULL
+        AND valid_until < (NOW() AT TIME ZONE 'Europe/Moscow')::date
+      RETURNING id::text`,
+  );
+  for (const row of r.rows) {
+    await bumpVersion(db, row.id, KB_LIBRARIAN_AUTHOR, null, "Срок действия истёк");
+  }
+  return r.rowCount ?? 0;
 }

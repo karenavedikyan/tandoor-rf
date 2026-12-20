@@ -14,10 +14,10 @@ export function resolveMigrationsDir(): string {
   return path.join(process.cwd(), "server", "migrations");
 }
 
-function listMigrationFiles(dir: string): string[] {
+export function listMigrationFiles(dir: string): string[] {
   return fs
     .readdirSync(dir)
-    .filter((name) => name.endsWith(".sql"))
+    .filter((name) => name.endsWith(".sql") && !name.endsWith(".down.sql"))
     .sort();
 }
 
