@@ -11,6 +11,7 @@
   var esc = shell.escapeHtml;
   var ORIGIN = window.location.origin;
   var pollTimer = null;
+  var scrollLogToBottomNext = false;
 
   var st = {
     agents: [],
@@ -270,7 +271,7 @@
       sub +
       "</span></div>" +
       (showMenu
-        ? '<div class="ac-mw"><button type="button" class="ac-ib" data-ac-menu="1" aria-expanded="' +
+        ? '<div class="ac-mw"><button type="button" class="ac-ib" data-ac-menu="1" aria-label="Меню" aria-expanded="' +
           (st.menu ? "true" : "false") +
           '">' +
           ico("ellipsis") +
@@ -300,7 +301,8 @@
   function modalHtml() {
     if (!st.modal) return "";
     var err = st.err ? '<p class="ac-err" role="alert">' + esc(st.err) + "</p>" : "";
-    var x = '<button type="button" class="ac-ib ac-x" data-ac-close="1">' + ico("x") + "</button>";
+    var x =
+      '<button type="button" class="ac-ib ac-x" data-ac-close="1" aria-label="Закрыть">' + ico("x") + "</button>";
     var title = "";
     var body = "";
     var m = st.modal;
@@ -321,11 +323,15 @@
               return (
                 '<label class="ac-ck' +
                 (on ? " on" : "") +
-                '"><input type="checkbox" data-ac-gpick="' +
+                '"><span class="ac-ava ac-ava-sm">' +
+                ico("bot") +
+                '</span><input type="checkbox" data-ac-gpick="' +
                 esc(a.code) +
                 '"' +
                 (on ? " checked" : "") +
-                '><span class="ac-ckn">' +
+                '><span class="ac-box">' +
+                (on ? ico("check") : "") +
+                '</span><span class="ac-ckn">' +
                 esc(a.name) +
                 "</span></label>"
               );
@@ -335,7 +341,7 @@
       body =
         '<form class="ac-f" data-ac-gform="1"><label class="ac-fg"><span>Название</span><input id="ac-gname" type="text" maxlength="40" value="' +
         esc(st.name) +
-        '"></label><div class="ac-fg"><span>Кто в группе</span><div class="ac-cks">' +
+        '"></label><div class="ac-fg"><span>Кто в группе</span><div class="ac-cks" role="group" aria-label="Состав группы">' +
         picks +
         "</div></div>" +
         err +
@@ -349,7 +355,7 @@
         esc(m.why) +
         '</p><code class="ac-code" data-testid="ac-key">' +
         esc(m.value) +
-        '</code><p class="ac-note">Ключ показывается один раз. Агенты из интерфейса читают сообщения только через GET /api/agent-chat/v1/messages — вебхука у них нет. Не вставляйте ключ в переписку.</p><div class="ac-acts"><button type="button" data-ac-copy="1">' +
+        '</code><p class="ac-note">Ключ показывается один раз. Агенты из интерфейса читают сообщения только через GET /api/agent-chat/v1/messages — вебхука у них нет. Не вставляйте ключ в переписку.</p><div class="ac-acts"><button type="button" class="ac-btn-ico" data-ac-copy="1">' +
         ico(m.copied ? "check" : "copy") +
         (m.copied ? "Скопировано" : "Скопировать") +
         '</button><button type="button" class="primary" data-ac-keydone="1">Готово</button></div></div>';
@@ -407,19 +413,80 @@
     ta.style.height = Math.min(140, ta.scrollHeight) + "px";
   }
 
-  function paint(focusSel) {
-    rootEl.innerHTML = screenHtml();
+  function capturePaintRestore() {
+    var ae = document.activeElement;
+    var inRoot = ae && rootEl.contains(ae);
+    var inModal = Boolean(ae && ae.closest && ae.closest(".ac-modal"));
+    var ta = document.getElementById("ac-in");
+    var lg = document.getElementById("ac-log");
+    return {
+      focusEl: inRoot ? ae : null,
+      focusInModal: inModal,
+      taStart: ta && ae === ta ? ta.selectionStart : null,
+      taEnd: ta && ae === ta ? ta.selectionEnd : null,
+      logTop: lg ? lg.scrollTop : null,
+      logAtBottom: lg ? lg.scrollHeight - lg.scrollTop - lg.clientHeight < 48 : false,
+    };
+  }
+
+  function restoreFocusAfterPaint(saved, focusSel) {
+    if (focusSel) {
+      var target = rootEl.querySelector(focusSel);
+      if (target) target.focus();
+      return;
+    }
+    if (!saved || !saved.focusEl || saved.focusInModal) return;
+    if (saved.focusEl.id === "ac-in") {
+      if (!wide()) return;
+      if (!saved.focusEl.isConnected) {
+        var ta = document.getElementById("ac-in");
+        if (!ta) return;
+        ta.focus();
+        if (saved.taStart != null && saved.taEnd != null) ta.setSelectionRange(saved.taStart, saved.taEnd);
+        return;
+      }
+      saved.focusEl.focus();
+      if (saved.taStart != null && saved.taEnd != null) saved.focusEl.setSelectionRange(saved.taStart, saved.taEnd);
+      return;
+    }
+    if (saved.focusEl.isConnected) saved.focusEl.focus();
+  }
+
+  function paint(focusSel, opts) {
+    opts = opts || {};
+    var preserve = Boolean(opts.preserve);
+    var saved = preserve ? capturePaintRestore() : null;
+    var keepModal = preserve && st.modal;
+    var modalNode = keepModal ? rootEl.querySelector(".ac-modal") : null;
+    if (modalNode) modalNode.remove();
+
+    if (keepModal && modalNode) {
+      var toast =
+        st.toast && !st.modal
+          ? '<div class="ac-toast" id="ac-toast" role="status">' + ico("check") + "<span>" + esc(st.toast) + "</span></div>"
+          : "";
+      rootEl.innerHTML =
+        '<div class="ac-shell is-' + st.pane + '" id="ac-shell">' + navHtml() + chatHtml() + toast + "</div>";
+      rootEl.appendChild(modalNode);
+    } else {
+      rootEl.innerHTML = screenHtml();
+    }
+
     document.body.classList.add("ac-screen");
     document.body.classList.toggle("ac-chat-mobile-full", !wide() && st.pane === "chat");
     if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
     fit();
     grow();
     var lg = document.getElementById("ac-log");
-    if (lg) lg.scrollTop = lg.scrollHeight;
-    if (focusSel) {
-      var el = rootEl.querySelector(focusSel);
-      if (el) el.focus();
+    if (lg) {
+      if (scrollLogToBottomNext || !preserve || (saved && saved.logAtBottom)) {
+        lg.scrollTop = lg.scrollHeight;
+      } else if (saved && saved.logTop != null) {
+        lg.scrollTop = saved.logTop;
+      }
     }
+    scrollLogToBottomNext = false;
+    restoreFocusAfterPaint(saved, focusSel);
   }
 
   function wide() {
@@ -483,10 +550,22 @@
     });
   }
 
-  function refresh() {
-    return refreshState().then(loadMessages).then(markRead).then(refreshState).then(function () {
-      paint(wide() || st.pane === "chat" ? "#ac-in" : "");
-    });
+  function refresh(opts) {
+    opts = opts || {};
+    return refreshState()
+      .then(loadMessages)
+      .then(markRead)
+      .then(refreshState)
+      .then(function () {
+        if (opts.background) {
+          paint(null, { preserve: true });
+          return;
+        }
+        if (opts.scrollBottom) scrollLogToBottomNext = true;
+        var focus = opts.focus;
+        if (focus === undefined) focus = wide() || st.pane === "chat" ? "#ac-in" : "";
+        paint(focus || null);
+      });
   }
 
   function apiMutate(path, options) {
@@ -506,7 +585,9 @@
     if (kindOf(st.sel) === "group") body.room = codeOf(st.sel);
     else body.agent = codeOf(st.sel);
     st.draft = "";
-    return apiMutate("/api/admin/agent-chat/messages", { method: "POST", headers: jsonHeaders(), body: body }).then(refresh);
+    return apiMutate("/api/admin/agent-chat/messages", { method: "POST", headers: jsonHeaders(), body: body }).then(function () {
+      return refresh({ scrollBottom: true, focus: wide() || st.pane === "chat" ? "#ac-in" : "" });
+    });
   }
 
   document.addEventListener("input", function (e) {
@@ -524,7 +605,15 @@
     if (d.acGpick) {
       if (e.target.checked) st.pick.push(d.acGpick);
       else st.pick = st.pick.filter(function (x) { return x !== d.acGpick; });
-      paint("[data-ac-gpick=\"" + d.acGpick + "\"]");
+      var lbl = e.target.closest && e.target.closest(".ac-ck");
+      if (lbl) {
+        lbl.classList.toggle("on", e.target.checked);
+        var box = lbl.querySelector(".ac-box");
+        if (box) {
+          box.innerHTML = e.target.checked ? ico("check") : "";
+          if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: box });
+        }
+      }
     }
   });
 
@@ -538,9 +627,9 @@
       });
     }
     if (e.key === "Escape") {
-      if (st.modal && st.modal.t !== "key") {
+      if (st.modal) {
         closeModal();
-        paint("#ac-in");
+        paint(wide() || st.pane === "chat" ? "#ac-in" : "");
       } else if (st.menu) {
         hideMenu();
         paint('[data-ac-menu="1"]');
@@ -765,7 +854,7 @@
       .then(function () {
         if (!pollTimer) pollTimer = setInterval(function () {
           if (document.hidden) return;
-          refresh().catch(function () {});
+          refresh({ background: true }).catch(function () {});
         }, 12000);
       })
       .catch(function (err) {

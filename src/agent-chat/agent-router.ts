@@ -166,7 +166,7 @@ export function createAgentChatAgentRouter(): express.Router {
       const roomCode = String(body.room ?? "").trim();
       if (!roomCode) throw new AgentChatValidationError("Укажите room.");
       const room = await getRoomByCode(pool, roomCode);
-      if (!room || !(await agentIsRoomMember(pool, agent.id, roomCode, { includeArchived: true }))) {
+      if (!room || !(await agentIsRoomMember(pool, agent.id, roomCode, { includeInactive: true }))) {
         throw new AgentChatNotFoundError();
       }
       if (room.archived_at || room.deleted_at) throw new AgentChatGoneError("Группа удалена.");

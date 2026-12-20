@@ -676,6 +676,12 @@ export async function adminDeleteGroup(db: Db, groupId: string): Promise<void> {
   );
   const room = roomR.rows[0];
   if (!room || room.deleted_at || room.archived_at) throw new AgentChatNotFoundError();
+  await db.query(
+    `DELETE FROM agent_chat_deliveries d
+      USING agent_chat_messages m
+     WHERE d.message_id = m.id AND m.room_id = $1::uuid AND d.status = 'queued'`,
+    [groupId],
+  );
   await db.query(`UPDATE agent_chat_rooms SET deleted_at = NOW() WHERE id = $1::uuid`, [groupId]);
 }
 
@@ -699,13 +705,13 @@ export async function agentIsRoomMember(
   db: Db,
   agentId: string,
   roomCode: string,
-  opts?: { includeArchived?: boolean },
+  opts?: { includeInactive?: boolean },
 ): Promise<boolean> {
-  const archivedSql = opts?.includeArchived ? "" : "AND r.archived_at IS NULL";
+  const activeSql = opts?.includeInactive ? "" : `AND r.deleted_at IS NULL AND r.archived_at IS NULL`;
   const r = await db.query<{ ok: string }>(
     `SELECT '1' AS ok FROM agent_chat_room_members rm
       JOIN agent_chat_rooms r ON r.id = rm.room_id
-     WHERE rm.agent_id = $1::uuid AND r.code = $2 AND r.deleted_at IS NULL ${archivedSql}`,
+     WHERE rm.agent_id = $1::uuid AND r.code = $2 ${activeSql}`,
     [agentId, roomCode],
   );
   return Boolean(r.rows[0]);
@@ -794,7 +800,7 @@ export async function agentPostMessage(
       const roomCode = input.roomCode?.trim();
       if (!roomCode) throw new Error("room");
       const room = await getRoomByCode(client, roomCode);
-      if (!room || !(await agentIsRoomMember(client, agent.id, roomCode, { includeArchived: true }))) {
+      if (!room || !(await agentIsRoomMember(client, agent.id, roomCode, { includeInactive: true }))) {
         throw new AgentChatNotFoundError();
       }
       assertRoomPostable(room);

@@ -187,6 +187,39 @@ describe("agent chat part 1", { concurrency: false }, () => {
     assert.match(post.body.error.message, /удалена/i);
   });
 
+  it("agent gets 422 when posting to ui-deleted group; queued deliveries cleared", async () => {
+    const created = await request(app)
+      .post("/api/admin/agent-chat/groups")
+      .set(headers(adminCookie))
+      .send({ name: "На удаление", members: ["ork", "kb"] });
+    assert.equal(created.status, 201);
+    const code = created.body.code as string;
+
+    const grpMsg = await request(app)
+      .post("/api/admin/agent-chat/messages")
+      .set(headers(adminCookie))
+      .send({ room: code, text: "Перед удалением группы" });
+    assert.equal(grpMsg.status, 201);
+
+    await request(app)
+      .delete(`/api/admin/agent-chat/groups/${created.body.id}`)
+      .set(headers(adminCookie));
+
+    const post = await request(app)
+      .post("/api/agent-chat/v1/messages")
+      .set(agentHeaders(ORK_KEY))
+      .send({ channel: "room", room: code, text: "после удаления" });
+    assert.equal(post.status, 422);
+    assert.match(post.body.error.message, /удалена/i);
+
+    const dmList = await request(app)
+      .get("/api/admin/agent-chat/messages?agent=ork")
+      .set(headers(adminCookie));
+    const gone = dmList.body.items.find((m: { text: string }) => m.text === "Перед удалением группы");
+    assert.ok(gone);
+    assert.notEqual(gone.delivery_status, "queued");
+  });
+
   it("admin posts to dm and room; validates text", async () => {
     const empty = await request(app)
       .post("/api/admin/agent-chat/messages")

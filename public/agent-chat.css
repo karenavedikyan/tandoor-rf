@@ -654,6 +654,41 @@
 .ac-ck input {
   position: absolute;
   opacity: 0;
+  pointer-events: none;
+}
+.ac-ava-sm {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+}
+.ac-ava-sm svg {
+  width: 18px;
+  height: 18px;
+}
+.ac-box {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-left: auto;
+  border: 2px solid var(--line);
+  border-radius: 6px;
+  flex-shrink: 0;
+  color: var(--surface);
+  background: transparent;
+}
+.ac-ck.on .ac-box {
+  border-color: var(--green);
+  background: var(--green);
+}
+.ac-box svg {
+  width: 14px;
+  height: 14px;
+}
+.ac-root .ac-acts button.ac-btn-ico {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 .ac-code {
   display: block;
