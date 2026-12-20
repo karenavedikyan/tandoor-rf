@@ -7,6 +7,8 @@ const logic = require("../../public/agent-chat-logic.js") as {
   kindOf: (k: string) => string;
   codeOf: (k: string) => string;
   pluralAgents: (n: number) => string;
+  selectConversation: (state: { sel: string; draft: string }, nextSel: string) => { changed: boolean; draftCleared: boolean };
+  mobileShellLayout: (pane: string, viewportWide: boolean) => { shellClass: string; mobileFull: boolean };
   deliveryFoot: (
     m: {
       author: { kind: string };
@@ -32,6 +34,50 @@ describe("agent chat logic (public/agent-chat-logic.js)", () => {
     assert.equal(logic.kindOf("dm:ork"), "dm");
     assert.equal(logic.codeOf("dm:ork"), "ork");
     assert.equal(logic.kindOf("group:general"), "group");
+  });
+
+  it("selectConversation clears draft on any selection change", () => {
+    const state = { sel: "dm:a", draft: "черновик" };
+    const same = logic.selectConversation(state, "dm:a");
+    assert.equal(same.changed, false);
+    assert.equal(same.draftCleared, false);
+    assert.equal(state.draft, "черновик");
+
+    const manual = logic.selectConversation(state, "dm:b");
+    assert.equal(manual.draftCleared, true);
+    assert.equal(state.draft, "");
+    assert.equal(state.sel, "dm:b");
+
+    state.draft = "новый текст";
+    const afterAgent = logic.selectConversation(state, "dm:new-agent");
+    assert.equal(afterAgent.draftCleared, true);
+    assert.equal(state.draft, "");
+
+    state.draft = "группа";
+    const afterGroup = logic.selectConversation(state, "group:ops");
+    assert.equal(afterGroup.draftCleared, true);
+    assert.equal(state.sel, "group:ops");
+
+    state.draft = "удаление";
+    const afterDelete = logic.selectConversation(state, "");
+    assert.equal(afterDelete.draftCleared, true);
+    assert.equal(state.sel, "");
+    assert.equal(state.draft, "");
+  });
+
+  it("mobileShellLayout toggles fullscreen class without repaint", () => {
+    assert.deepEqual(logic.mobileShellLayout("chat", false), {
+      shellClass: "ac-shell is-chat",
+      mobileFull: true,
+    });
+    assert.deepEqual(logic.mobileShellLayout("chat", true), {
+      shellClass: "ac-shell is-chat",
+      mobileFull: false,
+    });
+    assert.deepEqual(logic.mobileShellLayout("list", false), {
+      shellClass: "ac-shell is-list",
+      mobileFull: false,
+    });
   });
 
   it("shows delivered status for group message in dm thread", () => {

@@ -102,6 +102,18 @@
     return false;
   }
 
+  function shouldShowClaimDueHead(lifecycleMode, closedAt) {
+    if (lifecycleMode === "archived" || lifecycleMode === "deleted") return true;
+    if (closedAt) return false;
+    return true;
+  }
+
+  function formatClaimPageTitle(claimNo, clientName) {
+    var base = "№" + String(claimNo || "");
+    var client = String(clientName || "").trim();
+    return client ? base + " · " + client : base;
+  }
+
   function trimTrailingDots(text) {
     return String(text || "").trim().replace(/\.+$/, "");
   }
@@ -383,6 +395,8 @@
     expertTurnForViewer: expertTurnForViewer,
     stageSubTitle: stageSubTitle,
     shouldOmitStageLine: shouldOmitStageLine,
+    shouldShowClaimDueHead: shouldShowClaimDueHead,
+    formatClaimPageTitle: formatClaimPageTitle,
     approvalWaitingAlsoNames: approvalWaitingAlsoNames,
     closedWhatLine: closedWhatLine,
   };

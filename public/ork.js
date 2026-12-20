@@ -2557,11 +2557,12 @@
     return p === "analysis" || p === "docs" ? p : "work";
   }
 
-  function claimDueHeadHtml(due, slaState, lifecycleMode) {
+  function claimDueHeadHtml(due, slaState, lifecycleMode, closed) {
     if (lifecycleMode === "archived") return '<span class="ork-chip ork-chip--muted">Архив</span>';
     if (lifecycleMode === "deleted") {
       return '<span class="ork-chip ork-chip--danger-filled"><span class="ork-chip-ico ork-chip-ico--del" aria-hidden="true"></span>Удалена</span>';
     }
+    if (closed) return "";
     if (!due) return '<span class="ork-due-badge ork-due-badge--neutral"><span>Срок не задан</span></span>';
     var d = new Date(due);
     if (isNaN(d.getTime())) return '<span class="ork-due-badge ork-due-badge--neutral">' + esc(String(due)) + "</span>";
@@ -4845,7 +4846,7 @@
   function renderClaimHead(data, c, badges, mine) {
     var mobile = isClaimMobileLayout();
     var backHref = "/ork/claims" + (window.location.search || "");
-    var stateHtml = claimDueHeadHtml(c.sla_due_at, c.sla, data.lifecycle_mode);
+    var stateHtml = claimDueHeadHtml(c.sla_due_at, c.sla, data.lifecycle_mode, Boolean(c.closed_at));
     var flags = mobile ? "" : renderClaimFlags(badges);
     if (mobile) {
       return (
@@ -4878,9 +4879,13 @@
     if (data.card_mode === "manager_only") {
       var mc = data.claim || {};
       var sub = [mc.category_label, mc.type_label].filter(Boolean).join(" · ");
+      var mgrTitle =
+        window.OrkClaimNowUi && window.OrkClaimNowUi.formatClaimPageTitle
+          ? esc(window.OrkClaimNowUi.formatClaimPageTitle(mc.claim_no, mc.client_name))
+          : "№" + esc(mc.claim_no) + (String(mc.client_name || "").trim() ? " · " + esc(mc.client_name) : "");
       root.innerHTML =
-        '<header class="ork-claim-head ork-claim-head--compact"><h1 class="clients-page-title">№' +
-        esc(mc.claim_no) + " · " + esc(mc.client_name || "") + "</h1>" +
+        '<header class="ork-claim-head ork-claim-head--compact"><h1 class="clients-page-title">' +
+        mgrTitle + "</h1>" +
         (sub ? '<p class="ork-muted">' + esc(sub) + "</p>" : "") +
         "</header>" +
         '<div class="ork-claim-layout ork-claim-layout--manager">' + renderAppealCard(mc) + managerViewCard(mv, data) + "</div>";
@@ -4904,7 +4909,11 @@
     var testBanner = c.effective_test_mode
       ? '<div class="ork-test-banner">ТЕСТ · решения уходят агенту, но он не пишет в Б24, клиентам и фабрике</div>'
       : "";
-    var titleBlock = '<h1 class="clients-page-title ork-claim-page-title">№' + esc(c.claim_no) + " · " + esc(c.client_name || "") + "</h1>" +
+    var titleText =
+      window.OrkClaimNowUi && window.OrkClaimNowUi.formatClaimPageTitle
+        ? window.OrkClaimNowUi.formatClaimPageTitle(c.claim_no, c.client_name)
+        : "№" + c.claim_no + (String(c.client_name || "").trim() ? " · " + c.client_name : "");
+    var titleBlock = '<h1 class="clients-page-title ork-claim-page-title">' + esc(titleText) + "</h1>" +
       (claimSubtitleLine(c) ? '<p class="ork-claim-page-sub">' + esc(claimSubtitleLine(c)) + "</p>" : "");
     if (data.agent_link) renderManualLeadLinkBanner(data.agent_link);
     var mobileLayout = isClaimMobileLayout();
