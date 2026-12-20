@@ -19,7 +19,12 @@ import {
 import { recordOrkOutboxSent } from "../ork/messenger/delivery";
 import { adminTaskMessengerStillDue, recordAdminTaskOutboxSent } from "../admin-tasks/messenger/delivery";
 import { buildAdminTaskMaxOutboxDelivery } from "../admin-tasks/messenger/outbox-build";
-import { orkApprovalMessengerStillDue } from "../ork/messenger/outbox-guard";
+import { orkAgentQuestionMessengerStillDue, orkApprovalMessengerStillDue } from "../ork/messenger/outbox-guard";
+import {
+  buildOrkAgentQuestionMaxOutboxDelivery,
+  isOrkAgentQuestionOutboxEvent,
+} from "../ork/messenger/question-outbox-presentation";
+import { recordOrkQuestionOutboxSent } from "../ork/messenger/question-delivery";
 
 const MAX_ATTEMPTS = 8;
 
@@ -156,6 +161,20 @@ export async function processTanbotMaxNotificationOutbox(
         }
       }
 
+      if (isOrkAgentQuestionOutboxEvent(row.event_type)) {
+        const questionId = String(row.payload.questionId ?? "");
+        const addresseeUserId = String(row.payload.addresseeUserId ?? row.user_id);
+        const stillDue = await orkAgentQuestionMessengerStillDue(client, questionId, addresseeUserId);
+        if (!stillDue) {
+          await client.query(
+            `UPDATE tanbot_notification_outbox SET status='cancelled', last_error_code='STALE_ORK_QUESTION' WHERE id=$1::uuid`,
+            [row.id],
+          );
+          result.cancelled += 1;
+          continue;
+        }
+      }
+
       if (isAdminTaskNotifyOutboxEvent(row.event_type)) {
         const taskId = String(row.payload.taskId ?? "");
         const stillDue = taskId ? await adminTaskMessengerStillDue(client, taskId) : false;
@@ -174,6 +193,10 @@ export async function processTanbotMaxNotificationOutbox(
       let shareUrl: string | undefined;
       if (isOrkApprovalOutboxEvent(row.event_type)) {
         const orkDelivery = await buildOrkApprovalMaxOutboxDelivery(client, row.payload, config.appOrigin);
+        text = orkDelivery.text;
+        inlineButtons = orkDelivery.inlineButtons;
+      } else if (isOrkAgentQuestionOutboxEvent(row.event_type)) {
+        const orkDelivery = await buildOrkAgentQuestionMaxOutboxDelivery(client, row.payload, config.appOrigin);
         text = orkDelivery.text;
         inlineButtons = orkDelivery.inlineButtons;
       } else if (isAdminTaskNotifyOutboxEvent(row.event_type)) {
@@ -224,6 +247,23 @@ export async function processTanbotMaxNotificationOutbox(
             messageRef: mid,
             chatRef: null,
             idempotencyKey: row.idempotency_key,
+          });
+        }
+        if (isOrkAgentQuestionOutboxEvent(row.event_type) && account) {
+          const mid =
+            send.result && typeof send.result === "object"
+              ? (send.result as { message?: { body?: { mid?: string } } }).message?.body?.mid ?? null
+              : null;
+          await recordOrkQuestionOutboxSent(client, {
+            questionId: String(row.payload.questionId ?? ""),
+            addresseeUserId: String(row.payload.addresseeUserId ?? row.user_id),
+            notifyUserId: String(row.payload.notifyUserId ?? row.user_id),
+            channel: "max",
+            messengerUserId: account.max_user_id,
+            messageRef: mid,
+            chatRef: null,
+            idempotencyKey: row.idempotency_key,
+            deliveryKind: row.event_type === "ork.agent_question.reminder" ? "reminder" : "request",
           });
         }
         if (isAdminTaskNotifyOutboxEvent(row.event_type) && account) {

@@ -23,7 +23,14 @@ import {
   loadClaimAgentSnapshot,
   upsertClaim,
 } from "./service";
-import { OrkValidationError, parseApprovalInput, parseB24Id, parseClaimInput, parseClaimLogInput, parseText } from "./validate";
+import {
+  cancelAgentQuestion,
+  createAgentQuestion,
+  getAgentQuestionForAgent,
+  listAgentQuestionsForAgent,
+  streamAgentQuestionFile,
+} from "./agent-questions";
+import { OrkValidationError, parseAgentQuestionInput, parseApprovalInput, parseB24Id, parseClaimInput, parseClaimLogInput, parseText } from "./validate";
 import type { Pool } from "pg";
 import { loadOrkExecutor } from "./executor";
 import {
@@ -83,7 +90,7 @@ function run(route: string, handler: Handler) {
           body = apiError("VALIDATION_ERROR", error.message);
         } else if (error instanceof OrkError) {
           status = error.status;
-          body = apiError(error.code, error.message);
+          body = error.details ? { ...apiError(error.code, error.message), ...error.details } : apiError(error.code, error.message);
         } else {
           throw error;
         }
@@ -234,6 +241,69 @@ export function createOrkAgentApiRouter(): express.Router {
     if (!/^apr_[A-Za-z0-9]{8,40}$/.test(id)) throw new OrkError(404, "NOT_FOUND", "Запрос не найден.");
     const r = await cancelApproval(pool, id);
     return { status: 200, body: { approval_id: id, status: r.status } };
+  }));
+
+  router.post("/questions", run("questions.create", async (pool, req) => {
+    const input = parseAgentQuestionInput(req.body);
+    const created = await createAgentQuestion(pool, input);
+    return {
+      status: 201,
+      body: { question_id: created.questionId, status: created.status, addressee: created.addressee },
+    };
+  }));
+
+  router.get("/questions", run("questions.list", async (pool, req) => {
+    const statusRaw = typeof req.query.status === "string" ? req.query.status : "";
+    if (statusRaw && !["open", "answered", "cancelled"].includes(statusRaw)) {
+      throw new OrkValidationError("status: open | answered | cancelled.");
+    }
+    const sinceRaw = typeof req.query.since === "string" ? req.query.since.trim() : "";
+    let since: string | null = null;
+    if (sinceRaw) {
+      const t = Date.parse(sinceRaw);
+      if (!Number.isFinite(t)) throw new OrkValidationError("since: ожидается дата ISO 8601.");
+      since = new Date(t).toISOString();
+    }
+    const includeArchived = req.query.include_archived === "1";
+    const items = await listAgentQuestionsForAgent(
+      pool,
+      (statusRaw || null) as "open" | null,
+      since,
+      includeArchived,
+    );
+    return { status: 200, body: { items } };
+  }));
+
+  router.get("/questions/:id", run("questions.get", async (pool, req) => {
+    const id = String(req.params.id);
+    if (!/^aq_[A-Za-z0-9]{8,40}$/.test(id)) throw new OrkError(404, "NOT_FOUND", "Вопрос не найден.");
+    const row = await getAgentQuestionForAgent(pool, id);
+    if (!row) throw new OrkError(404, "NOT_FOUND", "Вопрос не найден.");
+    return { status: 200, body: row };
+  }));
+
+  router.get("/questions/:id/files/:fileId", (req: Request, res: Response, next: NextFunction) => {
+    void (async () => {
+      const pool = getPool();
+      if (!pool) return sendError(res, 503, "SERVICE_UNAVAILABLE", "База данных недоступна.");
+      try {
+        const id = String(req.params.id);
+        const fileId = String(req.params.fileId);
+        if (!/^aq_[A-Za-z0-9]{8,40}$/.test(id)) return sendError(res, 404, "NOT_FOUND", "Вопрос не найден.");
+        await streamAgentQuestionFile(pool, id, fileId, res);
+        await writeOrkAudit(pool, { channel: "agent_api", action: "questions.file", target: id, statusCode: 200 });
+      } catch (error) {
+        if (error instanceof OrkError) return sendError(res, error.status, error.code, error.message);
+        next(error);
+      }
+    })().catch(next);
+  });
+
+  router.post("/questions/:id/cancel", run("questions.cancel", async (pool, req) => {
+    const id = String(req.params.id);
+    if (!/^aq_[A-Za-z0-9]{8,40}$/.test(id)) throw new OrkError(404, "NOT_FOUND", "Вопрос не найден.");
+    const r = await cancelAgentQuestion(pool, id);
+    return { status: 200, body: { question_id: id, status: r.status } };
   }));
 
   router.put("/agents", run("agents.sync", async (pool, req) => {

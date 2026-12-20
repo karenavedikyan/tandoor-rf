@@ -85,3 +85,10 @@ export function parseOrkSummaryFromDescription(
 
   return { ok: true, briefText: edgeTrimmed };
 }
+
+/** True if text contains a standalone `#орк` tag (same rules as publication parser). */
+export function textContainsOrkPublicationTag(text: string): boolean {
+  if (!text || !text.trim()) return false;
+  const forScan = stripUnsafeMarkup(normalizeDescription(text));
+  return findOrkTagMatches(forScan).length > 0;
+}
