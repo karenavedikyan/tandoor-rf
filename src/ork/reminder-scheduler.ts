@@ -17,6 +17,7 @@ import {
 } from "./reminder-hours";
 import { enqueueApprovalReminderMessenger } from "./reminder-messenger";
 import { loadOrkSettings, type OrkSettings } from "./service";
+import { archiveExpiredKbEntries } from "../kb/service";
 
 type ReminderType = "pre_due" | "overdue";
 
@@ -405,7 +406,11 @@ export function startOrkApprovalReminderWorker(pool: Pool, intervalMs = 60_000):
   const timer = setInterval(() => {
     if (running) return;
     running = true;
-    void Promise.all([runOrkApprovalRemindersOnce(pool), runOrkAgentQuestionRemindersOnce(pool)])
+    void Promise.all([
+      runOrkApprovalRemindersOnce(pool),
+      runOrkAgentQuestionRemindersOnce(pool),
+      archiveExpiredKbEntries(pool).catch(() => 0),
+    ])
       .catch(() => console.error("ORK approval reminder worker: tick failed"))
       .finally(() => {
         running = false;

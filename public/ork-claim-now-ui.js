@@ -332,6 +332,19 @@
       });
     }
 
+    var aq = input.agentQuestion;
+    if (aq && aq.status === "open" && aq.can_answer) {
+      var clientText = aq.kind === "client_text";
+      return base({
+        state: clientText ? "your_turn_client_text" : "your_turn_agent_question",
+        accent: true,
+        icon: "hand",
+        headline: "Ход за вами",
+        headlineHint: clientText ? "выбрать текст для клиента" : "ответить на вопрос агента",
+        whatLine: clientText ? "Выберите текст для клиента." : "Ответьте на вопрос агента.",
+      });
+    }
+
     if (hasPendingDraftForViewer(input)) {
       var d = input.pendingDraftAction;
       var draftLabel = input.draftLabelForKind(d.kind) || d.kind || "Черновик";
@@ -376,6 +389,31 @@
         headline: "Ждём: " + who,
         whatLine: "Ждём согласования.",
         idleNote: true,
+      });
+    }
+
+    if (wait.kind === "agent_question" && wait.label) {
+      var aqWait = input.agentQuestion;
+      if (!(aqWait && aqWait.status === "open" && aqWait.can_answer)) {
+        var addr = firstNameFromList(wait.label);
+        return base({
+          state: "wait_agent_question",
+          icon: "hourglass",
+          headline: "Ждём: " + addr,
+          whatLine: null,
+          noteLine: "От вас ничего не требуется.",
+          idleNote: false,
+        });
+      }
+    }
+
+    if (aq && aq.status === "answered") {
+      return base({
+        state: "agent_question_answered",
+        icon: "bot",
+        headline: "Работает агент",
+        whatLine: null,
+        idleNote: false,
       });
     }
 
@@ -442,6 +480,27 @@
     }
     if (wait.kind === "approval" && wait.label) {
       list = list.concat(approvalWaitingAlsoNames(wait.label, pres.state === "wait_approval"));
+    }
+    var aq = input.agentQuestion;
+    if (
+      wait.kind === "agent_question" &&
+      wait.label &&
+      pres.state !== "wait_agent_question" &&
+      pres.state !== "your_turn_agent_question" &&
+      pres.state !== "your_turn_client_text"
+    ) {
+      var name = firstNameFromList(wait.label);
+      if (name) list.push(name + " · вопрос агента");
+    } else if (
+      aq &&
+      aq.status === "open" &&
+      aq.addressee &&
+      aq.addressee.name &&
+      pres.state !== "wait_agent_question" &&
+      pres.state !== "your_turn_agent_question" &&
+      pres.state !== "your_turn_client_text"
+    ) {
+      list.push(trimTrailingDots(aq.addressee.name) + " · вопрос агента");
     }
     return list;
   }

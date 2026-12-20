@@ -104,6 +104,41 @@
     return chips;
   }
 
+  function fmtKbDay(iso) {
+    if (!iso) return "";
+    var p = String(iso).slice(0, 10).split("-");
+    if (p.length !== 3) return String(iso);
+    return p[2] + "." + p[1] + "." + p[0];
+  }
+
+  function entryUsageMeta(entry) {
+    if ((entry.used_count || 0) > 0) {
+      return (
+        "Агенты использовали: " +
+        entry.used_count +
+        " раз, последний раз " +
+        fmtKbDay(entry.last_used_at || "")
+      );
+    }
+    return "Агенты пока не использовали";
+  }
+
+  function entryExtraBadges(entry) {
+    var html = "";
+    if (entry.valid_until) {
+      html += '<span class="kb-badge">Действует до ' + esc(fmtKbDay(entry.valid_until)) + "</span> ";
+    }
+    if (entry.origin === "staff_answer") {
+      html += '<span class="kb-badge kb-badge--staff">Из ответа сотрудника</span> ';
+    }
+    var ref = entry.last_used_at || entry.created_at;
+    if (entry.status === "approved" && ref && !(entry.used_count > 0)) {
+      var days = (Date.now() - new Date(ref).getTime()) / 86400000;
+      if (days >= 90) html += '<span class="kb-badge kb-badge--warn">Не использовалась 90 дней</span> ';
+    }
+    return html;
+  }
+
   function renderBrowse() {
     titleEl.textContent = "База знаний";
     subtitleEl.textContent =
@@ -128,10 +163,11 @@
       var type = document.getElementById("kb-f-type").value;
       var tag = document.getElementById("kb-f-tag").value.trim();
       var status = document.getElementById("kb-f-status").value;
+      var apiStatus = status === "unused90" ? "approved" : status;
       var source = document.getElementById("kb-f-source").value;
       var params =
         "?status=" +
-        encodeURIComponent(status) +
+        encodeURIComponent(apiStatus) +
         (q ? "&q=" + encodeURIComponent(q) : "") +
         (type ? "&type=" + encodeURIComponent(type) : "") +
         (tag ? "&tag=" + encodeURIComponent(tag) : "") +
@@ -140,8 +176,15 @@
       request("/api/kb/entries" + params).then(function (data) {
         var list = document.getElementById("kb-list");
         var empty = document.getElementById("kb-empty");
+        var statusFilter = status;
         var items = (data.items || []).filter(function (e) {
           if (selectedType && e.type !== selectedType) return false;
+          if (statusFilter === "unused90") {
+            if (e.status !== "approved") return false;
+            var ref = e.last_used_at || e.created_at;
+            if (!ref) return true;
+            return !(e.used_count > 0) && Date.now() - new Date(ref).getTime() >= 90 * 86400000;
+          }
           return true;
         });
         if (!items.length) {
@@ -166,9 +209,13 @@
               tagChips(e.tags) +
               " " +
               statusChip(e) +
+              entryExtraBadges(e) +
               '<span class="ork-tag">' +
               esc(pluralSources(e.sources_count)) +
-              "</span></div></li>"
+              "</span>" +
+              '<div class="kb-entry-usage">' +
+              esc(entryUsageMeta(e)) +
+              "</div></div></li>"
             );
           })
           .join("");
@@ -236,7 +283,9 @@
       '</select><input id="kb-f-tag" class="field__input kb-filter-ctl kb-filter-tag" type="text" placeholder="Тег" aria-label="Тег" />' +
       '<select id="kb-f-status" class="field__input kb-filter-ctl" aria-label="Статус"><option value="no_archive">Статус</option>' +
       '<option value="approved">Утверждено</option><option value="draft">Черновик</option>' +
-      '<option value="review">На проверке</option><option value="archive">Архив</option></select>' +
+      '<option value="review">На проверке</option><option value="archive">Архив</option>' +
+      (meCache && meCache.isAdmin ? '<option value="unused90">Не использовалась 90 дней</option>' : "") +
+      "</select>" +
       '<select id="kb-f-source" class="field__input kb-filter-ctl" aria-label="Источник"><option value="">Источник</option>' +
       '<option value="file">Файл</option><option value="link">Ссылка</option><option value="web">Интернет</option><option value="note">Заметка</option></select>' +
       '<button type="button" class="workspace-button workspace-button--secondary kb-filter-reset" id="kb-f-reset">Сбросить</button>';
