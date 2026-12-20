@@ -61,6 +61,27 @@ export async function syncOpenAdminTasksFromSources(client: PoolClient): Promise
     );
   }
 
+  const waitingQuestions = await client.query<{ id: string; claim_no: string; claim_id: string }>(
+    `SELECT q.id, c.claim_no, c.id::text AS claim_id
+       FROM ork_agent_questions q
+       JOIN ork_claims c ON c.id = q.claim_id
+      WHERE q.status = 'open' AND q.escalated_at IS NOT NULL
+        AND c.archived_at IS NULL AND c.deleted_at IS NULL AND c.closed_at IS NULL
+      ORDER BY q.escalated_at DESC
+      LIMIT 200`,
+  );
+  for (const row of waitingQuestions.rows) {
+    await openAdminTask(
+      client,
+      "ork_question",
+      row.id,
+      `Агент ждёт ответа, №${row.claim_no}`,
+      "Откройте рекламацию и ответьте на вопрос агента или передайте его другому сотруднику",
+      `/ork/claims/${row.claim_id}`,
+      "ork",
+    );
+  }
+
   const failedWebhook = await client.query<{ n: string }>(
     `SELECT COUNT(*)::text AS n FROM ork_agent_webhook_outbox WHERE status = 'failed'`,
   );

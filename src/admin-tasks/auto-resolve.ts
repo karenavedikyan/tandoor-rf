@@ -50,6 +50,14 @@ export async function shouldResolveAdminTask(client: PoolClient, row: AdminTaskR
       if (row0.status !== "pending") return true;
       return row0.overdue_webhook_at == null;
     }
+    case "ork_question": {
+      const r = await client.query<{ status: string }>(
+        `SELECT status FROM ork_agent_questions WHERE id = $1`,
+        [row.dedupe_key],
+      );
+      const st = r.rows[0]?.status;
+      return !st || st !== "open";
+    }
     case "access_invite": {
       if (!isUuidDedupeKey(row.dedupe_key)) return false;
       const r = await client.query<{ status: string }>(

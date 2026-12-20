@@ -9,6 +9,7 @@ import { OrkValidationError, parseText } from "./validate";
 import { withTx } from "./service";
 import { shortPersonName } from "./format";
 import { writeOrkAudit } from "./audit";
+import { cancelOpenQuestionsForClaim } from "./agent-questions";
 
 type Db = Pool | PoolClient;
 
@@ -202,6 +203,7 @@ async function clearClaimSideQueues(db: Db, claimId: string): Promise<void> {
     `DELETE FROM ork_approver_reminder_inbox WHERE claim_id = $1::uuid`,
     [claimId],
   );
+  await cancelOpenQuestionsForClaim(db, claimId, "Система");
 }
 
 async function insertLifecycleEvent(

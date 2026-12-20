@@ -511,6 +511,50 @@ export function parseAgentQuestionInput(body: unknown): AgentQuestionInput {
   };
 }
 
+export function parseLkAgentQuestionAnswerBody(body: unknown): {
+  optionKey: string | null;
+  ownText: string | null;
+  remember: boolean;
+  files: Array<{ name: string; mime: string; content: Buffer }>;
+} {
+  if (!isObj(body)) throw new OrkValidationError("Ожидается JSON-объект.");
+  const optionKeyRaw = body.option_key;
+  const optionKey =
+    optionKeyRaw === undefined || optionKeyRaw === null || optionKeyRaw === ""
+      ? null
+      : str(optionKeyRaw, "option_key", 32, { required: true });
+  const ownRaw = body.own_text;
+  const ownText =
+    ownRaw === undefined || ownRaw === null || ownRaw === ""
+      ? null
+      : typeof ownRaw === "string"
+        ? ownRaw
+        : (() => {
+            throw new OrkValidationError("own_text: строка.");
+          })();
+  const remember = body.remember === true;
+  const files: Array<{ name: string; mime: string; content: Buffer }> = [];
+  if (body.files !== undefined && body.files !== null) {
+    if (!Array.isArray(body.files)) throw new OrkValidationError("files: массив.");
+    for (const item of body.files) {
+      if (!isObj(item)) throw new OrkValidationError("files[]: объект с name, mime, content_base64.");
+      const name = str(item.name, "files[].name", 255, { required: true });
+      const mime = str(item.mime ?? item.mime_type, "files[].mime", 127, { required: true });
+      const b64 = str(item.content_base64 ?? item.content, "files[].content_base64", 30_000_000, { required: true });
+      let content: Buffer;
+      try {
+        content = Buffer.from(b64, "base64");
+      } catch {
+        throw new OrkValidationError("files[].content_base64: некорректный base64.");
+      }
+      if (!content.length) throw new OrkValidationError("files[].content_base64: пустой файл.");
+      files.push({ name, mime, content });
+    }
+  }
+  if (!optionKey && !ownText) throw new OrkValidationError("Укажите option_key или own_text.");
+  return { optionKey, ownText, remember, files };
+}
+
 export function parseAgentQuestionAnswerText(
   kind: "decision" | "client_text",
   ownText: string,

@@ -19,7 +19,7 @@ import {
 import { buildDeliveryId, enqueueAgentEvent } from "./agent-webhook";
 import { assertAgentMayWriteClaim } from "./claim-manual-lead";
 import { OrkError } from "./errors";
-import { shortPersonName } from "./format";
+import { ORK_CATEGORIES, ORK_TYPES, shortPersonName } from "./format";
 import { editAgentQuestionMessengerDeliveries } from "./messenger/question-edit-deliveries";
 import { enqueueAgentQuestionMessengerDeliveries, enqueueAgentQuestionReminderMessenger } from "./messenger/question-delivery";
 import {
@@ -141,7 +141,10 @@ export async function createAgentQuestion(
       [claim.id, input.question, JSON.stringify({ question_id: questionId, kind: input.kind, stage: input.stage })],
     );
     const prof = await db.query<{ full_name: string; b24: string | null }>(
-      `SELECT u.full_name, ${EFFECTIVE_USER_B24_SQL}::text AS b24 FROM users u WHERE u.id = $1::uuid`,
+      `SELECT u.full_name, ${EFFECTIVE_USER_B24_SQL}::text AS b24
+         FROM users u
+         LEFT JOIN ork_profiles p ON p.user_id = u.id AND p.active
+        WHERE u.id = $1::uuid`,
       [addressee.userId],
     );
   return {
@@ -234,8 +237,8 @@ function buildKbNoteText(input: {
 }): string {
   const lines = [
     `Этап: ${input.stage}`,
-    input.category ? `Категория: ${input.category}` : null,
-    input.claimType ? `Тип: ${input.claimType}` : null,
+    input.category ? `Категория: ${ORK_CATEGORIES[input.category] ?? input.category}` : null,
+    input.claimType ? `Тип: ${ORK_TYPES[input.claimType] ?? input.claimType}` : null,
     "",
     "Вопрос агента:",
     input.question,
@@ -387,6 +390,12 @@ export async function answerAgentQuestion(pool: Pool, input: AnswerAgentQuestion
     };
   });
   if (answered.kbUploadId) notifyKbAgent("upload_created", { upload_id: answered.kbUploadId });
+  const b24Row = await pool.query<{ b24: string | null }>(
+    `SELECT ${EFFECTIVE_USER_B24_SQL}::text AS b24 FROM users u
+     LEFT JOIN ork_profiles p ON p.user_id = u.id AND p.active WHERE u.id = $1::uuid`,
+    [answered.actor.actorUserId],
+  );
+  const answeredB24 = b24Row.rows[0]?.b24 ? Number(b24Row.rows[0].b24) : null;
   const attachments = answered.files.map((f) => ({
     file_id: f.id,
     name: f.name,
@@ -404,7 +413,7 @@ export async function answerAgentQuestion(pool: Pool, input: AnswerAgentQuestion
     option_label: answered.optionLabel,
     answer_text: answered.answerText,
     attachments,
-    answered_by: { name: answered.actor.actorLabel, b24_user_id: null },
+    answered_by: { name: answered.actor.actorLabel, b24_user_id: answeredB24 },
     channel: input.channel,
     remember: answered.remember,
     test_mode: answered.row.test_mode,

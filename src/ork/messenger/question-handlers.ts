@@ -113,6 +113,87 @@ export async function handleOrkMaxQuestionCallback(
   }
 }
 
+export async function handleOrkTelegramQuestionCallback(
+  pool: Pool,
+  input: { telegramUserId: string; payload: string; lkUserId: string; lkUserName: string },
+): Promise<{ text: string } | null> {
+  const m = ORK_QUESTION_CALLBACK.exec(input.payload);
+  if (!m) return null;
+  const questionId = m[1]!;
+  const action = m[2]!;
+  const inactive = await questionInactiveReply(pool, questionId);
+  if (inactive) return { text: inactive };
+  const q = await pool.query<{ addressee_user_id: string; kind: string }>(
+    `SELECT addressee_user_id::text, kind FROM ork_agent_questions WHERE id = $1 AND status = 'open'`,
+    [questionId],
+  );
+  const row = q.rows[0];
+  if (!row) return { text: "На вопрос уже ответили." };
+  const actorStub = actorFromLk(input.lkUserId, input.lkUserName);
+  const actor = await resolveQuestionActor(pool, questionId, row.addressee_user_id, actorStub);
+  if (!actor) return { text: "Этот вопрос адресован другому сотруднику." };
+  if (action === "own") {
+    await pool.query(
+      `INSERT INTO ork_agent_question_pending_replies (channel, messenger_user_id, question_id, lk_user_id, addressee_user_id, expires_at)
+       VALUES ('telegram', $1, $2, $3::uuid, $4::uuid, NOW() + make_interval(mins => $5::int))
+       ON CONFLICT (channel, messenger_user_id) DO UPDATE SET question_id=EXCLUDED.question_id, lk_user_id=EXCLUDED.lk_user_id,
+         addressee_user_id=EXCLUDED.addressee_user_id, expires_at=EXCLUDED.expires_at, created_at=NOW()`,
+      [input.telegramUserId, questionId, input.lkUserId, row.addressee_user_id, ORK_QUESTION_PENDING_REPLY_MINUTES],
+    );
+    return {
+      text:
+        row.kind === "client_text"
+          ? "Напишите текст для клиента одним сообщением."
+          : "Напишите ответ одним сообщением, можно с фото или файлом.",
+    };
+  }
+  try {
+    await answerAgentQuestion(pool, {
+      questionId,
+      actor: { ...actorStub, userId: actor.actorUserId, fullName: actor.actorLabel },
+      optionKey: action,
+      ownText: null,
+      remember: true,
+      channel: "telegram",
+    });
+    return { text: `Ответ принят: ${shortPersonName(actor.actorLabel)}` };
+  } catch (error) {
+    if (error instanceof OrkError) return { text: error.message };
+    throw error;
+  }
+}
+
+export async function handleOrkTelegramQuestionPendingText(
+  pool: Pool,
+  input: { telegramUserId: string; lkUserId: string; lkUserName: string; text: string },
+): Promise<string | null> {
+  const pending = await pool.query<{ question_id: string }>(
+    `DELETE FROM ork_agent_question_pending_replies
+      WHERE channel='telegram' AND messenger_user_id=$1 AND lk_user_id=$2::uuid AND expires_at > NOW()
+      RETURNING question_id`,
+    [input.telegramUserId, input.lkUserId],
+  );
+  const row = pending.rows[0];
+  if (!row) return null;
+  const text = input.text.trim();
+  if (!text) return "Текст не может быть пустым.";
+  const actorStub = actorFromLk(input.lkUserId, input.lkUserName);
+  try {
+    await answerAgentQuestion(pool, {
+      questionId: row.question_id,
+      actor: actorStub,
+      optionKey: "own",
+      ownText: text,
+      remember: true,
+      channel: "telegram",
+    });
+    return "Ответ принят.";
+  } catch (error) {
+    if (error instanceof OrkError) return error.message;
+    throw error;
+  }
+}
+
 export async function handleOrkMaxQuestionPendingText(
   pool: Pool,
   input: { maxUserId: bigint; lkUserId: string; lkUserName: string; text: string },

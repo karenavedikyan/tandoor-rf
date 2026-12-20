@@ -197,6 +197,33 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
       }
       approvalMap.set(row.claim_id, agg);
     }
+    const qRows = await pool.query<{
+      claim_id: string;
+      addressee_name: string;
+      is_me: boolean;
+    }>(
+      `SELECT q.claim_id::text, u.full_name AS addressee_name,
+              (q.addressee_user_id = $2::uuid OR EXISTS (
+                 SELECT 1 FROM user_work_settings ws
+                  WHERE ws.user_id = q.addressee_user_id AND ws.absent AND ws.deputy_user_id = $2::uuid
+               )) AS is_me
+         FROM ork_agent_questions q
+         JOIN users u ON u.id = q.addressee_user_id
+        WHERE q.claim_id = ANY($1::uuid[]) AND q.status = 'open'`,
+      [claimIds, actor.userId],
+    );
+    for (const row of qRows.rows) {
+      const agg = approvalMap.get(row.claim_id) ?? {
+        waiting_me: false,
+        waiting_others: false,
+        awaiting_second: false,
+        wait_names: [],
+      };
+      agg.wait_names.push(row.addressee_name);
+      if (row.is_me) agg.waiting_me = true;
+      else agg.waiting_others = true;
+      approvalMap.set(row.claim_id, agg);
+    }
   }
 
   const expertSet = new Set<string>();

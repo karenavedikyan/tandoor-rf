@@ -36,8 +36,12 @@ import { menuReplyKeyboard } from "../tanbot/native-create/keyboards";
 import { isCatalogRequest } from "../tanbot/catalog";
 import { loadCachedCatalogBotView } from "../tanbot/catalog-view-cache";
 import { readCatalogBrowseInput, buildCatalogBrowseReply } from "../tanbot/catalog-browse";
-import { isOrkApprovalCallbackPayload } from "../ork/messenger/update-parse";
+import { isOrkAgentQuestionCallbackPayload, isOrkApprovalCallbackPayload } from "../ork/messenger/update-parse";
 import { firstOrkMessengerDedup, handleOrkTelegramCallback, handleOrkTelegramPendingText } from "../ork/messenger/handlers";
+import {
+  handleOrkTelegramQuestionCallback,
+  handleOrkTelegramQuestionPendingText,
+} from "../ork/messenger/question-handlers";
 import { isAdminTaskCallbackPayload } from "../admin-tasks/messenger/update-parse";
 import {
   firstAdminMessengerDedup,
@@ -291,6 +295,26 @@ async function processParsedUpdate(
             };
           }
         }
+      } else if (isOrkAgentQuestionCallbackPayload(update.callbackData)) {
+        const account = await findAccountByTelegramUserId(client, update.telegramUserId);
+        if (account && (await firstOrkMessengerDedup(pool, `tg:q:${update.updateId}`))) {
+          const nameRow = await pool.query<{ full_name: string }>("SELECT full_name FROM users WHERE id=$1::uuid", [
+            account.user_id,
+          ]);
+          const orkQ = await handleOrkTelegramQuestionCallback(pool, {
+            telegramUserId: update.telegramUserId.toString(),
+            payload: update.callbackData!,
+            lkUserId: account.user_id,
+            lkUserName: nameRow.rows[0]?.full_name ?? "",
+          });
+          if (orkQ) {
+            reply = {
+              chatId: update.chatId,
+              text: orkQ.text,
+              answerCallbackQueryId: update.callbackQueryId,
+            };
+          }
+        }
       } else if (isAdminTaskCallbackPayload(update.callbackData)) {
         const account = await findAccountByTelegramUserId(client, update.telegramUserId);
         if (account && (await firstAdminMessengerDedup(pool, `adm:tg:${update.updateId}`))) {
@@ -526,6 +550,18 @@ async function processParsedUpdate(
         });
         if (pending) {
           reply = { chatId: update.chatId, text: pending };
+        }
+        if (!reply) {
+          const nameRow = await pool.query<{ full_name: string }>("SELECT full_name FROM users WHERE id=$1::uuid", [
+            linkedStaff.user_id,
+          ]);
+          const qPending = await handleOrkTelegramQuestionPendingText(pool, {
+            telegramUserId: update.telegramUserId.toString(),
+            text: update.text,
+            lkUserId: linkedStaff.user_id,
+            lkUserName: nameRow.rows[0]?.full_name ?? "",
+          });
+          if (qPending) reply = { chatId: update.chatId, text: qPending };
         }
       }
       if (!reply && linkedStaff) {
