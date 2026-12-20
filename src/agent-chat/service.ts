@@ -549,7 +549,7 @@ async function resolveMemberIds(db: Db, codes: string[]): Promise<string[]> {
 
 export async function adminCreateAgent(
   db: Db,
-  userId: string,
+  _userId: string,
   name: string,
 ): Promise<{ id: string; code: string; name: string; api_key: string }> {
   const dup = await db.query(

@@ -671,6 +671,14 @@
   border-radius: 12px;
   font-weight: 600;
   cursor: pointer;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+}
+.ac-root .ac-acts button.primary {
+  background: var(--green);
+  border-color: var(--green);
+  color: var(--surface);
 }
 .ac-root button.ac-danger {
   background: var(--bad);
