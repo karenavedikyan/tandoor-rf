@@ -366,6 +366,7 @@
   flex-direction: column;
   gap: 10px;
   padding: 18px 24px;
+  overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
 }
@@ -380,11 +381,23 @@
 }
 .ac-msg.is-me {
   align-self: flex-end;
+  width: max-content;
+}
+.ac-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+.ac-msg.is-me .ac-stack {
+  align-items: flex-end;
 }
 .ac-b {
   display: grid;
   gap: 3px;
   min-width: 0;
+  max-width: 100%;
 }
 .ac-from {
   padding-left: 2px;
@@ -433,15 +446,60 @@
 }
 .ac-foot {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
   padding: 0 4px;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.4;
+  white-space: nowrap;
+  width: max-content;
+  max-width: 100%;
+  flex-shrink: 0;
+}
+.ac-foot .ac-time,
+.ac-foot .ac-st {
+  flex-shrink: 0;
 }
 .ac-msg.is-me .ac-foot {
   justify-content: flex-end;
+}
+.ac-msg:not(.is-me) .ac-foot {
+  padding-left: 2px;
+}
+.ac-copy {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  margin: -16px 0;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ac-copy svg {
+  width: 14px;
+  height: 14px;
+}
+.ac-copy:hover,
+.ac-copy:focus-visible {
+  color: var(--green);
+  outline: none;
+}
+.ac-copy:focus-visible {
+  box-shadow: 0 0 0 2px var(--green);
+  border-radius: 4px;
+}
+.ac-copy.is-done {
+  color: var(--green);
 }
 .ac-st {
   display: inline-flex;
@@ -566,6 +624,10 @@
 .ac-toast svg {
   width: 16px;
   height: 16px;
+}
+.ac-toast.is-warn {
+  background: var(--warn);
+  color: var(--surface);
 }
 
 .ac-modal {
@@ -773,6 +835,12 @@
   .ac-toast {
     left: 50%;
     bottom: 80px;
+  }
+  .ac-msg.is-me {
+    max-width: 100%;
+  }
+  .ac-msg.is-me .ac-stack {
+    width: 100%;
   }
 }
 
