@@ -1,0 +1,141 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { describe, it } from "node:test";
+
+const require = createRequire(import.meta.url);
+
+type NowUi = {
+  buildStageLine: (scale: unknown[], stageCode: string | null) => string | null;
+  resolveNowPresentation: (input: Record<string, unknown>) => {
+    state: string;
+    accent: boolean;
+    headline: string;
+    whatLine: string | null;
+    stageLine: string | null;
+  };
+  textNeedsClamp: (text: string, threshold?: number) => boolean;
+  hasPendingDraftForViewer: (input: Record<string, unknown>) => boolean;
+  expertTurnForViewer: (input: Record<string, unknown>) => boolean;
+  shouldOmitStageLine: (input: Record<string, unknown>) => boolean;
+  approvalWaitingAlsoNames: (label: string, skipFirst: boolean) => string[];
+  buildAlsoWaitingLabels: (input: Record<string, unknown>) => string[];
+  closedWhatLine: (closedDay: string, outcome: string) => string | null;
+};
+
+const ui = require("../../public/ork-claim-now-ui.js") as NowUi;
+
+const scale = [
+  { code: "P1", kind: "main", state: "done" },
+  { code: "P2", kind: "main", state: "done" },
+  { code: "P3", kind: "main", state: "done" },
+  { code: "P4", kind: "main", state: "done" },
+  { code: "P5", kind: "main", state: "done" },
+  { code: "P6", kind: "main", state: "done" },
+  { code: "P7", kind: "main", state: "current" },
+];
+
+describe("ork claim now ui", () => {
+  it("builds main stage line", () => {
+    const line = ui.buildStageLine(scale, "P4");
+    assert.equal(line, "Этап 4 из 7 · Решение");
+  });
+
+  it("omits stage line for closed claim via claim.closed_at", () => {
+    const pres = ui.resolveNowPresentation({
+      lifecycleMode: "active",
+      claim: { closed_at: "2026-12-10T12:00:00.000Z", stage: "P7" },
+      stageScale: scale,
+      formatDayShort: () => "10.12",
+      formatTimeShort: () => "12:00",
+      draftLabelForKind: () => "",
+      closeOutcome: "Возврат",
+    });
+    assert.equal(pres.stageLine, null);
+    assert.equal(pres.state, "closed");
+    assert.match(pres.whatLine || "", /10\.12/);
+    assert.match(pres.whatLine || "", /Возврат/);
+  });
+
+  it("detects viewer draft turn", () => {
+    const pres = ui.resolveNowPresentation({
+      lifecycleMode: "active",
+      claim: { stage: "P4" },
+      stageScale: scale,
+      pendingDraftAction: { kind: "client_reply" },
+      canEditClaimActions: true,
+      viewerUserId: "u1",
+      mineApprovalsCount: 0,
+      formatDayShort: () => "11.12",
+      formatTimeShort: () => "12:00",
+      draftLabelForKind: () => "Ответ клиенту",
+    });
+    assert.equal(pres.state, "your_turn_draft");
+    assert.equal(pres.accent, true);
+    assert.match(pres.whatLine || "", /Ответ клиенту/);
+  });
+
+  it("lists other approvers in also-waiting", () => {
+    const also = ui.approvalWaitingAlsoNames("Иванов И., Петров П.", true);
+    assert.deepEqual(also, ["Петров П. · согласование"]);
+    const built = ui.buildAlsoWaitingLabels({
+      lifecycleMode: "active",
+      claim: { stage: "P4" },
+      stageScale: scale,
+      waitingOn: { kind: "approval", label: "Иванов И., Петров П." },
+      formatDayShort: () => "",
+      formatTimeShort: () => "",
+      draftLabelForKind: () => "",
+    });
+    assert.deepEqual(built, ["Петров П. · согласование"]);
+  });
+
+  it("manual lead headline for other viewer", () => {
+    const pres = ui.resolveNowPresentation({
+      lifecycleMode: "active",
+      claim: { stage: "P4" },
+      stageScale: scale,
+      manualLead: { active: true, manual_user_id: "other", executor_label: "Сидоров" },
+      viewerUserId: "me",
+      formatDayShort: () => "",
+      formatTimeShort: () => "",
+      draftLabelForKind: () => "",
+    });
+    assert.equal(pres.headline, "Ведёт вручную: Сидоров");
+    assert.equal(pres.whatLine, null);
+  });
+
+  it("archived line without double dot after name", () => {
+    const pres = ui.resolveNowPresentation({
+      lifecycleMode: "archived",
+      lifecycleBanner: { at: "2026-12-11T10:00:00.000Z", by: "Аведикян К." },
+      claim: { stage: "P4" },
+      stageScale: scale,
+      formatDayShort: () => "11.12",
+      formatTimeShort: () => "",
+      draftLabelForKind: () => "",
+    });
+    assert.equal(pres.whatLine, "В архиве с 11.12, Аведикян К.");
+  });
+
+  it("clamps long quote text", () => {
+    assert.equal(ui.textNeedsClamp("x".repeat(111)), true);
+    assert.equal(ui.textNeedsClamp("коротко"), false);
+  });
+
+  it("expertTurnForViewer", () => {
+    assert.equal(
+      ui.expertTurnForViewer({
+        openExpertRequest: { expert_user_id: "e1" },
+        viewerUserId: "e1",
+      }),
+      true,
+    );
+    assert.equal(
+      ui.hasPendingDraftForViewer({
+        pendingDraftAction: { kind: "client_reply", linked_approval_id: "a1" },
+        canEditClaimActions: true,
+      }),
+      false,
+    );
+  });
+});

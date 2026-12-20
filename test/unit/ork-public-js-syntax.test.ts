@@ -26,4 +26,10 @@ describe("ork public js syntax", () => {
     const ui = require("../../public/ork-claim-stage-ui.js") as { formatDurationHuman: (ms: number) => string };
     assert.equal(typeof ui.formatDurationHuman, "function");
   });
+
+  it("public/ork-claim-now-ui.js parses and exports", () => {
+    assertParsesAsScript("public/ork-claim-now-ui.js");
+    const ui = require("../../public/ork-claim-now-ui.js") as { buildStageLine: (scale: unknown[], code: string | null) => string | null };
+    assert.equal(typeof ui.buildStageLine, "function");
+  });
 });
