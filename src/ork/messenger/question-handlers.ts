@@ -4,6 +4,7 @@ import { ORK_QUESTION_PENDING_REPLY_MINUTES } from "../agent-questions/constants
 import type { OrkActor } from "../access";
 import { OrkError } from "../errors";
 import { shortPersonName } from "../format";
+import { fetchMaxNativeAttachmentBytes } from "../../tanbot/native-create/native-attachment-fetch";
 import type { TanbotMaxMessageApi } from "./tanbot-message-api";
 import { ORK_QUESTION_CALLBACK } from "./update-parse";
 
@@ -186,6 +187,64 @@ export async function handleOrkTelegramQuestionPendingText(
       ownText: text,
       remember: true,
       channel: "telegram",
+    });
+    return "Ответ принят.";
+  } catch (error) {
+    if (error instanceof OrkError) return error.message;
+    throw error;
+  }
+}
+
+export async function handleOrkMaxQuestionPendingAttachment(
+  pool: Pool,
+  api: TanbotMaxMessageApi,
+  input: {
+    maxUserId: bigint;
+    lkUserId: string;
+    lkUserName: string;
+    downloadUrl: string;
+    fileName: string;
+    kind: "image" | "file";
+    ownText?: string;
+  },
+): Promise<string | null> {
+  const pending = await pool.query<{ question_id: string; addressee_user_id: string }>(
+    `DELETE FROM ork_agent_question_pending_replies
+      WHERE channel='max' AND messenger_user_id=$1 AND lk_user_id=$2::uuid AND expires_at > NOW()
+      RETURNING question_id, addressee_user_id::text`,
+    [input.maxUserId.toString(), input.lkUserId],
+  );
+  const row = pending.rows[0];
+  if (!row) return null;
+  const q = await pool.query<{ kind: string }>(`SELECT kind FROM ork_agent_questions WHERE id = $1 AND status = 'open'`, [
+    row.question_id,
+  ]);
+  if (q.rows[0]?.kind === "client_text") {
+    await api.sendMessage({
+      userId: input.maxUserId,
+      text: "К тексту клиента нельзя прикреплять файлы. Напишите ответ текстом.",
+    });
+    return "handled";
+  }
+  const fetched = await fetchMaxNativeAttachmentBytes(
+    input.downloadUrl,
+    input.kind === "image" ? "image" : "file",
+  );
+  if (!fetched.ok) {
+    await api.sendMessage({ userId: input.maxUserId, text: fetched.message });
+    return "handled";
+  }
+  const actorStub = actorFromLk(input.lkUserId, input.lkUserName);
+  const text = (input.ownText ?? "").trim();
+  try {
+    await answerAgentQuestion(pool, {
+      questionId: row.question_id,
+      actor: actorStub,
+      optionKey: "own",
+      ownText: text || "См. вложение",
+      remember: true,
+      channel: "max",
+      files: [{ name: input.fileName || "file", mime: fetched.mimeType, content: fetched.buffer }],
     });
     return "Ответ принят.";
   } catch (error) {
