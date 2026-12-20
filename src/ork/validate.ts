@@ -4,6 +4,7 @@ import {
   parseClaimAgentMetaPatch,
   parseClaimClientExtPatch,
 } from "./claim-agent-fields";
+import { textContainsOrkPublicationTag } from "../bitrix24/claims/ork-parser";
 import { ORK_EXPERT_CATEGORY_CODES, ORK_ROLES, type OrkRole } from "./format";
 import { isKnownOrkAgentCode, isKnownOrkClaimStage } from "./stage-catalog";
 
@@ -461,4 +462,142 @@ export function parseFactoryCoordinatorFlag(v: unknown, orkRoles: readonly OrkRo
     throw new OrkValidationError("factory_coordinator допустим только с ролью project_expert.");
   }
   return v;
+}
+
+export type AgentQuestionOption = {
+  key: string;
+  label: string | null;
+  text: string | null;
+  kb_entry_id: string | null;
+};
+
+export type AgentQuestionInput = {
+  claimB24TaskId: number;
+  stage: string;
+  agentCode: string | null;
+  kind: "decision" | "client_text";
+  question: string;
+  options: AgentQuestionOption[];
+  amount: number | null;
+  addresseeB24Id: number | null;
+};
+
+const QUESTION_OPTION_KEYS = new Set(["o1", "o2", "o3", "o4"]);
+
+function parseQuestionOptions(kind: "decision" | "client_text", raw: unknown): AgentQuestionOption[] {
+  if (!Array.isArray(raw)) throw new OrkValidationError("options: массив.");
+  const minN = kind === "client_text" ? 2 : 2;
+  const maxN = kind === "client_text" ? 3 : 4;
+  if (raw.length < minN || raw.length > maxN) {
+    throw new OrkValidationError(
+      kind === "client_text" ? "options: 2–3 варианта." : "options: 2–4 варианта.",
+    );
+  }
+  const keys: string[] = [];
+  return raw.map((row, i) => {
+    if (!isObj(row)) throw new OrkValidationError(`options[${i}]: объект.`);
+    const key = str(row.key, `options[${i}].key`, 4, { required: true });
+    if (!QUESTION_OPTION_KEYS.has(key)) throw new OrkValidationError(`options[${i}].key: o1…o4.`);
+    if (keys.includes(key)) throw new OrkValidationError("options: ключи вариантов должны быть уникальны.");
+    keys.push(key);
+    const label = row.label === undefined || row.label === null ? null : str(row.label, `options[${i}].label`, 40, { required: true });
+    const textRaw = row.text === undefined || row.text === null ? null : str(row.text, `options[${i}].text`, 8000, { required: true });
+    const kbRaw = row.kb_entry_id;
+    let kb_entry_id: string | null = null;
+    if (kbRaw !== undefined && kbRaw !== null && kbRaw !== "") {
+      const kb = String(kbRaw).trim();
+      if (!/^[0-9a-f-]{36}$/i.test(kb)) throw new OrkValidationError(`options[${i}].kb_entry_id: UUID.`);
+      kb_entry_id = kb;
+    }
+    if (kind === "decision") {
+      if (!label) throw new OrkValidationError(`options[${i}].label обязателен для decision.`);
+      if (textRaw) throw new OrkValidationError(`options[${i}].text не используется для decision.`);
+      return { key, label, text: null, kb_entry_id };
+    }
+    if (label) throw new OrkValidationError(`options[${i}].label не используется для client_text.`);
+    if (!textRaw) throw new OrkValidationError(`options[${i}].text обязателен для client_text.`);
+    if (textContainsOrkPublicationTag(textRaw)) {
+      throw new OrkValidationError(`options[${i}].text: нельзя использовать тег #орк.`);
+    }
+    return { key, label: null, text: textRaw, kb_entry_id };
+  });
+}
+
+export function parseAgentQuestionInput(body: unknown): AgentQuestionInput {
+  if (!isObj(body)) throw new OrkValidationError("Ожидается JSON-объект.");
+  const claimB24TaskId = parseB24Id(body.claim_b24_task_id, "claim_b24_task_id");
+  if (!claimB24TaskId) throw new OrkValidationError("Поле claim_b24_task_id обязательно.");
+  const kindRaw = str(body.kind, "kind", 16, { required: true });
+  if (kindRaw !== "decision" && kindRaw !== "client_text") {
+    throw new OrkValidationError("kind: decision | client_text.");
+  }
+  const kind = kindRaw as AgentQuestionInput["kind"];
+  return {
+    claimB24TaskId,
+    stage: stage(body.stage, "stage", true)!,
+    agentCode: parseOptionalAgentCode(body.agent_code, "agent_code"),
+    kind,
+    question: str(body.question, "question", 2000, { required: true }),
+    options: parseQuestionOptions(kind, body.options),
+    amount: num(body.amount, "amount"),
+    addresseeB24Id: parseB24Id(body.addressee_b24_id, "addressee_b24_id"),
+  };
+}
+
+export function parseLkAgentQuestionAnswerBody(body: unknown): {
+  optionKey: string | null;
+  ownText: string | null;
+  remember: boolean;
+  files: Array<{ name: string; mime: string; content: Buffer }>;
+} {
+  if (!isObj(body)) throw new OrkValidationError("Ожидается JSON-объект.");
+  const optionKeyRaw = body.option_key;
+  const optionKey =
+    optionKeyRaw === undefined || optionKeyRaw === null || optionKeyRaw === ""
+      ? null
+      : str(optionKeyRaw, "option_key", 32, { required: true });
+  const ownRaw = body.own_text;
+  const ownText =
+    ownRaw === undefined || ownRaw === null || ownRaw === ""
+      ? null
+      : typeof ownRaw === "string"
+        ? ownRaw
+        : (() => {
+            throw new OrkValidationError("own_text: строка.");
+          })();
+  const remember = body.remember === true;
+  const files: Array<{ name: string; mime: string; content: Buffer }> = [];
+  if (body.files !== undefined && body.files !== null) {
+    if (!Array.isArray(body.files)) throw new OrkValidationError("files: массив.");
+    for (const item of body.files) {
+      if (!isObj(item)) throw new OrkValidationError("files[]: объект с name, mime, content_base64.");
+      const name = str(item.name, "files[].name", 255, { required: true });
+      const mime = str(item.mime ?? item.mime_type, "files[].mime", 127, { required: true });
+      const b64 = str(item.content_base64 ?? item.content, "files[].content_base64", 30_000_000, { required: true });
+      let content: Buffer;
+      try {
+        content = Buffer.from(b64, "base64");
+      } catch {
+        throw new OrkValidationError("files[].content_base64: некорректный base64.");
+      }
+      if (!content.length) throw new OrkValidationError("files[].content_base64: пустой файл.");
+      files.push({ name, mime, content });
+    }
+  }
+  if (!optionKey && !ownText) throw new OrkValidationError("Укажите option_key или own_text.");
+  return { optionKey, ownText, remember, files };
+}
+
+export function parseAgentQuestionAnswerText(
+  kind: "decision" | "client_text",
+  ownText: string,
+): string {
+  const max = kind === "client_text" ? 8000 : 4000;
+  const t = ownText.trim();
+  if (!t) throw new OrkValidationError("Напишите ответ.");
+  if (t.length > max) throw new OrkValidationError(`Ответ длиннее ${max} символов.`);
+  if (kind === "client_text" && textContainsOrkPublicationTag(t)) {
+    throw new OrkValidationError("Текст для клиента не должен содержать тег #орк.");
+  }
+  return t;
 }

@@ -66,6 +66,8 @@ export type OpenQuestionSnap = {
   text: string;
   to_name: string;
   to_role: string;
+  addressee_user_id: string;
+  agent_code: string | null;
 };
 
 export type BuildClaimAgentWorkInput = {
@@ -129,48 +131,67 @@ function roleLabel(role: string | null | undefined): string {
   return ORK_ROLE_LABELS[r as keyof typeof ORK_ROLE_LABELS] ?? r;
 }
 
-function buildNeedsForCurrentAgent(input: BuildClaimAgentWorkInput): AgentWorkNeed[] {
+function blockHasContent(blocks: AgentBlockStored[], code: string): boolean {
+  const b = blocks.find((x) => x.agent === code);
+  if (!b) return false;
+  return Boolean((b.text ?? "").trim() || (b.task ?? "").trim());
+}
+
+function resolveQuestionTargetAgentCode(input: BuildClaimAgentWorkInput): string | null {
+  if (!input.openQuestion) return null;
+  const current = resolveCurrentAgentCode(input);
+  const qCode = (input.openQuestion.agent_code ?? "").trim();
+  if (qCode && blockHasContent(input.agentBlocks ?? [], qCode)) return qCode;
+  return current;
+}
+
+function buildNeedsForAgentRow(input: BuildClaimAgentWorkInput, agentCode: string): AgentWorkNeed[] {
   const needs: AgentWorkNeed[] = [];
-  const ex = input.openExpertRequest;
-  if (ex && !ex.closed_at) {
-    const mine = ex.expert_user_id === input.viewerUserId;
-    needs.push({
-      who: ex.expert_name || "эксперт",
-      role: "эксперт",
-      what: "ответить на запрос ОРК",
-      mine,
-    });
-  }
-  for (const appr of input.pendingApprovals) {
-    if (appr.status !== "pending") continue;
-    const action = approvalActionLabel(appr);
-    for (const p of appr.approvers ?? []) {
-      if (p.decision) continue;
+  const currentCode = resolveCurrentAgentCode(input);
+  const isCurrent = Boolean(currentCode && agentCode === currentCode);
+  if (isCurrent) {
+    const ex = input.openExpertRequest;
+    if (ex && !ex.closed_at) {
+      const mine = ex.expert_user_id === input.viewerUserId;
       needs.push({
-        who: (p.name || "").trim() || "—",
-        role: roleLabel(p.role),
-        what: "согласовать: " + action,
-        mine: Boolean(p.userId && p.userId === input.viewerUserId),
+        who: ex.expert_name || "эксперт",
+        role: "эксперт",
+        what: "ответить на запрос ОРК",
+        mine,
+      });
+    }
+    for (const appr of input.pendingApprovals) {
+      if (appr.status !== "pending") continue;
+      const action = approvalActionLabel(appr);
+      for (const p of appr.approvers ?? []) {
+        if (p.decision) continue;
+        needs.push({
+          who: (p.name || "").trim() || "—",
+          role: roleLabel(p.role),
+          what: "согласовать: " + action,
+          mine: Boolean(p.userId && p.userId === input.viewerUserId),
+        });
+      }
+    }
+    const draft = input.pendingDraftAction;
+    if (draft && input.canEditClaimActions && !draft.linked_approval_id) {
+      const label = draftKindLabel(draft.kind);
+      needs.push({
+        who: input.viewerName || "вы",
+        role: "",
+        what: "согласовать черновик «" + label + "»",
+        mine: true,
       });
     }
   }
-  const draft = input.pendingDraftAction;
-  if (draft && input.canEditClaimActions && !draft.linked_approval_id) {
-    const label = draftKindLabel(draft.kind);
-    needs.push({
-      who: input.viewerName || "вы",
-      role: "",
-      what: "согласовать черновик «" + label + "»",
-      mine: true,
-    });
-  }
+  const qTarget = resolveQuestionTargetAgentCode(input);
   const q = input.openQuestion;
-  if (q) {
+  if (q && qTarget === agentCode) {
     needs.push({
       who: q.to_name,
       role: q.to_role,
       what: "ответить на вопрос агента",
-      mine: false,
+      mine: q.addressee_user_id === input.viewerUserId,
     });
   }
   return needs;
@@ -223,17 +244,19 @@ export function buildClaimAgentWork(input: BuildClaimAgentWorkInput): { summary:
     return Boolean(text || task);
   });
 
-  const currentNeeds = buildNeedsForCurrentAgent(input);
+  const questionTarget = resolveQuestionTargetAgentCode(input);
   const currentInBlocks = currentCode ? candidates.some((b) => b.agent === currentCode) : false;
 
   const rows: AgentWorkRow[] = candidates.map((block) => {
     const isCurrent = Boolean(currentCode && block.agent === currentCode && currentInBlocks);
-    const needs = isCurrent ? currentNeeds : [];
-    let status = resolveRowStatus(input, block.agent, isCurrent, needs);
+    const isQuestionRow = Boolean(questionTarget && block.agent === questionTarget && input.openQuestion);
+    const activeRow = isCurrent || isQuestionRow;
+    const needs = activeRow ? buildNeedsForAgentRow(input, block.agent) : [];
+    let status = resolveRowStatus(input, block.agent, isCurrent || isQuestionRow, needs);
     const textRaw = (block.text ?? "").trim();
     let textLabel: AgentWorkRow["text_label"] = rowKind(block) === "proposal" ? "proposal" : "result";
     let text: string | null = textRaw || null;
-    if (isCurrent && input.openQuestion) {
+    if (isQuestionRow && input.openQuestion) {
       status = "waiting";
       text = (input.openQuestion.text ?? "").trim() || text;
       textLabel = "question";

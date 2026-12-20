@@ -95,7 +95,18 @@
 
 Без изменений относительно MVP (см. таблицу в предыдущей версии документа).
 
+## Вопросы агента к сотруднику
+
+Канал «агент задаёт вопрос с вариантами → ответ → при необходимости запись в базу знаний». Подробности: `ork-agent-question.FLOWS.md`.
+
+- API агента: `POST/GET /api/ork/v1/questions`, события `question.answered|reassigned|escalated`.
+- API ЛК: `/api/ork/agent-questions/*`, поле `agent_question` в `GET /api/ork/claims/:id`, `waiting_on.kind = agent_question`.
+- Бот: кнопки `orkq:<question_id>:<o1|o2|o3|o4|own>`, устаревшие callback после ответа.
+- Планировщик: напоминание 30 мин и эскалация 2 ч рабочего времени; отмена при архиве/закрытии рекламации.
+
 ## Тесты
 
 - `test/integration/ork-claims.test.ts` — критерии приёмки (мок MAX и вебхука).
+- `test/integration/ork-agent-questions.test.ts` — вопросы агента (нужен `TEST_DATABASE_URL`).
+- `test/browser/ork-agent-questions.browser.test.ts` — UI карточки.
 - `test/unit/ork-format-validate.test.ts`.

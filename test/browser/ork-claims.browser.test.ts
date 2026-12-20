@@ -227,7 +227,7 @@ describe("ORK claims list screen (browser)", { concurrency: false }, () => {
     if (width <= 760) {
       await page.waitForSelector(".ork-claim-card", { timeout: 15_000 });
     } else {
-      await page.waitForSelector(".ork-table--claims tbody tr", { timeout: 15_000 });
+      await page.waitForSelector("#ork-claims table.ork-cl-table tbody tr", { timeout: 15_000 });
     }
     await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
     await page.waitForTimeout(400);

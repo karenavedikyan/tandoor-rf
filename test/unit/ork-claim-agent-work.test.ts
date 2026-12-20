@@ -184,7 +184,13 @@ describe("buildClaimAgentWork", () => {
   it("openQuestion: question label and need", () => {
     const r = buildClaimAgentWork(
       base({
-        openQuestion: { text: "Уточните срок", to_name: "Менеджер", to_role: "менеджер" },
+        openQuestion: {
+          text: "Уточните срок",
+          to_name: "Менеджер",
+          to_role: "менеджер",
+          addressee_user_id: "addr-1",
+          agent_code: "coordinator",
+        },
       }),
     );
     assert.equal(r.rows[0]!.status, "waiting");

@@ -132,7 +132,28 @@ import {
 } from "./claim-manual-lead";
 import { readClaimAgentMeta, CLAIM_BUSINESS_LINE_LABELS } from "./claim-agent-fields";
 import { computeClaimSla, slaNormsFromSettings } from "./sla";
-import { OrkValidationError, parseB24Id, parseExpertCategories, parseFactoryCoordinatorFlag, parseOrkRoles, parseText } from "./validate";
+import {
+  answerAgentQuestion,
+  reassignAgentQuestion,
+  remindAgentQuestionManual,
+  streamAgentQuestionFile,
+} from "./agent-questions";
+import {
+  listAgentQuestionAssignees,
+  listOpenAgentQuestionsForActor,
+  loadClaimAgentQuestionForCard,
+  loadOpenQuestionForAgentWork,
+  userMayViewQuestionFile,
+} from "./agent-questions-lk";
+import {
+  OrkValidationError,
+  parseB24Id,
+  parseExpertCategories,
+  parseFactoryCoordinatorFlag,
+  parseLkAgentQuestionAnswerBody,
+  parseOrkRoles,
+  parseText,
+} from "./validate";
 
 async function resolveApprovalActor(
   pool: Pool,
@@ -887,8 +908,15 @@ export function createOrkLkRouter(): express.Router {
     });
     const pendingMine = approvalRows.some((a) => a.mine);
     const teamView = hasOrkClaimTeamView(actor);
+    const agentQuestion = await loadClaimAgentQuestionForCard(
+      pool,
+      id,
+      claim.stage as string | null,
+      actor,
+    );
+    const agentQuestionTurn = Boolean(agentQuestion?.status === "open" && agentQuestion?.can_answer);
     let cardMode: "full" | "manager_only" | "approver" = "full";
-    if (!teamView) cardMode = pendingMine ? "approver" : "manager_only";
+    if (!teamView) cardMode = pendingMine || agentQuestionTurn ? "approver" : "manager_only";
 
     let managerView = {
       badge: claim.closed_at ? "Закрыта" : "На рассмотрении",
@@ -922,6 +950,7 @@ export function createOrkLkRouter(): express.Router {
         stage: a.stage as string | null,
         approvers: (a.approvers as Array<{ userId: string; name: string; role?: string | null; decision: string | null }>) ?? [],
       }));
+    const openQuestionForWork = await loadOpenQuestionForAgentWork(pool, id);
     const agentWork = buildClaimAgentWork({
       agentBlocks: (claim.agent_blocks ?? []) as AgentBlockStored[],
       catalog: catalogRes.rows,
@@ -938,7 +967,7 @@ export function createOrkLkRouter(): express.Router {
       canEditClaimActions: false,
       viewerUserId: actor.userId,
       viewerName: actor.fullName,
-      openQuestion: null, // PR #246: open agent question wired later
+      openQuestion: openQuestionForWork,
     });
 
     if (cardMode === "manager_only") {
@@ -1030,6 +1059,18 @@ export function createOrkLkRouter(): express.Router {
       closedAt: claim.closed_at as Date | null,
       agentTitle: agentTitle,
       slaDueAt: claimSla.sla_due_at,
+      agentQuestion:
+        agentQuestion?.status === "open" && agentQuestion.addressee
+          ? {
+              addressee_name: String((agentQuestion.addressee as { name?: string }).name ?? ""),
+              escalate_at:
+                typeof agentQuestion.escalate_at === "string"
+                  ? agentQuestion.escalate_at
+                  : agentQuestion.escalate_at instanceof Date
+                    ? agentQuestion.escalate_at.toISOString()
+                    : null,
+            }
+          : null,
       approvals: approvalRows.map((a) => ({
         status: String(a.status),
         due_at: a.due_at as Date | null,
@@ -1133,7 +1174,7 @@ export function createOrkLkRouter(): express.Router {
       canEditClaimActions: canEditActions,
       viewerUserId: actor.userId,
       viewerName: actor.fullName,
-      openQuestion: null, // PR #246: open agent question wired later
+      openQuestion: openQuestionForWork,
     });
     return {
       card_mode: cardMode,
@@ -1250,7 +1291,12 @@ export function createOrkLkRouter(): express.Router {
       manager_view: managerView,
       approvals: approvalRows,
       events: events.rows,
-      canComment: teamView || pendingMine || Boolean(openExpertRequest && openExpertRequest.expert_user_id === actor.userId),
+      agent_question: agentQuestion,
+      canComment:
+        teamView ||
+        pendingMine ||
+        agentQuestionTurn ||
+        Boolean(openExpertRequest && openExpertRequest.expert_user_id === actor.userId),
     };
   }, { orkMemberOnly: false }));
 
@@ -1434,6 +1480,59 @@ export function createOrkLkRouter(): express.Router {
     await writeOrkAudit(pool, { channel: "lk", action: "claim.comment", actorUserId: actor.userId, target: id });
     return { ok: true, message: r.message, eventId: r.eventId, open_timeline_comments: true };
   }, { orkMemberOnly: false }));
+
+  router.get("/agent-questions/assignees", handle(async ({ pool }) => {
+    const items = await listAgentQuestionAssignees(pool);
+    return { items };
+  }, { orkMemberOnly: false }));
+
+  router.get("/agent-questions/open", handle(async ({ pool, actor }) => {
+    const items = await listOpenAgentQuestionsForActor(pool, actor);
+    return { items };
+  }, { orkMemberOnly: false }));
+
+  router.post("/agent-questions/:id/answer", handle(async ({ pool, actor, req }) => {
+    const questionId = String(req.params.id);
+    const parsed = parseLkAgentQuestionAnswerBody(req.body);
+    await answerAgentQuestion(pool, {
+      questionId,
+      actor,
+      optionKey: parsed.optionKey,
+      ownText: parsed.ownText,
+      remember: parsed.remember,
+      channel: "lk",
+      files: parsed.files.length ? parsed.files : undefined,
+    });
+    return { ok: true };
+  }, { orkMemberOnly: false }));
+
+  router.post("/agent-questions/:id/reassign", handle(async ({ pool, actor, req }) => {
+    const questionId = String(req.params.id);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const userId = typeof body.user_id === "string" ? body.user_id.trim() : "";
+    if (!isUuid(userId)) throw new OrkValidationError("user_id: идентификатор сотрудника.");
+    await reassignAgentQuestion(pool, questionId, actor, userId);
+    return { ok: true };
+  }, { orkMemberOnly: false }));
+
+  router.post("/agent-questions/:id/remind", handle(async ({ pool, actor, req }) => {
+    const questionId = String(req.params.id);
+    await remindAgentQuestionManual(pool, questionId, actor);
+    return { ok: true };
+  }, { orkMemberOnly: false }));
+
+  router.get(
+    "/agent-questions/:id/files/:fileId",
+    handle(async ({ pool, actor, req, res }) => {
+      const questionId = String(req.params.id);
+      const fileId = String(req.params.fileId);
+      if (!(await userMayViewQuestionFile(pool, questionId, actor))) {
+        throw new OrkError(403, "FORBIDDEN", "Файл недоступен.");
+      }
+      await streamAgentQuestionFile(pool, questionId, fileId, res);
+      return null;
+    }, { orkMemberOnly: false }),
+  );
 
   router.post("/approvals/:id/decision", handle(async ({ pool, actor, req, res }) => {
     const id = String(req.params.id);

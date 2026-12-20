@@ -79,6 +79,11 @@
     }
     if (e.status === "approved") chips += '<span class="ork-tag ork-tag--ok">утверждено</span> ';
     if (e.status === "archive") chips += '<span class="ork-tag">архив</span> ';
+    if (e.valid_until) {
+      var p = String(e.valid_until).slice(0, 10).split("-");
+      if (p.length === 3) chips += '<span class="kb-badge">Действует до ' + esc(p[2] + "." + p[1] + "." + p[0]) + "</span> ";
+    }
+    if (e.origin === "staff_answer") chips += '<span class="kb-badge kb-badge--staff">Из ответа сотрудника</span> ';
     chips += '<span class="ork-tag">' + esc(TYPE_LABELS[e.type] || e.type) + "</span>";
     (e.tags || []).forEach(function (t) {
       chips += ' <span class="ork-tag">#' + esc(t) + "</span>";
@@ -198,14 +203,17 @@
         document.querySelectorAll(".kb-dept-cb:checked").forEach(function (cb) {
           departments.push(cb.value);
         });
+        var patchBody = {
+          text: document.getElementById("kb-edit-text").value,
+          tags: tags,
+          departments: departments,
+          fields: fields,
+        };
+        var vuEl = document.getElementById("kb-edit-valid-until");
+        if (vuEl) patchBody.valid_until = vuEl.value ? vuEl.value : null;
         request("/api/kb/entries/" + e.id, {
           method: "PATCH",
-          body: {
-            text: document.getElementById("kb-edit-text").value,
-            tags: tags,
-            departments: departments,
-            fields: fields,
-          },
+          body: patchBody,
         }).then(function () {
           editOpen = false;
           load();
@@ -252,7 +260,16 @@
       esc(e.text).replace(/\n/g, "<br>") +
       "</div>" +
       fieldsViewHtml(e.fields) +
-      "</div>";
+      '<p class="kb-entry-usage">' +
+      esc(
+        (e.used_count || 0) > 0
+          ? "Агенты использовали: " +
+              e.used_count +
+              " раз, последний раз " +
+              (e.last_used_at ? fmtKbDate(e.last_used_at) : "—")
+          : "Агенты пока не использовали",
+      ) +
+      "</p></div>";
 
     var fieldRows = Object.keys(e.fields || {})
       .map(function (k) {
@@ -289,7 +306,13 @@
       deptChecks +
       '</div></div><label class="kb-edit-block kb-edit-tags">Теги (через запятую)<input id="kb-edit-tags" class="field__input" type="text" value="' +
       esc((e.tags || []).join(", ")) +
-      '" /></label><div class="ork-action-form__btns kb-edit-actions"><button type="button" class="workspace-button workspace-button--primary" id="kb-save-edit">Сохранить</button><button type="button" class="workspace-button workspace-button--secondary" id="kb-edit-cancel">Отмена</button></div></div>';
+      '" /></label>' +
+      (p.canApprove
+        ? '<label class="kb-edit-block">Действует до<input id="kb-edit-valid-until" class="field__input" type="date" value="' +
+          esc(e.valid_until ? String(e.valid_until).slice(0, 10) : "") +
+          '" /><span class="ork-muted">Пустое поле — без срока.</span></label>'
+        : "") +
+      '<div class="ork-action-form__btns kb-edit-actions"><button type="button" class="workspace-button workspace-button--primary" id="kb-save-edit">Сохранить</button><button type="button" class="workspace-button workspace-button--secondary" id="kb-edit-cancel">Отмена</button></div></div>';
 
     var versions = (data.versions || [])
       .map(function (v) {

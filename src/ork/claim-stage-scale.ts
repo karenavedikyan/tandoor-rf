@@ -333,7 +333,7 @@ export function buildClaimStageScale(input: {
 }
 
 export type ClaimWaitingOn = {
-  kind: "approval" | "agent" | "expert" | "none";
+  kind: "approval" | "agent" | "agent_question" | "expert" | "none";
   label: string | null;
   due_at: string | null;
 };
@@ -342,6 +342,7 @@ export function buildClaimWaitingOn(input: {
   closedAt: Date | null;
   agentTitle: string | null;
   slaDueAt: string | null;
+  agentQuestion?: { addressee_name: string; escalate_at: string | null } | null;
   approvals: Array<{
     status: string;
     due_at: Date | string | null;
@@ -349,6 +350,13 @@ export function buildClaimWaitingOn(input: {
   }>;
 }): ClaimWaitingOn {
   if (input.closedAt) return { kind: "none", label: null, due_at: null };
+  if (input.agentQuestion?.addressee_name) {
+    return {
+      kind: "agent_question",
+      label: input.agentQuestion.addressee_name,
+      due_at: input.agentQuestion.escalate_at ?? input.slaDueAt,
+    };
+  }
   const pending = input.approvals.filter((a) => a.status === "pending");
   if (pending.length) {
     const names: string[] = [];

@@ -2275,6 +2275,36 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
 .ork-now__text-toggle { margin: 4px 0 0; padding: 0; border: 0; background: none; color: var(--rf-primary); font: inherit; font-size: 14px; cursor: pointer; min-height: 44px; }
 .ork-now__edit { width: 100%; margin-top: 8px; font-size: 14px; }
 .ork-now__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.ork-aq { display: grid; gap: 8px; margin-top: 10px; max-width: 680px; }
+.ork-aq__opt { display: flex; align-items: flex-start; gap: 10px; min-height: 44px; padding: 8px 10px; border: 1px solid var(--rf-border); border-radius: 10px; cursor: pointer; background: var(--rf-surface); }
+.ork-aq__opt--on { border-color: var(--rf-primary); box-shadow: 0 0 0 1px var(--rf-primary); }
+.ork-aq__radio { width: 20px; height: 20px; flex: 0 0 20px; margin: 2px 0 0; accent-color: var(--rf-primary); }
+.ork-aq__opt-body { flex: 1; min-width: 0; font-size: 15px; line-height: 1.45; }
+.ork-aq__opt-text { white-space: pre-wrap; overflow-wrap: anywhere; display: block; }
+.ork-aq__opt-kb { display: block; margin-top: 4px; font-size: 12px; color: var(--rf-text-muted); }
+.ork-aq__own { margin-top: 4px; }
+.ork-aq__textarea { width: 100%; font-size: 15px; }
+.ork-aq__link-btn { margin-top: 8px; padding: 0; border: 0; background: none; color: var(--rf-primary); font: inherit; font-size: 14px; cursor: pointer; min-height: 44px; text-align: left; }
+.ork-aq__remember { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 14px; cursor: pointer; }
+.ork-aq__remember input { width: 20px; height: 20px; accent-color: var(--rf-primary); }
+.ork-aq__client-note { margin: 0; font-size: 13px; color: var(--rf-text-muted); }
+.ork-aq__error { margin: 0; font-size: 14px; color: var(--rf-danger, #c62828); }
+.ork-aq__kb { margin: 8px 0 0; font-size: 13px; }
+.ork-aq__kb-link { color: var(--rf-primary); }
+.ork-aq__actions { margin-top: 12px; }
+.ork-aq__files { list-style: none; margin: 8px 0 0; padding: 0; }
+.ork-aq__files li { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+.ork-aq__file-rm { width: 44px; height: 44px; border: 0; background: none; color: var(--rf-text-muted); font-size: 22px; cursor: pointer; }
+.ork-aq__reassign { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--rf-border); display: grid; gap: 8px; }
+.ork-aq__assignees { list-style: none; margin: 0; padding: 0; max-height: 240px; overflow: auto; }
+.ork-aq__assignee { display: block; width: 100%; text-align: left; padding: 10px 8px; border: 0; border-bottom: 1px solid var(--rf-border); background: none; font: inherit; cursor: pointer; min-height: 48px; }
+.ork-aq__assignee:hover { background: var(--rf-surface-alt); }
+.ork-cl-aq-banner { margin: 0 0 12px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--rf-primary); background: color-mix(in srgb, var(--rf-primary) 8%, var(--rf-surface)); }
+.ork-cl-aq-banner__title { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+.ork-cl-aq-banner__item { display: block; padding: 8px 0; min-height: 48px; color: inherit; text-decoration: none; border-top: 1px solid var(--rf-border); }
+.ork-cl-aq-banner__item:first-of-type { border-top: 0; }
+.ork-cl-aq-banner__line1 { font-size: 15px; font-weight: 600; }
+.ork-cl-aq-banner__line2 { font-size: 13px; color: var(--rf-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ork-now__approval + .ork-now__approval { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--rf-border); }
 .ork-now__more { display: flex; align-items: center; justify-content: space-between; width: 100%; margin: 8px 0 0; padding: 0; border: 0; background: none; color: var(--rf-text-muted); font: inherit; font-size: 14px; cursor: pointer; min-height: 44px; }
 .ork-now__more-chev { width: 18px; height: 18px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg); margin-top: -4px; }
@@ -2314,6 +2344,10 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
   .ork-now--mobile .ork-now__edit { font-size: 16px; line-height: 1.5; }
   .ork-now--mobile .ork-now__actions { display: grid; gap: 10px; }
   .ork-now--mobile .ork-now__actions .workspace-button { width: 100%; min-height: 50px; font-size: 16px; font-weight: 600; justify-content: center; }
+  .ork-now--mobile .ork-aq__opt { min-height: 48px; }
+  .ork-now--mobile .ork-aq__opt-body { font-size: 16px; }
+  .ork-now--mobile .ork-aq__actions { display: grid; gap: 10px; }
+  .ork-now--mobile .ork-aq__actions .workspace-button { width: 100%; min-height: 50px; font-size: 16px; font-weight: 600; }
   .ork-now--mobile .ork-now__aside { display: none; }
   .ork-now--mobile .ork-now__approval .ork-actions--decision,
   .ork-now--mobile .ork-now__approval .ork-comment .ork-actions { display: grid; gap: 10px; width: 100%; margin-top: 10px; }

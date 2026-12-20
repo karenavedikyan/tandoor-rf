@@ -18,7 +18,12 @@ import {
 import { recordOrkOutboxSent } from "../ork/messenger/delivery";
 import { adminTaskMessengerStillDue, recordAdminTaskOutboxSent } from "../admin-tasks/messenger/delivery";
 import { buildAdminTaskTelegramOutboxSendBody } from "../admin-tasks/messenger/outbox-build";
-import { orkApprovalMessengerStillDue } from "../ork/messenger/outbox-guard";
+import { orkAgentQuestionMessengerStillDue, orkApprovalMessengerStillDue } from "../ork/messenger/outbox-guard";
+import {
+  buildOrkAgentQuestionTelegramOutboxSendBody,
+  isOrkAgentQuestionOutboxEvent,
+} from "../ork/messenger/question-outbox-presentation";
+import { recordOrkQuestionOutboxSent } from "../ork/messenger/question-delivery";
 
 const MAX_ATTEMPTS = 8;
 
@@ -157,6 +162,20 @@ export async function processTanbotNotificationOutbox(
         }
       }
 
+      if (isOrkAgentQuestionOutboxEvent(row.event_type)) {
+        const questionId = String(row.payload.questionId ?? "");
+        const addresseeUserId = String(row.payload.addresseeUserId ?? row.user_id);
+        const stillDue = await orkAgentQuestionMessengerStillDue(client, questionId, addresseeUserId);
+        if (!stillDue) {
+          await client.query(
+            `UPDATE tanbot_notification_outbox SET status='cancelled', last_error_code='STALE_ORK_QUESTION' WHERE id=$1::uuid`,
+            [row.id],
+          );
+          result.cancelled += 1;
+          continue;
+        }
+      }
+
       if (isAdminTaskNotifyOutboxEvent(row.event_type)) {
         const taskId = String(row.payload.taskId ?? "");
         const stillDue = taskId ? await adminTaskMessengerStillDue(client, taskId) : false;
@@ -172,6 +191,8 @@ export async function processTanbotNotificationOutbox(
 
       const presentation = isOrkApprovalOutboxEvent(row.event_type)
         ? await buildOrkApprovalTelegramOutboxSendBody(client, row.payload, config.appOrigin)
+        : isOrkAgentQuestionOutboxEvent(row.event_type)
+          ? await buildOrkAgentQuestionTelegramOutboxSendBody(client, row.payload, config.appOrigin)
         : isAdminTaskNotifyOutboxEvent(row.event_type)
           ? await buildAdminTaskTelegramOutboxSendBody(client, row.payload, config.appOrigin)
         : isOrkAdminCopyOutboxEvent(row.event_type) || isOrkExpertInformOutboxEvent(row.event_type)
@@ -219,6 +240,23 @@ export async function processTanbotNotificationOutbox(
             messageRef: messageId || null,
             chatRef: account.telegram_user_id,
             idempotencyKey: row.idempotency_key,
+          });
+        }
+        if (isOrkAgentQuestionOutboxEvent(row.event_type) && account) {
+          const messageId =
+            send.result && typeof send.result === "object"
+              ? String((send.result as { result?: { message_id?: number } }).result?.message_id ?? "")
+              : "";
+          await recordOrkQuestionOutboxSent(client, {
+            questionId: String(row.payload.questionId ?? ""),
+            addresseeUserId: String(row.payload.addresseeUserId ?? row.user_id),
+            notifyUserId: String(row.payload.notifyUserId ?? row.user_id),
+            channel: "telegram",
+            messengerUserId: account.telegram_user_id,
+            messageRef: messageId || null,
+            chatRef: account.telegram_user_id,
+            idempotencyKey: row.idempotency_key,
+            deliveryKind: row.event_type === "ork.agent_question.reminder" ? "reminder" : "request",
           });
         }
         if (isAdminTaskNotifyOutboxEvent(row.event_type) && account) {

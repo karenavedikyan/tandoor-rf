@@ -27,7 +27,10 @@
     name: "",
     pick: [],
     loading: false,
+    copyFeedback: null,
   };
+
+  var copyFeedbackClearTimer = null;
 
   function jsonHeaders() {
     return { Origin: ORIGIN, "Content-Type": "application/json" };
@@ -176,16 +179,18 @@
       (off ? " is-off" : "") +
       '">' +
       (!mine && inGroup ? '<span class="ac-ava ac-ava-s">' + ico("bot") + "</span>" : "") +
+      '<div class="ac-stack">' +
       '<div class="ac-b">' +
       from +
       '<div class="ac-text">' +
       grp +
       esc(m.text) +
-      "</div>" +
-      '<div class="ac-foot"><span>' +
+      "</div></div>" +
+      '<div class="ac-foot"><span class="ac-time">' +
       esc(formatTime(m.created_at)) +
       "</span>" +
       stat +
+      logic.messageCopyButtonHtml(m.id, st.copyFeedback, Date.now(), ico) +
       "</div></div></div>"
     );
   }
@@ -538,6 +543,88 @@
     }, 4000);
   }
 
+  function showToastNoRepaint(text) {
+    st.toast = text;
+    var shell = document.getElementById("ac-shell");
+    if (!shell || st.modal) return;
+    var prev = document.getElementById("ac-toast");
+    if (prev) prev.remove();
+    var el = document.createElement("div");
+    el.className = "ac-toast is-warn";
+    el.id = "ac-toast";
+    el.setAttribute("role", "status");
+    el.innerHTML = ico("triangle-alert") + "<span>" + esc(text) + "</span>";
+    shell.appendChild(el);
+    if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: el });
+    setTimeout(function () {
+      st.toast = "";
+      var node = document.getElementById("ac-toast");
+      if (node) node.remove();
+    }, 4000);
+  }
+
+  function copyViaExecCommand(text) {
+    try {
+      var area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "readonly");
+      area.setAttribute("tabindex", "-1");
+      area.setAttribute("aria-hidden", "true");
+      area.style.position = "fixed";
+      area.style.left = "-9999px";
+      area.style.top = "0";
+      area.style.opacity = "0";
+      area.style.pointerEvents = "none";
+      document.body.appendChild(area);
+      area.select();
+      area.setSelectionRange(0, text.length);
+      var ok = document.execCommand("copy");
+      document.body.removeChild(area);
+      return ok;
+    } catch (err2) {
+      return false;
+    }
+  }
+
+  /** Starts in click handler; calls done(ok) when copy result is known. */
+  function copyMessageText(text, done) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      var p;
+      try {
+        p = navigator.clipboard.writeText(text);
+      } catch (err) {
+        done(copyViaExecCommand(text));
+        return;
+      }
+      if (p && typeof p.then === "function") {
+        p.then(
+          function () {
+            done(true);
+          },
+          function () {
+            done(copyViaExecCommand(text));
+          },
+        );
+        return;
+      }
+      done(true);
+      return;
+    }
+    done(copyViaExecCommand(text));
+  }
+
+  function scheduleCopyFeedbackClear(until) {
+    if (copyFeedbackClearTimer) clearTimeout(copyFeedbackClearTimer);
+    var delay = Math.max(0, until - Date.now());
+    copyFeedbackClearTimer = setTimeout(function () {
+      copyFeedbackClearTimer = null;
+      if (st.copyFeedback && st.copyFeedback.until === until) {
+        st.copyFeedback = null;
+        paintBackground();
+      }
+    }, delay);
+  }
+
   function hideMenu() {
     st.menu = false;
     var m = rootEl.querySelector(".ac-menu");
@@ -848,6 +935,22 @@
           st.err = err.message;
           paint();
         });
+    } else if (d.acMsgcopy) {
+      var mid = d.acMsgcopy;
+      var msg = st.messages.find(function (m) {
+        return String(m.id) === String(mid);
+      });
+      if (!msg) return;
+      var raw = msg.text == null ? "" : String(msg.text);
+      copyMessageText(raw, function (ok) {
+        if (!ok) {
+          showToastNoRepaint("Не удалось скопировать. Выделите текст вручную.");
+          return;
+        }
+        st.copyFeedback = logic.copyFeedbackAfterClick(mid, Date.now());
+        scheduleCopyFeedbackClear(st.copyFeedback.until);
+        paintBackground();
+      });
     } else if (d.acCopy && st.modal) {
       try {
         if (navigator.clipboard && st.modal.value) navigator.clipboard.writeText(st.modal.value);

@@ -470,9 +470,11 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
     await page.goto(claimUrl, { waitUntil: "networkidle" });
     const scrollBefore = await page.evaluate(() => window.scrollY);
     await page.locator(".ork-stage-scale__step--current .ork-stage-scale__btn").click();
+    await page.waitForSelector("#ork-stage-panel");
     const recordsBtn = page.locator('.ork-stage-panel__link[data-stage-nav^="records:"]');
     await recordsBtn.waitFor({ timeout: 10_000 });
     await recordsBtn.click();
+    assert.ok(await page.locator("#ork-stage-panel").isVisible());
     await page.waitForFunction(
       () => document.querySelectorAll(".ork-timeline-item.ork-timeline-flash").length >= 1,
       { timeout: 8000 },
@@ -485,10 +487,66 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
         scrollY: window.scrollY,
         delta: el ? Math.abs(el.getBoundingClientRect().top - offset) : 999,
         flash: document.querySelectorAll(".ork-timeline-item.ork-timeline-flash").length,
+        panelOpen: Boolean(document.getElementById("ork-stage-panel")),
       };
     });
+    assert.ok(after.panelOpen);
     assert.ok(after.scrollY > scrollBefore + 40 || after.delta < 56, JSON.stringify(after));
     assert.ok(after.flash >= 1);
+    await assertClean();
+    await page.close();
+  });
+
+  it("375px shows agent question row in block", async () => {
+    const qTaskId = 1066243;
+    await pool.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active) VALUES ($1::uuid, 'ork_executor', 111320, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET b24_user_id=111320, active=TRUE`,
+      [approverUserId],
+    );
+    await pool.query(`UPDATE users SET b24_user_id = 111320 WHERE id = $1::uuid`, [approverUserId]);
+    const headers = { Authorization: `Bearer ${AGENT_KEY}`, "Content-Type": "application/json" };
+    const put = await fetch(`${fx.baseUrl}/api/ork/v1/claims/${qTaskId}`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        ...claimBody(qTaskId),
+        current_agent_code: "coordinator",
+        agent_blocks: [
+          {
+            agent: "coordinator",
+            title: "Координатор",
+            text: "Ждём ответа на вопрос.",
+            updated_at: "2026-12-10T10:00:00+03:00",
+            status: "working",
+          },
+        ],
+      }),
+    });
+    assert.ok(put.status === 200 || put.status === 201);
+    const q = await fetch(`${fx.baseUrl}/api/ork/v1/questions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        claim_b24_task_id: qTaskId,
+        stage: "P5",
+        kind: "decision",
+        question: "Можно ли отгрузить без предоплаты?",
+        options: [{ key: "yes", label: "Да" }, { key: "no", label: "Нет" }],
+        addressee_b24_id: 111320,
+      }),
+    });
+    assert.equal(q.status, 201, await q.text());
+    const row = await pool.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=$1", [qTaskId]);
+    const qUrl = `${fx.baseUrl}/ork/claims/${row.rows[0]!.id}`;
+    const { page, assertClean } = await openPage(cookieOrk, 375, "light");
+    await page.goto(qUrl, { waitUntil: "networkidle" });
+    await page.waitForSelector("#ork-claim-agents");
+    const text = await page.locator('.ork-agent-work-row[data-agent-code="coordinator"]').innerText();
+    assert.match(text, /Вопрос/);
+    assert.match(text, /без предоплаты/);
+    assert.match(text, /Нужно от/);
+    await screenshotBlock(page, `${ARTIFACTS}/claim-agent-work-question-375-light.png`);
     await assertClean();
     await page.close();
   });

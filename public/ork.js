@@ -2421,6 +2421,18 @@
   var claimNowMoreExpanded = false;
   var claimNowTextExpanded = {};
   var claimAgentWorkTextExpanded = {};
+  var claimAqUi = {
+    choice: null,
+    ownText: "",
+    remember: true,
+    files: [],
+    reassignOpen: false,
+    assigneeQ: "",
+    remindDone: false,
+    busy: false,
+    error: "",
+  };
+  var claimAqAssigneesCache = null;
   var claimDetailsExpanded = null;
   var claimLayoutMqBound = false;
 
@@ -3084,6 +3096,7 @@
       lifecycleBanner: data.lifecycle_banner,
       manualLead: data.manual_lead,
       waitingOn: data.waiting_on,
+      agentQuestion: data.agent_question,
       claim: Object.assign({}, c, {
         status_label: (data.manual_lead && data.manual_lead.status_label) || c.status_label || "",
       }),
@@ -3101,6 +3114,242 @@
       draftLabelForKind: function (k) { return DRAFT_LABELS[k]; },
       closeOutcome: outcome,
     };
+  }
+
+  function resetClaimAqUi(keepRemember) {
+    claimAqUi = {
+      choice: null,
+      ownText: "",
+      remember: keepRemember === false ? false : true,
+      files: [],
+      reassignOpen: false,
+      assigneeQ: "",
+      remindDone: false,
+      busy: false,
+      error: "",
+    };
+  }
+
+  function agentQuestionKbLineHtml(kb) {
+    if (!kb || kb.status === "none") return "";
+    if (kb.status === "pending") return '<p class="ork-aq__kb ork-muted">Ответ передан Библиотекарю.</p>';
+    if (kb.status === "skipped") return '<p class="ork-aq__kb ork-muted">В базу знаний не сохранено.</p>';
+  if (kb.status === "confirmed" && kb.entry_id) {
+      return (
+        '<p class="ork-aq__kb">Запись «' + esc(kb.title) + "» подтверждена, повтор не создан. " +
+        '<a class="ork-aq__kb-link" href="/kb/' + esc(kb.entry_id) + '">Открыть</a></p>'
+      );
+    }
+    if ((kb.status === "saved" || kb.status === "confirmed") && kb.entry_id) {
+      return (
+        '<p class="ork-aq__kb">Ответ сохранён в базу знаний: «' + esc(kb.title) + "». " +
+        '<a class="ork-aq__kb-link" href="/kb/' + esc(kb.entry_id) + '">Открыть</a></p>'
+      );
+    }
+    return "";
+  }
+
+  function formatAgentQuestionDetailLines(aq, mobile) {
+    if (!aq) return [];
+    var lines = [];
+    if (aq.created_at) {
+      var asked = fmtTimeShort(aq.created_at) || "—";
+      var remind = aq.remind_at ? fmtTimeShort(aq.remind_at) : null;
+      var escAt = aq.escalate_at ? fmtTimeShort(aq.escalate_at) : null;
+      if (remind && escAt) {
+        lines.push("Вопрос задан в " + asked + ". Напомним в " + remind + ". Если ответа не будет, в " + escAt + " сообщим владельцу.");
+      } else if (asked) {
+        lines.push("Вопрос задан " + asked + ".");
+      }
+    }
+    var opts = aq.options || [];
+    for (var i = 0; i < opts.length; i++) {
+      var o = opts[i];
+      if (o.kb_entry_id && o.kb_entry_title) {
+        lines.push("Первый вариант взят из базы знаний: «" + o.kb_entry_title + "».");
+        break;
+      }
+    }
+    if (aq.kind === "client_text") {
+      lines.push("Агент запишет выбранный текст в задачу Б24 после #орк. Прежний текст для клиента заменится.");
+    }
+    return lines;
+  }
+
+  function renderAgentQuestionOptions(aq, mobile) {
+    var opts = aq.options || [];
+    var isClient = aq.kind === "client_text";
+    var choice = claimAqUi.choice;
+    var ownOpen = choice === "own";
+    var rows = opts
+      .map(function (o) {
+        var on = choice === o.key ? " ork-aq__opt--on" : "";
+        var body = isClient
+          ? '<span class="ork-aq__opt-text">' + esc(o.text || "") + "</span>"
+          : '<span class="ork-aq__opt-label">' + esc(o.label || o.key) + "</span>";
+        var kb = o.kb_entry_id
+          ? '<span class="ork-aq__opt-kb">по базе знаний</span>'
+          : "";
+        return (
+          '<label class="ork-aq__opt' +
+          on +
+          '"><input type="radio" name="ork-aq-choice" class="ork-aq__radio" data-aq-choice="' +
+          esc(o.key) +
+          '"' +
+          (choice === o.key ? " checked" : "") +
+          " />" +
+          '<span class="ork-aq__opt-body">' +
+          body +
+          kb +
+          "</span></label>"
+        );
+      })
+      .join("");
+    var ownLabel = isClient ? "Свой текст" : "Свой ответ";
+    rows +=
+      '<label class="ork-aq__opt' +
+      (ownOpen ? " ork-aq__opt--on" : "") +
+      '"><input type="radio" name="ork-aq-choice" class="ork-aq__radio" data-aq-choice="own"' +
+      (ownOpen ? " checked" : "") +
+      ' /><span class="ork-aq__opt-body">' +
+      esc(ownLabel) +
+      "</span></label>";
+    var ownBlock =
+      '<div class="ork-aq__own' +
+      (ownOpen ? "" : " clients-hidden") +
+      '" id="ork-aq-own">' +
+      '<textarea class="ork-textarea ork-aq__textarea" id="ork-aq-own-text" rows="' +
+      (isClient ? 6 : 4) +
+      '" placeholder="' +
+      (isClient ? "Текст для клиента" : "Ваш ответ") +
+      '">' +
+      esc(claimAqUi.ownText || "") +
+      "</textarea>" +
+      (isClient
+        ? ""
+        : '<button type="button" class="ork-aq__link-btn" data-aq-attach>Прикрепить фото или файл</button>' +
+          '<input type="file" id="ork-aq-file-input" class="clients-hidden" multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx" />' +
+          '<ul class="ork-aq__files" id="ork-aq-files">' +
+          claimAqUi.files
+            .map(function (f, idx) {
+              return (
+                '<li><span class="ork-aq__file-name">' +
+                esc(f.name) +
+                '</span><button type="button" class="ork-aq__file-rm" data-aq-rm-file="' +
+                idx +
+                '" aria-label="Удалить">×</button></li>'
+              );
+            })
+            .join("") +
+          "</ul>") +
+      (isClient && choice && choice !== "own"
+        ? '<button type="button" class="ork-aq__link-btn" data-aq-edit-pick>Править этот текст</button>'
+        : "") +
+      "</div>";
+    var rememberLabel = isClient ? "Сохранить текст как шаблон" : "Запомнить для похожих случаев";
+    var remember =
+      '<label class="ork-aq__remember"><input type="checkbox" id="ork-aq-remember"' +
+      (claimAqUi.remember ? " checked" : "") +
+      ' /><span>' +
+      esc(rememberLabel) +
+      "</span></label>";
+    var clientNote = isClient ? '<p class="ork-aq__client-note">Клиент увидит этот текст в ЛК.</p>' : "";
+    var err = claimAqUi.error ? '<p class="ork-aq__error" role="alert">' + esc(claimAqUi.error) + "</p>" : "";
+    return (
+      '<div class="ork-aq">' +
+      rows +
+      ownBlock +
+      remember +
+      clientNote +
+      err +
+      "</div>"
+    );
+  }
+
+  function renderAgentQuestionAnsweredBody(aq, c, mobile) {
+    var agentName = c.agent_title || "Агент";
+    var lead =
+      aq.kind === "client_text"
+        ? "Текст передан агенту. Клиент увидит его в ЛК после записи в задачу Б24."
+        : "Агент «" + agentName + "» получил ваш ответ и продолжает работу.";
+    var text = aq.answer_text || "";
+    var files = (aq.files || [])
+      .map(function (f) {
+        return (
+          '<a class="ork-aq__file-dl" href="/api/ork/agent-questions/' +
+          esc(aq.id) +
+          "/files/" +
+          esc(f.file_id) +
+          '">' +
+          esc(f.name) +
+          "</a>"
+        );
+      })
+      .join(" ");
+    return (
+      '<p class="ork-now__what">' +
+      esc(lead) +
+      "</p>" +
+      renderNowQuoteHtml(text, "aq-ans", mobile) +
+      (files ? '<p class="ork-aq__files-dl">' + files + "</p>" : "") +
+      agentQuestionKbLineHtml(aq.kb)
+    );
+  }
+
+  function renderAgentQuestionReassignPanel(aq) {
+    if (!claimAqUi.reassignOpen || !aq.can_reassign) return "";
+    return (
+      '<div class="ork-aq__reassign" id="ork-aq-reassign">' +
+      '<p class="ork-muted">Выберите, кому передать вопрос.</p>' +
+      '<input type="search" class="field__input ork-aq__assignee-q" id="ork-aq-assignee-q" placeholder="Сотрудник или должность" value="' +
+      esc(claimAqUi.assigneeQ || "") +
+      '" />' +
+      '<ul class="ork-aq__assignees" id="ork-aq-assignee-list"></ul>' +
+      '<button type="button" class="workspace-button workspace-button--secondary" data-aq-reassign-cancel>Отмена</button>' +
+      "</div>"
+    );
+  }
+
+  function renderAgentQuestionActionsHtml(data, aq, pres, mobile) {
+    if (!aq) return "";
+    var busy = claimAqUi.busy ? " disabled" : "";
+    if (pres.state === "your_turn_agent_question" || pres.state === "your_turn_client_text") {
+      var primary = pres.state === "your_turn_client_text" ? "Отправить клиенту" : "Ответить агенту";
+      return (
+        '<div class="ork-now__actions ork-aq__actions">' +
+        '<button type="button" class="workspace-button workspace-button--primary" data-aq-submit' +
+        busy +
+        ">" +
+        esc(primary) +
+        "</button>" +
+        '<button type="button" class="workspace-button workspace-button--secondary" data-aq-reassign-open' +
+        busy +
+        ">Передать другому</button>" +
+        "</div>" +
+        renderAgentQuestionReassignPanel(aq)
+      );
+    }
+    if (pres.state === "wait_agent_question") {
+      var remindBtn = aq.can_remind
+        ? '<button type="button" class="workspace-button workspace-button--secondary" data-aq-remind' +
+          (claimAqUi.remindDone ? " disabled" : "") +
+          ">" +
+          (claimAqUi.remindDone ? "Напоминание отправлено" : "Напомнить") +
+          "</button>"
+        : "";
+      var reassign =
+        aq.can_reassign
+          ? '<button type="button" class="workspace-button workspace-button--secondary" data-aq-reassign-open>Передать другому</button>'
+          : "";
+      return (
+        '<div class="ork-now__actions ork-aq__actions">' +
+        remindBtn +
+        reassign +
+        "</div>" +
+        renderAgentQuestionReassignPanel(aq)
+      );
+    }
+    return "";
   }
 
   function renderNowQuoteHtml(text, key, mobile) {
@@ -3236,8 +3485,18 @@
         ? '<p class="ork-now__note ork-now__note--idle">От вас ничего не требуется.</p>'
         : "";
 
+    var aq = data.agent_question;
     var bodyMain = "";
-    if (pres.state === "your_turn_expert" && data.open_expert_request) {
+    if (pres.state === "your_turn_agent_question" || pres.state === "your_turn_client_text") {
+      if (aq) {
+        bodyMain =
+          renderNowQuoteHtml(aq.question, "aq-q", mobile) + renderAgentQuestionOptions(aq, mobile);
+      }
+    } else if (pres.state === "wait_agent_question" && aq) {
+      bodyMain = renderNowQuoteHtml(aq.question, "aq-q", mobile);
+    } else if (pres.state === "agent_question_answered" && aq) {
+      bodyMain = renderAgentQuestionAnsweredBody(aq, c, mobile);
+    } else if (pres.state === "your_turn_expert" && data.open_expert_request) {
       bodyMain = renderNowQuoteHtml(data.open_expert_request.question_text, "expert", mobile);
     } else if (pres.state === "your_turn_draft" && hasPendingDraftForNeedYou(data)) {
       var d = data.pending_draft_action;
@@ -3275,7 +3534,25 @@
     if (pres.state === "your_turn_approval") {
       actions = "";
     }
+    if (
+      aq &&
+      (pres.state === "your_turn_agent_question" ||
+        pres.state === "your_turn_client_text" ||
+        pres.state === "wait_agent_question")
+    ) {
+      actions = renderAgentQuestionActionsHtml(data, aq, pres, mobile);
+    }
     var details = buildNowDetailLines(data, c, pres, mobile);
+    if (
+      aq &&
+      (pres.state === "your_turn_agent_question" ||
+        pres.state === "your_turn_client_text" ||
+        pres.state === "wait_agent_question")
+    ) {
+      formatAgentQuestionDetailLines(aq, mobile).forEach(function (line) {
+        details.push(line);
+      });
+    }
     var showDetails = mobile ? claimNowMoreExpanded : true;
     var moreHtml = details.length
       ? (mobile
@@ -4236,6 +4513,221 @@
       });
     });
     bindClaimAgentWorkInteractions(root);
+    (function bindAgentQuestionUi() {
+      var aq = data.agent_question;
+      if (!aq) return;
+      function rerender() {
+        renderClaim(data);
+      }
+      function paintAssignees(list) {
+        var ul = document.getElementById("ork-aq-assignee-list");
+        if (!ul) return;
+        var q = (claimAqUi.assigneeQ || "").trim().toLowerCase();
+        var items = (list || []).filter(function (row) {
+          if (!q) return true;
+          var hay = (row.full_name + " " + (row.subtitle || "")).toLowerCase();
+          return hay.indexOf(q) >= 0;
+        });
+        ul.innerHTML = items
+          .map(function (row) {
+            return (
+              '<li><button type="button" class="ork-aq__assignee" data-aq-pick-user="' +
+              esc(row.user_id) +
+              '"><span class="ork-aq__assignee-name">' +
+              esc(row.full_name) +
+              "</span>" +
+              (row.subtitle ? '<span class="ork-muted"> · ' + esc(row.subtitle) + "</span>" : "") +
+              "</button></li>"
+            );
+          })
+          .join("");
+        ul.querySelectorAll("[data-aq-pick-user]").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            var uid = btn.getAttribute("data-aq-pick-user");
+            if (!uid || claimAqUi.busy) return;
+            claimAqUi.busy = true;
+            claimAqUi.error = "";
+            request("/api/ork/agent-questions/" + encodeURIComponent(aq.id) + "/reassign", {
+              method: "POST",
+              body: { user_id: uid },
+            })
+              .then(function () {
+                resetClaimAqUi(true);
+                loadClaim();
+              })
+              .catch(function (err) {
+                claimAqUi.busy = false;
+                claimAqUi.error = (err && err.message) || "Не удалось передать.";
+                rerender();
+              });
+          });
+        });
+      }
+      function ensureAssignees(cb) {
+        if (claimAqAssigneesCache) return cb(claimAqAssigneesCache);
+        request("/api/ork/agent-questions/assignees")
+          .then(function (res) {
+            claimAqAssigneesCache = (res && res.items) || [];
+            cb(claimAqAssigneesCache);
+          })
+          .catch(function () {
+            cb([]);
+          });
+      }
+      root.querySelectorAll("[data-aq-choice]").forEach(function (inp) {
+        inp.addEventListener("change", function () {
+          claimAqUi.choice = inp.getAttribute("data-aq-choice");
+          claimAqUi.error = "";
+          rerender();
+        });
+      });
+      var ownTa = document.getElementById("ork-aq-own-text");
+      if (ownTa) {
+        ownTa.addEventListener("input", function () {
+          claimAqUi.ownText = ownTa.value;
+          claimAqUi.error = "";
+        });
+      }
+      var rememberEl = document.getElementById("ork-aq-remember");
+      if (rememberEl) {
+        rememberEl.addEventListener("change", function () {
+          claimAqUi.remember = Boolean(rememberEl.checked);
+        });
+      }
+      root.querySelectorAll("[data-aq-edit-pick]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var key = claimAqUi.choice;
+          if (!key || key === "own") return;
+          var opt = (aq.options || []).find(function (o) { return o.key === key; });
+          if (!opt || !opt.text) return;
+          claimAqUi.choice = "own";
+          claimAqUi.ownText = opt.text;
+          claimAqUi.error = "";
+          rerender();
+        });
+      });
+      root.querySelectorAll("[data-aq-attach]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var fi = document.getElementById("ork-aq-file-input");
+          if (fi) fi.click();
+        });
+      });
+      var fileInput = document.getElementById("ork-aq-file-input");
+      if (fileInput) {
+        fileInput.addEventListener("change", function () {
+          var files = Array.from(fileInput.files || []);
+          files.forEach(function (file) {
+            if (claimAqUi.files.length >= 5) return;
+            var reader = new FileReader();
+            reader.onload = function () {
+              var b64 = String(reader.result || "").split(",")[1] || "";
+              claimAqUi.files.push({
+                name: file.name,
+                mime: file.type || "application/octet-stream",
+                content_base64: b64,
+              });
+              rerender();
+            };
+            reader.readAsDataURL(file);
+          });
+          fileInput.value = "";
+        });
+      }
+      root.querySelectorAll("[data-aq-rm-file]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var idx = Number(btn.getAttribute("data-aq-rm-file"));
+          if (!Number.isFinite(idx)) return;
+          claimAqUi.files = claimAqUi.files.filter(function (_, i) { return i !== idx; });
+          rerender();
+        });
+      });
+      root.querySelectorAll("[data-aq-reassign-open]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          claimAqUi.reassignOpen = true;
+          rerender();
+          ensureAssignees(paintAssignees);
+        });
+      });
+      root.querySelectorAll("[data-aq-reassign-cancel]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          claimAqUi.reassignOpen = false;
+          rerender();
+        });
+      });
+      var assigneeQ = document.getElementById("ork-aq-assignee-q");
+      if (assigneeQ) {
+        assigneeQ.addEventListener("input", function () {
+          claimAqUi.assigneeQ = assigneeQ.value;
+          ensureAssignees(paintAssignees);
+        });
+        ensureAssignees(paintAssignees);
+      }
+      root.querySelectorAll("[data-aq-remind]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          if (claimAqUi.remindDone || claimAqUi.busy) return;
+          claimAqUi.busy = true;
+          request("/api/ork/agent-questions/" + encodeURIComponent(aq.id) + "/remind", { method: "POST", body: {} })
+            .then(function () {
+              claimAqUi.remindDone = true;
+              claimAqUi.busy = false;
+              if (typeof showClaimFlash === "function") showClaimFlash("Напоминание отправлено.");
+              rerender();
+            })
+            .catch(function (err) {
+              claimAqUi.busy = false;
+              claimAqUi.error = (err && err.message) || "Не удалось напомнить.";
+              rerender();
+            });
+        });
+      });
+      root.querySelectorAll("[data-aq-submit]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          if (claimAqUi.busy) return;
+          var choice = claimAqUi.choice;
+          if (!choice) {
+            claimAqUi.error = "Выберите вариант или напишите свой ответ.";
+            rerender();
+            return;
+          }
+          var body = { remember: Boolean(claimAqUi.remember) };
+          if (choice === "own") {
+            var txt = String(claimAqUi.ownText || "").trim();
+            if (!txt) {
+              claimAqUi.error = aq.kind === "client_text" ? "Напишите текст." : "Напишите ответ.";
+              rerender();
+              return;
+            }
+            body.own_text = claimAqUi.ownText;
+          } else {
+            body.option_key = choice;
+            if (aq.kind === "client_text" && String(claimAqUi.ownText || "").trim()) {
+              body.own_text = claimAqUi.ownText;
+            }
+          }
+          if (aq.kind === "decision" && claimAqUi.files.length) {
+            body.files = claimAqUi.files.map(function (f) {
+              return { name: f.name, mime: f.mime, content_base64: f.content_base64 };
+            });
+          }
+          claimAqUi.busy = true;
+          claimAqUi.error = "";
+          request("/api/ork/agent-questions/" + encodeURIComponent(aq.id) + "/answer", {
+            method: "POST",
+            body: body,
+          })
+            .then(function () {
+              resetClaimAqUi(true);
+              loadClaim();
+            })
+            .catch(function (err) {
+              claimAqUi.busy = false;
+              claimAqUi.error = (err && err.message) || "Не удалось ответить.";
+              if (err && err.status === 409) loadClaim();
+              else rerender();
+            });
+        });
+      });
+    })();
     root.querySelectorAll("[data-claim-details-toggle]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         var card = btn.closest(".ork-claim-details");
@@ -4536,10 +5028,7 @@
     root.querySelectorAll("[data-stage-nav]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         var key = btn.getAttribute("data-stage-nav") || "";
-        var stageNav = claimStageNavMap[key];
-        if (claimStagePanelOpen) claimStageFocusCode = claimStagePanelOpen;
-        claimStagePanelOpen = null;
-        applyTimelineNav(data, stageNav);
+        applyTimelineNav(data, claimStageNavMap[key]);
       });
     });
     if (!claimStageEscBound) {
@@ -4992,6 +5481,8 @@
       claimNowMoreExpanded = false;
       claimNowTextExpanded = {};
       claimAgentWorkTextExpanded = {};
+      resetClaimAqUi(true);
+      claimAqAssigneesCache = null;
       claimDetailsExpanded = null;
     }
     claimLastCardData = data;

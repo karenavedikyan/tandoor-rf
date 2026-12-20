@@ -26,6 +26,8 @@ import {
   patchEntry,
   serializeEntry,
   setUploadResult,
+  confirmStaffAnswerEntry,
+  incrementEntryUsed,
 } from "./service";
 
 type AgentMode = "kb_write" | "ork_read";
@@ -167,6 +169,8 @@ export function createKbAgentApiRouter(): express.Router {
       tags: req.body?.tags,
       uploadId: req.body?.upload_id ?? req.body?.from_upload,
       webSource: req.body?.web_source,
+      validUntil: req.body?.valid_until,
+      origin: req.body?.origin,
     });
     const entry = await getEntryById(pool, id);
     return { status: 201, body: { id, entry: entry ? serializeEntry(entry, { forAgent: true }) : null } };
@@ -186,6 +190,7 @@ export function createKbAgentApiRouter(): express.Router {
         type: req.body?.type,
         departments: req.body?.departments,
         tags: req.body?.tags,
+        validUntil: req.body?.valid_until,
       },
       "Библиотекарь (ИИ)",
       null,
@@ -215,6 +220,20 @@ export function createKbAgentApiRouter(): express.Router {
       hint: req.body?.hint,
     });
     return { status: 201, body: { id } };
+  }));
+
+  router.post("/entries/:id/confirm", (req, res, next) => requireAgent(req, res, next, true), run(true, async (pool, req) => {
+    const uploadId = String(req.body?.upload_id ?? "");
+    if (!uploadId) throw new KbValidationError("Укажите upload_id.");
+    await confirmStaffAnswerEntry(pool, req.params.id!, uploadId);
+    const entry = await getEntryById(pool, req.params.id!);
+    return { status: 200, body: { entry: entry ? serializeEntry(entry, { forAgent: true }) : null } };
+  }));
+
+  router.post("/entries/:id/used", (req, res, next) => requireAgent(req, res, next, false), run(false, async (pool, req) => {
+    await incrementEntryUsed(pool, req.params.id!);
+    const entry = await getEntryById(pool, req.params.id!);
+    return { status: 200, body: { entry: entry ? serializeEntry(entry, { forAgent: true }) : null } };
   }));
 
   router.get("/questions", (req, res, next) => requireAgent(req, res, next, true), run(true, async (pool, req) => {

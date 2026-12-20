@@ -3,7 +3,11 @@ import { after, before, describe, it } from "node:test";
 import { Pool } from "pg";
 import { linkUserToEmployee } from "../helpers/access-db-fixtures";
 import { createTestUser } from "../helpers/test-db";
+import { createRequire } from "node:module";
 import { startBrowserHttpFixture, stopBrowserHttpFixture, type BrowserHttpFixture } from "./helpers/http-integration-browser";
+
+const require = createRequire(import.meta.url);
+const collectClaimActionButtons = require("./helpers/claim-card-action-buttons.cjs");
 
 const AGENT_KEY = "test-agent-key-0123456789abcdef-XYZ";
 
@@ -164,40 +168,7 @@ describe("ORK claim card (browser)", { concurrency: false }, () => {
     await page.waitForSelector(".ork-claim-head", { timeout: 15_000 });
     await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
     await page.waitForTimeout(400);
-    const actionButtons = await page.evaluate(() => {
-      function luminance(r: number, g: number, b: number) {
-        const lin = [r, g, b].map((c) => {
-          const v = c / 255;
-          return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-        });
-        return 0.2126 * lin[0]! + 0.7152 * lin[1]! + 0.0722 * lin[2]!;
-      }
-      function parseRgb(color: string) {
-        const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-        if (!m) return null;
-        return [Number(m[1]), Number(m[2]), Number(m[3])] as const;
-      }
-      function contrastRatio(fg: string, bg: string) {
-        const f = parseRgb(fg);
-        const b = parseRgb(bg);
-        if (!f || !b) return 0;
-        const l1 = luminance(f[0], f[1], f[2]);
-        const l2 = luminance(b[0], b[1], b[2]);
-        const lighter = Math.max(l1, l2);
-        const darker = Math.min(l1, l2);
-        return (lighter + 0.05) / (darker + 0.05);
-      }
-      return Array.from(document.querySelectorAll(".ork-claim-actions .workspace-button")).map((el) => {
-        const cls = el.className;
-        const style = getComputedStyle(el);
-        return {
-          text: (el.textContent || "").trim(),
-          hasPrimary: cls.includes("workspace-button--primary"),
-          hasSecondary: cls.includes("workspace-button--secondary"),
-          contrast: contrastRatio(style.color, style.backgroundColor),
-        };
-      });
-    });
+    const actionButtons = await page.evaluate(collectClaimActionButtons);
     for (const btn of actionButtons) {
       assert.ok(!(btn.hasPrimary && btn.hasSecondary), `dual button variants: ${btn.text} (${theme} ${width})`);
       assert.ok(btn.hasPrimary || btn.hasSecondary, `missing button variant: ${btn.text}`);

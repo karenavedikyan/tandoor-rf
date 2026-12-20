@@ -75,6 +75,16 @@
 | `KB_AGENT_WEBHOOK_URL` | HTTPS вебхук (опционально) |
 | `KB_AGENT_WEBHOOK_TOKEN` | токен вебхука (`X-Pplx-Automation-Webhook-Token`) |
 
+## API агента (Bearer `KB_AGENT_API_KEY` / read-only ORK)
+
+Дополнительно для ответов сотрудников из канала вопросов агента ОРК:
+
+- `POST /api/kb/agent/uploads/:id/result` — `state`: `done` | `ask` | `conf` | `skipped` (для `upload_origin=agent_question` при `done` создаётся запись `origin=staff_answer`, статус `approved`).
+- `POST /api/kb/agent/entries/:id/confirm` — дубликат уже существующей записи (`upload_id` в теле); версия с пометкой «повтор не создан».
+- `POST /api/kb/agent/entries/:id/used` — учёт использования (`used_count`, `last_used_at`).
+- `POST /api/kb/agent/entries` / `PATCH` — поле `valid_until` (дата `YYYY-MM-DD`); просроченные записи архивируются планировщиком ОРК.
+- Вопросы Библиотекаря: `kind=stale` через `POST /api/kb/agent/questions`.
+
 ## Тесты
 
-`test/integration/kb-library.test.ts`
+`test/integration/kb-library.test.ts`, `test/integration/ork-agent-questions.test.ts`, `test/browser/ork-agent-questions.browser.test.ts`
