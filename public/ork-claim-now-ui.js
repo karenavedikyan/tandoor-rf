@@ -102,6 +102,91 @@
     return false;
   }
 
+  function shouldShowClaimDueHead(lifecycleMode, closedAt) {
+    if (lifecycleMode === "archived" || lifecycleMode === "deleted") return true;
+    if (closedAt) return false;
+    return true;
+  }
+
+  function formatClaimPageTitle(claimNo, clientName) {
+    var base = "№" + String(claimNo || "");
+    var client = String(clientName || "").trim();
+    return client ? base + " · " + client : base;
+  }
+
+  function mskDateParts(ms) {
+    var d = new Date(ms);
+    var msk = new Date(d.toLocaleString("en-US", { timeZone: "Europe/Moscow" }));
+    return { day: msk.toDateString(), date: msk };
+  }
+
+  /**
+   * @param {{ due?: string|null, slaState?: string, lifecycleMode?: string, closed?: boolean, nowMs?: number }} input
+   * @returns {{ variant: "empty"|"chip"|"due", full?: string, short?: string, badge?: string, tone?: string, chipKind?: string }}
+   */
+  function buildClaimDueHeadLabels(input) {
+    input = input || {};
+    var lifecycleMode = input.lifecycleMode || "active";
+    var closed = Boolean(input.closed);
+    var nowMs = typeof input.nowMs === "number" ? input.nowMs : Date.now();
+    if (lifecycleMode === "archived") return { variant: "chip", full: "Архив", short: "Архив", chipKind: "muted" };
+    if (lifecycleMode === "deleted") return { variant: "chip", full: "Удалена", short: "Удалена", chipKind: "danger" };
+    if (closed) return { variant: "empty" };
+    var due = input.due;
+    if (!due) return { variant: "due", full: "Срок не задан", short: "Без срока", tone: "neutral" };
+    var d = new Date(due);
+    if (isNaN(d.getTime())) {
+      var raw = String(due);
+      return { variant: "due", full: raw, short: raw, tone: "neutral" };
+    }
+    var slaState = input.slaState;
+    var over = slaState === "overdue" || d.getTime() < nowMs;
+    var hm = d.toLocaleString("ru-RU", {
+      timeZone: "Europe/Moscow",
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    if (over) {
+      var overdueDays = Math.max(1, Math.ceil((nowMs - d.getTime()) / 86400000));
+      return {
+        variant: "due",
+        full: "Просрочено на " + overdueDays + " дн",
+        short: "\u2212" + overdueDays + " дн",
+        badge: "Просрочено",
+        tone: "overdue",
+      };
+    }
+    var warn = slaState === "warn";
+    var left = d.getTime() - nowMs;
+    if ((warn || slaState === "ok") && left > 0 && left < 48 * 3600000) {
+      var hrs = Math.max(1, Math.ceil(left / 3600000));
+      if (hrs < 24) {
+        return {
+          variant: "due",
+          full: "Осталось " + hrs + " ч",
+          short: hrs + " ч",
+          tone: "warn",
+        };
+      }
+      var days = Math.ceil(hrs / 24);
+      return {
+        variant: "due",
+        full: "Осталось " + days + " дн",
+        short: days + " дн",
+        tone: "warn",
+      };
+    }
+    var nowParts = mskDateParts(nowMs);
+    var dueParts = mskDateParts(d.getTime());
+    if (dueParts.day === nowParts.day) {
+      return { variant: "due", full: hm, short: "Сегодня", tone: "ok" };
+    }
+    var dayOnly = d.toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit" });
+    return { variant: "due", full: hm, short: dayOnly, tone: "ok" };
+  }
+
   function trimTrailingDots(text) {
     return String(text || "").trim().replace(/\.+$/, "");
   }
@@ -383,6 +468,9 @@
     expertTurnForViewer: expertTurnForViewer,
     stageSubTitle: stageSubTitle,
     shouldOmitStageLine: shouldOmitStageLine,
+    shouldShowClaimDueHead: shouldShowClaimDueHead,
+    formatClaimPageTitle: formatClaimPageTitle,
+    buildClaimDueHeadLabels: buildClaimDueHeadLabels,
     approvalWaitingAlsoNames: approvalWaitingAlsoNames,
     closedWhatLine: closedWhatLine,
   };

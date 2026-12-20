@@ -20,6 +20,14 @@ type NowUi = {
   approvalWaitingAlsoNames: (label: string, skipFirst: boolean) => string[];
   buildAlsoWaitingLabels: (input: Record<string, unknown>) => string[];
   closedWhatLine: (closedDay: string, outcome: string) => string | null;
+  shouldShowClaimDueHead: (lifecycleMode: string, closedAt: string | null | undefined) => boolean;
+  formatClaimPageTitle: (claimNo: string, clientName: string | null | undefined) => string;
+  buildClaimDueHeadLabels: (input: Record<string, unknown>) => {
+    variant: string;
+    full?: string;
+    short?: string;
+    tone?: string;
+  };
 };
 
 const ui = require("../../public/ork-claim-now-ui.js") as NowUi;
@@ -120,6 +128,53 @@ describe("ork claim now ui", () => {
   it("clamps long quote text", () => {
     assert.equal(ui.textNeedsClamp("x".repeat(111)), true);
     assert.equal(ui.textNeedsClamp("коротко"), false);
+  });
+
+  it("hides due head for closed claim", () => {
+    assert.equal(ui.shouldShowClaimDueHead("active", "2026-12-10T12:00:00.000Z"), false);
+    assert.equal(ui.shouldShowClaimDueHead("archived", null), true);
+    assert.equal(ui.shouldShowClaimDueHead("deleted", null), true);
+    assert.equal(ui.shouldShowClaimDueHead("active", null), true);
+  });
+
+  it("builds compact due head labels for narrow action row", () => {
+    const now = new Date("2026-12-18T10:00:00+03:00").getTime();
+    const twoDays = ui.buildClaimDueHeadLabels({
+      due: "2026-12-19T22:00:00+03:00",
+      slaState: "warn",
+      lifecycleMode: "active",
+      closed: false,
+      nowMs: now,
+    });
+    assert.equal(twoDays.full, "Осталось 2 дн");
+    assert.equal(twoDays.short, "2 дн");
+    assert.equal(twoDays.tone, "warn");
+
+    const today = ui.buildClaimDueHeadLabels({
+      due: "2026-12-18T20:00:00+03:00",
+      lifecycleMode: "active",
+      closed: false,
+      nowMs: now,
+    });
+    assert.equal(today.short, "Сегодня");
+    assert.match(today.full || "", /18\.12/);
+
+    const overdue = ui.buildClaimDueHeadLabels({
+      due: "2026-12-15T12:00:00+03:00",
+      slaState: "overdue",
+      lifecycleMode: "active",
+      closed: false,
+      nowMs: now,
+    });
+    assert.equal(overdue.full, "Просрочено на 3 дн");
+    assert.equal(overdue.short, "−3 дн");
+    assert.equal((overdue as { badge?: string }).badge, "Просрочено");
+  });
+
+  it("formats claim title without dangling separator", () => {
+    assert.equal(ui.formatClaimPageTitle("1058097", "ООО Ромашка"), "№1058097 · ООО Ромашка");
+    assert.equal(ui.formatClaimPageTitle("1058097", ""), "№1058097");
+    assert.equal(ui.formatClaimPageTitle("1058097", "   "), "№1058097");
   });
 
   it("expertTurnForViewer", () => {

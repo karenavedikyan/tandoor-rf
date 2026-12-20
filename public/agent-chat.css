@@ -742,6 +742,9 @@
 }
 
 @media (max-width: 760px) {
+  body.ac-chat-mobile-full #lk-tan-dock .lk-tan-fab {
+    display: none !important;
+  }
   body.ac-chat-mobile-full .work-page-header,
   body.ac-chat-mobile-full .agent-chat-admin-badge {
     display: none;

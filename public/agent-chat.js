@@ -40,6 +40,15 @@
   var kindOf = logic.kindOf;
   var codeOf = logic.codeOf;
   var pluralAgents = logic.pluralAgents;
+  var selectConversation = logic.selectConversation;
+
+  function syncMobileLayout() {
+    var layout = logic.mobileShellLayout(st.pane, wide());
+    var shell = document.getElementById("ac-shell");
+    if (shell) shell.className = layout.shellClass;
+    document.body.classList.toggle("ac-chat-mobile-full", layout.mobileFull);
+    fit();
+  }
 
   function agentByCode(code) {
     return st.agents.find(function (a) {
@@ -546,8 +555,8 @@
       st.agents = r.data.agents || [];
       st.groups = r.data.groups || [];
       if (!st.sel) {
-        if (st.agents[0]) st.sel = "dm:" + st.agents[0].code;
-        else if (st.groups[0]) st.sel = "group:" + st.groups[0].code;
+        if (st.agents[0]) selectConversation(st, "dm:" + st.agents[0].code);
+        else if (st.groups[0]) selectConversation(st, "group:" + st.groups[0].code);
       }
     });
   }
@@ -675,7 +684,7 @@
       apiMutate("/api/admin/agent-chat/agents", { method: "POST", headers: jsonHeaders(), body: { name: name } })
         .then(function (data) {
           closeModal();
-          st.sel = "dm:" + data.code;
+          selectConversation(st, "dm:" + data.code);
           st.pane = wide() ? st.pane : "chat";
           st.modal = {
             t: "key",
@@ -718,7 +727,7 @@
       req
         .then(function (data) {
           closeModal();
-          st.sel = "group:" + data.code;
+          selectConversation(st, "group:" + data.code);
           st.pane = wide() ? st.pane : "chat";
           toast(editing ? "Состав группы сохранён." : "Группа создана.");
           return refresh();
@@ -742,8 +751,7 @@
     if (!b) return;
     var d = b.dataset;
     if (d.acSel) {
-      if (st.sel !== d.acSel) st.draft = "";
-      st.sel = d.acSel;
+      selectConversation(st, d.acSel);
       st.pane = "chat";
       st.menu = false;
       refresh().catch(function () {});
@@ -796,7 +804,7 @@
       apiMutate("/api/admin/agent-chat/agents/" + encodeURIComponent(d.acRmyes), { method: "DELETE", headers: jsonHeaders() })
         .then(function () {
           closeModal();
-          if (st.sel === "dm:" + (ag2 && ag2.code)) st.sel = "";
+          if (st.sel === "dm:" + (ag2 && ag2.code)) selectConversation(st, "");
           toast("Агент удалён.");
           return refresh();
         })
@@ -809,7 +817,7 @@
       apiMutate("/api/admin/agent-chat/groups/" + encodeURIComponent(d.acGdelyes), { method: "DELETE", headers: jsonHeaders() })
         .then(function () {
           closeModal();
-          if (st.sel === "group:" + (g3 && g3.code)) st.sel = "";
+          if (st.sel === "group:" + (g3 && g3.code)) selectConversation(st, "");
           toast("Группа удалена.");
           return refresh();
         })
@@ -852,7 +860,11 @@
     }
   });
 
-  window.addEventListener("resize", fit);
+  function onViewportChange() {
+    syncMobileLayout();
+  }
+  window.addEventListener("resize", onViewportChange);
+  window.addEventListener("orientationchange", onViewportChange);
 
   shell.ensureAuthenticated(function (user, reason) {
     if (reason === "forbidden" || !user) return;

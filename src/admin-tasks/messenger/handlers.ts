@@ -16,7 +16,7 @@ async function isActiveAdmin(pool: Pool, userId: string): Promise<boolean> {
   return (r.rowCount ?? 0) > 0;
 }
 
-async function messengerReplyForActionError(
+export async function messengerReplyForActionError(
   pool: Pool,
   error: unknown,
   ctx: { row: AdminTaskRow; code: string },
@@ -37,7 +37,9 @@ async function messengerReplyForActionError(
           return buildOrkReviewCreateClaimMessengerDenial(pool, b24TaskId);
         }
       }
-      return "Решение уже принято.";
+      if (error.code === "ALREADY_DECIDED") return "Решение уже принято.";
+      const reason = (error.message || "").trim();
+      return reason ? "Не выполнено: " + reason : "Не выполнено: действие сейчас недоступно";
     }
   }
   throw error;

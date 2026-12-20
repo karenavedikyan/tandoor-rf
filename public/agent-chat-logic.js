@@ -16,6 +16,32 @@
     return n + " агентов";
   }
 
+  /**
+   * @param {{ sel: string, draft: string }} state
+   * @param {string} nextSel
+   * @returns {{ changed: boolean, draftCleared: boolean }}
+   */
+  function selectConversation(state, nextSel) {
+    var prev = state.sel || "";
+    var next = nextSel == null ? "" : String(nextSel);
+    var changed = prev !== next;
+    if (changed) state.draft = "";
+    state.sel = next;
+    return { changed: changed, draftCleared: changed };
+  }
+
+  /**
+   * @param {"list"|"chat"|string} pane
+   * @param {boolean} viewportWide min-width 761px
+   */
+  function mobileShellLayout(pane, viewportWide) {
+    var chatPane = pane === "chat";
+    return {
+      shellClass: "ac-shell is-" + (chatPane ? "chat" : "list"),
+      mobileFull: !viewportWide && chatPane,
+    };
+  }
+
   /** @param {Function} ico lucide html helper */
   function deliveryFoot(m, inGroup, ico) {
     if (!m || !m.author || m.author.kind !== "admin") return "";
@@ -55,6 +81,8 @@
     kindOf: kindOf,
     codeOf: codeOf,
     pluralAgents: pluralAgents,
+    selectConversation: selectConversation,
+    mobileShellLayout: mobileShellLayout,
     deliveryFoot: deliveryFoot,
   };
 
