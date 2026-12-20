@@ -59,6 +59,17 @@
     return parts.join(" · ");
   }
 
+  function needLineHtml(n, esc) {
+    var whoPart;
+    if (n.mine) {
+      whoPart = "вас";
+    } else {
+      var who = esc(n.who || "");
+      whoPart = "<b>" + who + "</b>" + (n.role ? ", " + esc(n.role) : "");
+    }
+    return "Нужно от: " + whoPart + " · " + esc(n.what || "");
+  }
+
   function textLineLabel(row) {
     if (row.text_label === "question") return "Вопрос";
     if (row.kind === "proposal" || row.text_label === "proposal") return "Предложение";
@@ -133,17 +144,12 @@
         '<ul class="ork-agent-work-row__needs" aria-label="Что нужно от людей">' +
         row.needs
           .map(function (n) {
-            var whoPart = n.mine
-              ? "вас"
-              : "<b>" + esc(n.who || "") + "</b>" + (n.role ? ", " + esc(n.role) : "");
             return (
               '<li class="ork-agent-work-row__need">' +
               '<span class="ork-agent-work-row__need-icon" aria-hidden="true"></span>' +
-              "Нужно от: " +
-              whoPart +
-              " · " +
-              esc(n.what || "") +
-              "</li>"
+              '<span class="ork-agent-work-row__need-text">' +
+              needLineHtml(n, esc) +
+              "</span></li>"
             );
           })
           .join("") +
@@ -158,6 +164,7 @@
       '">' +
       '<header class="ork-agent-work-row__head">' +
       '<span class="ork-agent-work-row__icon ork-agent-tile__icon" aria-hidden="true"></span>' +
+      '<div class="ork-agent-work-row__title-wrap">' +
       '<span class="ork-agent-work-row__name">' +
       esc(row.title || "Агент") +
       "</span>" +
@@ -165,7 +172,7 @@
       chipCls +
       '">' +
       esc(meta.label) +
-      "</span>" +
+      "</span></div>" +
       '<time class="ork-agent-work-row__time">' +
       esc(fmtTimeShort(row.at) || "") +
       "</time></header>" +

@@ -249,10 +249,18 @@
 }
 .ork-agent-work-row--waiting { box-shadow: inset 3px 0 0 #c9a227; }
 .ork-agent-work-row__head {
-  display: flex; align-items: center; gap: 6px; margin-bottom: 8px; min-width: 0;
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px 8px; align-items: start; margin-bottom: 8px;
+}
+.ork-agent-work-row__icon { grid-column: 1; grid-row: 1 / span 2; margin-top: 2px; }
+.ork-agent-work-row__title-wrap {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; grid-column: 2; grid-row: 1 / span 2;
 }
 .ork-agent-work-row__name {
-  font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto;
+  font-weight: 700; min-width: 0; overflow-wrap: anywhere;
+}
+.ork-agent-work-row__time {
+  grid-column: 3; grid-row: 1; align-self: center; flex-shrink: 0; margin-left: auto;
+  font-size: 12px; color: var(--rf-text-muted); white-space: nowrap;
 }
 .ork-agent-work-row__status { flex-shrink: 0; font-size: 12px; padding: 2px 8px; cursor: default; }
 .ork-agent-work-row__status.ork-chip--neutral {
@@ -276,7 +284,6 @@
 .ork-agent-work-row__status.ork-chip--muted {
   color: var(--rf-text-muted); border: 1px solid var(--rf-border); background: var(--rf-surface-muted);
 }
-.ork-agent-work-row__time { margin-left: auto; flex-shrink: 0; font-size: 12px; color: var(--rf-text-muted); white-space: nowrap; }
 .ork-agent-work-row__task { margin: 0 0 8px; font-size: 14px; color: var(--rf-text-muted); }
 .ork-agent-work-row__text { margin: 0 0 8px; font-size: 15px; line-height: 1.45; word-break: break-word; }
 .ork-agent-work-row__text-flow { white-space: pre-wrap; }
@@ -291,7 +298,11 @@
 .ork-agent-work-row__needs {
   margin: 10px 0 0; padding: 10px 0 0; border-top: 1px solid var(--rf-border); list-style: none;
 }
-.ork-agent-work-row__need { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 6px; font-size: 14px; line-height: 1.4; }
+.ork-agent-work-row__need {
+  display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 8px; align-items: start;
+  margin: 0 0 6px; font-size: 14px; line-height: 1.4;
+}
+.ork-agent-work-row__need-text { min-width: 0; overflow-wrap: anywhere; }
 .ork-agent-work-row__need:last-child { margin-bottom: 0; }
 .ork-agent-work-row__need-icon {
   width: 14px; height: 14px; flex-shrink: 0; margin-top: 3px;
@@ -990,6 +1001,15 @@
 .ork-claim-meta { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; }
 .ork-b24-link { font-size: 14px; }
 .ork-claim-layout { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(260px, 0.85fr); gap: 14px; align-items: start; }
+.ork-claim-layout.ork-claim-layout--manager {
+  grid-template-columns: 1fr;
+}
+@media (min-width: 901px) {
+  .ork-claim-layout.ork-claim-layout--manager {
+    max-width: none;
+    width: 100%;
+  }
+}
 .ork-claim-layout__main, .ork-claim-layout__side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .ork-claim-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .ork-claim-card { border: 1px solid var(--rf-border); border-radius: var(--rf-radius); padding: 14px 16px; background: var(--rf-surface); }

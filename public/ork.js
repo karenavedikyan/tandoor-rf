@@ -3725,40 +3725,37 @@
   function runTimelineNav(root, nav) {
     if (!nav || !root) return;
     var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    function findAgentRow() {
-      if (nav.highlight) {
-        var byHighlight = root.querySelector(nav.highlight);
-        if (byHighlight) return byHighlight;
-      }
-      var code = nav.agentCode;
-      if (code) {
-        return root.querySelector('#ork-claim-agents .ork-agent-work-row[data-agent-code="' + code + '"]');
-      }
-      return null;
+    function scrollElToStickyTop(el) {
+      if (!el) return;
+      var y = el.getBoundingClientRect().top + window.scrollY - claimStickyScrollOffset();
+      window.scrollTo({ top: Math.max(0, y), behavior: reduce ? "auto" : "smooth" });
     }
-    function runScrollAndFlash() {
-      var el = nav.scrollTo ? root.querySelector(nav.scrollTo) : null;
-      var flashEl = findAgentRow();
-      if (!flashEl && nav.highlight) flashEl = root.querySelector(nav.highlight);
-      if (!flashEl && nav.flashRoot) flashEl = root.querySelector(nav.flashRoot);
-      if (!flashEl) flashEl = el;
+    function runNav() {
+      var sectionEl = nav.scrollTo ? root.querySelector(nav.scrollTo) : null;
+      if (nav.agentCode) {
+        var agentRow = root.querySelector(
+          '#ork-claim-agents .ork-agent-work-row[data-agent-code="' + nav.agentCode + '"]',
+        );
+        if (!agentRow && nav.highlight) agentRow = root.querySelector(nav.highlight);
+        if (agentRow) {
+          scrollElToStickyTop(agentRow);
+          flashClaimTarget(root, agentRow);
+          return;
+        }
+      }
+      scrollElToStickyTop(sectionEl);
       if (nav.highlightKeys && nav.highlightKeys.length) {
         nav.highlightKeys.forEach(function (k) {
           flashClaimTarget(root, root.querySelector('[data-timeline-key="' + k + '"]'));
         });
         return;
       }
-      if (flashEl) {
-        try {
-          flashEl.scrollIntoView({ block: "center", behavior: reduce ? "auto" : "smooth" });
-        } catch (_e) {
-          var y = flashEl.getBoundingClientRect().top + window.scrollY - claimStickyScrollOffset();
-          window.scrollTo({ top: Math.max(0, y), behavior: reduce ? "auto" : "smooth" });
-        }
-        flashClaimTarget(root, flashEl);
-      }
+      var flashEl = nav.highlight ? root.querySelector(nav.highlight) : null;
+      if (!flashEl && nav.flashRoot) flashEl = root.querySelector(nav.flashRoot);
+      if (!flashEl) flashEl = sectionEl;
+      flashClaimTarget(root, flashEl);
     }
-    window.setTimeout(runScrollAndFlash, 0);
+    window.setTimeout(runNav, 0);
   }
 
   function applyTimelineNav(data, nav) {
@@ -4539,7 +4536,10 @@
     root.querySelectorAll("[data-stage-nav]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         var key = btn.getAttribute("data-stage-nav") || "";
-        applyTimelineNav(data, claimStageNavMap[key]);
+        var stageNav = claimStageNavMap[key];
+        if (claimStagePanelOpen) claimStageFocusCode = claimStagePanelOpen;
+        claimStagePanelOpen = null;
+        applyTimelineNav(data, stageNav);
       });
     });
     if (!claimStageEscBound) {

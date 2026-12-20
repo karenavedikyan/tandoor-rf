@@ -7,7 +7,8 @@ import { createTestUser } from "../helpers/test-db";
 import { startBrowserHttpFixture, stopBrowserHttpFixture, type BrowserHttpFixture } from "./helpers/http-integration-browser";
 
 const AGENT_KEY = "test-agent-key-0123456789abcdef-XYZ";
-const ATTACH = "test/browser/.attachments-ork-claim-agent-work";
+const ARTIFACTS = "/opt/cursor/artifacts";
+const FIXTURE_ATTACH = "test/browser/.attachments-ork-claim-agent-work";
 const CLIENT_GUID = "b2000000-0000-4000-8000-000000009902";
 const EMPLOYEE_GUID = "e2000000-0000-4000-8000-000000009902";
 
@@ -88,7 +89,7 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
 
   before(async () => {
     fx = await startBrowserHttpFixture({
-      attachmentsDir: ATTACH,
+      attachmentsDir: FIXTURE_ATTACH,
       extraEnv: {
         ORK_ENABLED: "true",
         ORK_AGENT_API_KEY: AGENT_KEY,
@@ -194,7 +195,7 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
 
     await pool.query(
       `INSERT INTO ork_claim_expert_requests (claim_id, expert_user_id, requested_by_user_id, question_text, requested_at)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, 'Нужна экспертиза по ВХ', NOW())`,
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 'ответить по дефекту ВХ', NOW())`,
       [claimId, expertUserId, orkUserId],
     );
 
@@ -282,6 +283,29 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
     };
   }
 
+  async function assertNeedLineLayout(page: import("playwright").Page) {
+    const need = page.locator(".ork-agent-work-row__need").first();
+    await need.waitFor();
+    const metrics = await need.evaluate((el) => {
+      const text = el.querySelector(".ork-agent-work-row__need-text");
+      const textEl = text || el;
+      const style = window.getComputedStyle(textEl);
+      const lh = parseFloat(style.lineHeight) || 20;
+      const h = textEl.getBoundingClientRect().height;
+      const textLen = (textEl.textContent || "").length;
+      return {
+        lines: h / lh,
+        textLen,
+        clipped: textEl.scrollWidth > textEl.clientWidth + 1,
+        html: textEl.innerHTML,
+      };
+    });
+    assert.ok(metrics.textLen <= 80, `need text length ${metrics.textLen}`);
+    assert.ok(metrics.lines <= 3.05, `need uses ${metrics.lines} lines`);
+    assert.ok(!metrics.clipped, "need text clipped horizontally");
+    assert.doesNotMatch(metrics.html, />\s+,/);
+  }
+
   it("375px dark: block screenshot and waiting needs", async () => {
     const { page, assertClean } = await openPage(cookieOrk, 375, "dark");
     await page.goto(claimUrl, { waitUntil: "networkidle" });
@@ -292,9 +316,10 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
     assert.match(coordText, /Ждёт людей/);
     assert.match(coordText, /Нужно от/);
     assert.match(coordText, /эксперт/);
+    await assertNeedLineLayout(page);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
     assert.ok(overflow);
-    await screenshotBlock(page, `${ATTACH}/claim-agent-work-375-dark.png`);
+    await screenshotBlock(page, `${ARTIFACTS}/claim-agent-work-ork-375-dark.png`);
     await assertClean();
     await page.close();
   });
@@ -306,10 +331,46 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
     await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
     const doneChip = page.locator('.ork-agent-work-row[data-agent-code="expert"] .ork-chip--ok');
     assert.equal(await doneChip.count(), 1);
-    await screenshotBlock(page, `${ATTACH}/claim-agent-work-1366-light.png`);
+    await screenshotBlock(page, `${ARTIFACTS}/claim-agent-work-ork-1366-light.png`);
     await assertClean();
     await page.close();
   });
+
+  it("1366px dark ORK view with needs", async () => {
+    const { page, assertClean } = await openPage(cookieOrk, 1366, "dark");
+    await page.goto(claimUrl, { waitUntil: "networkidle" });
+    await page.waitForSelector("#ork-claim-agents");
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await screenshotBlock(page, `${ARTIFACTS}/claim-agent-work-ork-1366-dark.png`);
+    await assertClean();
+    await page.close();
+  });
+
+  it("375px light ORK view with needs", async () => {
+    const { page, assertClean } = await openPage(cookieOrk, 375, "light");
+    await page.goto(claimUrl, { waitUntil: "networkidle" });
+    await page.waitForSelector("#ork-claim-agents");
+    await screenshotBlock(page, `${ARTIFACTS}/claim-agent-work-ork-375-light.png`);
+    await assertClean();
+    await page.close();
+  });
+
+  for (const width of [360, 375]) {
+    it(`${width}px: agent title not truncated before status`, async () => {
+      const { page, assertClean } = await openPage(cookieOrk, width, "light");
+      await page.goto(claimUrl, { waitUntil: "networkidle" });
+      const name = page.locator('.ork-agent-work-row[data-agent-code="factory_agent"] .ork-agent-work-row__name');
+      await name.waitFor();
+      assert.equal(await name.innerText(), "Агент фабрики");
+      const truncated = await name.evaluate((el) => {
+        const s = window.getComputedStyle(el);
+        return s.textOverflow === "ellipsis" && el.scrollWidth > el.clientWidth + 1;
+      });
+      assert.ok(!truncated);
+      await assertClean();
+      await page.close();
+    });
+  }
 
   it("timeline navigation highlights agent row", async () => {
     const { page, assertClean } = await openPage(cookieOrk, 1366, "light");
@@ -342,7 +403,30 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
     await page.goto(claimUrl, { waitUntil: "networkidle" });
     await page.waitForSelector("#ork-claim-agents");
     assert.equal(await page.locator("#ork-claim-drafts").count(), 0);
-    await screenshotBlock(page, `${ATTACH}/claim-agent-work-manager-only.png`);
+    const widths = await page.evaluate(() => {
+      const appeal = document.querySelector(".ork-claim-layout--manager .ork-claim-card");
+      const agents = document.getElementById("ork-claim-agents");
+      return {
+        appeal: appeal?.getBoundingClientRect().width ?? 0,
+        agents: agents?.getBoundingClientRect().width ?? 0,
+      };
+    });
+    assert.ok(widths.appeal > 400, `appeal width ${widths.appeal}`);
+    assert.ok(Math.abs(widths.appeal - widths.agents) < 3, `agents ${widths.agents} vs appeal ${widths.appeal}`);
+    const agentText = await page.locator("#ork-claim-agents").innerText();
+    assert.match(agentText, /Агент фабрики/);
+    assert.doesNotMatch(agentText, /Ко…/);
+    await screenshotBlock(page, `${ARTIFACTS}/claim-agent-work-manager-1366-light.png`);
+    await assertClean();
+    await page.close();
+  });
+
+  it("manager_only 375px block screenshot", async () => {
+    const { page, assertClean } = await openPage(cookieMgr, 375, "light");
+    await page.goto(claimUrl, { waitUntil: "networkidle" });
+    await page.waitForSelector("#ork-claim-agents");
+    await assertNeedLineLayout(page);
+    await screenshotBlock(page, `${ARTIFACTS}/claim-agent-work-manager-375-light.png`);
     await assertClean();
     await page.close();
   });
@@ -353,7 +437,7 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
     await page.waitForSelector("#ork-claim-agents");
     await page.waitForSelector(".ork-now, .ork-need-you", { timeout: 10_000 });
     assert.equal(await page.locator(".ork-claim-tabs").count(), 0);
-    await screenshotBlock(page, `${ATTACH}/claim-agent-work-approver.png`);
+    await screenshotBlock(page, `${ARTIFACTS}/claim-agent-work-approver-1366-light.png`);
     await assertClean();
     await page.close();
   });
@@ -375,7 +459,36 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
     await page.goto(archivedUrl, { waitUntil: "networkidle" });
     await page.waitForSelector("#ork-claim-agents");
     assert.match(await page.locator("#ork-claim-agents").innerText(), /Остановлен/);
-    await screenshotBlock(page, `${ATTACH}/claim-agent-work-archived.png`);
+    await screenshotBlock(page, `${ARTIFACTS}/claim-agent-work-archived.png`);
+    await assertClean();
+    await page.close();
+  });
+
+  it("stage records link scrolls to timeline and flashes rows", async () => {
+    const { page, assertClean } = await openPage(cookieOrk, 1366, "light");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto(claimUrl, { waitUntil: "networkidle" });
+    const scrollBefore = await page.evaluate(() => window.scrollY);
+    await page.locator(".ork-stage-scale__step--current .ork-stage-scale__btn").click();
+    const recordsBtn = page.locator('.ork-stage-panel__link[data-stage-nav^="records:"]');
+    await recordsBtn.waitFor({ timeout: 10_000 });
+    await recordsBtn.click();
+    await page.waitForFunction(
+      () => document.querySelectorAll(".ork-timeline-item.ork-timeline-flash").length >= 1,
+      { timeout: 8000 },
+    );
+    const after = await page.evaluate(() => {
+      const el = document.getElementById("ork-timeline-card");
+      const topbar = document.getElementById("workspace-topbar");
+      const offset = (topbar ? topbar.getBoundingClientRect().height : 0) + 8;
+      return {
+        scrollY: window.scrollY,
+        delta: el ? Math.abs(el.getBoundingClientRect().top - offset) : 999,
+        flash: document.querySelectorAll(".ork-timeline-item.ork-timeline-flash").length,
+      };
+    });
+    assert.ok(after.scrollY > scrollBefore + 40 || after.delta < 56, JSON.stringify(after));
+    assert.ok(after.flash >= 1);
     await assertClean();
     await page.close();
   });
