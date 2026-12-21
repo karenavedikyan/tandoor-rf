@@ -60,4 +60,13 @@ describe("lk unified bell API", { concurrency: false }, () => {
     assert.ok(r.body.counts);
     assert.equal(r.body.act, undefined);
   });
+
+  it("summary act/fresh counts match full feed groups", async () => {
+    const summary = await authed("/api/notifications?summary=1", "manager");
+    const feed = await authed("/api/notifications", "manager");
+    assert.equal(summary.status, 200);
+    assert.equal(feed.status, 200);
+    assert.equal(summary.body.counts.act, feed.body.act.length);
+    assert.equal(summary.body.counts.fresh, feed.body.fresh.length);
+  });
 });

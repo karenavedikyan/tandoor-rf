@@ -3,15 +3,8 @@
   var api = window.TandoorRf;
   if (!api) return;
 
-  var ICONS = {
-    ork: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2v20M5 7h14M7 17h10"/></svg>',
-    tan_tracker: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 8v13H3V8"/><path d="M1 8h22v3H1zM10 12h4"/></svg>',
-    assignment: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12a9 9 0 1 0 9-9"/><path d="M3 12h9V3"/></svg>',
-    review: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="12 2 15 9 22 9 17 14 19 21 12 17 5 21 7 14 2 9 9 9"/></svg>',
-    admin_task: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M8 10h8M8 14h5"/></svg>',
-    system: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/></svg>',
-    done: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6 9 17l-5-5"/></svg>',
-  };
+  var EMPTY_ICON =
+    '<span class="lk-bell-empty__icon lk-bell-row__icon lk-bell-row__icon--done" aria-hidden="true"></span>';
 
   function esc(v) {
     return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
@@ -49,14 +42,14 @@
     return p.day + "." + p.month;
   }
 
-  function iconFor(item) {
-    if (item.done) return ICONS.done;
-    if (item.kind === "review") return ICONS.review;
-    if (item.source === "ork") return ICONS.ork;
-    if (item.source === "tan_tracker") return ICONS.tan_tracker;
-    if (item.source === "admin_task") return ICONS.admin_task;
-    if (item.source === "assignment") return ICONS.assignment;
-    return ICONS.system;
+  function iconClassFor(item) {
+    if (item.done) return "lk-bell-row__icon lk-bell-row__icon--done";
+    if (item.kind === "review") return "lk-bell-row__icon lk-bell-row__icon--review";
+    if (item.source === "ork") return "lk-bell-row__icon lk-bell-row__icon--ork";
+    if (item.source === "tan_tracker") return "lk-bell-row__icon lk-bell-row__icon--hand";
+    if (item.source === "admin_task") return "lk-bell-row__icon lk-bell-row__icon--admin";
+    if (item.source === "assignment") return "lk-bell-row__icon lk-bell-row__icon--assignment";
+    return "lk-bell-row__icon lk-bell-row__icon--hand";
   }
 
   function mountLkBell(host) {
@@ -108,9 +101,9 @@
         '" data-lk-bell-state="' +
         esc(item.state) +
         '">' +
-        '<span class="lk-bell-row__icon" aria-hidden="true">' +
-        iconFor(item) +
-        "</span>" +
+        '<span class="' +
+        iconClassFor(item) +
+        '" aria-hidden="true"></span>' +
         '<span class="lk-bell-row__body"><span class="lk-bell-row__title">' +
         esc(item.title) +
         '</span><span class="lk-bell-row__sub">' +
@@ -168,7 +161,7 @@
       } else if (emptyTop) {
         body +=
           '<div class="lk-bell-empty"><div aria-hidden="true">' +
-          ICONS.done +
+          EMPTY_ICON +
           '</div><h3>Всё сделано</h3><p>Новых уведомлений нет.</p></div>';
       }
       body += groupHtml("act", "Ход за вами", act, act.length, "lk-bell-group__title--act", false, true);

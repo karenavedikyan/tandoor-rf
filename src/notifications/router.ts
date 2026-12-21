@@ -61,7 +61,7 @@ export function createNotificationsRouter(): express.Router {
       if (body.all) {
         await markAllStoredFreshRead(pool, user.id, assignmentActor);
       } else if (Array.isArray(body.ids) && body.ids.length) {
-        await markStoredRead(pool, user.id, body.ids);
+        await markStoredRead(pool, user.id, body.ids, assignmentActor);
       }
       setNoStore(res);
       res.json({ ok: true });

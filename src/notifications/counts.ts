@@ -4,9 +4,8 @@ import type { UserDto } from "../shared/user";
 import { isInternalLkRole } from "../shared/user";
 import { buildAssignmentNotificationInboxWhere, type AssignmentActor } from "../access/assignments";
 import { ADMIN_TASK_LK_EVENT } from "../admin-tasks/constants";
-import { listOrkActItems } from "./sources/ork-act";
-import { listAssignmentActItems } from "./sources/assignment-act";
-import { listAdminTaskActItems } from "./sources/admin-task-act";
+import { countOrkActItemsLight } from "./sources/ork-act";
+import { countAssignmentActItemsLight } from "./sources/assignment-act";
 import { countTanTrackerActItems } from "./sources/tan-tracker-act";
 
 async function countStoredFreshUnread(
@@ -36,24 +35,29 @@ async function countStoredFreshUnread(
   return n;
 }
 
+async function countAdminTaskAct(pool: Pool): Promise<number> {
+  const r = await pool.query<{ n: string }>(
+    `SELECT COUNT(*)::text AS n FROM admin_tasks WHERE status = 'open'`,
+  );
+  return Number(r.rows[0]?.n ?? 0);
+}
+
 export async function buildNotificationCounts(
   pool: Pool,
   user: UserDto,
   access: AccessContext,
   assignmentActor: AssignmentActor | null,
 ): Promise<{ act: number; fresh: number }> {
-  let act = (await listOrkActItems(pool, user.id)).length;
-
+  let act = await countOrkActItemsLight(pool, user.id);
   if (isInternalLkRole(user.role)) {
     act += await countTanTrackerActItems(pool, user, access);
   }
   if (assignmentActor) {
-    act += (await listAssignmentActItems(pool, assignmentActor)).length;
+    act += await countAssignmentActItemsLight(pool, assignmentActor);
   }
   if (user.role === "admin") {
-    act += (await listAdminTaskActItems(pool)).length;
+    act += await countAdminTaskAct(pool);
   }
-
   const fresh = await countStoredFreshUnread(pool, user.id, assignmentActor);
   return { act, fresh };
 }

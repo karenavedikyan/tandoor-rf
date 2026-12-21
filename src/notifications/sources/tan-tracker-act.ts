@@ -1,8 +1,10 @@
 import type { Pool } from "pg";
 import type { AccessContext } from "../../access/types";
 import type { UserDto } from "../../shared/user";
-import { buildTanTrackerBootstrap } from "../../tan-tracker/service";
-import { tanTrackerTransferActTitle } from "../../tan-tracker/act-notification-title";
+import {
+  countTanTrackerActItems as countTanTrackerActItemsDb,
+  queryTanTrackerActTransferRows,
+} from "../../tan-tracker/lk-act-items";
 import type { UnifiedNotificationRow } from "../types";
 import { tanTrackerActId } from "../ids";
 
@@ -11,35 +13,18 @@ export async function listTanTrackerActItems(
   authUser: UserDto,
   access: AccessContext,
 ): Promise<UnifiedNotificationRow[]> {
-  void pool;
-  const boot = await buildTanTrackerBootstrap(authUser, access);
-  if (!boot.actorPartyId || boot.previewReadOnly) return [];
-  const actor = boot.actorPartyId;
-  const rows: UnifiedNotificationRow[] = [];
-  for (const o of boot.orders) {
-    if (o.generalArchived) continue;
-    const title = tanTrackerTransferActTitle({
-      dueAt: o.dueAt ?? null,
-      status: o.status,
-      pendingId: o.pendingId ?? null,
-      holderId: o.holderId,
-      actorPartyId: actor,
-    });
-    if (!title) continue;
-    const href = `/tan-tracker#?tt_screen=detail&tt_id=${encodeURIComponent(o.id)}`;
-    rows.push({
-      id: tanTrackerActId(o.id),
-      source: "tan_tracker",
-      kind: "transfer",
-      title,
-      subtitle: `Тан-трекер · «${o.item || "Передача"}»`,
-      at: new Date(o.dueAt ?? o.createdAt ?? Date.now()).toISOString(),
-      href,
-      state: "act",
-      done: false,
-    });
-  }
-  return rows.slice(0, 100);
+  const rows = await queryTanTrackerActTransferRows(pool, authUser, access);
+  return rows.slice(0, 100).map((row) => ({
+    id: tanTrackerActId(row.public_code),
+    source: "tan_tracker",
+    kind: "transfer",
+    title: row.actTitle,
+    subtitle: `Тан-трекер · «${row.item_title || "Передача"}»`,
+    at: new Date(row.due_at ?? row.created_at ?? Date.now()).toISOString(),
+    href: `/tan-tracker#?tt_screen=detail&tt_id=${encodeURIComponent(row.public_code)}`,
+    state: "act",
+    done: false,
+  }));
 }
 
 export async function countTanTrackerActItems(
@@ -47,5 +32,5 @@ export async function countTanTrackerActItems(
   authUser: UserDto,
   access: AccessContext,
 ): Promise<number> {
-  return (await listTanTrackerActItems(pool, authUser, access)).length;
+  return countTanTrackerActItemsDb(pool, authUser, access);
 }

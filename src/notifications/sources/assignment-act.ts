@@ -105,3 +105,7 @@ export async function listAssignmentActItems(
 
   return rows;
 }
+
+export async function countAssignmentActItemsLight(pool: Pool, actor: AssignmentActor): Promise<number> {
+  return (await listAssignmentActItems(pool, actor)).length;
+}

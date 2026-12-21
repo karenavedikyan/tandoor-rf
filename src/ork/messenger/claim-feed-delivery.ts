@@ -1,6 +1,5 @@
 import type { PoolClient } from "pg";
 import { listMessengerAccounts } from "../../tanbot/messenger-accounts";
-import { enqueueNotificationOutbox } from "../../tanbot-telegram/outbox";
 import { loadOrkConfig } from "../config";
 import {
   effectiveNotifyUserId,
@@ -9,6 +8,55 @@ import {
   nextWorkStartDelaySeconds,
 } from "../work-settings";
 import { ORK_CLAIM_FEED_OUTBOX_EVENT } from "./claim-feed-outbox-presentation";
+
+async function insertClaimFeedOutboxRow(
+  client: PoolClient,
+  input: {
+    key: string;
+    notifyUserId: string;
+    channel: "max" | "telegram";
+    payload: Record<string, unknown>;
+    messengerUserId: string;
+    delaySeconds: number;
+  },
+): Promise<void> {
+  if (input.delaySeconds > 0) {
+    await client.query(
+      `INSERT INTO tanbot_notification_outbox
+        (idempotency_key, user_id, channel, event_type, payload, target_messenger_user_id, next_attempt_at)
+       VALUES ($1, $2::uuid, $3, $4, $5::jsonb, $6, NOW() + ($7::int * interval '1 second'))
+       ON CONFLICT (idempotency_key) DO UPDATE SET
+         payload = EXCLUDED.payload,
+         next_attempt_at = EXCLUDED.next_attempt_at,
+         status = 'pending'
+       WHERE tanbot_notification_outbox.status = 'pending'`,
+      [
+        input.key,
+        input.notifyUserId,
+        input.channel,
+        ORK_CLAIM_FEED_OUTBOX_EVENT,
+        JSON.stringify(input.payload),
+        input.messengerUserId,
+        input.delaySeconds,
+      ],
+    );
+    return;
+  }
+  await client.query(
+    `INSERT INTO tanbot_notification_outbox
+      (idempotency_key, user_id, channel, event_type, payload, target_messenger_user_id)
+     VALUES ($1, $2::uuid, $3, $4, $5::jsonb, $6)
+     ON CONFLICT (idempotency_key) DO NOTHING`,
+    [
+      input.key,
+      input.notifyUserId,
+      input.channel,
+      ORK_CLAIM_FEED_OUTBOX_EVENT,
+      JSON.stringify(input.payload),
+      input.messengerUserId,
+    ],
+  );
+}
 
 export async function enqueueClaimFeedMessenger(
   client: PoolClient,
@@ -43,7 +91,7 @@ export async function enqueueClaimFeedMessenger(
     const accounts = (await listMessengerAccounts(client, channel, notifyUserId)).filter(
       (a) => !a.stopped_at && a.notifications_enabled,
     );
-  const stagePrefix = `ork:claim-feed:${input.claimId}:${notifyUserId}:${channel}:stage:`;
+    const stagePrefix = `ork:claim-feed:${input.claimId}:${notifyUserId}:${channel}:stage:`;
     if (input.replacePendingStage) {
       await client.query(
         `UPDATE tanbot_notification_outbox SET status = 'cancelled', last_error_code = 'REPLACED'
@@ -53,35 +101,14 @@ export async function enqueueClaimFeedMessenger(
     }
     for (const account of accounts) {
       const key = `ork:claim-feed:${input.claimId}:${notifyUserId}:${channel}:${input.outboxEventKey}:${account.messenger_user_id}`;
-      if (delaySeconds > 0) {
-        await client.query(
-          `INSERT INTO tanbot_notification_outbox
-            (idempotency_key, user_id, channel, event_type, payload, target_messenger_user_id, next_attempt_at)
-           VALUES ($1, $2::uuid, $3, $4, $5::jsonb, $6, NOW() + ($7::int * interval '1 second'))
-           ON CONFLICT (idempotency_key) DO UPDATE SET
-             payload = EXCLUDED.payload,
-             next_attempt_at = EXCLUDED.next_attempt_at,
-             status = 'pending'
-           WHERE tanbot_notification_outbox.status = 'pending'`,
-          [
-            key,
-            notifyUserId,
-            channel,
-            ORK_CLAIM_FEED_OUTBOX_EVENT,
-            JSON.stringify(payload),
-            account.messenger_user_id,
-            delaySeconds,
-          ],
-        );
-      } else {
-        await enqueueNotificationOutbox(client, {
-          idempotencyKey: key,
-          userId: notifyUserId,
-          channel,
-          eventType: ORK_CLAIM_FEED_OUTBOX_EVENT,
-          payload,
-        });
-      }
+      await insertClaimFeedOutboxRow(client, {
+        key,
+        notifyUserId,
+        channel,
+        payload,
+        messengerUserId: account.messenger_user_id,
+        delaySeconds,
+      });
     }
   }
 }

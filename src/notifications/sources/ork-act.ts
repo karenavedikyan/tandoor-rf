@@ -17,8 +17,23 @@ function claimHref(claimId: string): string {
   return `/ork/claims/${claimId}`;
 }
 
+function dedupeOrkActByClaim(rows: UnifiedNotificationRow[]): UnifiedNotificationRow[] {
+  const byClaim = new Map<string, UnifiedNotificationRow>();
+  for (const r of rows) {
+    const claimId = /ork:act:([^:]+):/.exec(r.id)?.[1];
+    if (!claimId) continue;
+    if (!byClaim.has(claimId)) byClaim.set(claimId, r);
+  }
+  return [...byClaim.values()].slice(0, 100);
+}
+
+function canEditClaimDrafts(actor: OrkActor): boolean {
+  if (actor.lkRole === "admin" || actor.isAdmin) return true;
+  return actor.isOrkParticipant;
+}
+
 async function listDraftActRows(pool: Pool, actor: OrkActor): Promise<UnifiedNotificationRow[]> {
-  const params: unknown[] = [actor.userId];
+  if (!canEditClaimDrafts(actor)) return [];
   const r = await pool.query<{
     id: string;
     claim_no: string;
@@ -37,9 +52,32 @@ async function listDraftActRows(pool: Pool, actor: OrkActor): Promise<UnifiedNot
         AND jsonb_array_length(COALESCE(c.drafts, '[]'::jsonb)) > 0
         AND (${userHasOpenApprovalOnClaimSql("c.id", 1)} OR c.responsible_user_id = $1::uuid)
       ORDER BY c.updated_at DESC
-      LIMIT 20`,
-    params,
+      LIMIT 30`,
+    [actor.userId],
   );
+  if (!r.rows.length) return [];
+  const claimIds = r.rows.map((row) => row.id);
+  const approvals = await pool.query<{
+    claim_id: string;
+    id: string;
+    action_code: string;
+    status: string;
+    draft_kind: string | null;
+    draft_text: string | null;
+  }>(
+    `SELECT claim_id::text, id, action_code, status, draft_kind, draft_text
+       FROM ork_approvals
+      WHERE claim_id = ANY($1::uuid[])
+      ORDER BY created_at`,
+    [claimIds],
+  );
+  const approvalsByClaim = new Map<string, typeof approvals.rows>();
+  for (const row of approvals.rows) {
+    const list = approvalsByClaim.get(row.claim_id) ?? [];
+    list.push(row);
+    approvalsByClaim.set(row.claim_id, list);
+  }
+
   const rows: UnifiedNotificationRow[] = [];
   for (const row of r.rows) {
     const claim = {
@@ -48,13 +86,9 @@ async function listDraftActRows(pool: Pool, actor: OrkActor): Promise<UnifiedNot
       manager_b24_id: row.manager_b24_id,
     };
     if (!(await canViewClaim(pool, actor, claim))) continue;
-    if (!(await canEditClaimDrafts(pool, actor, row.id))) continue;
     const drafts = (row.drafts ?? []) as Array<{ kind: string; text: string }>;
-    const approvalRows = await pool.query(
-      `SELECT id, action_code, status, draft_kind, draft_text FROM ork_approvals WHERE claim_id = $1::uuid ORDER BY created_at`,
-      [row.id],
-    );
-    const enriched = enrichClaimDrafts(drafts, approvalRows.rows as never, row.draft_decisions as never);
+    const approvalRows = approvalsByClaim.get(row.id) ?? [];
+    const enriched = enrichClaimDrafts(drafts, approvalRows as never, row.draft_decisions as never);
     const pending = firstDraftNeedingAction(enriched);
     if (!pending || pending.linked_approval_id) continue;
     rows.push({
@@ -72,8 +106,8 @@ async function listDraftActRows(pool: Pool, actor: OrkActor): Promise<UnifiedNot
   return rows;
 }
 
-export async function countOrkDraftActItems(pool: Pool, actor: OrkActor): Promise<number> {
-  return (await listDraftActRows(pool, actor)).length;
+export async function countOrkActItemsLight(pool: Pool, userId: string): Promise<number> {
+  return (await listOrkActItems(pool, userId)).length;
 }
 
 export async function listOrkActItems(pool: Pool, userId: string): Promise<UnifiedNotificationRow[]> {
@@ -116,6 +150,7 @@ export async function listOrkActItems(pool: Pool, userId: string): Promise<Unifi
       state: "act",
       done: false,
     });
+    questionClaims.add(a.claim_id);
   }
 
   const experts = await pool.query<{
@@ -147,25 +182,14 @@ export async function listOrkActItems(pool: Pool, userId: string): Promise<Unifi
       state: "act",
       done: false,
     });
+    questionClaims.add(ex.claim_id);
   }
 
-  rows.push(...(await listDraftActRows(pool, actor)));
-
-  const byClaim = new Map<string, UnifiedNotificationRow>();
-  for (const r of rows) {
-    const claimId = /ork:act:([^:]+):/.exec(r.id)?.[1];
-    if (!claimId) continue;
-    if (!byClaim.has(claimId)) byClaim.set(claimId, r);
+  for (const draft of await listDraftActRows(pool, actor)) {
+    const claimId = /ork:act:([^:]+):/.exec(draft.id)?.[1];
+    if (claimId && questionClaims.has(claimId)) continue;
+    rows.push(draft);
   }
-  return [...byClaim.values()].slice(0, 100);
-}
 
-async function canEditClaimDrafts(pool: Pool, actor: OrkActor, claimId: string): Promise<boolean> {
-  if (actor.lkRole === "admin" || actor.isAdmin) return true;
-  if (!actor.isOrkParticipant) return false;
-  const r = await pool.query(
-    `SELECT 1 FROM ork_claims c WHERE c.id = $1::uuid AND c.manual_by IS NULL AND c.closed_at IS NULL`,
-    [claimId],
-  );
-  return (r.rowCount ?? 0) > 0;
+  return dedupeOrkActByClaim(rows);
 }

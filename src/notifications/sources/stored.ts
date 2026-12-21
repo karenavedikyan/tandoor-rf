@@ -140,6 +140,7 @@ export async function markStoredRead(
   pool: Pool,
   userId: string,
   ids: string[],
+  assignmentActor: AssignmentActor | null,
 ): Promise<void> {
   const ttIds: string[] = [];
   const asnIds: string[] = [];
@@ -154,11 +155,13 @@ export async function markStoredRead(
       [userId, ttIds],
     );
   }
-  if (asnIds.length) {
+  if (asnIds.length && assignmentActor) {
+    const inboxParams: unknown[] = [assignmentActor.id];
+    const inboxWhere = buildAssignmentNotificationInboxWhere(assignmentActor, inboxParams);
     await pool.query(
-      `UPDATE assistant_assignment_notifications SET read_at = COALESCE(read_at, NOW())
-        WHERE user_id = $1::uuid AND id = ANY($2::uuid[])`,
-      [userId, asnIds],
+      `UPDATE assistant_assignment_notifications n SET read_at = COALESCE(read_at, NOW())
+        WHERE ${inboxWhere} AND n.id = ANY($${inboxParams.length + 1}::uuid[])`,
+      [...inboxParams, asnIds],
     );
   }
 }

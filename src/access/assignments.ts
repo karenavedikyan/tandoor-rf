@@ -212,7 +212,7 @@ async function record(c: PoolClient, user: ActiveUserRow, id: string, action: st
       [
         after.delegator_user_id,
         id,
-        `submit_pending:${id}`,
+        `submit_pending:${event}`,
         "submitted_pending",
         "Заявка на согласовании у РОА",
         "Назначение №" + id.slice(0, 8) + ". " + range + ".",
