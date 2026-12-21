@@ -1,4 +1,4 @@
-import type { PoolClient } from "pg";
+import type { Pool, PoolClient } from "pg";
 import {
   actionCodeForClaim,
   mapStageToActionCode,
@@ -9,7 +9,7 @@ import { OrkError } from "./errors";
 import { loadOrkSettings, secondApproverReasons } from "./service";
 import { EFFECTIVE_USER_B24_SQL } from "../shared/b24-user-id";
 
-type Db = PoolClient;
+type Db = Pool | PoolClient;
 
 export type AddresseeSource = "stage_role" | "agent" | "reassigned";
 
@@ -165,6 +165,26 @@ export async function resolveAgentQuestionAddressee(
   const fb = await fallbackChain(db, claim);
   if (fb) return { userId: fb, source: "stage_role" };
   throw new OrkError(422, "ADDRESSEE_NOT_FOUND", "Не удалось определить адресата.");
+}
+
+/** Подсказка для UI: кто получил бы вопрос агента по текущему правилу (без изменения правила). */
+export async function previewAgentQuestionAddresseeName(db: Db, claim: ClaimBrief): Promise<string | null> {
+  try {
+    const raw = claim.amount_estimate;
+    const amount =
+      raw !== null && raw !== undefined && String(raw).trim() !== "" && Number.isFinite(Number(raw))
+        ? Number(raw)
+        : null;
+    const resolved = await resolveAgentQuestionAddressee(db, claim, {
+      amount,
+      addresseeB24Id: null,
+      agentPickedB24: false,
+    });
+    const u = await db.query<{ full_name: string }>(`SELECT full_name FROM users WHERE id = $1::uuid`, [resolved.userId]);
+    return u.rows[0]?.full_name ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** @internal for tests */

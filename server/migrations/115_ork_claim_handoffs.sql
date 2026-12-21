@@ -27,6 +27,6 @@ ALTER TABLE ork_claim_events ADD CONSTRAINT ork_claim_events_kind_check
     'b24_task_added', 'b24_comment', 'b24_read_failed',
     'agent_question_created', 'agent_question_answered', 'agent_question_reassigned',
     'agent_question_reminded', 'agent_question_escalated', 'agent_question_cancelled',
-    'approval_handed_off', 'approval_handoff_returned',
+    'approval_handed_off', 'approval_handoff_returned', 'approval_reminded_manual',
     'draft_handed_off', 'draft_handoff_returned'
   ));

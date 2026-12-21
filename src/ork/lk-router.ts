@@ -145,7 +145,8 @@ import {
   loadOpenQuestionForAgentWork,
   userMayViewQuestionFile,
 } from "./agent-questions-lk";
-import { reassignPendingApproval } from "./approval-reassign";
+import { reassignPendingApproval, remindPendingApprovalManual } from "./approval-reassign";
+import { previewAgentQuestionAddresseeName } from "./agent-questions-addressee";
 import { canActOnDraftHandoff, loadDraftHandoffs, reassignDraftHandoff } from "./claim-draft-handoff";
 import {
   OrkValidationError,
@@ -1184,6 +1185,21 @@ export function createOrkLkRouter(): express.Router {
         !manualBy &&
         !claim.closed_at,
     );
+    const agentQuestionAddresseeHint =
+      enrichTeam && lifecycleMode === "active" && canViewRoute
+        ? await previewAgentQuestionAddresseeName(pool, {
+            id,
+            category: claimCategory,
+            stage: claimStageCode,
+            client_is_top: Boolean(claim.client_is_top),
+            client_is_key: Boolean(claim.client_is_key),
+            amount_estimate: claim.amount_estimate as string | null,
+            repeat_of: repeatOf,
+            lk_client_guid: claim.lk_client_guid as string | null,
+            responsible_user_id: responsibleUserId,
+            agent_blocks: claim.agent_blocks,
+          })
+        : null;
     const agentWorkFull = buildClaimAgentWork({
       agentBlocks: (claim.agent_blocks ?? []) as AgentBlockStored[],
       catalog: catalogRes.rows,
@@ -1269,6 +1285,7 @@ export function createOrkLkRouter(): express.Router {
           : null,
       can_view_approval_route: canViewRoute,
       can_edit_approval_route: canEditClaimApprovalRoute(actor) && !claim.closed_at,
+      agent_question_addressee_hint: agentQuestionAddresseeHint,
       approval_route_override_count: canViewRoute ? approvalRouteOverrideCount : 0,
       isExpertViewer,
       agent_link: agentLink,
@@ -1592,6 +1609,13 @@ export function createOrkLkRouter(): express.Router {
     const userId = typeof body.user_id === "string" ? body.user_id.trim() : "";
     if (!isUuid(userId)) throw new OrkValidationError("user_id: идентификатор сотрудника.");
     const r = await reassignPendingApproval(pool, id, actor, { user_id: userId });
+    return { ok: true, message: r.message };
+  }));
+
+  router.post("/approvals/:id/remind", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    if (!/^apr_[A-Za-z0-9]{8,40}$/.test(id)) throw new OrkError(404, "NOT_FOUND", "Запрос не найден.");
+    const r = await remindPendingApprovalManual(pool, id, actor);
     return { ok: true, message: r.message };
   }));
 

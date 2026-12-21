@@ -5,10 +5,13 @@ import type { OrkActor } from "./access";
 import { canEditOrkClaimSettings } from "./access";
 import { withTx } from "./service";
 import { assertClaimAllowsApprovalMutation } from "./claim-lifecycle";
-import { shortPersonName } from "./format";
+import { redactPersonalData, shortPersonName } from "./format";
 import { enqueueApprovalMessengerDeliveries } from "./messenger/delivery";
 import { editApprovalMessengerDeliveries } from "./messenger/edit-deliveries";
 import { listAgentQuestionAssignees } from "./agent-questions-lk";
+import { enqueueApprovalReminderMessenger } from "./reminder-messenger";
+import { loadOrkSettings } from "./service";
+const MANUAL_APPROVAL_REMIND_COOLDOWN_MS = 10 * 60 * 1000;
 
 type Db = Pool | PoolClient;
 
@@ -206,4 +209,68 @@ export async function reassignPendingApproval(
     await enqueueApprovalMessengerDeliveries(pool, approvalId, new Set([messenger.toUserId]));
   }
   return { message: messenger?.message ?? "Готово." };
+}
+
+export async function remindPendingApprovalManual(
+  pool: Pool,
+  approvalId: string,
+  actor: OrkActor,
+): Promise<{ message: string }> {
+  const access = await canReassignApproval(pool, approvalId, actor);
+  if (!access.allowed || !access.pendingUserId) {
+    throw new OrkError(403, "FORBIDDEN", "Нет прав отправить напоминание.");
+  }
+  if (actor.userId === access.pendingUserId) {
+    throw new OrkError(403, "FORBIDDEN", "Согласующему не нужно напоминать себе.");
+  }
+  const head = await pool.query<{
+    status: string;
+    claim_id: string;
+    claim_no: string;
+    stage: string;
+    test_mode: boolean;
+  }>(
+    `SELECT a.status, a.claim_id::text, c.claim_no, a.stage, c.test_mode
+       FROM ork_approvals a JOIN ork_claims c ON c.id = a.claim_id
+      WHERE a.id = $1`,
+    [approvalId],
+  );
+  const approval = head.rows[0];
+  if (!approval || approval.status !== "pending") {
+    throw new OrkError(409, "ALREADY_DECIDED", "Решение по согласованию уже принято.");
+  }
+  const last = await pool.query<{ last: Date | null }>(
+    `SELECT MAX(created_at) AS last FROM ork_claim_events
+      WHERE approval_id = $1 AND kind = 'approval_reminded_manual'`,
+    [approvalId],
+  );
+  const lastAt = last.rows[0]?.last;
+  if (lastAt && Date.now() - lastAt.getTime() < MANUAL_APPROVAL_REMIND_COOLDOWN_MS) {
+    throw new OrkError(429, "RATE_LIMIT", "Напоминание можно отправить не чаще одного раза в 10 минут.");
+  }
+  const settings = await loadOrkSettings(pool);
+  const summary = redactPersonalData(`Напоминание · согласование №${approval.claim_no} · ${approval.stage}`);
+  await pool.query(
+    `INSERT INTO ork_approver_reminder_inbox (user_id, approval_id, claim_id, reminder_type, summary)
+     VALUES ($1::uuid, $2, $3::uuid, 'overdue', $4)`,
+    [access.pendingUserId, approvalId, approval.claim_id, summary.slice(0, 500)],
+  );
+  await enqueueApprovalReminderMessenger(pool, {
+    approvalId,
+    approverUserId: access.pendingUserId,
+    reminderType: "overdue",
+    idempotencySuffix: `manual:${actor.userId}:${Date.now()}`,
+  });
+  await pool.query(
+    `INSERT INTO ork_claim_events (claim_id, kind, text, approval_id, actor_user_id, actor_label, payload)
+     VALUES ($1::uuid, 'approval_reminded_manual', 'Напоминание вручную', $2, $3::uuid, $4, $5::jsonb)`,
+    [
+      approval.claim_id,
+      approvalId,
+      actor.userId,
+      actor.fullName,
+      JSON.stringify({ approver_user_id: access.pendingUserId, manual: true }),
+    ],
+  );
+  return { message: "Напоминание отправлено." };
 }

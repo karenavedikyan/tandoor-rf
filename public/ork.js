@@ -28,6 +28,9 @@
   var claimApprovalRouteCache = null;
   var claimRoutePicker = null;
   var claimRouteRowFeedback = null;
+  var claimStageRoutePicker = null;
+  var claimStageRouteRowFeedback = null;
+  var claimHandoffAssigneesCache = null;
   var settingsCategoryOpen = {};
   var TYPE_LABELS = { defect: "брак", mechanical: "механика", unclear: "неясно" };
 
@@ -2696,6 +2699,114 @@
     );
   }
 
+  function findRouteStepForPanel(route, step) {
+    if (!route || !route.steps || !step) return null;
+    var code = step.code;
+    var branch =
+      step.kind === "branch"
+        ? code.charAt(0) === "M"
+          ? "mechanical"
+          : code.charAt(0) === "F"
+            ? "factory"
+            : null
+        : null;
+    var matches = route.steps.filter(function (st) { return st.stage_code === code; });
+    if (branch) {
+      var hit = matches.find(function (st) { return st.branch_hint === branch; });
+      if (hit) return hit;
+    }
+    return matches[0] || null;
+  }
+
+  function renderStageRouteSlotsHtml(st, route, canEdit) {
+    if (!st) {
+      return '<p class="ork-muted">Для этого этапа путь согласования не задан.</p>';
+    }
+    if (st.state === "done") {
+      return '<span class="ork-route-done-text">' + esc(st.decided_summary || "—") + "</span>";
+    }
+    var activePick =
+      claimStageRoutePicker && claimStageRoutePicker.action === st.action_code ? claimStageRoutePicker.slot : null;
+    if (!canEdit || !st.can_edit) {
+      var roNames = (st.slots || []).map(function (sl) { return routeSlotDisplayName(sl); }).filter(Boolean);
+      return '<span class="ork-muted">' + esc(roNames.join(" · ") || "Не назначен") + "</span>";
+    }
+    var slotsHtml = "";
+    var hasNamed = (st.slots || []).some(function (sl) {
+      return sl.display_name && sl.display_name !== "—" && sl.approver_kind !== "none";
+    });
+    if (!hasNamed) {
+      slotsHtml += '<span class="ork-muted ork-stage-route__none">Не назначен</span>';
+    }
+    (st.slots || []).forEach(function (sl) {
+      if (sl.answered_decision) {
+        var ans = routeAnsweredDecisionLabel(sl.answered_decision);
+        slotsHtml +=
+          '<span class="ork-chip ork-chip--ok ork-route-slot-answered" title="' +
+          esc(sl.display_name + " · " + ans) + '"><span class="ork-route-slot-answered__name">' +
+          esc(sl.display_name) + '</span><span class="ork-muted"> · ' + esc(ans) + "</span></span>";
+        return;
+      }
+      if (sl.approver_kind === "none" && sl.slot === 1) return;
+      var brokenCls = sl.broken ? " ork-route-slot--broken" : "";
+      var label = routeSlotDisplayName(sl);
+      slotsHtml +=
+        '<span class="ork-route-slot-cell">' +
+        routePickerButton(label, ' data-stage-route-action="' + esc(st.action_code) + '" data-stage-route-slot="' + sl.slot + '"', brokenCls) +
+        (sl.source_label && sl.source !== "pending" && !sl.answered_decision
+          ? '<span class="ork-route-slot-source">' + esc(sl.source_label) + "</span>"
+          : "") +
+        "</span>";
+    });
+    if (st.can_edit && !(st.slots || []).some(function (sl) { return sl.slot === 2; })) {
+      slotsHtml +=
+        '<button type="button" class="ork-route-add-second" data-stage-route-add-second="' + esc(st.action_code) + '">+ Второй</button>';
+    }
+    var stepOverride =
+      (route.claim_override_actions && route.claim_override_actions.indexOf(st.action_code) >= 0) ||
+      (st.slots || []).some(function (sl) { return sl.claim_override; });
+    var mark = stepOverride ? '<span class="ork-chip ork-chip--only-here">Только здесь</span>' : "";
+    var stepReset =
+      st.can_edit && stepOverride
+        ? '<button type="button" class="ork-route-reset-step" data-stage-route-reset-step="' + esc(st.action_code) +
+          '" title="Вернуть по правилам" aria-label="Сбросить шаг"></button>'
+        : "";
+    var rowFb = claimStageRouteRowFeedback && claimStageRouteRowFeedback.action === st.action_code ? claimStageRouteRowFeedback : null;
+    var pickerHtml = activePick
+      ? '<div class="ork-route-inline-picker" data-stage-route-picker-for="' + esc(st.action_code) + '"></div>'
+      : "";
+    return (
+      '<div class="ork-stage-route">' +
+      '<div class="ork-stage-route-slots">' + slotsHtml + "</div>" +
+      '<div class="ork-route-step__tail">' + mark + stepReset + "</div>" +
+      pickerHtml +
+      '<p class="ork-route-step__error' + (rowFb && rowFb.kind === "err" ? "" : " clients-hidden") + '">' +
+      esc(rowFb && rowFb.kind === "err" ? rowFb.text : "") +
+      "</p></div>"
+    );
+  }
+
+  function renderStageDecisionTakerBlock(data, c, step, route) {
+    var canEdit = route && route.can_edit && !route.read_only;
+    var hint = canEdit
+      ? "Тот же путь согласования, что на вкладке «Путь». Уведомление придёт в колокольчик ЛК и в бот."
+      : "Меняют администратор, директор и руководитель ОРК.";
+    var st = route ? findRouteStepForPanel(route, step) : null;
+    var slotsBlock = route ? renderStageRouteSlotsHtml(st, route, canEdit) : '<p class="ork-muted">Загрузка пути…</p>';
+    var aqHint = data.agent_question_addressee_hint;
+    var noneHint =
+      aqHint && (!st || !(st.slots || []).some(function (sl) { return sl.display_name && sl.approver_kind !== "none"; }))
+        ? '<p class="ork-muted ork-stage-panel__aq-hint">По правилу вопросы агента получает: ' + esc(aqHint) + ".</p>"
+        : "";
+    return (
+      '<section class="ork-stage-panel__block" id="ork-stage-decision-taker"><h4 class="ork-stage-panel__block-title">Решение принимает</h4>' +
+      '<p class="ork-muted ork-stage-panel__route-hint">' + esc(hint) + "</p>" +
+      slotsBlock +
+      noneHint +
+      "</section>"
+    );
+  }
+
   function renderStagePanel(data, c, step) {
     var ui = window.OrkClaimStageUi;
     if (!ui || !step) return "";
@@ -2852,12 +2963,7 @@
       data.can_view_approval_route && (ctx.isCurrent || ctx.isFuture) && !c.closed_at &&
       data.lifecycle_mode === "active" && step.kind === "main"
     ) {
-      blocks +=
-        '<section class="ork-stage-panel__block" id="ork-stage-decision-taker"><h4 class="ork-stage-panel__block-title">Решение принимает</h4>' +
-        '<p class="ork-muted ork-stage-panel__route-hint">Тот же путь согласования, что на вкладке «Путь». Уведомление придёт в колокольчик ЛК и в бот.</p>' +
-        '<button type="button" class="workspace-button workspace-button--secondary ork-stage-panel__path-link" data-stage-nav="path:' +
-        esc(step.code) +
-        '">Путь согласования</button></section>';
+      blocks += renderStageDecisionTakerBlock(data, c, step, claimApprovalRouteCache);
     } else if (step.kind === "branch" && (ctx.isCurrent || ctx.isFuture)) {
       blocks +=
         '<section class="ork-stage-panel__block"><p class="ork-muted"><button type="button" class="pc-link" data-stage-nav="path:' +
@@ -3463,6 +3569,160 @@
     return "";
   }
 
+  function renderHandoffSection(data, c, mine, pres) {
+    var hu = window.OrkClaimHandoffUi;
+    if (!hu) return "";
+    var ctx = hu.resolveHandoffContext({
+      data: data,
+      pres: pres,
+      mine: mine,
+      viewerUserId: window.__orkViewerUserId,
+      draftLabelForKind: function (k) { return DRAFT_LABELS[k] || k; },
+    });
+    if (!ctx.showButton && claimHandoffUi.step === "idle") return "";
+    claimHandoffUi.viewerUserId = window.__orkViewerUserId;
+    if (ctx.pendingApprovalId) claimHandoffUi.pendingApprovalId = ctx.pendingApprovalId;
+    if (ctx.draftKind) claimHandoffUi.draftKind = ctx.draftKind;
+    claimHandoffUi.kind = ctx.kind;
+    claimHandoffUi.confirmTitle = ctx.confirmTitle;
+    return hu.renderWizard(claimHandoffUi, ctx, claimHandoffAssigneesCache || [], esc, fmtTimeShort);
+  }
+
+  function bindHandoffInteractions(root, data, c, mine, pres) {
+    var hu = window.OrkClaimHandoffUi;
+    if (!hu) return;
+    var ctx = hu.resolveHandoffContext({
+      data: data,
+      pres: pres,
+      mine: mine,
+      viewerUserId: window.__orkViewerUserId,
+      draftLabelForKind: function (k) { return DRAFT_LABELS[k] || k; },
+    });
+    function loadAssignees(cb) {
+      if (claimHandoffAssigneesCache) return cb();
+      request("/api/ork/agent-questions/assignees")
+        .then(function (r) {
+          claimHandoffAssigneesCache = r.items || r || [];
+          cb();
+        })
+        .catch(function () { cb(); });
+    }
+    function handoffErr(err) {
+      claimHandoffUi.busy = false;
+      claimHandoffUi.error = (err && err.message) || "Не удалось выполнить.";
+      renderClaim(data);
+    }
+    function handoffOk(res) {
+      claimHandoffUi.busy = false;
+      claimHandoffUi.error = "";
+      claimHandoffUi.step = "done";
+      claimHandoffUi.doneAt = new Date().toISOString();
+      claimHandoffUi.doneAssigneeName = claimHandoffUi.targetName || ctx.waitAssigneeName || "";
+      if (res && res.message) showClaimFlash(res.message);
+      loadClaim();
+    }
+    root.querySelectorAll("[data-handoff-start]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        loadAssignees(function () {
+          claimHandoffUi.step = "pick";
+          claimHandoffUi.error = "";
+          claimHandoffUi.assigneeQ = "";
+          renderClaim(data);
+        });
+      });
+    });
+    root.querySelectorAll("[data-handoff-cancel], [data-handoff-back]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        claimHandoffUi = hu.initialState();
+        renderClaim(data);
+      });
+    });
+    root.querySelectorAll("[data-handoff-another]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        loadAssignees(function () {
+          claimHandoffUi.step = "pick";
+          claimHandoffUi.assigneeQ = "";
+          claimHandoffUi.error = "";
+          renderClaim(data);
+        });
+      });
+    });
+    var search = root.querySelector("#ork-handoff-search");
+    if (search) {
+      search.addEventListener("input", function () {
+        claimHandoffUi.assigneeQ = search.value || "";
+        renderClaim(data);
+      });
+    }
+    root.querySelectorAll("[data-handoff-pick]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        claimHandoffUi.targetUserId = btn.getAttribute("data-handoff-pick");
+        claimHandoffUi.targetName = btn.getAttribute("data-handoff-name") || "";
+        claimHandoffUi.targetSubtitle = btn.getAttribute("data-handoff-sub") || "";
+        claimHandoffUi.step = "confirm";
+        claimHandoffUi.error = "";
+        renderClaim(data);
+      });
+    });
+    root.querySelectorAll("[data-handoff-commit]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        if (claimHandoffUi.busy || !claimHandoffUi.targetUserId) return;
+        claimHandoffUi.busy = true;
+        claimHandoffUi.error = "";
+        renderClaim(data);
+        var p;
+        if (claimHandoffUi.kind === "draft" && claimHandoffUi.draftKind) {
+          p = request(
+            "/api/ork/claims/" + encodeURIComponent(c.id) + "/drafts/" + encodeURIComponent(claimHandoffUi.draftKind) + "/reassign",
+            { method: "POST", body: { user_id: claimHandoffUi.targetUserId } },
+          );
+        } else if (claimHandoffUi.pendingApprovalId) {
+          p = request("/api/ork/approvals/" + encodeURIComponent(claimHandoffUi.pendingApprovalId) + "/reassign", {
+            method: "POST",
+            body: { user_id: claimHandoffUi.targetUserId },
+          });
+        } else {
+          claimHandoffUi.busy = false;
+          return;
+        }
+        p.then(handoffOk).catch(handoffErr);
+      });
+    });
+    root.querySelectorAll("[data-handoff-return]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        if (claimHandoffUi.busy || !claimHandoffUi.pendingApprovalId) return;
+        claimHandoffUi.busy = true;
+        request("/api/ork/approvals/" + encodeURIComponent(claimHandoffUi.pendingApprovalId) + "/reassign", {
+          method: "POST",
+          body: { return_to_self: true },
+        })
+          .then(function (res) {
+            claimHandoffUi = hu.initialState();
+            if (res && res.message) showClaimFlash(res.message);
+            loadClaim();
+          })
+          .catch(handoffErr);
+      });
+    });
+    root.querySelectorAll("[data-handoff-remind]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        if (claimHandoffUi.remindDone || claimHandoffUi.busy || !claimHandoffUi.pendingApprovalId) return;
+        claimHandoffUi.busy = true;
+        request("/api/ork/approvals/" + encodeURIComponent(claimHandoffUi.pendingApprovalId) + "/remind", {
+          method: "POST",
+          body: {},
+        })
+          .then(function (res) {
+            claimHandoffUi.busy = false;
+            claimHandoffUi.remindDone = true;
+            if (res && res.message) showClaimFlash(res.message);
+            renderClaim(data);
+          })
+          .catch(handoffErr);
+      });
+    });
+  }
+
   function renderNowBlock(data, c, mine) {
     var ui = window.OrkClaimNowUi;
     if (!ui) return renderNeedYouBlockLegacy(data, c, mine);
@@ -3570,6 +3830,7 @@
         details.map(function (l) { return "<li>" + esc(l) + "</li>"; }).join("") + "</ul>"
       : "";
 
+    var handoffHtml = renderHandoffSection(data, c, mine, pres);
     var layoutCls = mobile ? " ork-now--mobile" : " ork-now--desktop";
     var asideHtml = actions ? '<div class="ork-now__aside">' + actions + "</div>" : "";
     return (
@@ -3580,6 +3841,7 @@
       whatHtml +
       bodyMain +
       approvalBlocks +
+      handoffHtml +
       noteHtml +
       (mobile && actions ? actions : "") +
       "</div>" +
@@ -4290,7 +4552,8 @@
     });
   }
 
-  function bindClaimInteractions(root, data) {
+  function bindClaimInteractions(root, data, mine) {
+    mine = mine || [];
     var c = data.claim;
     function refreshApprovalRoute(cb) {
       if (!data.can_view_approval_route) return cb && cb();
@@ -4318,12 +4581,16 @@
           .catch(actionErr);
       });
     }
-    function mountRouteInlinePicker(actionCode, slot) {
+    function mountRouteInlinePicker(actionCode, slot, stagePanel) {
       var route = claimApprovalRouteCache;
       if (!route || !route.can_edit) return;
       var opts = routeApproverOptions(route);
-      var host = root.querySelector('[data-route-picker-for="' + actionCode + '"]');
+      var host =
+        stagePanel
+          ? root.querySelector('[data-stage-route-picker-for="' + actionCode + '"]')
+          : root.querySelector('[data-route-picker-for="' + actionCode + '"]');
       if (!host) return;
+      var pickerKind = stagePanel ? "stage" : "path";
       host.innerHTML =
         '<input type="search" class="field__input ork-route-picker-search" placeholder="Сотрудник или должность" autocomplete="off">' +
         '<div class="ork-route-picker-list" data-route-picker-list></div>';
@@ -4332,7 +4599,8 @@
       if (!searchEl || !listEl) return;
       function closeRoutePicker() {
         root.removeEventListener("click", onRootClick, true);
-        claimRoutePicker = null;
+        if (pickerKind === "stage") claimStageRoutePicker = null;
+        else claimRoutePicker = null;
         renderClaim(data);
       }
       function onRootClick(ev) {
@@ -4379,20 +4647,23 @@
               method: "PUT",
               body: body,
             }).then(function (res) {
-              claimRoutePicker = null;
-              claimRouteRowFeedback = {
-                action: actionCode,
-                kind: "ok",
-                text: (res && res.message) || "Сохранено.",
-              };
+              if (pickerKind === "stage") {
+                claimStageRoutePicker = null;
+                claimStageRouteRowFeedback = { action: actionCode, kind: "ok", text: (res && res.message) || "Сохранено." };
+              } else {
+                claimRoutePicker = null;
+                claimRouteRowFeedback = { action: actionCode, kind: "ok", text: (res && res.message) || "Сохранено." };
+              }
               refreshApprovalRoute(function () { loadClaim(); });
             }).catch(function (err) {
-              claimRouteRowFeedback = {
-                action: actionCode,
-                kind: "err",
-                text: (err && err.message) || "Не удалось сохранить.",
-              };
-              claimRoutePicker = null;
+              var fb = { action: actionCode, kind: "err", text: (err && err.message) || "Не удалось сохранить." };
+              if (pickerKind === "stage") {
+                claimStageRouteRowFeedback = fb;
+                claimStageRoutePicker = null;
+              } else {
+                claimRouteRowFeedback = fb;
+                claimRoutePicker = null;
+              }
               refreshApprovalRoute(function () { renderClaim(data); });
             });
           });
@@ -4462,8 +4733,52 @@
         mountRouteInlinePicker(code, 1);
       });
     }
+    root.querySelectorAll("[data-stage-route-action]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var action = btn.getAttribute("data-stage-route-action");
+        var slot = Number(btn.getAttribute("data-stage-route-slot") || 1);
+        claimStageRoutePicker = { action: action, slot: slot };
+        renderClaim(data);
+        mountRouteInlinePicker(action, slot, true);
+      });
+    });
+    root.querySelectorAll("[data-stage-route-add-second]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var action = btn.getAttribute("data-stage-route-add-second");
+        claimStageRoutePicker = { action: action, slot: 2 };
+        renderClaim(data);
+        mountRouteInlinePicker(action, 2, true);
+      });
+    });
+    root.querySelectorAll("[data-stage-route-reset-step]").forEach(function (btn) {
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        var code = btn.getAttribute("data-stage-route-reset-step");
+        request("/api/ork/claims/" + encodeURIComponent(c.id) + "/approval-route/" + encodeURIComponent(code), { method: "DELETE" })
+          .then(function (res) {
+            claimStageRoutePicker = null;
+            claimStageRouteRowFeedback = { action: code, kind: "ok", text: (res && res.message) || "Шаг возвращён по правилам." };
+            refreshApprovalRoute(function () { loadClaim(); });
+          })
+          .catch(function (err) {
+            claimStageRouteRowFeedback = { action: code, kind: "err", text: (err && err.message) || "Не удалось сбросить." };
+            refreshApprovalRoute(function () { renderClaim(data); });
+          });
+      });
+    });
     if (claimRoutePicker && claimApprovalsTab === "path") {
-      mountRouteInlinePicker(claimRoutePicker.action, claimRoutePicker.slot);
+      mountRouteInlinePicker(claimRoutePicker.action, claimRoutePicker.slot, false);
+    }
+    if (claimStageRoutePicker && claimStagePanelOpen) {
+      mountRouteInlinePicker(claimStageRoutePicker.action, claimStageRoutePicker.slot, true);
+    }
+    if (data.can_view_approval_route && claimStagePanelOpen && !claimApprovalRouteCache) {
+      refreshApprovalRoute(function () { renderClaim(data); });
+    }
+    var uiNow = window.OrkClaimNowUi;
+    if (uiNow) {
+      var presNow = uiNow.resolveNowPresentation(buildNowPresentationInput(data, c, mine));
+      bindHandoffInteractions(root, data, c, mine, presNow);
     }
     function afterAction(res) {
       if (res && res.message) showClaimFlash(res.message);
@@ -5565,6 +5880,9 @@
       claimDetailsExpanded = null;
       claimSectionOpen = {};
       claimHandoffUi = window.OrkClaimHandoffUi ? window.OrkClaimHandoffUi.initialState() : { step: "idle" };
+      claimHandoffAssigneesCache = null;
+      claimStageRoutePicker = null;
+      claimStageRouteRowFeedback = null;
     }
     claimLastCardData = data;
     var mine = (data.approvals || []).filter(function (a) { return a.mine; });
@@ -5617,7 +5935,7 @@
     root.innerHTML =
       renderClaimFlash() + testBanner + titleBlock + headShell + actionCard + nowBlock +
       agentWorkBelowNow + scaleShell + detailsBlock + body + lcModal;
-    bindClaimInteractions(root, data);
+    bindClaimInteractions(root, data, mine);
     restoreClaimUiState(root, uiSnap);
     if (root.querySelector(".ork-decision")) {
       bindDecisions(root, function () { setTimeout(loadClaim, 800); });
@@ -5635,7 +5953,7 @@
           stateEl.classList.add("clients-hidden");
           appEl.classList.remove("clients-hidden");
         }
-        if (claimApprovalsTab === "path" && data.can_view_approval_route) {
+        if (data.can_view_approval_route && (claimApprovalsTab === "path" || claimStagePanelOpen)) {
           return request("/api/ork/claims/" + encodeURIComponent(id) + "/approval-route").then(function (r) {
             claimApprovalRouteCache = r;
             showClaimUi();

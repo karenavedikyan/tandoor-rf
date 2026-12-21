@@ -19,7 +19,7 @@
     { id: "upd", label: "Обновлено" },
     { id: "client", label: "Клиент" },
     { id: "stage", label: "Этап" },
-    { id: "status", label: "Статус" },
+    { id: "status", label: "Чей ход" },
   ];
   var PM_OPTS = [
     { id: "n", label: "Количество" },
@@ -123,7 +123,7 @@
       num: { id: "num", label: "Номер", group: "Работа", type: "text" },
       type: { id: "type", label: "Вид обращения", group: "Работа", type: "list", key: "type_label" },
       stage: { id: "stage", label: "Этап", group: "Работа", type: "list", key: "stage_name" },
-      status: { id: "status", label: "Статус", group: "Работа", type: "list",
+      status: { id: "status", label: "Чей ход", group: "Работа", type: "list",
         extraList: ["Ждёт решения (вас или других)"] },
       agent: { id: "agent", label: "Агент", group: "Работа", type: "list", empty: "Нет (закрыта)" },
       resp: { id: "resp", label: "Ответственный", group: "Работа", type: "list", hidden: isExpert },
@@ -1095,7 +1095,8 @@
       var cols = state.cols.slice();
       if (state.tab === "arch") cols = cols.filter(function (id) { return id !== "due"; });
       var q = window.location.search;
-      var showChecks = listCapabilities.archive_actions && !fieldsCtx.isExpert;
+      var mobileList = typeof window.matchMedia === "function" && window.matchMedia("(max-width: 768px)").matches;
+      var showChecks = listCapabilities.archive_actions && !fieldsCtx.isExpert && !mobileList;
       var allShownSelected = showChecks && rows.length > 0 && rows.every(function (r) { return rowSelection.ids[r.id]; });
       var head = cols.map(function (id, idx) {
         var f = fields[id];
@@ -1160,10 +1161,8 @@
       if (row.repeat) tagParts.push('<span class="ork-cl-lbl ork-cl-lbl--repeat">ПОВТОР</span>');
       if (row.expert === "Да") tagParts.push('<span class="ork-cl-lbl">ЭКСПЕРТ</span>');
       var tags = tagParts.join("");
-      var sub = [row.mgr, row.regional || row.terr].filter(Boolean).join(" · ");
       return '<div class="ork-cl-client"><span class="ork-cl-client__line"><strong class="ork-cl-client__name">' + esc(row.client) + "</strong>" +
-        (tags ? '<span class="ork-cl-tags">' + tags + "</span>" : "") + "</span></div>" +
-        (sub ? '<div class="ork-cl-meta">' + esc(sub) + "</div>" : "");
+        (tags ? '<span class="ork-cl-tags">' + tags + "</span>" : "") + "</span></div>";
     },
     stageCell: function (esc, row) {
       var code = row.stage || "";
@@ -1195,7 +1194,11 @@
       if (row.status === "Ждёт вас") {
         return '<span class="ork-cl-wait-you"><span class="ork-ico-bell" aria-hidden="true"></span>' + esc(row.status) + "</span>";
       }
-      return '<span class="ork-cl-status-txt">' + esc(row.status) + "</span>";
+      var waitSub = "";
+      if (row.waits && row.waits.length) {
+        waitSub = '<div class="ork-cl-meta ork-cl-meta--wait">ждём: ' + esc(row.waits.join(", ")) + "</div>";
+      }
+      return '<span class="ork-cl-status-txt">' + esc(row.status) + "</span>" + waitSub;
     },
     slaHtml: function (row) {
       if (row.closed) {

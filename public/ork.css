@@ -1240,8 +1240,34 @@
   margin-left: 4px; border: 0; background: transparent; cursor: pointer; padding: 4px;
   vertical-align: middle; line-height: 0; display: inline-flex; align-items: center; justify-content: center;
   min-width: 22px; min-height: 22px; box-sizing: border-box;
+  opacity: 0; transition: opacity 0.12s ease;
 }
+.ork-th-wrap:hover .ork-col-filt,
+.ork-th--filt .ork-col-filt { opacity: 1; }
 .ork-col-filt .ork-cl-filtbtn__ico { width: 12px; height: 12px; }
+.ork-handoff { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--rf-border); }
+.ork-handoff__title { font-weight: 600; margin: 0 0 8px; }
+.ork-handoff__list { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow: auto; margin: 8px 0; }
+.ork-handoff__pick {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%;
+  border: 1px solid var(--rf-border); border-radius: 8px; background: var(--rf-surface); padding: 8px 10px; cursor: pointer; text-align: left;
+}
+.ork-handoff__pick:hover { background: var(--rf-surface-muted); }
+.ork-handoff__pick-name { font-weight: 600; }
+.ork-handoff__pick-sub { font-size: 12px; color: var(--rf-text-muted); }
+.ork-handoff__confirm-dl { margin: 8px 0 12px; font-size: 13px; }
+.ork-handoff__confirm-dl dt { font-weight: 600; margin-top: 6px; }
+.ork-handoff__confirm-dl dd { margin: 2px 0 0; color: var(--rf-text-muted); }
+.ork-handoff__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ork-handoff__done { margin: 0 0 8px; font-weight: 600; }
+.ork-handoff__done-ico { color: var(--rf-success, #2d8a4e); margin-right: 6px; }
+.ork-handoff__err { color: var(--rf-danger); font-size: 13px; margin-top: 8px; }
+.ork-stage-route-slots { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+.ork-cl-meta--wait { font-size: 12px; margin-top: 2px; }
+.ork-mcard { line-height: 1.35; }
+.ork-mcard__top { margin-bottom: 2px; }
+.ork-mcard__client { margin-top: 2px; }
+.ork-mcard__foot { margin-top: 4px; font-size: 12px; display: flex; justify-content: space-between; gap: 8px; }
 #ork-colpop-portal { box-sizing: border-box; }
 #ork-colpop-portal .ork-colpop--portal {
   width: 100%; max-height: 100%; display: flex; flex-direction: column; overflow: hidden;

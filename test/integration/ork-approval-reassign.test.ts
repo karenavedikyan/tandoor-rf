@@ -59,12 +59,15 @@ describe("ORK approval reassign", { concurrency: false }, () => {
     db = new Pool({ connectionString: url, max: 3 });
     setOrkWebhookFetchForTests((async () => new Response("{}", { status: 200 })) as typeof fetch);
 
-    const head = await createTestUser({ databaseUrl: url, email: "ork-reassign-head@test.local", password: PASSWORD, fullName: "Head", role: "manager" });
-    const other = await createTestUser({ databaseUrl: url, email: "ork-reassign-other@test.local", password: PASSWORD, fullName: "Other", role: "manager" });
-    const admin = await createTestUser({ databaseUrl: url, email: "ork-reassign-admin@test.local", password: PASSWORD, fullName: "Admin", role: "admin" });
-    users.head = { id: head.id, email: head.email };
-    users.other = { id: other.id, email: other.email };
-    users.admin = { id: admin.id, email: admin.email };
+    const headEmail = "ork-reassign-head@test.local";
+    const otherEmail = "ork-reassign-other@test.local";
+    const adminEmail = "ork-reassign-admin@test.local";
+    const head = await createTestUser({ databaseUrl: url, email: headEmail, password: PASSWORD, fullName: "Head", role: "manager" });
+    const other = await createTestUser({ databaseUrl: url, email: otherEmail, password: PASSWORD, fullName: "Other", role: "manager" });
+    const admin = await createTestUser({ databaseUrl: url, email: adminEmail, password: PASSWORD, fullName: "Admin", role: "admin" });
+    users.head = { id: head.id, email: headEmail };
+    users.other = { id: other.id, email: otherEmail };
+    users.admin = { id: admin.id, email: adminEmail };
     await db.query(
       `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active) VALUES ($1::uuid, 'ork_head', 991150, TRUE)
        ON CONFLICT (user_id) DO UPDATE SET ork_role='ork_head', b24_user_id=991150, active=TRUE`,
@@ -83,7 +86,9 @@ describe("ORK approval reassign", { concurrency: false }, () => {
         email: users[key]!.email,
         password: PASSWORD,
       });
+      assert.equal(res.status, 200, `login failed for ${key}: ${JSON.stringify(res.body)}`);
       cookies[key] = res.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
+      assert.ok(cookies[key], `missing session cookie for ${key}`);
     }
 
     await agent("put", `/claims/${taskId}`).send({
@@ -123,5 +128,26 @@ describe("ORK approval reassign", { concurrency: false }, () => {
     await lk("post", `/approvals/${approvalId}/decision`, "head").send({ decision: "ok", comment: "" });
     const res = await lk("post", `/approvals/${approvalId}/reassign`, "admin").send({ user_id: users.other!.id });
     assert.equal(res.status, 409);
+  });
+
+  it("manual remind and timeline event", async () => {
+    const task2 = 1100503;
+    await agent("put", `/claims/${task2}`).send({
+      b24_task_id: task2,
+      claim_no: String(task2),
+      client: { name: "Клиент" },
+      manager: { name: "Менеджер", b24_id: 881102 },
+      category: "VH",
+      stage: "P4",
+      test_mode: true,
+    });
+    const ap = await agent("post", "/approvals").send({ ...approvalBody(task2), claim_b24_task_id: task2 });
+    assert.equal(ap.status, 201);
+    const apId = ap.body.approval_id as string;
+    await lk("post", `/approvals/${apId}/reassign`, "head").send({ user_id: users.other!.id });
+    const rem = await lk("post", `/approvals/${apId}/remind`, "head").send({});
+    assert.equal(rem.status, 200);
+    const ev = await db.query(`SELECT kind FROM ork_claim_events WHERE approval_id=$1 AND kind='approval_reminded_manual'`, [apId]);
+    assert.equal(ev.rowCount, 1);
   });
 });
