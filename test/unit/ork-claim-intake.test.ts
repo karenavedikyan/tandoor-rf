@@ -68,6 +68,32 @@ describe("computeClaimIntake", () => {
     );
     assert.ok(r.missing.some((m) => m.key === "photo"));
   });
+
+  it("no_data stays filled for stage guard when agent flags field again", () => {
+    const r = computeClaimIntake(
+      emptySource({
+        intake_no_data: {
+          client: { reason: "нет доступа", by_user_id: "u", by_name: "Иван", at: "2026-01-01" },
+        },
+        intake_flags: { client: { note: "уточните юрлицо" } },
+      }),
+    );
+    const client = r.items.find((i) => i.key === "client");
+    assert.equal(client?.state, "no_data");
+    assert.equal(r.missing.find((m) => m.key === "client"), undefined);
+  });
+
+  it("physical fill wins over no_data marker in state", () => {
+    const r = computeClaimIntake(
+      emptySource({
+        client_name: "Новый клиент",
+        intake_no_data: {
+          client: { reason: "устарело", by_user_id: "u", by_name: "X", at: "2026-01-01" },
+        },
+      }),
+    );
+    assert.equal(r.items.find((i) => i.key === "client")?.state, "filled");
+  });
 });
 
 describe("list and waiting presentation", () => {

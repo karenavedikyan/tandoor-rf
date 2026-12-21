@@ -12,13 +12,15 @@
 
 - `ork-claim-intake-chat.FLOWS.md` (этот файл)
 - `server/migrations/116_ork_claim_intake_chat.sql`, `116_ork_claim_intake_chat.down.sql`
-- `src/ork/claim-intake.ts`, `claim-intake-human.ts`, `claim-intake-guard.ts`, `claim-attachments.ts`, `claim-chat.ts`, `agents-b24-admin.ts`, `agents-b24-catalog.ts`
-- `src/ork/b24-events/process.ts`, `task-fetch.ts`, `review-eligibility.ts`, `review-admin.ts`
-- `src/ork/lk-router.ts`, `service.ts`, `validate.ts`, `claim-human-actions.ts`, `claim-manual-lead.ts`, `claims-list.ts`, `claim-stage-scale.ts`
-- `src/ork/agent-api-router.ts`, `claim-agent-snapshot.ts`
+- `src/ork/claim-intake.ts`, `claim-intake-load.ts`, `claim-intake-access.ts`, `claim-intake-human.ts`, `claim-intake-guard.ts`, `claim-upsert-intake.ts`, `claim-agent-intake-api.ts`
+- `src/ork/claim-attachments.ts`, `claim-chat.ts`, `claim-lk-notify.ts`, `claim-lk-event-types.ts`, `agents-b24-admin.ts`, `agents-b24-catalog.ts`
+- `src/ork/b24-events/process.ts`, `task-fetch.ts`, `task-attachments.ts`, `files.ts`, `review-eligibility.ts`, `review-admin.ts`
+- `src/ork/lk-router.ts`, `service.ts`, `validate.ts`, `claim-human-actions.ts`, `claims-list.ts`
+- `src/server.ts`, `src/notifications/sources/stored.ts`, `src/admin-tasks/context.ts`
+- `src/ork/agent-api-router.ts`
 - `public/ork.js`, `public/ork.css`, `public/ork-claim.html`, `public/ork-claims-list.js`, `public/ork-claim-now-ui.js`, `public/ork-claim-sections-ui.js`, `public/ork-claim-intake-ui.js`, `public/ork-claim-chat-ui.js`
 - `docs/ork-claims-mvp.md`
-- `test/unit/ork-claim-intake*.test.ts`, `test/unit/ork-public-js-syntax.test.ts`, `test/integration/ork-claim-intake-chat.test.ts`
+- `test/unit/ork-claim-intake*.test.ts`, `test/integration/ork-claim-intake-chat.test.ts`, `test/browser/ork-claim-intake-chat.browser.test.ts`
 
 ## Сценарии (часть А — агенты и автоподхват)
 
