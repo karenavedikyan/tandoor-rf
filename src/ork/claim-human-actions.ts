@@ -37,6 +37,24 @@ function newApprovalId(): string {
   return out;
 }
 
+export async function isOrkHandoffAssigneeEligible(db: Db, userId: string): Promise<boolean> {
+  const r = await db.query(
+    `SELECT 1
+       FROM users u
+       JOIN ork_profiles p ON p.user_id = u.id AND p.active
+      WHERE u.id = $1::uuid
+        AND u.status = 'active'
+        AND (
+          p.ork_role IN ('ork_head', 'ork_executor')
+          OR 'ork_head' = ANY (p.ork_roles)
+          OR 'ork_executor' = ANY (p.ork_roles)
+        )
+      LIMIT 1`,
+    [userId],
+  );
+  return (r.rowCount ?? 0) > 0;
+}
+
 export async function listOrkTeamAssignees(db: Db): Promise<Array<{ user_id: string; full_name: string; ork_role: string | null }>> {
   const r = await db.query<{ user_id: string; full_name: string; ork_role: string | null }>(
     `SELECT u.id::text AS user_id, u.full_name, p.ork_role

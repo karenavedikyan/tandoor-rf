@@ -145,6 +145,9 @@ import {
   loadOpenQuestionForAgentWork,
   userMayViewQuestionFile,
 } from "./agent-questions-lk";
+import { reassignPendingApproval, remindPendingApprovalManual } from "./approval-reassign";
+import { previewAgentQuestionAddresseeName } from "./agent-questions-addressee";
+import { canActOnDraftHandoff, loadDraftHandoffs, reassignDraftHandoff } from "./claim-draft-handoff";
 import { listOpenApprovalInboxForLkScreen } from "./open-approval-inbox";
 import {
   OrkValidationError,
@@ -843,7 +846,8 @@ export function createOrkLkRouter(): express.Router {
               COALESCE((SELECT json_agg(json_build_object('userId', aa.user_id, 'name', u.full_name, 'role', aa.ork_role,
                   'reason', aa.reason, 'decision', aa.decision, 'comment', aa.comment, 'channel', aa.channel,
                   'decidedAt', aa.decided_at, 'maxDelivery', aa.max_delivery_status, 'edited_draft_text', aa.edited_draft_text,
-                  'closed_without_decision', aa.closed_without_decision, 'closed_note', aa.closed_note)
+                  'closed_without_decision', aa.closed_without_decision, 'closed_note', aa.closed_note,
+                  'handed_off_by', aa.handed_off_by, 'handed_off_at', aa.handed_off_at)
                   ORDER BY aa.created_at)
                  FROM ork_approval_approvers aa JOIN users u ON u.id=aa.user_id WHERE aa.approval_id=a.id), '[]'::json) AS approvers
          FROM ork_approvals a WHERE a.claim_id=$1::uuid ORDER BY a.created_at DESC`,
@@ -1081,7 +1085,19 @@ export function createOrkLkRouter(): express.Router {
           })),
         )
       : [];
-    const pendingDraft = enrichTeam && canEditActions ? firstDraftNeedingAction(enrichedDrafts) : null;
+    const draftHandoffs = enrichTeam ? await loadDraftHandoffs(pool, id) : [];
+    const draftAssigneeKinds = new Set(
+      draftHandoffs.filter((h) => h.assignee_user_id === actor.userId).map((h) => h.draft_kind),
+    );
+    let pendingDraft: ReturnType<typeof firstDraftNeedingAction> = null;
+    if (enrichTeam) {
+      if (canEditActions) pendingDraft = firstDraftNeedingAction(enrichedDrafts);
+      else if (draftAssigneeKinds.size) pendingDraft = firstDraftNeedingAction(enrichedDrafts, draftAssigneeKinds);
+    }
+    const canDecideDraftHandoff = Boolean(
+      pendingDraft
+        && (canEditActions || draftAssigneeKinds.has(pendingDraft.kind)),
+    );
     let teamAssignees: Array<{ user_id: string; full_name: string; ork_role: string | null }> = [];
     let projectExperts: Array<{ user_id: string; full_name: string; expert_categories: string[]; factory_coordinator: boolean; label: string }> = [];
     let approvalForm: Awaited<ReturnType<typeof buildHumanApprovalForm>> | null = null;
@@ -1148,6 +1164,21 @@ export function createOrkLkRouter(): express.Router {
         !manualBy &&
         !claim.closed_at,
     );
+    const agentQuestionAddresseeHint =
+      enrichTeam && lifecycleMode === "active" && canViewRoute
+        ? await previewAgentQuestionAddresseeName(pool, {
+            id,
+            category: claimCategory,
+            stage: claimStageCode,
+            client_is_top: Boolean(claim.client_is_top),
+            client_is_key: Boolean(claim.client_is_key),
+            amount_estimate: claim.amount_estimate as string | null,
+            repeat_of: repeatOf,
+            lk_client_guid: claim.lk_client_guid as string | null,
+            responsible_user_id: responsibleUserId,
+            agent_blocks: claim.agent_blocks,
+          })
+        : null;
     const agentWorkFull = buildClaimAgentWork({
       agentBlocks: (claim.agent_blocks ?? []) as AgentBlockStored[],
       catalog: catalogRes.rows,
@@ -1233,6 +1264,7 @@ export function createOrkLkRouter(): express.Router {
           : null,
       can_view_approval_route: canViewRoute,
       can_edit_approval_route: canEditClaimApprovalRoute(actor) && !claim.closed_at,
+      agent_question_addressee_hint: agentQuestionAddresseeHint,
       approval_route_override_count: canViewRoute ? approvalRouteOverrideCount : 0,
       isExpertViewer,
       agent_link: agentLink,
@@ -1277,6 +1309,14 @@ export function createOrkLkRouter(): express.Router {
         : null,
       enriched_drafts: enrichedDrafts,
       pending_draft_action: pendingDraft,
+      draft_handoffs: draftHandoffs.map((h) => ({
+        draft_kind: h.draft_kind,
+        assignee_user_id: h.assignee_user_id,
+        assignee_name: h.assignee_name,
+        handed_off_by: h.handed_off_by,
+        handed_off_at: h.handed_off_at,
+      })),
+      can_decide_pending_draft: canDecideDraftHandoff,
       stages: uiStages,
       manager_view: managerView,
       approvals: approvalRows,
@@ -1432,12 +1472,25 @@ export function createOrkLkRouter(): express.Router {
     return { ok: true, message: r.message, outbox_id: r.outboxId };
   }));
 
+  router.post("/claims/:id/drafts/:kind/reassign", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    const kind = String(req.params.kind || "").trim();
+    if (!isUuid(id) || !kind) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const returnToSelf = body.return_to_self === true;
+    const userId = typeof body.user_id === "string" ? body.user_id.trim() : "";
+    if (!returnToSelf && !isUuid(userId)) throw new OrkValidationError("user_id: идентификатор сотрудника.");
+    const r = await reassignDraftHandoff(pool, id, kind, actor, { user_id: userId || undefined, return_to_self: returnToSelf });
+    return { ok: true, message: r.message };
+  }));
+
   router.post("/claims/:id/drafts/:kind/decision", handle(async ({ pool, actor, req }) => {
     const id = String(req.params.id);
     const kind = String(req.params.kind || "").trim();
     if (!isUuid(id) || !kind) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
-    if (!canEditOrkClaimSettings(actor)) {
-      throw new OrkError(403, "FORBIDDEN", "Изменять карточку могут только координаторы ОРК.");
+    const allow = await canActOnDraftHandoff(pool, id, kind, actor);
+    if (!allow.canDecide && !canEditOrkClaimSettings(actor)) {
+      throw new OrkError(403, "FORBIDDEN", "Нет прав согласовать этот черновик.");
     }
     const body = (req.body ?? {}) as Record<string, unknown>;
     const decision = body.decision;
@@ -1523,6 +1576,27 @@ export function createOrkLkRouter(): express.Router {
       return null;
     }, { orkMemberOnly: false }),
   );
+
+  router.post("/approvals/:id/reassign", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    if (!/^apr_[A-Za-z0-9]{8,40}$/.test(id)) throw new OrkError(404, "NOT_FOUND", "Запрос не найден.");
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (body.return_to_self === true) {
+      const r = await reassignPendingApproval(pool, id, actor, { return_to_self: true });
+      return { ok: true, message: r.message };
+    }
+    const userId = typeof body.user_id === "string" ? body.user_id.trim() : "";
+    if (!isUuid(userId)) throw new OrkValidationError("user_id: идентификатор сотрудника.");
+    const r = await reassignPendingApproval(pool, id, actor, { user_id: userId });
+    return { ok: true, message: r.message };
+  }));
+
+  router.post("/approvals/:id/remind", handle(async ({ pool, actor, req }) => {
+    const id = String(req.params.id);
+    if (!/^apr_[A-Za-z0-9]{8,40}$/.test(id)) throw new OrkError(404, "NOT_FOUND", "Запрос не найден.");
+    const r = await remindPendingApprovalManual(pool, id, actor);
+    return { ok: true, message: r.message };
+  }));
 
   router.post("/approvals/:id/decision", handle(async ({ pool, actor, req, res }) => {
     const id = String(req.params.id);

@@ -80,7 +80,9 @@ describe("ORK agent questions", { concurrency: false }, () => {
       AGENT_WEBHOOK_URL: "http://127.0.0.1:9/hook",
       AGENT_WEBHOOK_TOKEN: AGENT_TOKEN,
     });
+    await resetPoolForTests();
     await prepareDatabase(url);
+    await resetPoolForTests();
     db = new Pool({ connectionString: url, max: 3 });
     await db.query(`UPDATE ork_settings SET executor = 'agents' WHERE id = 1`);
     const addr = await createTestUser({

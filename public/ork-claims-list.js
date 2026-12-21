@@ -19,7 +19,7 @@
     { id: "upd", label: "Обновлено" },
     { id: "client", label: "Клиент" },
     { id: "stage", label: "Этап" },
-    { id: "status", label: "Статус" },
+    { id: "status", label: "Чей ход" },
   ];
   var PM_OPTS = [
     { id: "n", label: "Количество" },
@@ -62,6 +62,8 @@
     fpGroupsOpen: false, fpFieldPick: null, fpSearch: "", docClickBound: false, colPopLayoutBound: false,
     saveViewOpen: null, selectedViewIdx: "",
     newClaimOpen: false, newClaimClientQ: "", newClaimClientPick: null, newClaimStatus: "",
+    viewMenuOpen: false,
+    refreshListener: false,
   };
   var allRowsCache = [];
   var listCapabilities = { archive_actions: false, manage_deleted: false };
@@ -122,7 +124,7 @@
       num: { id: "num", label: "Номер", group: "Работа", type: "text" },
       type: { id: "type", label: "Вид обращения", group: "Работа", type: "list", key: "type_label" },
       stage: { id: "stage", label: "Этап", group: "Работа", type: "list", key: "stage_name" },
-      status: { id: "status", label: "Статус", group: "Работа", type: "list",
+      status: { id: "status", label: "Чей ход", group: "Работа", type: "list",
         extraList: ["Ждёт решения (вас или других)"] },
       agent: { id: "agent", label: "Агент", group: "Работа", type: "list", empty: "Нет (закрыта)" },
       resp: { id: "resp", label: "Ответственный", group: "Работа", type: "list", hidden: isExpert },
@@ -770,7 +772,6 @@
     load: function (ctx) {
       var root = document.getElementById("ork-claims");
       if (!root) return Promise.resolve();
-      root.innerHTML = '<p class="ork-muted">Загрузка списка…</p>';
       try {
         var savedFlash = sessionStorage.getItem("orkListFlash");
         if (savedFlash) {
@@ -778,6 +779,9 @@
           sessionStorage.removeItem("orkListFlash");
         }
       } catch (e) { /* ignore */ }
+      var preserveViewMenu = ui.viewMenuOpen;
+      var hadShell = Boolean(root.querySelector(".ork-cl-shell, .ork-cl-shell--fs"));
+      if (!hadShell) root.innerHTML = '<p class="ork-muted">Загрузка списка…</p>';
       return Promise.all([
         ctx.request("/api/ork/claims"),
         ctx.request("/api/ork/agent-questions/open").catch(function () {
@@ -786,7 +790,7 @@
       ]).then(function (parts) {
         var data = parts[0];
         data.open_agent_questions = (parts[1] && parts[1].items) || [];
-        var store = readStore();
+        ui.viewMenuOpen = preserveViewMenu;
         window.OrkClaimsList.render(ctx, data);
       });
     },
@@ -829,6 +833,16 @@
           if (state.tab === "arch" && state.archdel && !rowIsDeleted(row)) return false;
           if (needle && !(String(row.num).toLowerCase().indexOf(needle) >= 0 || String(row.client).toLowerCase().indexOf(needle) >= 0)) return false;
           return Object.keys(state.cond).every(function (k) { return matchCond(row, k, state.cond[k], fields); });
+        });
+      }
+
+      window.__orkClaimsListCtx = ctx;
+      if (!ui.refreshListener) {
+        ui.refreshListener = true;
+        window.addEventListener("ork-claims-soft-refresh", function () {
+          if (window.__orkClaimsListCtx && window.OrkClaimsList) {
+            window.OrkClaimsList.load(window.__orkClaimsListCtx);
+          }
         });
       }
 
@@ -997,6 +1011,15 @@
           (condCount ? '<span class="ork-cl-filtbtn__n">' + condCount + "</span>" : "") + "</button>";
         var viewToggle = '<div class="ork-cl-toggle"><button type="button" data-cl-view="list"' + (state.view === "list" ? ' class="ork-cl-toggle__on"' : "") +
           '>Список</button><button type="button" data-cl-view="summary"' + (state.view === "summary" ? ' class="ork-cl-toggle__on"' : "") + ">Сводка</button></div>";
+        var viewMenuInner = viewToggle + colsBtn + fsBtn;
+        var viewMenu = '<div class="ork-cl-view-menu-wrap"><button type="button" class="workspace-button workspace-button--secondary ork-cl-view-menu-btn" data-cl-view-menu aria-expanded="' +
+          (ui.viewMenuOpen ? "true" : "false") +
+          '" aria-haspopup="true">Вид ▾</button>' +
+          '<div class="ork-cl-view-menu' +
+          (ui.viewMenuOpen ? "" : " clients-hidden") +
+          '" data-cl-view-menu-panel role="menu">' +
+          viewMenuInner +
+          "</div></div>";
         var fsExitBtn = '<button type="button" class="ork-cl-exit" data-cl-fs-exit>Выйти <span class="ork-cl-exit__esc">Esc</span></button>';
         var fsBtn = '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn" data-cl-fs title="На весь экран" aria-label="На весь экран"><span class="ork-cl-iconbtn__ico ork-ico-fs" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">На весь экран</span></button>';
         var resetDotBtn = hasFilterActivity(state)
@@ -1017,10 +1040,10 @@
             '<div class="ork-cl-fs-row1">' +
             '<div class="ork-cl-fs-row1__search">' + searchBlock + "</div>" +
             '<div class="ork-cl-fs-row1__stats">' + statsLine + resetDotBtn + "</div>" +
-            '<div class="ork-cl-fs-row1__tools">' + filtBtn + colsBtnFs + viewToggle + fsExitBtn + "</div></div>" +
+            '<div class="ork-cl-fs-row1__tools">' + filtBtn + viewMenu + fsExitBtn + "</div></div>" +
             '<div class="ork-cl-fs-row2">' +
             '<div class="ork-cl-fs-row2__tabs"><div class="ork-cl-seg ork-cl-seg--tabs">' + tabSeg + "</div></div>" +
-            '<div class="ork-cl-fs-row2__chips">' + quickHtml + viewsBlock + "</div></div>" +
+            '<div class="ork-cl-fs-row2__chips">' + viewsBlock + "</div></div>" +
             (state.view === "summary" && summaryCtrls ? '<div class="ork-cl-fs-row3">' + summaryCtrls + "</div>" : "") +
             "</div>" +
             (data.truncated ? '<p class="ork-muted ork-cl-trunc">Показаны первые 3000</p>' : "") + "</div>";
@@ -1032,10 +1055,9 @@
             '<div class="ork-cl-bar1">' +
             '<div class="ork-cl-seg ork-cl-seg--tabs">' + tabSeg + "</div>" +
             '<div class="ork-cl-bar1__right">' + newBtn + searchBlock + filtBtn + "</div></div>" +
-            '<div class="ork-cl-bar2">' + quickHtml + viewsBlock + "</div>" +
             '<div class="' + bar3Cls + '">' +
-            '<div class="ork-cl-bar3__left">' + bar3Left + "</div>" +
-            '<div class="ork-cl-bar3__right">' + colsBtn + fsBtn + viewToggle + "</div></div>" +
+            '<div class="ork-cl-bar3__left">' + bar3Left + viewsBlock + "</div>" +
+            '<div class="ork-cl-bar3__right">' + viewMenu + "</div></div>" +
             condsRow +
             (data.truncated ? '<p class="ork-muted ork-cl-trunc">Показаны первые 3000</p>' : "") + "</div>";
         }
@@ -1086,7 +1108,8 @@
       var cols = state.cols.slice();
       if (state.tab === "arch") cols = cols.filter(function (id) { return id !== "due"; });
       var q = window.location.search;
-      var showChecks = listCapabilities.archive_actions && !fieldsCtx.isExpert;
+      var mobileList = typeof window.matchMedia === "function" && window.matchMedia("(max-width: 768px)").matches;
+      var showChecks = listCapabilities.archive_actions && !fieldsCtx.isExpert && !mobileList;
       var allShownSelected = showChecks && rows.length > 0 && rows.every(function (r) { return rowSelection.ids[r.id]; });
       var head = cols.map(function (id, idx) {
         var f = fields[id];
@@ -1151,10 +1174,8 @@
       if (row.repeat) tagParts.push('<span class="ork-cl-lbl ork-cl-lbl--repeat">ПОВТОР</span>');
       if (row.expert === "Да") tagParts.push('<span class="ork-cl-lbl">ЭКСПЕРТ</span>');
       var tags = tagParts.join("");
-      var sub = [row.mgr, row.regional || row.terr].filter(Boolean).join(" · ");
       return '<div class="ork-cl-client"><span class="ork-cl-client__line"><strong class="ork-cl-client__name">' + esc(row.client) + "</strong>" +
-        (tags ? '<span class="ork-cl-tags">' + tags + "</span>" : "") + "</span></div>" +
-        (sub ? '<div class="ork-cl-meta">' + esc(sub) + "</div>" : "");
+        (tags ? '<span class="ork-cl-tags">' + tags + "</span>" : "") + "</span></div>";
     },
     stageCell: function (esc, row) {
       var code = row.stage || "";
@@ -1186,7 +1207,11 @@
       if (row.status === "Ждёт вас") {
         return '<span class="ork-cl-wait-you"><span class="ork-ico-bell" aria-hidden="true"></span>' + esc(row.status) + "</span>";
       }
-      return '<span class="ork-cl-status-txt">' + esc(row.status) + "</span>";
+      var waitSub = "";
+      if (row.waits && row.waits.length) {
+        waitSub = '<div class="ork-cl-meta ork-cl-meta--wait">ждём: ' + esc(row.waits.join(", ")) + "</div>";
+      }
+      return '<span class="ork-cl-status-txt">' + esc(row.status) + "</span>" + waitSub;
     },
     slaHtml: function (row) {
       if (row.closed) {
@@ -1210,33 +1235,33 @@
     },
     mobileCard: function (esc, fmtRub, row, cols, fields, q, showChecks, selected) {
       var href = "/ork/claims/" + encodeURIComponent(row.id) + q;
-      var chk = showChecks
-        ? '<label class="ork-cl-rowchk ork-cl-rowchk--mcard"><input type="checkbox" data-cl-row-id="' + esc(row.id) + '"' + (selected ? " checked" : "") + "></label>"
-        : "";
-      var prim = { claim: true, client: true, stage: true, due: true, status: true };
       var showClient = cols.indexOf("client") >= 0;
       var showStage = cols.indexOf("stage") >= 0;
       var showDue = cols.indexOf("due") >= 0;
       var showStatus = cols.indexOf("status") >= 0;
-      var extra = cols.filter(function (c) { return !prim[c]; });
-      var extraHtml = extra.map(function (id) {
-        var f = fields[id];
-        if (!f) return "";
-        return '<div class="ork-mcard__row"><span class="ork-muted">' + esc(f.label) + '</span><span class="ork-mcard__val">' + esc(fieldDisplayVal(row, f)) + "</span></div>";
-      }).join("");
-      var foot = "";
-      if (showStage || showStatus) {
-        foot = '<div class="ork-mcard__foot">' +
-          (showStage ? "<span>" + window.OrkClaimsList.stageCell(esc, row) + "</span>" : "<span></span>") +
-          (showStatus ? "<span>" + window.OrkClaimsList.statusCell(esc, row) + "</span>" : "<span></span>") +
-          "</div>";
+      var stageLine = showStage ? (row.stage_name || row.stage_title || row.stage || "—") : "";
+      var statusMain = showStatus ? row.status || "—" : "";
+      var waitLine = row.waits && row.waits.length ? "ждём: " + row.waits.join(", ") : "";
+      var turnParts = [];
+      if (stageLine) turnParts.push(stageLine);
+      if (statusMain) turnParts.push(statusMain);
+      var turnHtml = turnParts.length ? esc(turnParts.join(" · ")) : "";
+      if (waitLine) {
+        turnHtml += (turnHtml ? "<br>" : "") + '<span class="ork-cl-meta ork-cl-meta--wait">' + esc(waitLine) + "</span>";
       }
-      return '<article class="ork-mcard" data-href="' + esc(href) + '">' +
-        '<div class="ork-mcard__top">' + chk + '<span class="ork-cl-num">№' + esc(row.num) + "</span>" +
-        (showDue ? window.OrkClaimsList.slaHtml(row, fmtRub) : "") + "</div>" +
-        (cols.indexOf("claim") >= 0 ? claimMetaLineHtml(esc, fmtRub, row) : "") +
-        (showClient ? '<div class="ork-mcard__client">' + window.OrkClaimsList.clientCell(esc, row) + "</div>" : "") +
-        foot + extraHtml + "</article>";
+      var meta = cols.indexOf("claim") >= 0 ? claimMetaLineHtml(esc, fmtRub, row) : "";
+      return (
+        '<article class="ork-mcard ork-mcard--compact" data-href="' + esc(href) + '">' +
+        '<div class="ork-mcard__line1"><span class="ork-cl-num">№' + esc(row.num) + "</span>" +
+        (showDue ? '<span class="ork-mcard__sla">' + window.OrkClaimsList.slaHtml(row, fmtRub) + "</span>" : "") +
+        "</div>" +
+        (showClient
+          ? '<div class="ork-mcard__line2">' + window.OrkClaimsList.clientCell(esc, row) + "</div>"
+          : "") +
+        (meta ? '<div class="ork-mcard__line3">' + meta + "</div>" : "") +
+        (turnHtml ? '<div class="ork-mcard__line4">' + turnHtml + "</div>" : "") +
+        "</article>"
+      );
     },
 
     renderSummary: function (ctx, rows, state, fields, fieldsCtx) {
@@ -1515,6 +1540,12 @@
       return '<div class="ork-overlay" data-overlay="filters"><div class="ork-fp">' +
         '<div class="ork-fp__head"><h2>Фильтры</h2><button type="button" class="ork-fp__close" data-fp-close aria-label="Закрыть">×</button></div>' +
         '<div class="ork-fp__scroll">' +
+        '<div class="ork-fp-quick"><p class="ork-muted ork-fp-quick__title">Быстрые наборы</p><div class="ork-fp-quick__chips">' +
+        QUICK.map(function (q) {
+          var on = state.cond[q.id] === q.value ? " ork-chip--on" : "";
+          return '<button type="button" class="ork-chip' + on + '" data-cl-quick="' + esc(q.id) + '" data-cl-qval="' + esc(q.value) + '">' + esc(q.label) + "</button>";
+        }).join("") +
+        "</div></div>" +
         '<input class="field__input ork-fp-search" placeholder="Найти поле: клиент, фабрика, сумма" data-fp-search value="' + esc(ui.fpSearch || "") + '">' +
         (condLines ? '<div class="ork-fp-conds">' + condLines + "</div>" : '<p class="ork-muted ork-fp-empty">Условий пока нет. Добавьте поле, по которому нужно отобрать рекламации.</p>') +
         '<button type="button" class="ork-fp-addmain" data-fp-toggle>+ Добавить условие</button>' +
@@ -2135,6 +2166,14 @@
       root.querySelectorAll("[data-cl-view]").forEach(function (btn) {
         btn.addEventListener("click", function () { clearSelectedView(); state.view = btn.getAttribute("data-cl-view"); rerender(); });
       });
+      var viewMenuBtn = root.querySelector("[data-cl-view-menu]");
+      if (viewMenuBtn) {
+        viewMenuBtn.addEventListener("click", function (e) {
+          e.stopPropagation();
+          ui.viewMenuOpen = !ui.viewMenuOpen;
+          rerender();
+        });
+      }
       root.querySelectorAll("[data-cl-fs], [data-cl-fs-exit]").forEach(function (btn) {
         btn.addEventListener("click", function () { state.fs = btn.hasAttribute("data-cl-fs-exit") ? false : !state.fs; rerender(); });
       });

@@ -22,7 +22,7 @@ describe("lk unified bell API", { concurrency: false }, () => {
     const url = getIntegrationDatabaseUrl();
     setIntegrationEnv(url, ORIGIN);
     await prepareDatabase(url);
-    resetPoolForTests();
+    await resetPoolForTests();
     const { createApp } = await import("../../src/server");
     app = createApp();
     db = new Pool({ connectionString: url });
@@ -42,7 +42,7 @@ describe("lk unified bell API", { concurrency: false }, () => {
 
   after(async () => {
     await db.end();
-    resetPoolForTests();
+    await resetPoolForTests();
   });
 
   it("GET /api/notifications returns feed shape for employee", async () => {
