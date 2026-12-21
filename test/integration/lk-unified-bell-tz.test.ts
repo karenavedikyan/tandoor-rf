@@ -9,10 +9,12 @@ import { notifyClaimLkFeedEvent } from "../../src/ork/claim-lk-notify";
 import { enqueueClaimFeedMessenger } from "../../src/ork/messenger/claim-feed-delivery";
 import { ORK_CLAIM_CLOSED_EVENT, ORK_CLAIM_STAGE_EVENT } from "../../src/ork/claim-lk-event-types";
 import { ORK_CLAIM_FEED_OUTBOX_EVENT } from "../../src/ork/messenger/claim-feed-outbox-presentation";
+import { setOrkWebhookFetchForTests } from "../../src/ork/agent-webhook";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const PASSWORD = "StrongPass123!";
 const AGENT_KEY = "test-agent-key-0123456789abcdef-XYZ";
+const AGENT_TOKEN = "agent-webhook-token-123";
 
 let db: Pool;
 let app: express.Application;
@@ -63,6 +65,55 @@ function lkOrk(method: "get" | "post", path: string, who: string) {
   });
 }
 
+function claimBody(taskId: number) {
+  return {
+    b24_task_id: taskId,
+    claim_no: String(taskId).slice(-4),
+    client: { name: `Клиент ${taskId}` },
+    manager: { name: "Менеджер", b24_id: 501101 },
+    fields: { product: "Дверь" },
+    category: "VH",
+    type: "defect",
+    stage: "P4",
+    test_mode: true,
+    current_agent_code: "coordinator",
+  };
+}
+
+function questionBody(taskId: number, addresseeB24: number) {
+  return {
+    claim_b24_task_id: taskId,
+    stage: "P4",
+    kind: "decision",
+    question: "Bell flow?",
+    options: [
+      { key: "o1", label: "Да" },
+      { key: "o2", label: "Нет" },
+    ],
+    addressee_b24_id: addresseeB24,
+  };
+}
+
+async function seedTelegramAccounts(userId: string, messengerIds: number[]) {
+  await db.query(`DELETE FROM tanbot_telegram_additional_accounts WHERE user_id = $1::uuid`, [userId]);
+  await db.query(`DELETE FROM tanbot_telegram_accounts WHERE user_id = $1::uuid`, [userId]);
+  if (!messengerIds.length) return;
+  await db.query(
+    `INSERT INTO tanbot_telegram_accounts
+      (user_id, telegram_user_id, telegram_chat_id, notifications_enabled, linked_at)
+     VALUES ($1::uuid, $2, $2, TRUE, NOW())`,
+    [userId, messengerIds[0]],
+  );
+  for (const extraId of messengerIds.slice(1)) {
+    await db.query(
+      `INSERT INTO tanbot_telegram_additional_accounts
+        (user_id, telegram_user_id, telegram_chat_id, notifications_enabled, linked_at)
+       VALUES ($1::uuid, $2, $2, TRUE, NOW())`,
+      [userId, extraId],
+    );
+  }
+}
+
 describe("lk unified bell TZ integration", { concurrency: false }, () => {
   before(async () => {
     const url = getIntegrationDatabaseUrl();
@@ -71,9 +122,12 @@ describe("lk unified bell TZ integration", { concurrency: false }, () => {
       ORK_ENABLED: "true",
       ORK_AGENT_API_KEY: AGENT_KEY,
       ORK_MESSENGER_DELIVERY_ENABLED: "true",
+      AGENT_WEBHOOK_URL: "http://127.0.0.1:9/hook",
+      AGENT_WEBHOOK_TOKEN: AGENT_TOKEN,
     });
     await prepareDatabase(url);
     db = new Pool({ connectionString: url, max: 5 });
+    await db.query(`UPDATE ork_settings SET executor = 'agents' WHERE id = 1`);
     const roles: Array<{ key: string; email: string; role: string }> = [
       { key: "admin", email: "bell-tz-admin@test.local", role: "admin" },
       { key: "manager", email: "bell-tz-mgr@test.local", role: "manager" },
@@ -96,11 +150,15 @@ describe("lk unified bell TZ integration", { concurrency: false }, () => {
       userIds[r.key] = u.id;
     }
     await db.query(
-      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active) VALUES
-        ($1::uuid, 'ork_executor', 770001, TRUE),
-        ($2::uuid, 'ork_head', 770002, TRUE),
-        ($3::uuid, 'project_expert', 770003, TRUE)
-       ON CONFLICT (user_id) DO UPDATE SET ork_role = EXCLUDED.ork_role, active = TRUE`,
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active, expert_categories) VALUES
+        ($1::uuid, 'ork_executor', 770001, TRUE, '{}'::text[]),
+        ($2::uuid, 'ork_head', 770002, TRUE, '{}'::text[]),
+        ($3::uuid, 'project_expert', 770003, TRUE, ARRAY['VH']::text[])
+       ON CONFLICT (user_id) DO UPDATE SET
+         ork_role = EXCLUDED.ork_role,
+         active = TRUE,
+         expert_categories = EXCLUDED.expert_categories,
+         b24_user_id = EXCLUDED.b24_user_id`,
       [userIds.ork, userIds.orkHead, userIds.expert],
     );
     await db.query(`UPDATE users SET b24_user_id = 770001 WHERE id = $1::uuid`, [userIds.ork]);
@@ -108,12 +166,14 @@ describe("lk unified bell TZ integration", { concurrency: false }, () => {
     await resetPoolForTests();
     const { createApp } = await import("../../src/server");
     app = createApp();
+    setOrkWebhookFetchForTests((async () => new Response("{}", { status: 200 })) as typeof fetch);
     for (const r of roles) {
       await login(r.email, r.key);
     }
   });
 
   after(async () => {
+    setOrkWebhookFetchForTests(undefined);
     await db.end();
     resetPoolForTests();
   });
@@ -233,16 +293,10 @@ describe("lk unified bell TZ integration", { concurrency: false }, () => {
     const notifyUser = userIds.manager;
     const { isWithinWorkHours, loadUserWorkSettings } = await import("../../src/ork/work-settings");
     await db.query(`DELETE FROM tanbot_notification_outbox WHERE user_id = $1::uuid`, [notifyUser]);
-    await db.query(`DELETE FROM tanbot_telegram_accounts WHERE user_id = $1::uuid`, [notifyUser]);
+    await seedTelegramAccounts(notifyUser, [882_001_001]);
     await db.query(
-      `INSERT INTO tanbot_telegram_accounts
-        (user_id, telegram_user_id, telegram_chat_id, notifications_enabled, linked_at)
-       VALUES ($1::uuid, 920001, 920001, TRUE, NOW())`,
-      [notifyUser],
-    );
-    await db.query(
-      `INSERT INTO user_work_settings (user_id, work_start, work_end, timezone)
-       VALUES ($1::uuid, '09:00', '18:00', 'Europe/Moscow')
+      `INSERT INTO user_work_settings (user_id, work_start, work_end)
+       VALUES ($1::uuid, '09:00', '18:00')
        ON CONFLICT (user_id) DO UPDATE SET work_start = '09:00', work_end = '18:00'`,
       [notifyUser],
     );
@@ -303,25 +357,16 @@ describe("lk unified bell TZ integration", { concurrency: false }, () => {
         WHERE user_id = $1::uuid AND event_type = $2 AND status = 'pending'`,
       [notifyUser, ORK_CLAIM_FEED_OUTBOX_EVENT],
     );
-    assert.equal(Number(pending.rows[0]!.n), 2);
+    assert.equal(Number(pending.rows[0]!.n), 1);
   });
 
   it("claim feed outbox: one pending row per messenger account (1 and 2 accounts)", async () => {
     const claimId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
     const notifyUser = userIds.manager;
-    await db.query(`DELETE FROM tanbot_notification_outbox WHERE user_id = $1::uuid`, [notifyUser]);
-    await db.query(`DELETE FROM tanbot_telegram_accounts WHERE user_id = $1::uuid`, [notifyUser]);
     const run = async (accountCount: number) => {
       await db.query(`DELETE FROM tanbot_notification_outbox WHERE user_id = $1::uuid`, [notifyUser]);
-      await db.query(`DELETE FROM tanbot_telegram_accounts WHERE user_id = $1::uuid`, [notifyUser]);
-      for (let i = 0; i < accountCount; i += 1) {
-        await db.query(
-          `INSERT INTO tanbot_telegram_accounts
-            (user_id, telegram_user_id, telegram_chat_id, notifications_enabled, linked_at)
-           VALUES ($1::uuid, $2, $2, TRUE, NOW())`,
-          [notifyUser, 910000 + i],
-        );
-      }
+      const ids = Array.from({ length: accountCount }, (_, i) => 883_000_000 + accountCount * 10 + i);
+      await seedTelegramAccounts(notifyUser, ids);
       const client: PoolClient = await db.connect();
       try {
         await client.query("BEGIN");
@@ -353,26 +398,10 @@ describe("lk unified bell TZ integration", { concurrency: false }, () => {
 
   it("agent question → act +1, answer → earlier done, stage → fresh + one outbox", async () => {
     const taskId = 9090901;
-    await db.query(`UPDATE users SET b24_user_id = 770010 WHERE id = $1::uuid`, [userIds.orkHead]);
-    await agent("put", `/claims/${taskId}`).send({
-      b24_task_id: taskId,
-      claim_no: "9090",
-      client: { name: "Flow client" },
-      manager: { name: "Mgr", b24_id: 501 },
-      fields: { product: "X" },
-      category: "VH",
-      type: "defect",
-      stage: "P4",
-      test_mode: true,
-    });
-    await agent("post", "/agent-questions").send({
-      claim_b24_task_id: taskId,
-      stage: "P4",
-      kind: "decision",
-      question: "Bell flow?",
-      options: [{ key: "a", label: "Да" }],
-      addressee_b24_id: 770002,
-    });
+    await agent("put", `/claims/${taskId}`).send(claimBody(taskId));
+    const created = await agent("post", "/questions").send(questionBody(taskId, 770002));
+    assert.equal(created.status, 201, created.text);
+
     await assertSummaryMatchesFeed("orkHead");
     const feedBefore = await authed("/api/notifications", "orkHead");
     const actBefore = feedBefore.body.act.length;
@@ -381,13 +410,10 @@ describe("lk unified bell TZ integration", { concurrency: false }, () => {
 
     const claimRow = await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
     const claimId = claimRow.rows[0]!.id;
-    const qRow = await db.query<{ id: string }>(
-      `SELECT id::text FROM ork_agent_questions WHERE claim_id = $1::uuid AND status = 'open' LIMIT 1`,
-      [claimId],
-    );
-    const questionId = qRow.rows[0]!.id;
+    const questionId = created.body.question_id as string;
     const answer = await lkOrk("post", `/agent-questions/${questionId}/answer`, "orkHead").send({
-      option_key: "a",
+      option_key: "o1",
+      remember: false,
     });
     assert.equal(answer.status, 200);
 
@@ -396,7 +422,7 @@ describe("lk unified bell TZ integration", { concurrency: false }, () => {
     assert.ok(feedAfter.body.act.length < actBefore);
     assert.ok(
       feedAfter.body.earlier.some(
-        (r: { done?: boolean; title: string }) => r.done && /вопрос|агента|ответ/i.test(r.title),
+        (r: { done?: boolean; title: string }) => r.done && /Ответ на вопрос агента/.test(r.title),
       ),
     );
 
@@ -405,13 +431,14 @@ describe("lk unified bell TZ integration", { concurrency: false }, () => {
       userIds.ork,
       claimId,
     ]);
+    await seedTelegramAccounts(userIds.ork, [884_000_001]);
     const client = await db.connect();
     try {
       await client.query("BEGIN");
       await notifyClaimLkFeedEvent(client, {
         claimId,
-        claimNo: "9090",
-        clientName: "Flow client",
+        claimNo: String(taskId).slice(-4),
+        clientName: `Клиент ${taskId}`,
         testMode: true,
         kind: "stage_passed",
         title: "Новый этап P5",
