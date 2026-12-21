@@ -1,0 +1,48 @@
+import type { Pool, PoolClient } from "pg";
+import { computeClaimIntake } from "./claim-intake";
+import { loadClaimIntakeSource } from "./claim-intake-load";
+import { listClaimAttachments } from "./claim-attachments";
+
+type Db = Pool | PoolClient;
+
+export async function loadClaimAgentIntakeBundle(db: Db, claimId: string) {
+  const row = await db.query<{
+    client_name: string;
+    client_inn: string;
+    client_phone: string;
+    manager_name: string;
+    manager_b24_id: string | null;
+    category: string | null;
+    fields: Record<string, unknown>;
+    b24_task_title: string;
+    waiting_client: unknown;
+  }>(
+    `SELECT client_name, client_inn, client_phone, manager_name, manager_b24_id::text, category, fields,
+            b24_task_title, waiting_client
+       FROM ork_claims WHERE id = $1::uuid`,
+    [claimId],
+  );
+  const c = row.rows[0];
+  if (!c) return null;
+  const intake = computeClaimIntake(await loadClaimIntakeSource(db, claimId));
+  const attachments = await listClaimAttachments(db, claimId);
+  return {
+    intake,
+    client: { name: c.client_name, inn: c.client_inn, phone: c.client_phone },
+    manager: { name: c.manager_name, b24_id: c.manager_b24_id ? Number(c.manager_b24_id) : null },
+    category: c.category,
+    fields: c.fields,
+    b24_task_title: c.b24_task_title,
+    waiting_client: c.waiting_client,
+    attachments: attachments.map((a) => ({
+      id: a.id,
+      source: a.source,
+      name: a.name,
+      size: a.byte_size,
+      mime: a.mime_type,
+      kind: a.kind,
+      b24_file_id: a.b24_file_id ? Number(a.b24_file_id) : null,
+      created_at: a.created_at instanceof Date ? a.created_at.toISOString() : String(a.created_at),
+    })),
+  };
+}

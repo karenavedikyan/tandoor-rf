@@ -122,6 +122,17 @@ import {
 } from "./claim-agent-work";
 import { srvPaymentHint } from "./srv";
 import { loadOrkClaimsList } from "./claims-list";
+import { getOrkB24Agents, putOrkB24Agent } from "./agents-b24-admin";
+import { patchClaimIntakeByHuman } from "./claim-intake-human";
+import { canActOnClaimIntake } from "./claim-intake-access";
+import { computeClaimIntake, intakeSectionSubtitle } from "./claim-intake";
+import { loadClaimIntakeSource } from "./claim-intake-load";
+import {
+  listClaimAttachments,
+  streamClaimAttachment,
+  uploadClaimAttachmentLk,
+} from "./claim-attachments";
+import { getClaimChatForLk, loadClaimChatSummary, postClaimChatByHuman } from "./claim-chat";
 import {
   createManualOrkClaim,
   markClaimCompensationReceived,
@@ -798,6 +809,7 @@ export function createOrkLkRouter(): express.Router {
               c.responsible_user_id::text, ru.full_name AS responsible_full_name, c.draft_decisions,
               c.manual_by::text, c.manual_at, c.lk_source, mu.full_name AS manual_by_name,
               c.archived_at, c.archive_reason, c.deleted_at, c.delete_reason,
+              c.b24_task_title, c.intake_no_data, c.intake_flags, c.waiting_client,
               au.full_name AS archived_by_name, du.full_name AS deleted_by_name
          FROM ork_claims c
          LEFT JOIN users ru ON ru.id = c.responsible_user_id
@@ -1045,10 +1057,15 @@ export function createOrkLkRouter(): express.Router {
           repeatOf,
         })
       : [];
+    const waitingClientRaw = claim.waiting_client as { since_at?: string; note?: string } | null;
     const waitingOn = buildClaimWaitingOn({
       closedAt: claim.closed_at as Date | null,
       agentTitle: agentTitle,
       slaDueAt: claimSla.sla_due_at,
+      waitingClient:
+        waitingClientRaw && waitingClientRaw.since_at
+          ? { since_at: String(waitingClientRaw.since_at), note: String(waitingClientRaw.note ?? "") }
+          : null,
       agentQuestion:
         agentQuestion?.status === "open" && agentQuestion.addressee
           ? {
@@ -1179,6 +1196,15 @@ export function createOrkLkRouter(): express.Router {
             agent_blocks: claim.agent_blocks,
           })
         : null;
+    const intakeSource = await loadClaimIntakeSource(pool, id);
+    const intake = computeClaimIntake(intakeSource);
+    const can_edit_intake = canActOnClaimIntake(actor, {
+      responsible_user_id: claim.responsible_user_id as string | null,
+      closed_at: claim.closed_at as Date | null,
+      archived_at: claim.archived_at as Date | null,
+      deleted_at: claim.deleted_at as Date | null,
+    });
+    const chatSummary = await loadClaimChatSummary(pool, id);
     const agentWorkFull = buildClaimAgentWork({
       agentBlocks: (claim.agent_blocks ?? []) as AgentBlockStored[],
       catalog: catalogRes.rows,
@@ -1202,8 +1228,20 @@ export function createOrkLkRouter(): express.Router {
       agent_work: agentWorkFull,
       payment_hint: paymentHint,
       payment_hint_text: paymentHint ? "Не оплачивать подрядчику до решения по претензии" : null,
+      intake: {
+        ...intake,
+        section_subtitle: intakeSectionSubtitle(intake),
+      },
+      can_edit_intake,
+      chat: {
+        ...chatSummary,
+        can_write: can_edit_intake && !manualBy && lifecycleMode === "active" && !claim.closed_at,
+      },
       claim: {
         ...claim,
+        client_display_name: (claim.client_name as string)?.trim() ? claim.client_name : "Клиент не указан",
+        b24_task_subtitle:
+          (claim.client_name as string)?.trim() ? null : String(claim.b24_task_title ?? "").trim() || null,
         repeat_of: repeatOf,
         sla_targets: claim.sla,
         sla: claimSla.sla,
@@ -1822,6 +1860,75 @@ export function createOrkLkRouter(): express.Router {
     if (!Number.isSafeInteger(taskId) || taskId <= 0) throw new OrkError(404, "NOT_FOUND", "Задача не найдена.");
     return reprocessB24ReviewQueueTask(pool, taskId, actor.userId);
   }, { admin: true }));
+
+  router.get("/admin/b24-agents", handle(async ({ pool }) => getOrkB24Agents(pool), { approvals: true }));
+
+  router.put("/admin/b24-agents/:agentCode", handle(async ({ pool, actor, req }) => {
+    if (!actor.isAdmin) throw new OrkError(403, "FORBIDDEN", "Меняет администратор.");
+    return putOrkB24Agent(pool, String(req.params.agentCode), req.body, actor.userId);
+  }, { approvals: true }));
+
+  router.patch("/claims/:id/intake", handle(async ({ pool, actor, req }) => {
+    const id = parseClaimRouteId(String(req.params.id));
+    return patchClaimIntakeByHuman(pool, id, actor, (req.body ?? {}) as Record<string, unknown>);
+  }));
+
+  router.get("/claims/:id/attachments", handle(async ({ pool, actor, req }) => {
+    const id = parseClaimRouteId(String(req.params.id));
+    const cv = await pool.query<{ lk_client_guid: string | null; manager_b24_id: string | null }>(
+      `SELECT lk_client_guid::text, manager_b24_id::text FROM ork_claims WHERE id = $1::uuid`,
+      [id],
+    );
+    if (!cv.rows[0] || !(await canViewClaim(pool, actor, { id, ...cv.rows[0] }))) {
+      throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    }
+    return { items: await listClaimAttachments(pool, id) };
+  }));
+
+  router.get("/claims/:id/attachments/:attId", handle(async ({ pool, actor, req, res }) => {
+    const id = parseClaimRouteId(String(req.params.id));
+    const cv = await pool.query<{ lk_client_guid: string | null; manager_b24_id: string | null }>(
+      `SELECT lk_client_guid::text, manager_b24_id::text FROM ork_claims WHERE id = $1::uuid`,
+      [id],
+    );
+    if (!cv.rows[0] || !(await canViewClaim(pool, actor, { id, ...cv.rows[0] }))) {
+      throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    }
+    await streamClaimAttachment(pool, id, String(req.params.attId), res);
+    return null;
+  }));
+
+  router.post("/claims/:id/attachments", handle(async ({ pool, actor, req }) => {
+    const id = parseClaimRouteId(String(req.params.id));
+    const body = (req.body ?? {}) as { name?: string; mime_type?: string; content_base64?: string };
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    const mime = typeof body.mime_type === "string" ? body.mime_type.trim() : "";
+    const b64 = typeof body.content_base64 === "string" ? body.content_base64.trim() : "";
+    if (!name || !mime || !b64) throw new OrkValidationError("name, mime_type, content_base64 обязательны.");
+  const content = Buffer.from(b64, "base64");
+    if (!content.length) throw new OrkValidationError("Пустой файл.");
+    return uploadClaimAttachmentLk(pool, id, actor, { name, mime, content });
+  }));
+
+  router.get("/claims/:id/chat", handle(async ({ pool, actor, req }) => {
+    const id = parseClaimRouteId(String(req.params.id));
+    const cv = await pool.query<{ lk_client_guid: string | null; manager_b24_id: string | null }>(
+      `SELECT lk_client_guid::text, manager_b24_id::text FROM ork_claims WHERE id = $1::uuid`,
+      [id],
+    );
+    if (!cv.rows[0] || !(await canViewClaim(pool, actor, { id, ...cv.rows[0] }))) {
+      throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    }
+    const afterRaw = typeof req.query.after_id === "string" ? Number(req.query.after_id) : 0;
+    const afterId = Number.isFinite(afterRaw) && afterRaw > 0 ? afterRaw : 0;
+    return getClaimChatForLk(pool, id, actor, afterId);
+  }));
+
+  router.post("/claims/:id/chat", handle(async ({ pool, actor, req }) => {
+    const id = parseClaimRouteId(String(req.params.id));
+    const text = typeof (req.body as { text?: string })?.text === "string" ? (req.body as { text: string }).text : "";
+    return postClaimChatByHuman(pool, id, actor, text);
+  }));
 
   router.post("/admin/b24-review/:taskId/dismiss", handle(async ({ pool, actor, req }) => {
     const taskId = Number(req.params.taskId);

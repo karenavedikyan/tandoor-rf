@@ -41,6 +41,9 @@ import {
 } from "./api-idempotency";
 import { ensureOrkStageCache, listOrkStagesForAgentApi } from "./stage-registry";
 import { assertB24FileLinkedToTask, streamB24FileToResponse } from "./b24-events/files";
+import { loadClaimAgentIntakeBundle } from "./claim-agent-intake-api";
+import { listClaimAttachments, streamClaimAttachment } from "./claim-attachments";
+import { listClaimChatMessages, postClaimChatByAgent } from "./claim-chat";
 import { touchBuiltinAgentLastSeen } from "../agent-chat/last-seen";
 
 type Handler = (pool: Pool, req: Request) => Promise<{ status: number; body: unknown }>;
@@ -182,6 +185,7 @@ export function createOrkAgentApiRouter(): express.Router {
     }
     const snapshot = await loadClaimAgentSnapshot(pool, row.rows[0].id);
     const summary = await loadClaimSummaryForAgent(pool, taskId!);
+    const bundle = await loadClaimAgentIntakeBundle(pool, row.rows[0].id);
     return {
       status: 200,
       body: {
@@ -192,6 +196,7 @@ export function createOrkAgentApiRouter(): express.Router {
         stage_title: summary?.stage_title ?? "",
         agent_title: summary?.agent_title ?? null,
         ...snapshot,
+        ...(bundle ?? {}),
       },
     };
   }));
@@ -335,6 +340,70 @@ export function createOrkAgentApiRouter(): express.Router {
     status: 200,
     body: { items: await listApprovalRulesForAgent(pool) },
   })));
+
+  router.get("/claims/:taskId/attachments", run("claims.attachments.list", async (pool, req) => {
+    const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
+    const row = await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
+    if (!row.rows[0]) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const items = await listClaimAttachments(pool, row.rows[0].id);
+    return {
+      status: 200,
+      body: {
+        items: items.map((a) => ({
+          id: a.id,
+          source: a.source,
+          name: a.name,
+          size: a.byte_size,
+          mime: a.mime_type,
+          kind: a.kind,
+          b24_file_id: a.b24_file_id ? Number(a.b24_file_id) : null,
+          created_at: a.created_at,
+        })),
+      },
+    };
+  }));
+
+  router.get("/claims/:taskId/attachments/:id", (req: Request, res: Response, next: NextFunction) => {
+    void (async () => {
+      const pool = getPool();
+      if (!pool) return sendError(res, 503, "SERVICE_UNAVAILABLE", "База данных недоступна.");
+      const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
+      const row = await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
+      if (!row.rows[0]) return sendError(res, 404, "NOT_FOUND", "Претензия не найдена.");
+      await streamClaimAttachment(pool, row.rows[0].id, String(req.params.id), res);
+    })().catch(next);
+  });
+
+  router.get("/claims/:taskId/chat", run("claims.chat.list", async (pool, req) => {
+    const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
+    const row = await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
+    if (!row.rows[0]) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    const afterRaw = typeof req.query.after_id === "string" ? Number(req.query.after_id) : 0;
+    const afterId = Number.isFinite(afterRaw) && afterRaw > 0 ? afterRaw : 0;
+    return { status: 200, body: { messages: await listClaimChatMessages(pool, row.rows[0].id, afterId) } };
+  }));
+
+  router.post("/claims/:taskId/chat", run("claims.chat.post", async (pool, req) => {
+    const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
+    if (!taskId) throw new OrkValidationError("Поле b24_task_id обязательно.");
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const text = parseText(body.text, "text", 8000);
+    const agentCode = typeof body.agent_code === "string" ? body.agent_code.trim() : "";
+    if (!agentCode) throw new OrkValidationError("agent_code обязателен.");
+    const replyRaw = body.reply_to;
+    const reply_to =
+      replyRaw === undefined || replyRaw === null
+        ? null
+        : typeof replyRaw === "number"
+          ? replyRaw
+          : Number(String(replyRaw));
+    const r = await postClaimChatByAgent(pool, taskId, {
+      text,
+      agent_code: agentCode,
+      reply_to: Number.isFinite(reply_to) && reply_to! > 0 ? reply_to! : null,
+    });
+    return { status: 201, body: r };
+  }));
 
   router.get("/claims/:taskId/b24-files/:fileId", (req: Request, res: Response, next: NextFunction) => {
     void (async () => {
