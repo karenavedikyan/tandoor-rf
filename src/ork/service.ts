@@ -392,7 +392,13 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
     });
     if (!row.inserted && priorRow && priorStage && priorStage !== input.stage) {
       const { notifyClaimLkFeedEvent } = await import("./claim-lk-notify");
-      if (input.stage === "P7") {
+      const afterClosed = await db.query<{ closed_at: Date | null }>(
+        `SELECT closed_at FROM ork_claims WHERE id = $1::uuid`,
+        [row.id],
+      );
+      const closedNow = afterClosed.rows[0]?.closed_at;
+      const wasClosed = Boolean(priorRow.closed_at);
+      if (closedNow && !wasClosed) {
         await notifyClaimLkFeedEvent(db, {
           claimId: row.id,
           claimNo: input.claimNo,
@@ -401,20 +407,21 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
           kind: "closed",
           title: "Рекламация закрыта",
           actorUserId: null,
-          idempotencyKey: `ork:claim:closed:${row.id}:${input.stage}`,
+          idempotencyKey: `ork:claim:closed:${row.id}`,
           stageFeed: false,
         });
-      } else {
+      } else if (!closedNow) {
         await notifyClaimLkFeedEvent(db, {
           claimId: row.id,
           claimNo: input.claimNo,
           clientName: input.client.name,
           testMode,
           kind: "stage_passed",
-          title: `Этап ${input.stage} пройден`,
+          title: `Этап ${priorStage} пройден`,
           actorUserId: null,
-          idempotencyKey: `ork:claim:stage:${row.id}:${input.stage}`,
+          idempotencyKey: `ork:claim:stage:${row.id}:${priorStage}->${input.stage}`,
           stageFeed: true,
+          priorStage,
         });
       }
     }

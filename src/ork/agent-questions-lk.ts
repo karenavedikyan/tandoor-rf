@@ -175,9 +175,11 @@ export async function listAgentQuestionAssignees(db: Db): Promise<Array<{ user_i
 export type OpenAgentQuestionListItem = {
   claim_id: string;
   claim_no: string;
+  client_name: string;
   question_id: string;
   kind: "decision" | "client_text";
   question_preview: string;
+  created_at: string;
 };
 
 export async function listOpenAgentQuestionsForActor(db: Db, actor: OrkActor): Promise<OpenAgentQuestionListItem[]> {
@@ -193,11 +195,13 @@ export async function listOpenAgentQuestionsForActor(db: Db, actor: OrkActor): P
   const r = await db.query<{
     claim_id: string;
     claim_no: string;
+    client_name: string;
     question_id: string;
     kind: "decision" | "client_text";
     question: string;
+    created_at: Date;
   }>(
-    `SELECT c.id::text AS claim_id, c.claim_no, q.id AS question_id, q.kind, q.question
+    `SELECT c.id::text AS claim_id, c.claim_no, c.client_name, q.id AS question_id, q.kind, q.question, q.created_at
        FROM ork_agent_questions q
        JOIN ork_claims c ON c.id = q.claim_id
       WHERE ${filter}
@@ -207,9 +211,11 @@ export async function listOpenAgentQuestionsForActor(db: Db, actor: OrkActor): P
   return r.rows.map((row) => ({
     claim_id: row.claim_id,
     claim_no: row.claim_no,
+    client_name: row.client_name,
     question_id: row.question_id,
     kind: row.kind,
     question_preview: row.question.length > 120 ? `${row.question.slice(0, 117)}…` : row.question,
+    created_at: row.created_at.toISOString(),
   }));
 }
 

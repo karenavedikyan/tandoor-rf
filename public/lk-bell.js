@@ -111,36 +111,43 @@
         '<span class="lk-bell-row__icon" aria-hidden="true">' +
         iconFor(item) +
         "</span>" +
-        '<span class="lk-bell-row__body"><div class="lk-bell-row__title">' +
+        '<span class="lk-bell-row__body"><span class="lk-bell-row__title">' +
         esc(item.title) +
-        '</div><div class="lk-bell-row__sub">' +
+        '</span><span class="lk-bell-row__sub">' +
         esc(item.subtitle) +
-        '</div></span><span class="lk-bell-row__time">' +
+        '</span></span><span class="lk-bell-row__time">' +
         esc(formatTime(item.at, item.done)) +
         "</span></button>"
       );
     }
 
-    function groupHtml(id, title, items, total, extraClass, readAll) {
+    function groupHtml(id, title, items, total, extraClass, readAll, showCount) {
       if (!items.length) return "";
-      var shown = items.slice(0, expanded[id] || 5);
-      var rest = total - shown.length;
+      var limit = expanded[id] || 5;
+      var shown = expanded[id] === "all" ? items : items.slice(0, limit);
+      var rest = items.length - shown.length;
+      var titleHtml =
+        '<span>' +
+        esc(title) +
+        (showCount && total
+          ? '<span class="lk-bell-group__count" aria-label="Количество">' + esc(String(total)) + "</span>"
+          : "") +
+        "</span>";
       return (
         '<section class="lk-bell-group" data-group="' +
         esc(id) +
         '"><div class="lk-bell-group__title ' +
         (extraClass || "") +
-        '"><span>' +
-        esc(title) +
-        " (" +
-        total +
-        ")</span>" +
+        '">' +
+        titleHtml +
         (readAll ? '<button type="button" class="lk-bell-read-all" data-lk-bell-read-all>Прочитано</button>' : "") +
         "</div>" +
         shown.map(rowHtml).join("") +
         (rest > 0
           ? '<button type="button" class="lk-bell-more" data-lk-bell-more="' +
             esc(id) +
+            '" data-lk-bell-more-count="' +
+            rest +
             '">Показать ещё ' +
             rest +
             "</button>"
@@ -156,13 +163,15 @@
       var earlier = data.earlier || [];
       var emptyTop = !act.length && !fresh.length;
       var body = "";
-      if (emptyTop) {
+      if (data._loading) {
+        body += '<div class="lk-bell-loading"><p>Загрузка…</p></div>';
+      } else if (emptyTop) {
         body +=
           '<div class="lk-bell-empty"><div aria-hidden="true">' +
           ICONS.done +
           '</div><h3>Всё сделано</h3><p>Новых уведомлений нет.</p></div>';
       }
-      body += groupHtml("act", "Ход за вами", act, act.length, "lk-bell-group__title--act", false);
+      body += groupHtml("act", "Ход за вами", act, act.length, "lk-bell-group__title--act", false, true);
       body += groupHtml(
         "fresh",
         "Новое",
@@ -170,6 +179,7 @@
         data.freshTotal != null ? data.freshTotal : fresh.length,
         "",
         !preview && fresh.length > 0,
+        true,
       );
       body += groupHtml(
         "earlier",
@@ -177,6 +187,7 @@
         earlier,
         data.earlierTotal != null ? data.earlierTotal : earlier.length,
         "lk-bell-group__title--old",
+        false,
         false,
       );
       panel.querySelector(".lk-bell-scroll").innerHTML = body;
@@ -215,7 +226,7 @@
       panel.innerHTML =
         '<header class="lk-bell-panel__head"><h2>Уведомления</h2><div class="lk-bell-panel__icons">' +
         '<a class="lk-bell-icon-btn" href="/profile" aria-label="Настройки каналов">' +
-        '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="3"/><path d="M12 1v2M12 21v2"/></svg></a>' +
+        '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c0 .66.39 1.26 1 1.51H21a2 2 0 1 1 0 4h-.09c-.69.25-1.16.85-1 1.51Z"/></svg></a>' +
         '<button type="button" class="lk-bell-icon-btn" data-lk-bell-close aria-label="Закрыть">' +
         '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>' +
         '</div></header><div class="lk-bell-scroll"></div>';
@@ -223,6 +234,7 @@
       document.body.appendChild(panel);
       document.body.style.overflow = "hidden";
       positionPanel();
+      data = { _loading: true, act: [], fresh: [], earlier: [], counts: data && data.counts };
       renderPanel();
       void loadFull();
     }
@@ -275,8 +287,9 @@
         return;
       }
       if (ev.target.closest("[data-lk-bell-more]")) {
-        var g = ev.target.closest("[data-lk-bell-more]").getAttribute("data-lk-bell-more");
-        expanded[g] = (expanded[g] || 5) + 20;
+        var moreBtn = ev.target.closest("[data-lk-bell-more]");
+        var g = moreBtn.getAttribute("data-lk-bell-more");
+        expanded[g] = "all";
         renderPanel();
         return;
       }
@@ -296,7 +309,7 @@
         close();
         window.location.assign(href);
       };
-      if (state === "new" && !preview && id && !id.startsWith("assignment:fresh:")) {
+      if (state === "new" && !preview && id) {
         void api
           .apiRequest("/api/notifications/read", { method: "POST", body: { ids: [id] } })
           .catch(function () {})

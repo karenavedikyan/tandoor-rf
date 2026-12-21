@@ -2,8 +2,9 @@ import type { Pool } from "pg";
 import type { AccessContext } from "../access/types";
 import type { UserDto } from "../shared/user";
 import { isInternalLkRole } from "../shared/user";
-import type { AssignmentActor } from "../access/assignments";
-import type { NotificationActor, NotificationSummaryResponse, UnifiedNotificationsResponse } from "./types";
+import type { NotificationSummaryResponse, UnifiedNotificationsResponse } from "./types";
+import { effectiveNotificationUser, toAssignmentActor, toNotificationActor } from "./effective-actor";
+import { buildNotificationCounts } from "./counts";
 import { listOrkActItems } from "./sources/ork-act";
 import { listTanTrackerActItems } from "./sources/tan-tracker-act";
 import { listAssignmentActItems } from "./sources/assignment-act";
@@ -11,30 +12,21 @@ import { listAdminTaskActItems } from "./sources/admin-task-act";
 import { listStoredFreshAndEarlier } from "./sources/stored";
 import { listEarlierDoneItems } from "./sources/earlier-done";
 
-function toAssignmentActor(user: UserDto): AssignmentActor | null {
-  if (!isInternalLkRole(user.role)) return null;
-  return { id: user.id, role: user.role };
-}
-
-function toNotificationActor(user: UserDto, access: AccessContext): NotificationActor {
-  return {
-    userId: user.id,
-    role: user.role,
-    previewReadOnly: Boolean(access.preview?.readOnly),
-  };
-}
-
-async function countAct(pool: Pool, authUser: UserDto, access: AccessContext): Promise<UnifiedNotificationsResponse["act"]> {
+async function listActItems(
+  pool: Pool,
+  user: UserDto,
+  access: AccessContext,
+): Promise<UnifiedNotificationsResponse["act"]> {
   const act: UnifiedNotificationsResponse["act"] = [];
-  const assignmentActor = toAssignmentActor(authUser);
+  const assignmentActor = toAssignmentActor(user);
 
-  act.push(...(await listOrkActItems(pool, authUser.id)));
+  act.push(...(await listOrkActItems(pool, user.id)));
 
-  if (isInternalLkRole(authUser.role)) {
+  if (isInternalLkRole(user.role)) {
     try {
-      act.push(...(await listTanTrackerActItems(pool, authUser, access)));
-    } catch {
-      /* Tan-tracker optional */
+      act.push(...(await listTanTrackerActItems(pool, user, access)));
+    } catch (err) {
+      console.error("tan-tracker act notifications unavailable", err);
     }
   }
 
@@ -42,7 +34,7 @@ async function countAct(pool: Pool, authUser: UserDto, access: AccessContext): P
     act.push(...(await listAssignmentActItems(pool, assignmentActor)));
   }
 
-  if (authUser.role === "admin") {
+  if (user.role === "admin") {
     act.push(...(await listAdminTaskActItems(pool)));
   }
 
@@ -55,13 +47,11 @@ export async function buildNotificationSummary(
   authUser: UserDto,
   access: AccessContext,
 ): Promise<NotificationSummaryResponse> {
-  const act = await countAct(pool, authUser, access);
-  const nActor = toNotificationActor(authUser, access);
-  const assignmentActor = toAssignmentActor(authUser);
-  const stored = await listStoredFreshAndEarlier(pool, nActor, assignmentActor);
+  const user = effectiveNotificationUser(authUser, access);
+  const assignmentActor = toAssignmentActor(user);
   return {
     serverNow: new Date().toISOString(),
-    counts: { act: act.length, fresh: stored.fresh.filter((x) => x.state === "new").length },
+    counts: await buildNotificationCounts(pool, user, access, assignmentActor),
   };
 }
 
@@ -70,11 +60,12 @@ export async function buildNotificationsFeed(
   authUser: UserDto,
   access: AccessContext,
 ): Promise<UnifiedNotificationsResponse> {
-  const act = await countAct(pool, authUser, access);
-  const nActor = toNotificationActor(authUser, access);
-  const assignmentActor = toAssignmentActor(authUser);
+  const user = effectiveNotificationUser(authUser, access);
+  const act = await listActItems(pool, user, access);
+  const nActor = toNotificationActor(user, access);
+  const assignmentActor = toAssignmentActor(user);
   const stored = await listStoredFreshAndEarlier(pool, nActor, assignmentActor);
-  const doneEarlier = await listEarlierDoneItems(pool, authUser.id);
+  const doneEarlier = await listEarlierDoneItems(pool, user.id);
 
   const earlierMap = new Map<string, UnifiedNotificationsResponse["earlier"][number]>();
   for (const row of [...stored.earlier, ...doneEarlier]) {

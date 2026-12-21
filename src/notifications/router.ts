@@ -8,6 +8,7 @@ import { attachAccessContext, blockPreviewWrites, type AccessRequest } from "../
 import { apiError, ERROR_CODES } from "../shared/errors";
 import { isInternalLkRole } from "../shared/user";
 import { buildNotificationsFeed, buildNotificationSummary } from "./feed";
+import { effectiveNotificationUser, toAssignmentActor } from "./effective-actor";
 import { markAllStoredFreshRead, markStoredRead } from "./sources/stored";
 
 export function createNotificationsRouter(): express.Router {
@@ -54,10 +55,13 @@ export function createNotificationsRouter(): express.Router {
         return;
       }
       const body = (req.body ?? {}) as { ids?: string[]; all?: boolean };
+      const access = (req as AccessRequest).accessContext!;
+      const user = effectiveNotificationUser(authUser, access);
+      const assignmentActor = toAssignmentActor(user);
       if (body.all) {
-        await markAllStoredFreshRead(pool, authUser.id);
+        await markAllStoredFreshRead(pool, user.id, assignmentActor);
       } else if (Array.isArray(body.ids) && body.ids.length) {
-        await markStoredRead(pool, authUser.id, body.ids);
+        await markStoredRead(pool, user.id, body.ids);
       }
       setNoStore(res);
       res.json({ ok: true });

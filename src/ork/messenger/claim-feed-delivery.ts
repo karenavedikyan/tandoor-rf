@@ -19,7 +19,8 @@ export async function enqueueClaimFeedMessenger(
     notifyUserId: string;
     title: string;
     testMode: boolean;
-    replacePending: boolean;
+    outboxEventKey: string;
+    replacePendingStage?: boolean;
   },
 ): Promise<void> {
   const config = loadOrkConfig();
@@ -42,23 +43,26 @@ export async function enqueueClaimFeedMessenger(
     const accounts = (await listMessengerAccounts(client, channel, notifyUserId)).filter(
       (a) => !a.stopped_at && a.notifications_enabled,
     );
-    const baseKey = `ork:claim-feed:${input.claimId}:${notifyUserId}:${channel}`;
-    if (input.replacePending) {
+  const stagePrefix = `ork:claim-feed:${input.claimId}:${notifyUserId}:${channel}:stage:`;
+    if (input.replacePendingStage) {
       await client.query(
         `UPDATE tanbot_notification_outbox SET status = 'cancelled', last_error_code = 'REPLACED'
           WHERE idempotency_key LIKE $1 AND status = 'pending'`,
-        [`${baseKey}%`],
+        [`${stagePrefix}%`],
       );
     }
     for (const account of accounts) {
-      const key = `${baseKey}:${account.messenger_user_id}`;
+      const key = `ork:claim-feed:${input.claimId}:${notifyUserId}:${channel}:${input.outboxEventKey}:${account.messenger_user_id}`;
       if (delaySeconds > 0) {
         await client.query(
           `INSERT INTO tanbot_notification_outbox
             (idempotency_key, user_id, channel, event_type, payload, target_messenger_user_id, next_attempt_at)
            VALUES ($1, $2::uuid, $3, $4, $5::jsonb, $6, NOW() + ($7::int * interval '1 second'))
            ON CONFLICT (idempotency_key) DO UPDATE SET
-             payload = EXCLUDED.payload, next_attempt_at = EXCLUDED.next_attempt_at, status = 'pending'`,
+             payload = EXCLUDED.payload,
+             next_attempt_at = EXCLUDED.next_attempt_at,
+             status = 'pending'
+           WHERE tanbot_notification_outbox.status = 'pending'`,
           [
             key,
             notifyUserId,

@@ -1,8 +1,13 @@
 import type { PoolClient } from "pg";
+import {
+  ORK_CLAIM_APPROVAL_EVENT,
+  ORK_CLAIM_CLOSED_EVENT,
+  ORK_CLAIM_EXPERT_EVENT,
+  ORK_CLAIM_STAGE_EVENT,
+  orkClaimLkBody,
+} from "./claim-lk-event-types";
 import { resolveClaimEventRecipient } from "./claim-lk-notify-recipient";
 import { enqueueClaimFeedMessenger } from "./messenger/claim-feed-delivery";
-
-const ORK_CLAIM_LK_EVENT = "ork.claim.feed";
 
 export type ClaimLkFeedKind = "stage_passed" | "closed" | "approval_decided" | "expert_answered";
 
@@ -17,15 +22,25 @@ export async function notifyClaimLkFeedEventToUser(
     title: string;
     actorUserId: string | null;
     idempotencyKey: string;
+    eventType: string;
+    outboxEventKey: string;
+    replacePendingStage?: boolean;
   },
 ): Promise<void> {
   if (input.actorUserId && input.recipientUserId === input.actorUserId) return;
-  const body = `${input.claimNo} · ${input.clientName}`;
+  const body = orkClaimLkBody(input.claimNo, input.clientName);
   await client.query(
     `INSERT INTO tt_lk_notifications (user_id, transfer_id, claim_id, event_type, title, body, idempotency_key)
-     VALUES ($1::uuid, NULL, $2::uuid, 'ork.claim.feed', $3, $4, $5)
+     VALUES ($1::uuid, NULL, $2::uuid, $3, $4, $5, $6)
      ON CONFLICT (idempotency_key) DO NOTHING`,
-    [input.recipientUserId, input.claimId, input.title, body, input.idempotencyKey],
+    [
+      input.recipientUserId,
+      input.claimId,
+      input.eventType,
+      input.title,
+      body,
+      input.idempotencyKey,
+    ],
   );
   await enqueueClaimFeedMessenger(client, {
     claimId: input.claimId,
@@ -34,7 +49,8 @@ export async function notifyClaimLkFeedEventToUser(
     notifyUserId: input.recipientUserId,
     title: input.title,
     testMode: input.testMode,
-    replacePending: false,
+    outboxEventKey: input.outboxEventKey,
+    replacePendingStage: Boolean(input.replacePendingStage),
   });
 }
 
@@ -59,10 +75,10 @@ export async function notifyApprovalDecidedForRequester(
   );
   const requester = req.rows[0]?.actor_user_id;
   if (!requester) return;
-  const title =
-    input.decision === "ok"
-      ? `Согласовано: ${input.actionTitle}`
-      : `Отклонено: ${input.actionTitle}`;
+  let title: string;
+  if (input.decision === "ok") title = `Согласовано: ${input.actionTitle}`;
+  else if (input.decision === "edit") title = `Возвращено на правку: ${input.actionTitle}`;
+  else title = `Отклонено: ${input.actionTitle}`;
   await notifyClaimLkFeedEventToUser(client, {
     recipientUserId: requester,
     claimId: input.claimId,
@@ -72,6 +88,8 @@ export async function notifyApprovalDecidedForRequester(
     title,
     actorUserId: input.actorUserId,
     idempotencyKey: `ork:approval:decided:${input.approvalId}:${input.decision}`,
+    eventType: ORK_CLAIM_APPROVAL_EVENT,
+    outboxEventKey: `approval:${input.approvalId}:${input.decision}`,
   });
 }
 
@@ -96,6 +114,8 @@ export async function notifyExpertAnsweredForRequester(
     title: "Эксперт ответил",
     actorUserId: input.expertUserId,
     idempotencyKey: `ork:expert:answered:${input.requestId}`,
+    eventType: ORK_CLAIM_EXPERT_EVENT,
+    outboxEventKey: `expert:${input.requestId}`,
   });
 }
 
@@ -111,25 +131,31 @@ export async function notifyClaimLkFeedEvent(
     actorUserId: string | null;
     idempotencyKey: string;
     stageFeed?: boolean;
+    priorStage?: string;
   },
 ): Promise<void> {
   const recipient = await resolveClaimEventRecipient(client, input.claimId);
   if (!recipient) return;
   if (input.actorUserId && recipient === input.actorUserId) return;
 
-  const body = `${input.claimNo} · ${input.clientName}`;
+  const eventType = input.kind === "closed" ? ORK_CLAIM_CLOSED_EVENT : ORK_CLAIM_STAGE_EVENT;
+  const body = orkClaimLkBody(input.claimNo, input.clientName);
+  const outboxEventKey =
+    input.kind === "closed"
+      ? `closed:${input.claimId}`
+      : `stage:${input.priorStage ?? "unknown"}:${input.idempotencyKey}`;
 
   if (input.stageFeed) {
     await client.query(
       `UPDATE tt_lk_notifications SET title = $3, body = $4, created_at = NOW()
         WHERE user_id = $1::uuid AND claim_id = $2::uuid AND read_at IS NULL
           AND event_type = $5`,
-      [recipient, input.claimId, input.title, body, ORK_CLAIM_LK_EVENT],
+      [recipient, input.claimId, input.title, body, ORK_CLAIM_STAGE_EVENT],
     );
     const updated = await client.query(
       `SELECT id FROM tt_lk_notifications
         WHERE user_id = $1::uuid AND claim_id = $2::uuid AND read_at IS NULL AND event_type = $3`,
-      [recipient, input.claimId, ORK_CLAIM_LK_EVENT],
+      [recipient, input.claimId, ORK_CLAIM_STAGE_EVENT],
     );
     if ((updated.rowCount ?? 0) > 0) {
       await enqueueClaimFeedMessenger(client, {
@@ -139,7 +165,8 @@ export async function notifyClaimLkFeedEvent(
         notifyUserId: recipient,
         title: input.title,
         testMode: input.testMode,
-        replacePending: true,
+        outboxEventKey,
+        replacePendingStage: true,
       });
       return;
     }
@@ -149,7 +176,7 @@ export async function notifyClaimLkFeedEvent(
     `INSERT INTO tt_lk_notifications (user_id, transfer_id, claim_id, event_type, title, body, idempotency_key)
      VALUES ($1::uuid, NULL, $2::uuid, $3, $4, $5, $6)
      ON CONFLICT (idempotency_key) DO NOTHING`,
-    [recipient, input.claimId, ORK_CLAIM_LK_EVENT, input.title, body, input.idempotencyKey],
+    [recipient, input.claimId, eventType, input.title, body, input.idempotencyKey],
   );
 
   await enqueueClaimFeedMessenger(client, {
@@ -159,6 +186,7 @@ export async function notifyClaimLkFeedEvent(
     notifyUserId: recipient,
     title: input.title,
     testMode: input.testMode,
-    replacePending: Boolean(input.stageFeed),
+    outboxEventKey,
+    replacePendingStage: Boolean(input.stageFeed),
   });
 }

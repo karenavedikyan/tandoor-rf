@@ -4,6 +4,8 @@ import { canViewClaim } from "../../ork/claim-access";
 import { enrichClaimDrafts, firstDraftNeedingAction } from "../../ork/claim-draft-state";
 import { draftKindLabel } from "../../ork/format";
 import { listOpenAgentQuestionsForActor } from "../../ork/agent-questions-lk";
+import { listOpenApprovalInboxRows } from "../../ork/open-approval-inbox";
+import { userHasOpenApprovalOnClaimSql } from "../../ork/pending-approval-sql";
 import type { UnifiedNotificationRow } from "../types";
 import { orkClaimActId } from "../ids";
 
@@ -15,22 +17,75 @@ function claimHref(claimId: string): string {
   return `/ork/claims/${claimId}`;
 }
 
+async function listDraftActRows(pool: Pool, actor: OrkActor): Promise<UnifiedNotificationRow[]> {
+  const params: unknown[] = [actor.userId];
+  const r = await pool.query<{
+    id: string;
+    claim_no: string;
+    client_name: string;
+    lk_client_guid: string | null;
+    manager_b24_id: string | null;
+    drafts: unknown;
+    draft_decisions: unknown;
+    updated_at: Date;
+  }>(
+    `SELECT c.id::text, c.claim_no, c.client_name, c.lk_client_guid::text, c.manager_b24_id::text,
+            c.drafts, c.draft_decisions, c.updated_at
+       FROM ork_claims c
+      WHERE c.archived_at IS NULL AND c.deleted_at IS NULL AND c.closed_at IS NULL
+        AND c.manual_by IS NULL
+        AND jsonb_array_length(COALESCE(c.drafts, '[]'::jsonb)) > 0
+        AND (${userHasOpenApprovalOnClaimSql("c.id", 1)} OR c.responsible_user_id = $1::uuid)
+      ORDER BY c.updated_at DESC
+      LIMIT 20`,
+    params,
+  );
+  const rows: UnifiedNotificationRow[] = [];
+  for (const row of r.rows) {
+    const claim = {
+      id: row.id,
+      lk_client_guid: row.lk_client_guid,
+      manager_b24_id: row.manager_b24_id,
+    };
+    if (!(await canViewClaim(pool, actor, claim))) continue;
+    if (!(await canEditClaimDrafts(pool, actor, row.id))) continue;
+    const drafts = (row.drafts ?? []) as Array<{ kind: string; text: string }>;
+    const approvalRows = await pool.query(
+      `SELECT id, action_code, status, draft_kind, draft_text FROM ork_approvals WHERE claim_id = $1::uuid ORDER BY created_at`,
+      [row.id],
+    );
+    const enriched = enrichClaimDrafts(drafts, approvalRows.rows as never, row.draft_decisions as never);
+    const pending = firstDraftNeedingAction(enriched);
+    if (!pending || pending.linked_approval_id) continue;
+    rows.push({
+      id: orkClaimActId(row.id, `draft:${pending.kind}`),
+      source: "ork",
+      kind: "draft",
+      title: `Согласовать: ${draftKindLabel(pending.kind)}`,
+      subtitle: claimSubtitle(row.claim_no, row.client_name),
+      at: row.updated_at.toISOString(),
+      href: claimHref(row.id),
+      state: "act",
+      done: false,
+    });
+  }
+  return rows;
+}
+
+export async function countOrkDraftActItems(pool: Pool, actor: OrkActor): Promise<number> {
+  return (await listDraftActRows(pool, actor)).length;
+}
+
 export async function listOrkActItems(pool: Pool, userId: string): Promise<UnifiedNotificationRow[]> {
   const actor = await loadOrkActor(pool, userId);
   if (!actor) return [];
 
   const questionClaims = new Set<string>();
   const rows: UnifiedNotificationRow[] = [];
-  const now = new Date().toISOString();
 
   const questions = await listOpenAgentQuestionsForActor(pool, actor);
   for (const q of questions) {
     questionClaims.add(q.claim_id);
-    const claimRow = await pool.query<{ client_name: string }>(
-      `SELECT client_name FROM ork_claims WHERE id = $1::uuid`,
-      [q.claim_id],
-    );
-    const clientName = claimRow.rows[0]?.client_name ?? "";
     const title =
       q.kind === "client_text" ? "Выбрать текст для клиента" : "Ответить на вопрос агента";
     rows.push({
@@ -38,40 +93,16 @@ export async function listOrkActItems(pool: Pool, userId: string): Promise<Unifi
       source: "ork",
       kind: q.kind === "client_text" ? "client_text" : "decision",
       title,
-      subtitle: claimSubtitle(q.claim_no, clientName),
-      at: now,
+      subtitle: claimSubtitle(q.claim_no, q.client_name),
+      at: q.created_at,
       href: claimHref(q.claim_id),
       state: "act",
       done: false,
     });
   }
 
-  const approvals = await pool.query<{
-    claim_id: string;
-    claim_no: string;
-    client_name: string;
-    approval_id: string;
-    action_title: string | null;
-    question: string | null;
-    created_at: Date;
-  }>(
-    `SELECT c.id::text AS claim_id, c.claim_no, c.client_name, a.id AS approval_id,
-            aa_act.title AS action_title, a.question, a.created_at
-       FROM ork_approval_approvers aa
-       JOIN ork_approvals a ON a.id = aa.approval_id
-       JOIN ork_claims c ON c.id = a.claim_id
-       LEFT JOIN ork_approval_actions aa_act ON aa_act.code = a.action_code
-      WHERE aa.decision IS NULL AND NOT aa.closed_without_decision AND a.status = 'pending'
-        AND c.archived_at IS NULL AND c.deleted_at IS NULL AND c.closed_at IS NULL
-        AND (aa.user_id = $1::uuid OR EXISTS (
-          SELECT 1 FROM user_work_settings ws
-          WHERE ws.user_id = aa.user_id AND ws.absent AND ws.deputy_user_id = $1::uuid
-        ))
-      ORDER BY a.created_at DESC
-      LIMIT 100`,
-    [userId],
-  );
-  for (const a of approvals.rows) {
+  const approvals = await listOpenApprovalInboxRows(pool, userId);
+  for (const a of approvals) {
     if (questionClaims.has(a.claim_id)) continue;
     const label = a.action_title || a.question || "Согласование";
     rows.push({
@@ -118,53 +149,7 @@ export async function listOrkActItems(pool: Pool, userId: string): Promise<Unifi
     });
   }
 
-  const draftClaims = await pool.query<{
-    id: string;
-    claim_no: string;
-    client_name: string;
-    lk_client_guid: string | null;
-    manager_b24_id: string | null;
-    drafts: unknown;
-    draft_decisions: unknown;
-    updated_at: Date;
-  }>(
-    `SELECT c.id::text, c.claim_no, c.client_name, c.lk_client_guid::text, c.manager_b24_id::text,
-            c.drafts, c.draft_decisions, c.updated_at
-       FROM ork_claims c
-      WHERE c.archived_at IS NULL AND c.deleted_at IS NULL AND c.closed_at IS NULL
-        AND jsonb_array_length(COALESCE(c.drafts, '[]'::jsonb)) > 0
-      ORDER BY c.updated_at DESC
-      LIMIT 80`,
-  );
-  for (const row of draftClaims.rows) {
-    if (questionClaims.has(row.id)) continue;
-    const claim = {
-      id: row.id,
-      lk_client_guid: row.lk_client_guid,
-      manager_b24_id: row.manager_b24_id,
-    };
-    if (!(await canViewClaim(pool, actor, claim))) continue;
-    const drafts = (row.drafts ?? []) as Array<{ kind: string; text: string }>;
-    const approvalRows = await pool.query(
-      `SELECT id, action_code, status, draft_kind, draft_text FROM ork_approvals WHERE claim_id = $1::uuid ORDER BY created_at`,
-      [row.id],
-    );
-    const enriched = enrichClaimDrafts(drafts, approvalRows.rows as never, row.draft_decisions as never);
-    const pending = firstDraftNeedingAction(enriched);
-    if (!pending || pending.linked_approval_id) continue;
-  if (!(await canEditClaimDrafts(pool, actor, row.id))) continue;
-    rows.push({
-      id: orkClaimActId(row.id, `draft:${pending.kind}`),
-      source: "ork",
-      kind: "draft",
-      title: `Согласовать: ${draftKindLabel(pending.kind)}`,
-      subtitle: claimSubtitle(row.claim_no, row.client_name),
-      at: row.updated_at.toISOString(),
-      href: claimHref(row.id),
-      state: "act",
-      done: false,
-    });
-  }
+  rows.push(...(await listDraftActRows(pool, actor)));
 
   const byClaim = new Map<string, UnifiedNotificationRow>();
   for (const r of rows) {

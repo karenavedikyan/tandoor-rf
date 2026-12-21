@@ -20,7 +20,7 @@ export async function listAssignmentActItems(
 ): Promise<UnifiedNotificationRow[]> {
   const rows: UnifiedNotificationRow[] = [];
 
-  if (["coordinator", "director", "admin"].includes(actor.role)) {
+  if (actor.role === "coordinator") {
     const pending = await pool.query<{
       id: string;
       assistant_name: string;
@@ -61,13 +61,20 @@ export async function listAssignmentActItems(
           JOIN users a ON a.id = d.assistant_user_id WHERE d.id = $1::uuid`,
         [reviewAssignmentId],
       );
+      const dueRaw = reviews.nextDueAt ?? d.rows[0]?.ends_at;
+      const at =
+        dueRaw instanceof Date
+          ? dueRaw.toISOString()
+          : typeof dueRaw === "string"
+            ? dueRaw
+            : new Date().toISOString();
       rows.push({
         id: assignmentActId(reviewAssignmentId, "review"),
         source: "assignment",
         kind: "review",
         title: "Оценить ассистента",
         subtitle: assignmentSubtitle(reviewAssignmentId, d.rows[0]?.assistant_name ?? ""),
-        at: (reviews.nextDueAt ?? d.rows[0]?.ends_at ?? new Date()).toString(),
+        at,
         href: assignmentHref(reviewAssignmentId, true),
         state: "act",
         done: false,

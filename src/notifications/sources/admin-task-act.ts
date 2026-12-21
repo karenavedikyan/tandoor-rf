@@ -1,11 +1,9 @@
 import type { Pool } from "pg";
-import { loadOrkConfig } from "../../ork/config";
-import { adminTaskLkUrl } from "../../admin-tasks/messenger/presentation";
+import { adminTaskSourceLabel } from "./stored";
 import type { UnifiedNotificationRow } from "../types";
 import { adminTaskActId } from "../ids";
 
 export async function listAdminTaskActItems(pool: Pool): Promise<UnifiedNotificationRow[]> {
-  const origin = loadOrkConfig().publicOrigin;
   const r = await pool.query<{
     id: string;
     title: string;
@@ -20,9 +18,9 @@ export async function listAdminTaskActItems(pool: Pool): Promise<UnifiedNotifica
     source: "admin_task",
     kind: "admin_task",
     title: row.title,
-    subtitle: `Задача администратору · ${row.source || "—"}`,
+    subtitle: `Задача администратору · ${adminTaskSourceLabel(row.source)}`,
     at: row.created_at.toISOString(),
-    href: adminTaskLkUrl(origin, row.id),
+    href: `/admin/tasks?task=${encodeURIComponent(row.id)}`,
     state: "act",
     done: false,
   }));

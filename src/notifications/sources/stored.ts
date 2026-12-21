@@ -1,11 +1,18 @@
 import type { Pool } from "pg";
 import { ADMIN_TASK_LK_EVENT } from "../../admin-tasks/constants";
-import { loadOrkConfig } from "../../ork/config";
-import { assignmentNotifications } from "../../access/assignments";
-import type { AssignmentActor } from "../../access/assignments";
-import { staffTransferLkDetailUrl } from "../../tan-tracker/staff-notification-route";
-import { assignmentNotificationId, managerRoaFreshId, ttLkNotificationId } from "../ids";
+import {
+  assignmentNotifications,
+  buildAssignmentNotificationInboxWhere,
+  type AssignmentActor,
+} from "../../access/assignments";
+import { assignmentNotificationId, ttLkNotificationId } from "../ids";
 import type { NotificationActor, UnifiedNotificationRow } from "../types";
+
+const ADMIN_TASK_SOURCE_LABELS: Record<string, string> = {
+  kb: "База знаний",
+  ork: "ОРК",
+  access: "Доступ",
+};
 
 function shortAssignmentMessage(message: string, kind: string, delegationId: string, assistantLine: string): string {
   if (/^review_/.test(kind)) {
@@ -20,7 +27,6 @@ export async function listStoredFreshAndEarlier(
   actor: NotificationActor,
   assignmentActor: AssignmentActor | null,
 ): Promise<{ fresh: UnifiedNotificationRow[]; earlier: UnifiedNotificationRow[]; freshTotal: number; earlierTotal: number }> {
-  const origin = loadOrkConfig().publicOrigin;
   const fresh: UnifiedNotificationRow[] = [];
   const earlier: UnifiedNotificationRow[] = [];
 
@@ -49,13 +55,11 @@ export async function listStoredFreshAndEarlier(
     const href =
       row.claim_id != null
         ? `/ork/claims/${row.claim_id}`
-        : row.transfer_id && origin
-          ? staffTransferLkDetailUrl(origin, row.transfer_id)
-          : row.transfer_id
-            ? `/tan-tracker#?tt_screen=detail&tt_id=${encodeURIComponent(row.transfer_id)}`
-            : "/tan-tracker";
+        : row.transfer_id
+          ? `/tan-tracker#?tt_screen=detail&tt_id=${encodeURIComponent(row.transfer_id)}`
+          : "/tan-tracker";
     const subtitle = isOrk
-      ? row.body.split("\n")[0]?.slice(0, 120) || "Рекламация"
+      ? row.body.split("\n")[0]?.slice(0, 160) || "Рекламация"
       : `Тан-трекер · «${row.body.slice(0, 80)}»`;
     const mapped: UnifiedNotificationRow = {
       id: ttLkNotificationId(row.id),
@@ -76,17 +80,7 @@ export async function listStoredFreshAndEarlier(
       await assignmentNotifications(assignmentActor, 1, false, actor.previewReadOnly);
     }
     const inboxParams: unknown[] = [assignmentActor.id];
-    const privateScope =
-      assignmentActor.role === "manager"
-        ? `(n.kind IN('review_required','review_submitted') AND EXISTS(SELECT 1 FROM delegations rd WHERE rd.id=n.delegation_id AND rd.delegator_user_id=$1))`
-        : ["coordinator", "director"].includes(assignmentActor.role)
-          ? `n.kind='review_received'`
-          : "FALSE";
-    const teamScope =
-      assignmentActor.role === "rop"
-        ? ` AND EXISTS (SELECT 1 FROM delegations d WHERE d.id=n.delegation_id)`
-        : "";
-    const inboxWhere = `n.user_id=$1 AND (n.kind NOT IN('review_required','review_submitted','review_received') OR ${privateScope})${teamScope}`;
+    const inboxWhere = buildAssignmentNotificationInboxWhere(assignmentActor, inboxParams);
     const asn = await pool.query<{
       id: string;
       delegation_id: string;
@@ -130,30 +124,6 @@ export async function listStoredFreshAndEarlier(
     }
   }
 
-  if (assignmentActor?.role === "manager") {
-    const pending = await pool.query<{ id: string; updated_at: Date; assistant_name: string }>(
-      `SELECT d.id::text, d.updated_at, a.full_name AS assistant_name
-         FROM delegations d
-         JOIN users a ON a.id = d.assistant_user_id
-        WHERE d.delegator_user_id = $1::uuid AND d.status = 'pending_approval'
-        ORDER BY d.updated_at DESC LIMIT 10`,
-      [assignmentActor.id],
-    );
-    for (const d of pending.rows) {
-      fresh.push({
-        id: managerRoaFreshId(d.id),
-        source: "assignment",
-        kind: "assignment",
-        title: "Заявка на согласовании у РОА",
-        subtitle: `Назначение №${d.id.slice(0, 8)} · ${d.assistant_name}`,
-        at: d.updated_at.toISOString(),
-        href: `/access?assignment=${encodeURIComponent(d.id)}`,
-        state: "new",
-        done: false,
-      });
-    }
-  }
-
   fresh.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   earlier.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   const freshTotal = fresh.length;
@@ -193,15 +163,30 @@ export async function markStoredRead(
   }
 }
 
-export async function markAllStoredFreshRead(pool: Pool, userId: string): Promise<void> {
+export async function markAllStoredFreshRead(
+  pool: Pool,
+  userId: string,
+  assignmentActor: AssignmentActor | null,
+): Promise<void> {
   await pool.query(
     `UPDATE tt_lk_notifications SET read_at = NOW()
       WHERE user_id = $1::uuid AND read_at IS NULL AND event_type <> $2`,
     [userId, ADMIN_TASK_LK_EVENT],
   );
-  await pool.query(
-    `UPDATE assistant_assignment_notifications SET read_at = NOW()
-      WHERE user_id = $1::uuid AND read_at IS NULL`,
-    [userId],
-  );
+  if (
+    assignmentActor &&
+    ["manager", "coordinator", "director", "rop", "assistant"].includes(assignmentActor.role)
+  ) {
+    const inboxParams: unknown[] = [assignmentActor.id];
+    const inboxWhere = buildAssignmentNotificationInboxWhere(assignmentActor, inboxParams);
+    await pool.query(
+      `UPDATE assistant_assignment_notifications n SET read_at = NOW()
+        WHERE ${inboxWhere} AND n.read_at IS NULL`,
+      inboxParams,
+    );
+  }
+}
+
+export function adminTaskSourceLabel(source: string): string {
+  return (ADMIN_TASK_SOURCE_LABELS[source] ?? source) || "—";
 }

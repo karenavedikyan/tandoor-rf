@@ -204,6 +204,21 @@ async function record(c: PoolClient, user: ActiveUserRow, id: string, action: st
     for (const row of supervisors.rows) ids.add(row.id);
   }
   const range = `${new Date(after.starts_at).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" })} — ${new Date(after.ends_at).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" })} МСК`;
+  if (action === "submit") {
+    await c.query(
+      `INSERT INTO assistant_assignment_notifications(user_id, delegation_id, event_key, kind, title, message)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (user_id, event_key) DO NOTHING`,
+      [
+        after.delegator_user_id,
+        id,
+        `submit_pending:${id}`,
+        "submitted_pending",
+        "Заявка на согласовании у РОА",
+        "Назначение №" + id.slice(0, 8) + ". " + range + ".",
+      ],
+    );
+  }
   for (const recipient of ids) {
     const target = await getActiveUser(c, recipient).catch(() => null);
     if (!target) continue;
@@ -560,14 +575,8 @@ export async function assignmentNotifications(actor: AssignmentActor, page = 1, 
   }
   }
   // A later role change must not expose old private review messages to an assistant/ROP.
-  const privateScope = actor.role === "manager"
-    ? `(n.kind IN('review_required','review_submitted') AND EXISTS(SELECT 1 FROM delegations rd WHERE rd.id=n.delegation_id AND rd.delegator_user_id=$1))`
-    : ["coordinator", "director"].includes(actor.role) ? `n.kind='review_received'` : "FALSE";
   const inboxParams: unknown[] = [actor.id];
-  const teamScope = actor.role === "rop"
-    ? ` AND EXISTS (SELECT 1 FROM delegations d WHERE d.id=n.delegation_id AND (${visibility(actor, inboxParams)}))`
-    : "";
-  const inboxWhere = `n.user_id=$1 AND (n.kind NOT IN('review_required','review_submitted','review_received') OR ${privateScope})${teamScope}`;
+  const inboxWhere = buildAssignmentNotificationInboxWhere(actor, inboxParams);
   const items = await query(`SELECT n.id,n.delegation_id,n.kind,n.title,n.message,n.created_at,n.read_at FROM assistant_assignment_notifications n
     WHERE ${inboxWhere}${unreadOnly ? " AND n.read_at IS NULL" : ""} ORDER BY n.created_at DESC,n.id DESC LIMIT 30 OFFSET $${inboxParams.length + 1}`, [...inboxParams, (page - 1) * 30]);
   const count = await query(`SELECT COUNT(*) FILTER(WHERE ${unreadOnly ? "read_at IS NULL" : "TRUE"})::int AS total,
@@ -583,6 +592,20 @@ export async function assignmentNotifications(actor: AssignmentActor, page = 1, 
   return { items: items.rows, ...count.rows[0], page, pageSize: 30, serverNow: new Date().toISOString(),
     reviewPendingCount: pendingReviews.count, reviewPendingAssignmentId: pendingReviews.assignmentId, nextReviewDueAt: pendingReviews.nextDueAt,
     nextScopeChangeAt: boundaries?.rows[0]?.next || null, scopeRevision: revision?.rows[0]?.value || null };
+}
+
+export function buildAssignmentNotificationInboxWhere(actor: AssignmentActor, params: unknown[]): string {
+  const privateScope =
+    actor.role === "manager"
+      ? `(n.kind IN('review_required','review_submitted') AND EXISTS(SELECT 1 FROM delegations rd WHERE rd.id=n.delegation_id AND rd.delegator_user_id=$1))`
+      : ["coordinator", "director"].includes(actor.role)
+        ? `n.kind='review_received'`
+        : "FALSE";
+  const teamScope =
+    actor.role === "rop"
+      ? ` AND EXISTS (SELECT 1 FROM delegations d WHERE d.id=n.delegation_id AND (${visibility(actor, params)}))`
+      : "";
+  return `n.user_id=$1 AND (n.kind NOT IN('review_required','review_submitted','review_received') OR ${privateScope})${teamScope}`;
 }
 export async function readAssignmentNotifications(actor: AssignmentActor, id?: string) {
   if (id) {

@@ -3,18 +3,25 @@
 
   var api = window.TandoorRf;
   var ORIGIN = window.location.origin;
-  if (api && !api.__lkBellPatched) {
+
+  if (api && !api.__ttBellRefreshHook) {
     var baseRequest = api.apiRequest.bind(api);
     api.apiRequest = function (path, options) {
       options = options || {};
       return baseRequest(path, options).then(function (r) {
-        if (options.method && /^(POST|PUT|PATCH)$/i.test(options.method) && r.response.ok) {
-          window.dispatchEvent(new Event("tandoor:lk-bell-refresh"));
+        var p = String(path || "");
+        if (
+          p.indexOf("/api/tan-tracker/") === 0 &&
+          options.method &&
+          /^(POST|PUT|PATCH)$/i.test(options.method) &&
+          r.response.ok
+        ) {
+          if (typeof window.refreshLkBell === "function") void window.refreshLkBell();
         }
         return r;
       });
     };
-    api.__lkBellPatched = true;
+    api.__ttBellRefreshHook = true;
   }
 
   var STAGING_UPLOAD_TIMEOUT_MS = 120000;
