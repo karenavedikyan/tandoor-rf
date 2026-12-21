@@ -6,13 +6,7 @@ import { after, before, describe, it } from "node:test";
 import { chromium, type Browser, type Page } from "playwright";
 import { createApp } from "../../src/server";
 
-const SCREENSHOT_DIR = process.env.TANDOOR_BROWSER_SCREENSHOT_DIR ?? "/opt/cursor/artifacts";
-const USER_ID = "11111111-1111-4111-8111-111111111111";
-
-function startServer(): http.Server {
-  const app = createApp();
-  return http.createServer(app).listen(0, "127.0.0.1");
-}
+const SCREENSHOT_DIR = process.env.TANDOOR_BROWSER_SCREENSHOT_DIR ?? "/opt/cursor/artifacts/lk-unified-bell";
 
 function emptyFeed() {
   return {
@@ -34,7 +28,13 @@ async function mockEmployee(page: Page): Promise<void> {
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
-          user: { id: USER_ID, email: "mgr@test.local", fullName: "Mgr", role: "manager", status: "active" },
+          user: {
+            id: "11111111-1111-4111-8111-111111111111",
+            email: "mgr@test.local",
+            fullName: "Mgr",
+            role: "manager",
+            status: "active",
+          },
           preview: { active: false },
         }),
       });
@@ -44,27 +44,36 @@ async function mockEmployee(page: Page): Promise<void> {
       await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(emptyFeed()) });
       return;
     }
-    if (url.pathname === "/api/access/notifications") {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          items: [],
-          total: 0,
-          unread: 0,
-          page: 1,
-          pageSize: 30,
-          serverNow: new Date().toISOString(),
-          reviewPendingCount: 0,
-          reviewPendingAssignmentId: null,
-          nextScopeChangeAt: null,
-          scopeRevision: null,
-        }),
-      });
-      return;
-    }
     await route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
   });
+}
+
+async function mountBell(page: Page, baseUrl: string): Promise<void> {
+  await page.addInitScript(() => {
+    window.TandoorRf = {
+      apiRequest: function (path) {
+        return fetch(path, { credentials: "same-origin" }).then(function (response) {
+          return response.json().then(function (data) {
+            return { response: response, data: data };
+          });
+        });
+      },
+      extractErrorMessage: function () {
+        return "err";
+      },
+    };
+    window.ClientsShell = {
+      getPreviewState: function () {
+        return { active: false };
+      },
+    };
+  });
+  await page.goto(`${baseUrl}/ork.html`);
+  await page.waitForSelector("#assignment-notifications-mount");
+  await page.addStyleTag({ url: `${baseUrl}/lk-bell.css` });
+  await page.addScriptTag({ url: `${baseUrl}/lk-bell.js` });
+  await page.waitForFunction("typeof window.mountLkBell === 'function'");
+  await page.evaluate("window.mountLkBell(document.getElementById('assignment-notifications-mount'))");
 }
 
 describe("lk unified bell browser", { concurrency: false }, () => {
@@ -74,12 +83,12 @@ describe("lk unified bell browser", { concurrency: false }, () => {
 
   before(async () => {
     fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
-    server = startServer();
-    await new Promise<void>((r) => server.once("listening", r));
+    server = http.createServer(createApp());
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     const addr = server.address();
     const port = typeof addr === "object" && addr ? addr.port : 0;
     baseUrl = `http://127.0.0.1:${port}`;
-    browser = await chromium.launch();
+    browser = await chromium.launch({ headless: true, channel: "chromium" });
   });
 
   after(async () => {
@@ -88,33 +97,18 @@ describe("lk unified bell browser", { concurrency: false }, () => {
   });
 
   for (const theme of ["light", "dark"] as const) {
-    it(`opens panel (${theme})`, async () => {
+    it(`opens empty panel (${theme})`, async () => {
       const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
       await mockEmployee(page);
       await page.addInitScript((t) => {
-        document.documentElement.dataset.theme = t;
+        document.documentElement.setAttribute("data-theme", t);
       }, theme);
-      await page.goto(baseUrl + "/clients-shell-stub.html");
-      await page.addScriptTag({ url: baseUrl + "/clients-shell.js" });
-      await page.addScriptTag({ url: baseUrl + "/lk-bell.js?v=1" });
-      await page.addScriptTag({ url: baseUrl + "/assignment-notifications.js?v=unified-bell1" });
-      await page.evaluate(() => {
-        document.body.innerHTML = '<div id="assignment-notifications-mount"></div>';
-        window.TandoorRf = {
-          apiRequest: (path: string) =>
-            fetch(path, { credentials: "same-origin" }).then(async (response) => ({
-              response,
-              data: await response.json(),
-            })),
-          extractErrorMessage: () => "err",
-        };
-        window.ClientsShell = { getPreviewState: () => ({ active: false }) };
-        window.mountLkBell(document.getElementById("assignment-notifications-mount"));
-      });
+      await mountBell(page, baseUrl);
+      assert.equal(await page.locator("#lk-bell-btn").count(), 1);
       await page.locator(".lk-bell-btn").click();
       await page.waitForSelector(".lk-bell-panel");
       const shot = path.join(SCREENSHOT_DIR, `lk-bell-empty-375-${theme}.png`);
-      await page.screenshot({ path: shot, fullPage: false });
+      await page.locator(".lk-bell-panel").screenshot({ path: shot });
       await page.keyboard.press("Escape");
       await page.close();
       assert.ok(fs.existsSync(shot));
