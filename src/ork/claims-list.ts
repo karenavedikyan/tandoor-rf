@@ -29,6 +29,8 @@ import { loadAgentLinkStatus } from "./agent-link-status";
 import { manualLeadExecutorLabel } from "./claim-manual-lead";
 import { fallbackP4ReachedAt, firstP4ReachedAtFromEvents, type ClaimEventRow } from "./claim-stage-scale";
 import { computeClaimSla, slaNormsFromSettings, type SlaState } from "./sla";
+import { computeClaimIntake } from "./claim-intake";
+import { parseIntakeJsonFields } from "./claim-intake-guard";
 
 export const CLAIMS_LIST_MAX_ROWS = 3000;
 
@@ -78,18 +80,26 @@ function mapDecisionChannel(ch: string | null): string | null {
   return null;
 }
 
-function computeListStatus(input: {
+export function computeListStatus(input: {
   closed: boolean;
   waitingMe: boolean;
   waitingOthers: boolean;
+  waitingClient: boolean;
   agentStatusLabel: string | null;
 }): string {
   if (input.closed) return "Закрыта";
   if (input.waitingMe) return "Ждёт вас";
   if (input.waitingOthers) return "Ждёт согласования";
+  if (input.waitingClient) return "Ждём: клиент";
   const label = (input.agentStatusLabel || "").trim();
   if (label) return label;
   return "В работе";
+}
+
+export function intakeMissingListLabel(count: number): string | null {
+  if (count <= 0) return null;
+  if (count === 1) return "не хватает 1 поля";
+  return `не хватает ${count} полей`;
 }
 
 function slaBucket(closed: boolean, sla: SlaState): string {
@@ -137,6 +147,7 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
             c.manual_by::text, mu.full_name AS manual_by_name, c.lk_source,
             c.archived_at, c.archive_reason, c.deleted_at, c.delete_reason,
             au.full_name AS archived_by_name, du.full_name AS deleted_by_name,
+            c.b24_task_title, c.intake_no_data, c.intake_flags, c.waiting_client,
             NULLIF(TRIM(ag.title), '') AS stage_agent_title
        FROM ork_claims c
        LEFT JOIN ork_agents ag ON ag.code = c.current_agent_code AND ag.section = 'ork'
@@ -296,6 +307,20 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
     }
   }
 
+  const mediaKindsByClaim = new Map<string, Set<string>>();
+  if (claimIds.length) {
+    const mediaRows = await pool.query<{ claim_id: string; kind: string }>(
+      `SELECT claim_id::text, kind FROM ork_claim_attachments
+        WHERE claim_id = ANY($1::uuid[]) AND kind IN ('image', 'video')`,
+      [claimIds],
+    );
+    for (const m of mediaRows.rows) {
+      const set = mediaKindsByClaim.get(m.claim_id) ?? new Set<string>();
+      set.add(m.kind);
+      mediaKindsByClaim.set(m.claim_id, set);
+    }
+  }
+
   let tabs = { open: 0, waiting_me: 0, overdue: 0, closed: 0, arch: 0 };
   const retentionMs = ORK_CLAIM_SOFT_DELETE_RETENTION_DAYS * 24 * 60 * 60 * 1000;
   const items: OrkClaimListItem[] = rows.map((row) => {
@@ -320,12 +345,32 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
     const apr = approvalMap.get(id);
     const waitingMe = Boolean(apr?.waiting_me);
     const waitingOthers = Boolean(apr?.waiting_others);
+    const waitingClient = Boolean(row.waiting_client) && !waitingMe && !waitingOthers;
     const status = computeListStatus({
       closed,
       waitingMe,
       waitingOthers,
+      waitingClient,
       agentStatusLabel: row.agent_status_label as string | null,
     });
+    let intake_missing_label: string | null = null;
+    if (row.stage === "P1" && !closed) {
+      const { intake_no_data, intake_flags } = parseIntakeJsonFields(row.intake_no_data, row.intake_flags);
+      const mediaArr = fields.media;
+      const intake = computeClaimIntake({
+        client_name: String(row.client_name ?? ""),
+        client_phone: String(row.client_phone ?? ""),
+        manager_name: String(row.manager_name ?? ""),
+        category: row.category as string | null,
+        fields,
+        intake_no_data,
+        intake_flags,
+        attachment_kinds: mediaKindsByClaim.get(id) ?? new Set(),
+        has_media_links: Array.isArray(mediaArr) && mediaArr.length > 0,
+        closed: false,
+      });
+      intake_missing_label = intakeMissingListLabel(intake.missing.length);
+    }
     const repeat = Array.isArray(row.repeat_of) && (row.repeat_of as string[]).length > 0;
     const slaKey = slaBucket(closed, slaComputed.sla);
     if (isActiveRow) {
@@ -405,7 +450,10 @@ export async function loadOrkClaimsList(pool: Pool, actor: OrkActor): Promise<Or
       mgr: enrich.manager_name,
       regional: enrich.regional_name,
       rop: enrich.rop_name,
-      client: row.client_name,
+      client: row.client_name || "Клиент не указан",
+      client_raw: row.client_name,
+      b24_task_title: row.client_name ? null : String(row.b24_task_title ?? ""),
+      intake_missing_label,
       legal: enrich.legal_name,
       ctype: clientTypeLabel(Boolean(row.client_is_top), Boolean(row.client_is_key)),
       ccat: enrich.client_category,

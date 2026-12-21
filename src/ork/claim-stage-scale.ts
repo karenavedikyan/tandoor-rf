@@ -333,9 +333,10 @@ export function buildClaimStageScale(input: {
 }
 
 export type ClaimWaitingOn = {
-  kind: "approval" | "agent" | "agent_question" | "expert" | "none";
+  kind: "approval" | "agent" | "agent_question" | "expert" | "client" | "none";
   label: string | null;
   due_at: string | null;
+  note?: string | null;
 };
 
 export function buildClaimWaitingOn(input: {
@@ -343,6 +344,7 @@ export function buildClaimWaitingOn(input: {
   agentTitle: string | null;
   slaDueAt: string | null;
   agentQuestion?: { addressee_name: string; escalate_at: string | null } | null;
+  waitingClient?: { since_at: string; note: string } | null;
   approvals: Array<{
     status: string;
     due_at: Date | string | null;
@@ -370,6 +372,14 @@ export function buildClaimWaitingOn(input: {
     if (names.length) {
       return { kind: "approval", label: names.join(", "), due_at: due ?? input.slaDueAt };
     }
+  }
+  if (input.waitingClient?.since_at) {
+    return {
+      kind: "client",
+      label: "клиент",
+      due_at: input.waitingClient.since_at,
+      note: input.waitingClient.note,
+    };
   }
   if (input.agentTitle?.trim()) {
     return { kind: "agent", label: input.agentTitle.trim(), due_at: input.slaDueAt };
