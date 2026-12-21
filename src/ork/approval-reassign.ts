@@ -8,7 +8,7 @@ import { assertClaimAllowsApprovalMutation } from "./claim-lifecycle";
 import { redactPersonalData, shortPersonName } from "./format";
 import { enqueueApprovalMessengerDeliveries } from "./messenger/delivery";
 import { editApprovalMessengerDeliveries } from "./messenger/edit-deliveries";
-import { listAgentQuestionAssignees } from "./agent-questions-lk";
+import { isOrkHandoffAssigneeEligible } from "./claim-human-actions";
 import { enqueueApprovalReminderMessenger } from "./reminder-messenger";
 import { loadOrkSettings } from "./service";
 const MANUAL_APPROVAL_REMIND_COOLDOWN_MS = 10 * 60 * 1000;
@@ -20,8 +20,7 @@ export type ApprovalReassignBody =
   | { return_to_self: true; user_id?: undefined };
 
 async function isAssigneeEligible(db: Db, userId: string): Promise<boolean> {
-  const list = await listAgentQuestionAssignees(db);
-  return list.some((x) => x.user_id === userId);
+  return isOrkHandoffAssigneeEligible(db, userId);
 }
 
 export async function canReassignApproval(

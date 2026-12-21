@@ -6,7 +6,7 @@ import { canEditOrkClaimSettings } from "./access";
 import { assertClaimHumanMutationAllowed } from "./claim-lifecycle";
 import { shortPersonName, draftKindLabel } from "./format";
 import { withTx } from "./service";
-import { listAgentQuestionAssignees } from "./agent-questions-lk";
+import { isOrkHandoffAssigneeEligible } from "./claim-human-actions";
 
 type Db = Pool | PoolClient;
 
@@ -31,8 +31,7 @@ export async function loadDraftHandoffs(db: Db, claimId: string): Promise<DraftH
 }
 
 async function isAssigneeEligible(db: Db, userId: string): Promise<boolean> {
-  const list = await listAgentQuestionAssignees(db);
-  return list.some((x) => x.user_id === userId);
+  return isOrkHandoffAssigneeEligible(db, userId);
 }
 
 export async function canActOnDraftHandoff(
