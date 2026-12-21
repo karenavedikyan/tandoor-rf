@@ -484,6 +484,7 @@
             throw new Error(api.extractErrorMessage(result.data, "Не удалось согласовать."));
           }
           setStatus("Замещение согласовано.", "success");
+          window.dispatchEvent(new Event("tandoor:lk-bell-refresh"));
           return refreshOverview();
         })
         .catch(function (err) {
@@ -504,6 +505,7 @@
             throw new Error(api.extractErrorMessage(result.data, "Не удалось согласовать изменение."));
           }
           setStatus("Изменение согласовано.", "success");
+          window.dispatchEvent(new Event("tandoor:lk-bell-refresh"));
           return refreshOverview();
         })
         .catch(function (err) {

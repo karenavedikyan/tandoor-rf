@@ -73,6 +73,9 @@
         if (r.data && r.data.error && typeof r.data.error === "object" && r.data.error.code) err.code = r.data.error.code;
         throw err;
       }
+      if (options.method && /^(POST|PUT|PATCH)$/i.test(options.method)) {
+        window.dispatchEvent(new Event("tandoor:lk-bell-refresh"));
+      }
       return r.data;
     });
   }

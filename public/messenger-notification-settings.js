@@ -160,28 +160,5 @@
     draw();
   };
 
-  // Roles without an assignments inbox still need the same topbar entry point.
-  window.mountMessengerNotificationBell = function (host) {
-    if (!host || host.dataset.mounted) return;
-    host.dataset.mounted = "true";
-    host.hidden = false;
-    host.innerHTML = '<button type="button" class="mn-bell" aria-label="Уведомления" aria-expanded="false" aria-controls="mn-inbox">' +
-      '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></button>' +
-      '<dialog class="mn-inbox" id="mn-inbox" aria-label="Уведомления"><header><h2>Уведомления</h2><button type="button">Закрыть</button></header><div data-messenger-settings></div></dialog>';
-    var bell = host.querySelector(".mn-bell"), panel = host.querySelector("dialog"), settings = host.querySelector("[data-messenger-settings]");
-    window.mountMessengerNotificationSettings(settings);
-    bell.addEventListener("click", function () {
-      panel.showModal();
-      bell.setAttribute("aria-expanded", "true");
-      settings.refreshMessengerSettings();
-    });
-    panel.querySelector("header button").addEventListener("click", function () { panel.close(); });
-    panel.addEventListener("close", function () { bell.setAttribute("aria-expanded", "false"); bell.focus(); });
-    panel.addEventListener("click", function (event) {
-      if (event.target !== panel) return;
-      var r = panel.getBoundingClientRect();
-      if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) panel.close();
-    });
-  };
   window.dispatchEvent(new Event("tandoor:messenger-settings-ready"));
 })();

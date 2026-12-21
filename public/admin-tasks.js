@@ -404,6 +404,7 @@
         } else if (r.data.result_text) {
           state.actionNote[taskId] = r.data.result_text;
         }
+        window.dispatchEvent(new Event("tandoor:lk-bell-refresh"));
         return refresh();
       })
       .catch(function (err) {
@@ -448,6 +449,7 @@
         .then(function (r) {
           if (!r.response.ok) throw new Error(api.extractErrorMessage(r.data, "Не удалось закрыть дело."));
           state.expandedId = null;
+          window.dispatchEvent(new Event("tandoor:lk-bell-refresh"));
           return refresh();
         })
         .catch(function (err) {

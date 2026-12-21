@@ -175,29 +175,57 @@ export async function listAgentQuestionAssignees(db: Db): Promise<Array<{ user_i
 export type OpenAgentQuestionListItem = {
   claim_id: string;
   claim_no: string;
+  client_name: string;
   question_id: string;
   kind: "decision" | "client_text";
   question_preview: string;
+  created_at: string;
 };
 
-export async function listOpenAgentQuestionsForActor(db: Db, actor: OrkActor): Promise<OpenAgentQuestionListItem[]> {
-  const params: unknown[] = [];
+function openAgentQuestionsFilterSql(actor: OrkActor, params: unknown[]): string {
   let filter = "q.status = 'open' AND c.archived_at IS NULL AND c.deleted_at IS NULL AND c.closed_at IS NULL";
   if (actor.lkRole !== "admin") {
     params.push(actor.userId);
-    filter += ` AND (q.addressee_user_id = $1::uuid OR EXISTS (
+    filter += ` AND (q.addressee_user_id = $${params.length}::uuid OR EXISTS (
       SELECT 1 FROM user_work_settings ws
-      WHERE ws.user_id = q.addressee_user_id AND ws.absent AND ws.deputy_user_id = $1::uuid
+      WHERE ws.user_id = q.addressee_user_id AND ws.absent AND ws.deputy_user_id = $${params.length}::uuid
     ))`;
   }
+  return filter;
+}
+
+/** Distinct claim ids with open agent questions (same visibility as inbox list). */
+export async function listDistinctOpenAgentQuestionClaimIds(db: Db, actor: OrkActor): Promise<string[]> {
+  const params: unknown[] = [];
+  const filter = openAgentQuestionsFilterSql(actor, params);
+  const r = await db.query<{ id: string }>(
+    `SELECT DISTINCT c.id::text AS id
+       FROM ork_agent_questions q
+       JOIN ork_claims c ON c.id = q.claim_id
+      WHERE ${filter}`,
+    params,
+  );
+  return r.rows.map((row) => row.id);
+}
+
+export async function countDistinctOpenAgentQuestionClaims(db: Db, actor: OrkActor): Promise<number> {
+  const ids = await listDistinctOpenAgentQuestionClaimIds(db, actor);
+  return ids.length;
+}
+
+export async function listOpenAgentQuestionsForActor(db: Db, actor: OrkActor): Promise<OpenAgentQuestionListItem[]> {
+  const params: unknown[] = [];
+  const filter = openAgentQuestionsFilterSql(actor, params);
   const r = await db.query<{
     claim_id: string;
     claim_no: string;
+    client_name: string;
     question_id: string;
     kind: "decision" | "client_text";
     question: string;
+    created_at: Date;
   }>(
-    `SELECT c.id::text AS claim_id, c.claim_no, q.id AS question_id, q.kind, q.question
+    `SELECT c.id::text AS claim_id, c.claim_no, c.client_name, q.id AS question_id, q.kind, q.question, q.created_at
        FROM ork_agent_questions q
        JOIN ork_claims c ON c.id = q.claim_id
       WHERE ${filter}
@@ -207,9 +235,11 @@ export async function listOpenAgentQuestionsForActor(db: Db, actor: OrkActor): P
   return r.rows.map((row) => ({
     claim_id: row.claim_id,
     claim_no: row.claim_no,
+    client_name: row.client_name,
     question_id: row.question_id,
     kind: row.kind,
     question_preview: row.question.length > 120 ? `${row.question.slice(0, 117)}…` : row.question,
+    created_at: row.created_at.toISOString(),
   }));
 }
 

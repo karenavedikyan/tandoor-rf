@@ -48,6 +48,7 @@ import { createMcpRouter } from "./mcp/router";
 import { createOrkAgentApiRouter } from "./ork/agent-api-router";
 import { createOrkB24EventsRouter } from "./ork/b24-events/router";
 import { createOrkLkRouter } from "./ork/lk-router";
+import { createNotificationsRouter } from "./notifications/router";
 import { createKbAgentApiRouter } from "./kb/agent-api-router";
 import { createKbLkRouter, kbFileUploadHandler } from "./kb/lk-router";
 import { kbAdminHtmlAccess } from "./kb/page-access";
@@ -360,6 +361,7 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
   app.use("/api/work", createWorkRouter());
   app.use("/api/lk-analyst-chat", createLkAnalystChatRouter());
   app.use("/api/tan-tracker", createTanTrackerRouter());
+  app.use("/api/notifications", createNotificationsRouter());
   const orkB24EventsRouter = createOrkB24EventsRouter();
   if (orkB24EventsRouter) app.use("/api/ork", orkB24EventsRouter);
   app.use("/api/ork", createOrkLkRouter());

@@ -24,6 +24,10 @@ import {
   buildOrkAgentQuestionMaxOutboxDelivery,
   isOrkAgentQuestionOutboxEvent,
 } from "../ork/messenger/question-outbox-presentation";
+import {
+  buildOrkClaimFeedMaxOutboxDelivery,
+  isOrkClaimFeedOutboxEvent,
+} from "../ork/messenger/claim-feed-outbox-presentation";
 import { recordOrkQuestionOutboxSent } from "../ork/messenger/question-delivery";
 
 const MAX_ATTEMPTS = 8;
@@ -199,6 +203,10 @@ export async function processTanbotMaxNotificationOutbox(
         const orkDelivery = await buildOrkAgentQuestionMaxOutboxDelivery(client, row.payload, config.appOrigin);
         text = orkDelivery.text;
         inlineButtons = orkDelivery.inlineButtons;
+      } else if (isOrkClaimFeedOutboxEvent(row.event_type)) {
+        const feedDelivery = await buildOrkClaimFeedMaxOutboxDelivery(client, row.payload, config.appOrigin);
+        text = feedDelivery.text;
+        inlineButtons = feedDelivery.inlineButtons;
       } else if (isAdminTaskNotifyOutboxEvent(row.event_type)) {
         const adminDelivery = await buildAdminTaskMaxOutboxDelivery(client, row.payload, config.appOrigin);
         text = adminDelivery.text;

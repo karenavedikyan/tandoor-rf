@@ -289,10 +289,19 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
       drafts: Array<{ kind: string; text: string }>;
       draft_decisions: Record<string, unknown>;
       fields: Record<string, unknown>;
+      stage: string | null;
+      closed_at: Date | null;
+      claim_no: string;
+      client_name: string;
+      test_mode: boolean;
+      id: string;
     }>(
-      `SELECT drafts, draft_decisions, fields FROM ork_claims WHERE b24_task_id = $1`,
+      `SELECT id::text, drafts, draft_decisions, fields, stage, closed_at, claim_no, client_name, test_mode
+         FROM ork_claims WHERE b24_task_id = $1`,
       [input.b24TaskId],
     );
+    const priorRow = existing.rows[0];
+    const priorStage = priorRow?.stage ?? null;
     const priorFields = (existing.rows[0]?.fields ?? {}) as Record<string, unknown>;
     const mergedInputFields: Record<string, unknown> = { ...priorFields };
     const incoming = input.fields as Record<string, unknown>;
@@ -381,6 +390,41 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
       eventKey: `claim:${input.b24TaskId}:${row.inserted ? "created" : "updated"}`,
       summary: row.inserted ? "Новая претензия в ОРК." : "Претензия обновлена агентом.",
     });
+    if (!row.inserted && priorRow && priorStage && priorStage !== input.stage) {
+      const { notifyClaimLkFeedEvent } = await import("./claim-lk-notify");
+      const afterClosed = await db.query<{ closed_at: Date | null }>(
+        `SELECT closed_at FROM ork_claims WHERE id = $1::uuid`,
+        [row.id],
+      );
+      const closedNow = afterClosed.rows[0]?.closed_at;
+      const wasClosed = Boolean(priorRow.closed_at);
+      if (closedNow && !wasClosed) {
+        await notifyClaimLkFeedEvent(db, {
+          claimId: row.id,
+          claimNo: input.claimNo,
+          clientName: input.client.name,
+          testMode,
+          kind: "closed",
+          title: "Рекламация закрыта",
+          actorUserId: null,
+          idempotencyKey: `ork:claim:closed:${row.id}`,
+          stageFeed: false,
+        });
+      } else if (!closedNow) {
+        await notifyClaimLkFeedEvent(db, {
+          claimId: row.id,
+          claimNo: input.claimNo,
+          clientName: input.client.name,
+          testMode,
+          kind: "stage_passed",
+          title: `Этап ${priorStage} пройден`,
+          actorUserId: null,
+          idempotencyKey: `ork:claim:stage:${row.id}:${priorStage}->${input.stage}`,
+          stageFeed: true,
+          priorStage,
+        });
+      }
+    }
     return { claimId: row.id, created: row.inserted };
   });
 }
@@ -774,6 +818,32 @@ export async function recordDecision(pool: Pool, input: DecisionInput): Promise<
       })),
     };
     const outboxId = await enqueueAgentEvent(db, buildDeliveryId(input.approvalId, "decided"), "approval.decided", payload);
+    const humanReq = await db.query<{ actor_user_id: string }>(
+      `SELECT actor_user_id::text FROM ork_claim_events
+        WHERE approval_id = $1 AND kind = 'approval_requested_human' ORDER BY created_at LIMIT 1`,
+      [input.approvalId],
+    );
+    if (humanReq.rows[0]) {
+      const meta = await db.query<{ client_name: string; test_mode: boolean }>(
+        `SELECT client_name, test_mode FROM ork_claims WHERE id = $1::uuid`,
+        [approval.claim_id],
+      );
+      const actionTitle = await db.query<{ title: string | null }>(
+        `SELECT a.title FROM ork_approvals ap LEFT JOIN ork_approval_actions a ON a.code = ap.action_code WHERE ap.id = $1`,
+        [input.approvalId],
+      );
+      const { notifyApprovalDecidedForRequester } = await import("./claim-lk-notify");
+      await notifyApprovalDecidedForRequester(db, {
+        approvalId: input.approvalId,
+        claimId: approval.claim_id,
+        claimNo: claim.rows[0]!.claim_no,
+        clientName: meta.rows[0]?.client_name ?? "",
+        testMode: approval.test_mode,
+        actionTitle: actionTitle.rows[0]?.title ?? approval.draft_text ?? "Согласование",
+        decision: finalDecision as "ok" | "no" | "edit",
+        actorUserId: eventActorId,
+      });
+    }
     return { kind: "final", decision: finalDecision, outboxId, decidedAt, decidedByName: actorName, closedPeerIds: [...closedPeerIds] };
   });
   } catch (error) {

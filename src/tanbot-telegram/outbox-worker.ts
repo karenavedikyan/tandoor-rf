@@ -23,6 +23,10 @@ import {
   buildOrkAgentQuestionTelegramOutboxSendBody,
   isOrkAgentQuestionOutboxEvent,
 } from "../ork/messenger/question-outbox-presentation";
+import {
+  buildOrkClaimFeedTelegramOutboxSendBody,
+  isOrkClaimFeedOutboxEvent,
+} from "../ork/messenger/claim-feed-outbox-presentation";
 import { recordOrkQuestionOutboxSent } from "../ork/messenger/question-delivery";
 
 const MAX_ATTEMPTS = 8;
@@ -193,6 +197,8 @@ export async function processTanbotNotificationOutbox(
         ? await buildOrkApprovalTelegramOutboxSendBody(client, row.payload, config.appOrigin)
         : isOrkAgentQuestionOutboxEvent(row.event_type)
           ? await buildOrkAgentQuestionTelegramOutboxSendBody(client, row.payload, config.appOrigin)
+        : isOrkClaimFeedOutboxEvent(row.event_type)
+          ? await buildOrkClaimFeedTelegramOutboxSendBody(client, row.payload, config.appOrigin)
         : isAdminTaskNotifyOutboxEvent(row.event_type)
           ? await buildAdminTaskTelegramOutboxSendBody(client, row.payload, config.appOrigin)
         : isOrkAdminCopyOutboxEvent(row.event_type) || isOrkExpertInformOutboxEvent(row.event_type)

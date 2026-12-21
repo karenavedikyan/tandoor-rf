@@ -965,38 +965,33 @@
     syncOrkNav();
     syncAdminTasksNav();
     function mountHeaderNotifications() {
+      if (window.mountLkBell) window.mountLkBell(document.getElementById("assignment-notifications-mount"));
       if (window.mountAssignmentNotifications) window.mountAssignmentNotifications(getEffectiveUser(actorUser));
-      if (window.mountAdminTaskNotifications) window.mountAdminTaskNotifications(getEffectiveUser(actorUser));
-      if (window.mountMessengerNotificationBell) window.mountMessengerNotificationBell(document.getElementById("assignment-notifications-mount"));
     }
-    function loadAssignmentNotifications() {
-      if (document.querySelector('script[data-assignment-notifications]')) {
-        mountHeaderNotifications();
+    function loadHeaderScripts() {
+      var done = 0;
+      function tryMount() {
+        done += 1;
+        if (done >= 2) mountHeaderNotifications();
+      }
+      if (document.querySelector("script[data-lk-bell]")) {
+        if (document.querySelector("script[data-assignment-notifications]")) mountHeaderNotifications();
         return;
       }
+      var bell = document.createElement("script");
+      bell.src = "/lk-bell.js?v=1";
+      bell.onload = tryMount;
+      bell.onerror = tryMount;
+      bell.setAttribute("data-lk-bell", "");
+      document.head.appendChild(bell);
       var notifications = document.createElement("script");
-      notifications.src = "/assignment-notifications.js?v=messengers1";
-      notifications.onload = mountHeaderNotifications;
-      notifications.onerror = mountHeaderNotifications;
+      notifications.src = "/assignment-notifications.js?v=unified-bell1";
+      notifications.onload = tryMount;
+      notifications.onerror = tryMount;
       notifications.setAttribute("data-assignment-notifications", "");
       document.head.appendChild(notifications);
     }
-    if (actorUser && !document.querySelector('script[data-admin-task-notifications]')) {
-      var adminTaskBell = document.createElement("script");
-      adminTaskBell.src = "/admin-task-notifications.js?v=1";
-      adminTaskBell.setAttribute("data-admin-task-notifications", "");
-      document.head.appendChild(adminTaskBell);
-    }
-    if (actorUser && !document.querySelector('script[data-messenger-notifications]')) {
-      var messengers = document.createElement("script");
-      messengers.src = "/messenger-notification-settings.js?v=1";
-      messengers.onload = loadAssignmentNotifications;
-      messengers.onerror = loadAssignmentNotifications;
-      messengers.setAttribute("data-messenger-notifications", "");
-      document.head.appendChild(messengers);
-    } else if (actorUser && window.mountMessengerNotificationSettings) {
-      loadAssignmentNotifications();
-    }
+    if (actorUser) loadHeaderScripts();
   }
 
   var ACCESS_WORKSPACE_ROLES = {
