@@ -433,6 +433,68 @@
     return resolveTitle ? resolveTitle({ stage: entry.stage }) : null;
   }
 
+  var AGENT_STATUS_LABELS = {
+    done: "Готово",
+    working: "Работает",
+    waiting: "Ждёт людей",
+    stalled: "Не отвечает",
+    stopped: "Не отвечает",
+  };
+
+  function agentRowStateLabel(status) {
+    return AGENT_STATUS_LABELS[status] || "Работает";
+  }
+
+  function humanStateLabel(opts) {
+    opts = opts || {};
+    if (opts.decision) {
+      var dl = DECISION_LABELS[opts.decision] || opts.decision;
+      return opts.when ? dl + " · " + opts.when : dl;
+    }
+    if (opts.mine) return "Ход за вами";
+    if (opts.pending) return "Ждём";
+    return opts.label || "Ждём";
+  }
+
+  /**
+   * @typedef {{ kind: 'agent'|'human', name: string, role: string, what: string, state: string, mine?: boolean }} WhoRow
+   */
+
+  /**
+   * @param {{ phase: 'current'|'done'|'future', rows: WhoRow[], answeredCount?: number, noHumanNeeded?: boolean, emptyHint?: string }} input
+   */
+  function buildWhoDoesWhat(input) {
+    input = input || {};
+    var phase = input.phase || "current";
+    var rows = input.rows || [];
+    var answered = input.answeredCount || 0;
+    if (input.noHumanNeeded && phase !== "done") {
+      return {
+        title: "Кто что делает",
+        rows: rows,
+        footer: "Человек на этом этапе не нужен, агент работает сам",
+        answeredNote: answered > 0 ? "Уже ответили: " + answered : null,
+      };
+    }
+    var footer = null;
+    if (phase === "done") footer = rows.length ? null : input.emptyHint || "Итог этапа записан в ходе работы.";
+    if (phase === "current" && answered > 0) footer = "Уже ответили: " + answered;
+    return { title: phase === "done" ? "Итог этапа" : "Кто что делает", rows: rows, footer: footer, answeredNote: null };
+  }
+
+  function formatStageTimeLine(ctx) {
+    if (!ctx || ctx.skipped) return "";
+    if (ctx.isFuture) {
+      return "Впереди · норма " + (ctx.normLabel || "—") + " на " + (ctx.groupLabel || "");
+    }
+    if (ctx.noTimestamps) return "Пройден без отдельной отметки";
+    var dur = formatDurationHuman(ctx.durationMs);
+    var running = ctx.isCurrent ? "Идёт " + dur : "Длился " + dur;
+    var normPart = "норма " + (ctx.normLabel || "—");
+    if (ctx.overNorm) return running + " · " + normPart + ", превышена";
+    return running + " · " + normPart;
+  }
+
   function buildPanelContext(input) {
     var step = input.step;
     var codes = stageCodesForScaleStep(step);
@@ -526,6 +588,10 @@
     buildPanelContext: buildPanelContext,
     approverLine: approverLine,
     slaKindForScaleStep: slaKindForScaleStep,
+    agentRowStateLabel: agentRowStateLabel,
+    humanStateLabel: humanStateLabel,
+    buildWhoDoesWhat: buildWhoDoesWhat,
+    formatStageTimeLine: formatStageTimeLine,
   };
 
   global.OrkClaimStageUi = api;

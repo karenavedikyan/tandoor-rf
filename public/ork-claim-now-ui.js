@@ -73,6 +73,16 @@
    * @param {string|null} stageCode
    * @returns {string|null}
    */
+  function buildNowSectionTitle(scale, stageCode) {
+    var line = buildStageLine(scale, stageCode);
+    if (!line) return "Сейчас";
+    var main = line.match(/Этап (\d+) из 7 · (.+)/);
+    if (main) return "Сейчас · Этап " + main[1] + " из 7 · " + main[2];
+    var branch = line.match(/(Механика|Фабрика) · шаг (\d+) из 5 · (.+)/);
+    if (branch) return "Сейчас · " + branch[1] + " · шаг " + branch[2] + " из 5 · " + branch[3];
+    return "Сейчас · " + line;
+  }
+
   function buildStageLine(scale, stageCode) {
     if (!scale || !scale.length || !stageCode) return null;
     if (stageCode.charAt(0) === "M" || stageCode.charAt(0) === "F") {
@@ -519,6 +529,7 @@
     STAGE_MAIN_SHORT: STAGE_MAIN_SHORT,
     STAGE_SUB_SHORT: STAGE_SUB_SHORT,
     buildStageLine: buildStageLine,
+    buildNowSectionTitle: buildNowSectionTitle,
     resolveNowPresentation: resolveNowPresentation,
     textNeedsClamp: textNeedsClamp,
     dotSentence: dotSentence,
