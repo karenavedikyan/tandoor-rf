@@ -54,9 +54,27 @@
     return region ? "Сведения · менеджер " + mgr + " · " + region : "Сведения · менеджер " + mgr;
   }
 
+  function intakeSummary(intake) {
+    intake = intake || {};
+    if (intake.section_subtitle) return "Данные рекламации · " + intake.section_subtitle;
+    return "Данные рекламации";
+  }
+
+  function chatSummary(chat) {
+    chat = chat || {};
+    var g = typeof globalThis !== "undefined" ? globalThis : {};
+    if (g.OrkClaimChatUi && g.OrkClaimChatUi.chatSectionTitle) {
+      return g.OrkClaimChatUi.chatSectionTitle(chat);
+    }
+    var n = chat.count || 0;
+    return n ? "Чат с агентом · сообщений: " + n : "Чат с агентом";
+  }
+
   function defaultSections(input) {
     input = input || {};
     var sections = [];
+    sections.push({ id: "intake", title: intakeSummary(input.intake), defaultOpen: false });
+    sections.push({ id: "chat", title: chatSummary(input.chat), defaultOpen: false });
     if (input.hasAgentWork !== false) {
       sections.push({ id: "agents", title: agentWorkSummary(input.agent_work), defaultOpen: false });
     }
@@ -73,6 +91,8 @@
   }
 
   var api = {
+    intakeSummary: intakeSummary,
+    chatSummary: chatSummary,
     agentWorkSummary: agentWorkSummary,
     approvalsSummary: approvalsSummary,
     timelineSummary: timelineSummary,

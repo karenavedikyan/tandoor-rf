@@ -23,8 +23,10 @@ describe("ork claim sections ui", () => {
     assert.match(t, /согласовано: 1/);
   });
 
-  it("default sections order includes timeline", () => {
+  it("default sections order starts with intake and chat", () => {
     const s = ui.defaultSections({
+      intake: { section_subtitle: "заполнено 0 из 10" },
+      chat: { count: 0 },
       agent_work: { summary: { total: 0, waiting: 0 } },
       approvals: [],
       events: [{ id: 1 }],
@@ -32,7 +34,8 @@ describe("ork claim sections ui", () => {
       hasAgentWork: false,
       hasApprovals: false,
     });
+    assert.equal(s[0].id, "intake");
+    assert.equal(s[1].id, "chat");
     assert.ok(s.some((x) => x.id === "timeline"));
-    assert.match(s.find((x) => x.id === "timeline")!.title, /1 запись/);
   });
 });

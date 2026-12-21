@@ -2575,7 +2575,8 @@
 
   function claimPaneFromUrl() {
     var p = new URLSearchParams(window.location.search).get("pane");
-    return p === "analysis" || p === "docs" ? p : "work";
+    if (p === "analysis" || p === "docs" || p === "chat") return p;
+    return "work";
   }
 
   function claimDueHeadAttrText(text) {
@@ -3497,6 +3498,16 @@
         lines.push("Также ждём: " + x + ".");
       });
     }
+    if (c.stage === "P1" && data.intake && data.intake.missing && data.intake.missing.length) {
+      lines.push(
+        "Не хватает: " +
+          data.intake.missing
+            .map(function (m) {
+              return String(m.label || "").toLowerCase();
+            })
+            .join(", "),
+      );
+    }
     if (data.payment_hint && data.payment_hint_text) {
       var lead = "Не оплачивать подрядчику до решения по претензии.";
       var tail = data.payment_hint_text.indexOf(lead.replace(/\.$/, "")) === 0
@@ -4367,7 +4378,7 @@
       '<button type="button" class="ork-claim-segment__btn' + (claimTimelineMode === "comments" ? " ork-claim-segment__btn--active" : "") +
       '" data-claim-timeline-mode="comments">Комментарии' + (commentN ? ' <span class="ork-claim-tabs__count">' + commentN + "</span>" : "") +
       "</button></div>";
-    var commentPh = data.manual_lead && data.manual_lead.active ? "Добавить запись" : "Написать агенту";
+    var commentPh = data.manual_lead && data.manual_lead.active ? "Добавить запись" : "Добавить заметку";
     var composer = claimTimelineMode === "comments" && data.canComment !== false
       ? '<div class="ork-agent-msg"><textarea class="ork-textarea" id="ork-comment-text" rows="2" placeholder="' + esc(commentPh) + '"></textarea>' +
         '<button type="button" class="workspace-button workspace-button--primary ork-send-btn" id="ork-comment-send" aria-label="Отправить"></button></div>' +
@@ -5775,6 +5786,7 @@
     var pane = claimPaneFromUrl();
     if (pane === "analysis") claimSectionOpen.analysis = true;
     if (pane === "docs") claimSectionOpen.documents = true;
+    if (pane === "chat") claimSectionOpen.chat = true;
     var mv = data.manager_view || {};
     var agentWorkHtml = renderAgentWorkBlock(data);
     var draftsInner = renderDraftsSection(data);
@@ -5782,6 +5794,8 @@
     var hasDrafts = (data.enriched_drafts || []).length > 0;
     var sections = sui
       ? sui.defaultSections({
+          intake: data.intake,
+          chat: data.chat,
           agent_work: data.agent_work,
           approvals: data.approvals,
           events: data.events,
@@ -5797,6 +5811,14 @@
       return '<div class="ork-claim-section__panel" id="' + esc(extraId || "ork-section-" + id) + '">' + inner + "</div>";
     }
     function innerFor(id) {
+      if (id === "intake" && window.OrkClaimIntakeUi) {
+        return window.OrkClaimIntakeUi.renderIntakeSection(data, esc);
+      }
+      if (id === "chat" && window.OrkClaimChatUi) {
+        data.chat_messages = data.chat_messages || [];
+        data.chat_responder = data.chat_responder || {};
+        return window.OrkClaimChatUi.renderChatSection(data, esc);
+      }
       if (id === "agents") return agentWorkHtml || '<p class="ork-muted">Нет данных агентов.</p>';
       if (id === "drafts") return draftsInner;
       if (id === "approvals") return approvalsInner;
@@ -5894,11 +5916,15 @@
     var testBanner = c.effective_test_mode
       ? '<div class="ork-test-banner">ТЕСТ · решения уходят агенту, но он не пишет в Б24, клиентам и фабрике</div>'
       : "";
+    var clientTitle = c.client_display_name || c.client_name || "Клиент не указан";
     var titleText =
       window.OrkClaimNowUi && window.OrkClaimNowUi.formatClaimPageTitle
-        ? window.OrkClaimNowUi.formatClaimPageTitle(c.claim_no, c.client_name)
-        : "№" + c.claim_no + (String(c.client_name || "").trim() ? " · " + c.client_name : "");
-    var titleBlock = '<h1 class="clients-page-title ork-claim-page-title">' + esc(titleText) + "</h1>" +
+        ? window.OrkClaimNowUi.formatClaimPageTitle(c.claim_no, clientTitle)
+        : "№" + c.claim_no + " · " + clientTitle;
+    var b24Sub = c.b24_task_subtitle ? "Задача Битрикс24: " + c.b24_task_subtitle : "";
+    var titleBlock =
+      '<h1 class="clients-page-title ork-claim-page-title">' + esc(titleText) + "</h1>" +
+      (b24Sub ? '<p class="ork-claim-page-sub">' + esc(b24Sub) + "</p>" : "") +
       (claimSubtitleLine(c) ? '<p class="ork-claim-page-sub">' + esc(claimSubtitleLine(c)) + "</p>" : "");
     if (data.agent_link) renderManualLeadLinkBanner(data.agent_link);
     var mobileLayout = isClaimMobileLayout();

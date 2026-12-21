@@ -2427,3 +2427,21 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
 @media (min-width: 601px) {
   .ork-claim-head__row--mobile { display: none; }
 }
+
+.ork-intake-list { display: grid; gap: 12px; }
+.ork-intake-row { display: flex; flex-direction: column; gap: 8px; }
+.ork-intake-row__main { display: flex; gap: 10px; align-items: flex-start; }
+.ork-intake-row__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ork-intake-tag { font-size: 12px; color: var(--ork-muted, #666); }
+.ork-intake-state { width: 10px; height: 10px; border-radius: 50%; margin-top: 6px; flex-shrink: 0; }
+.ork-intake-state--missing { background: #c0392b; }
+.ork-intake-state--filled { background: #27ae60; }
+.ork-intake-state--no_data { background: #95a5a6; }
+.ork-chat-thread { display: grid; gap: 12px; max-height: 420px; overflow: auto; }
+.ork-chat-msg { max-width: 92%; padding: 10px 12px; border-radius: 10px; background: var(--ork-surface-2, #f4f4f5); }
+.ork-chat-msg--human { margin-left: auto; background: var(--ork-accent-soft, #e8f0fe); }
+.ork-b24-agents-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+@media (max-width: 375px) {
+  .ork-intake-row__actions .workspace-button { flex: 1 1 45%; }
+  .ork-chat-send { width: 100%; }
+}

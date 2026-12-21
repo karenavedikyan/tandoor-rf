@@ -108,9 +108,33 @@
 
 События для ленты «Новое» пишутся в `tt_lk_notifications` с полем `claim_id` (этап пройден, закрытие, итог согласования по запросу человека, ответ эксперта). В бот MAX/Telegram уходит тот же текст через outbox `ork.claim.feed`: доставка только в рабочие часы получателя (`isWithinWorkHours`); вне графика сообщение ждёт начала рабочего дня. Повторное событие по той же рекламации заменяет неотправленное сообщение в очереди. Подробности: `lk-unified-bell.FLOWS.md`.
 
+## Блок 1 «Основа» (intake, вложения, чат)
+
+Сценарии: `ork-claim-intake-chat.FLOWS.md`.
+
+- `claim.created` дополнен: `title`, `description` (до 20000, `description_truncated`), `created_by`, `crm`, `attachments[]`, `intake`.
+- `claim.updated_by_human`: `intake_changes[]` (`filled` | `no_data` | `file_added`), актуальный `intake`.
+- `claim.chat_message`: `message`, `history`, `intake.missing`, `agent_code`.
+- PUT `/claims/:taskId`: `intake_flags`, `waiting_client`, `fields.client_contact`; пустые `client`/`manager`/`category` не затирают значения.
+- Ответ `409` `INTAKE_INCOMPLETE` при смене этапа с P1 без данных.
+- ЛК: `PATCH /api/ork/claims/:id/intake`, вложения, чат; агент: `GET/POST .../attachments`, `GET/POST .../chat`.
+
+Пример `intake_flags`:
+
+```json
+{ "photo": { "note": "нужна этикетка" } }
+```
+
+Пример `waiting_client`:
+
+```json
+{ "since_at": "2026-12-10T12:00:00+03:00", "note": "ждём фото этикетки" }
+```
+
 ## Тесты
 
 - `test/integration/ork-claims.test.ts` — критерии приёмки (мок MAX и вебхука).
+- `test/integration/ork-claim-intake-chat.test.ts` — intake, привязка агентов Б24 (нужен `TEST_DATABASE_URL`).
 - `test/integration/ork-agent-questions.test.ts` — вопросы агента (нужен `TEST_DATABASE_URL`).
 - `test/browser/ork-agent-questions.browser.test.ts` — UI карточки.
 - `test/unit/ork-format-validate.test.ts`.

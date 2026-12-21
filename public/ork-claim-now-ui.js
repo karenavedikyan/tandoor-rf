@@ -391,6 +391,20 @@
       });
     }
 
+    if (wait.kind === "client") {
+      var since = wait.due_at ? input.formatDayShort(wait.due_at) + " " + input.formatTimeShort(wait.due_at) : "";
+      return base({
+        state: "wait_client",
+        icon: "hourglass",
+        headline: "Ждём: клиент",
+        whatLine: wait.note || null,
+        noteLine: since
+          ? "Письмо отправлено " + since.trim() + ". Когда клиент ответит, агент заполнит данные и продолжит"
+          : "Когда клиент ответит, агент заполнит данные и продолжит",
+        idleNote: true,
+      });
+    }
+
     if (wait.kind === "approval" && wait.label) {
       var who = firstNameFromList(wait.label);
       return base({
