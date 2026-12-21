@@ -3,6 +3,19 @@
 
   var api = window.TandoorRf;
   var ORIGIN = window.location.origin;
+  if (api && !api.__lkBellPatched) {
+    var baseRequest = api.apiRequest.bind(api);
+    api.apiRequest = function (path, options) {
+      options = options || {};
+      return baseRequest(path, options).then(function (r) {
+        if (options.method && /^(POST|PUT|PATCH)$/i.test(options.method) && r.response.ok) {
+          window.dispatchEvent(new Event("tandoor:lk-bell-refresh"));
+        }
+        return r;
+      });
+    };
+    api.__lkBellPatched = true;
+  }
 
   var STAGING_UPLOAD_TIMEOUT_MS = 120000;
   var MESSENGER_INVITE_TIMEOUT_MS = 45000;

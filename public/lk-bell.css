@@ -1,0 +1,229 @@
+.lk-bell-host {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.lk-bell-btn {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--workspace-text, #1a1a1a);
+  cursor: pointer;
+}
+
+.lk-bell-btn:hover {
+  background: var(--workspace-surface-muted, rgba(0, 0, 0, 0.06));
+}
+
+.lk-bell-count {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  background: var(--workspace-accent, #2d8a5c);
+  color: #fff;
+}
+
+.lk-bell-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  z-index: 1200;
+}
+
+.lk-bell-panel {
+  position: fixed;
+  z-index: 1201;
+  display: flex;
+  flex-direction: column;
+  max-height: min(640px, calc(100vh - 100px));
+  width: 400px;
+  border-radius: 16px;
+  background: var(--workspace-surface, #fff);
+  color: var(--workspace-text, #1a1a1a);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.18);
+  overflow: hidden;
+}
+
+.lk-bell-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 12px 8px 16px;
+  flex-shrink: 0;
+}
+
+.lk-bell-panel__head h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.lk-bell-panel__icons {
+  display: flex;
+  gap: 4px;
+}
+
+.lk-bell-icon-btn {
+  width: 44px;
+  height: 44px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+}
+
+.lk-bell-scroll {
+  overflow: auto;
+  padding: 0 8px 12px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.lk-bell-group {
+  margin-top: 8px;
+}
+
+.lk-bell-group__title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 8px 4px;
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: none;
+}
+
+.lk-bell-group__title--act {
+  color: var(--workspace-accent, #2d8a5c);
+}
+
+.lk-bell-group__title--old {
+  opacity: 0.65;
+}
+
+.lk-bell-read-all {
+  border: none;
+  background: none;
+  color: var(--workspace-link, #2563eb);
+  font-size: 13px;
+  cursor: pointer;
+  min-height: 44px;
+  padding: 0 8px;
+}
+
+.lk-bell-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 36px 1fr auto;
+  gap: 10px;
+  align-items: start;
+  min-height: 64px;
+  padding: 10px 8px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+}
+
+.lk-bell-row:hover {
+  background: var(--workspace-surface-muted, rgba(0, 0, 0, 0.05));
+}
+
+.lk-bell-row--done .lk-bell-row__icon {
+  background: var(--workspace-accent-soft, rgba(45, 138, 92, 0.15));
+  color: var(--workspace-accent, #2d8a5c);
+}
+
+.lk-bell-row__icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--workspace-surface-muted, #eef0f2);
+  flex-shrink: 0;
+}
+
+.lk-bell-row__title {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.lk-bell-row__sub {
+  font-size: 13px;
+  opacity: 0.72;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+
+.lk-bell-row__time {
+  font-size: 12px;
+  opacity: 0.7;
+  white-space: nowrap;
+  padding-top: 2px;
+}
+
+.lk-bell-more {
+  width: 100%;
+  min-height: 44px;
+  border: none;
+  background: var(--workspace-surface-muted, rgba(0, 0, 0, 0.05));
+  border-radius: 12px;
+  margin-top: 4px;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.lk-bell-empty {
+  text-align: center;
+  padding: 24px 16px 8px;
+}
+
+.lk-bell-empty h3 {
+  margin: 8px 0 4px;
+  font-size: 17px;
+}
+
+.lk-bell-error {
+  padding: 16px;
+  text-align: center;
+}
+
+@media (max-width: 700px) {
+  .lk-bell-panel {
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    top: auto !important;
+    width: 100%;
+    max-height: min(86vh, calc(100vh - env(safe-area-inset-top, 0px)));
+    border-radius: 20px 20px 0 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+}
