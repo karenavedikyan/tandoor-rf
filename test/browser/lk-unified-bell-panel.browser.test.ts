@@ -5,31 +5,16 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { chromium, type Browser, type Page } from "playwright";
 import { createApp } from "../../src/server";
+import {
+  assertCabinetTheme,
+  assertDarkPanelBackground,
+  contrastRatio,
+  parseRgb,
+  primeCabinetTheme,
+} from "./helpers/cabinet-theme";
 
 const evidence =
   process.env.TANDOOR_BROWSER_SCREENSHOT_DIR ?? path.join("/opt/cursor/artifacts", "lk-unified-bell");
-
-function relativeLuminance(rgb: { r: number; g: number; b: number }): number {
-  const f = (c: number) => {
-    const v = c / 255;
-    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * f(rgb.r) + 0.7152 * f(rgb.g) + 0.0722 * f(rgb.b);
-}
-
-function contrastRatio(fg: { r: number; g: number; b: number }, bg: { r: number; g: number; b: number }): number {
-  const l1 = relativeLuminance(fg);
-  const l2 = relativeLuminance(bg);
-  const lighter = Math.max(l1, l2);
-  const darker = Math.min(l1, l2);
-  return (lighter + 0.05) / (darker + 0.05);
-}
-
-function parseRgb(css: string): { r: number; g: number; b: number } {
-  const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(css);
-  assert.ok(m, `rgb parse: ${css}`);
-  return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]) };
-}
 
 function buildRichFeed() {
   const fresh = Array.from({ length: 8 }, (_, i) => ({
@@ -192,10 +177,9 @@ describe("lk unified bell panel screenshots (local)", { concurrency: false }, ()
           viewport: { width, height: theme === "dark" ? 920 : 880 },
         });
         await mockApi(page, richFeed);
-        await page.addInitScript((t) => {
-          document.documentElement.setAttribute("data-theme", t);
-        }, theme);
+        await primeCabinetTheme(page, theme);
         await mountBell(page, baseUrl);
+        await assertCabinetTheme(page, theme);
         assert.equal(await page.locator("#lk-bell-btn").count(), 1);
         await page.locator(".lk-bell-btn").click();
         await page.locator(".lk-bell-group__title--act").waitFor();
@@ -207,8 +191,15 @@ describe("lk unified bell panel screenshots (local)", { concurrency: false }, ()
         assert.ok(fs.existsSync(shot));
         const accentCss = await page.locator(".lk-bell-group__title--act").evaluate((el) => getComputedStyle(el).color);
         const panelBg = await panel.evaluate((el) => getComputedStyle(el).backgroundColor);
-        const ratio = contrastRatio(parseRgb(accentCss), parseRgb(panelBg));
-        assert.ok(ratio >= 4.5, `contrast ${ratio} accent=${accentCss} bg=${panelBg}`);
+        const panelBgRgb = parseRgb(panelBg);
+        if (theme === "dark") {
+          assertDarkPanelBackground(panelBg);
+        }
+        const accentRatio = contrastRatio(parseRgb(accentCss), panelBgRgb);
+        assert.ok(accentRatio >= 4.5, `accent contrast ${accentRatio} accent=${accentCss} bg=${panelBg}`);
+        const titleCss = await page.locator(".lk-bell-row__title").first().evaluate((el) => getComputedStyle(el).color);
+        const textRatio = contrastRatio(parseRgb(titleCss), panelBgRgb);
+        assert.ok(textRatio >= 4.5, `text contrast ${textRatio} text=${titleCss} bg=${panelBg}`);
         assert.ok(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
         await page.keyboard.press("Escape");
         await page.waitForFunction(
@@ -227,15 +218,20 @@ describe("lk unified bell panel screenshots (local)", { concurrency: false }, ()
     it(`empty panel 375px ${theme}`, async () => {
       const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
       await mockApi(page, richFeed, true);
-      await page.addInitScript((t) => {
-        document.documentElement.setAttribute("data-theme", t);
-      }, theme);
+      await primeCabinetTheme(page, theme);
       await mountBell(page, baseUrl);
+      await assertCabinetTheme(page, theme);
       await page.locator(".lk-bell-btn").click();
       await page.getByText("Новых уведомлений нет.", { exact: true }).waitFor();
-      await page
-        .locator(".lk-bell-panel")
-        .screenshot({ path: path.join(evidence, `lk-bell-empty-375-${theme}.png`) });
+      const panel = page.locator(".lk-bell-panel");
+      const panelBg = await panel.evaluate((el) => getComputedStyle(el).backgroundColor);
+      if (theme === "dark") {
+        assertDarkPanelBackground(panelBg);
+        const emptyCss = await page.getByText("Новых уведомлений нет.", { exact: true }).evaluate((el) => getComputedStyle(el).color);
+        const textRatio = contrastRatio(parseRgb(emptyCss), parseRgb(panelBg));
+        assert.ok(textRatio >= 4.5, `empty text contrast ${textRatio}`);
+      }
+      await panel.screenshot({ path: path.join(evidence, `lk-bell-empty-375-${theme}.png`) });
       await page.close();
     });
   }

@@ -5,6 +5,13 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { chromium, type Browser, type Page } from "playwright";
 import { createApp } from "../../src/server";
+import {
+  assertCabinetTheme,
+  assertDarkPanelBackground,
+  contrastRatio,
+  parseRgb,
+  primeCabinetTheme,
+} from "./helpers/cabinet-theme";
 
 const SCREENSHOT_DIR = process.env.TANDOOR_BROWSER_SCREENSHOT_DIR ?? "/opt/cursor/artifacts/lk-unified-bell";
 
@@ -100,15 +107,22 @@ describe("lk unified bell browser", { concurrency: false }, () => {
     it(`opens empty panel (${theme})`, async () => {
       const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
       await mockEmployee(page);
-      await page.addInitScript((t) => {
-        document.documentElement.setAttribute("data-theme", t);
-      }, theme);
+      await primeCabinetTheme(page, theme);
       await mountBell(page, baseUrl);
+      await assertCabinetTheme(page, theme);
       assert.equal(await page.locator("#lk-bell-btn").count(), 1);
       await page.locator(".lk-bell-btn").click();
       await page.waitForSelector(".lk-bell-panel");
+      const panel = page.locator(".lk-bell-panel");
+      const panelBg = await panel.evaluate((el) => getComputedStyle(el).backgroundColor);
+      if (theme === "dark") {
+        assertDarkPanelBackground(panelBg);
+        const emptyCss = await page.getByText("Новых уведомлений нет.", { exact: true }).evaluate((el) => getComputedStyle(el).color);
+        const textRatio = contrastRatio(parseRgb(emptyCss), parseRgb(panelBg));
+        assert.ok(textRatio >= 4.5, `empty text contrast ${textRatio}`);
+      }
       const shot = path.join(SCREENSHOT_DIR, `lk-bell-empty-375-${theme}.png`);
-      await page.locator(".lk-bell-panel").screenshot({ path: shot });
+      await panel.screenshot({ path: shot });
       await page.keyboard.press("Escape");
       await page.close();
       assert.ok(fs.existsSync(shot));
