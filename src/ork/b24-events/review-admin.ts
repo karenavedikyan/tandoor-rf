@@ -50,7 +50,7 @@ export async function reprocessB24ReviewQueueTask(
     throw orkErrorForIneligibleAutoClaim(eligibility);
   }
 
-  const created = await createAutoClaimFromB24Task(pool, taskId, task, eligibility.staff);
+  const created = await createAutoClaimFromB24Task(pool, taskId, task, eligibility);
   if (!created) throw new OrkError(409, "CLAIM_EXISTS", "По этой задаче Б24 рекламация уже создана.");
 
   const resolved = await pool.query(

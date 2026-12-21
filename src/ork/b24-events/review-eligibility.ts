@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import { OrkError } from "../errors";
+import { loadIntakeCoordinatorB24UserId } from "../agents-b24-catalog";
 import { titleHasPretensionMarker } from "./parse";
 import { isOrkStaffB24Responsible, type OrkStaffB24Member } from "./staff";
 
@@ -8,7 +9,8 @@ type Db = Pool | PoolClient;
 export type B24AutoClaimIneligibleReason = "no_pretension_marker" | "no_responsible" | "executor_not_staff";
 
 export type B24AutoClaimEligibility =
-  | { eligible: true; staff: OrkStaffB24Member }
+  | { eligible: true; mode: "coordinator" }
+  | { eligible: true; mode: "staff"; staff: OrkStaffB24Member }
   | {
       eligible: false;
       reason: B24AutoClaimIneligibleReason;
@@ -26,6 +28,10 @@ export async function assessB24AutoClaimEligibility(
   db: Db,
   input: { title: string; responsibleB24Id: number | null },
 ): Promise<B24AutoClaimEligibility> {
+  const coordId = await loadIntakeCoordinatorB24UserId(db);
+  if (coordId && input.responsibleB24Id === coordId) {
+    return { eligible: true, mode: "coordinator" };
+  }
   const hasPret = titleHasPretensionMarker(input.title);
   if (!hasPret) {
     return {
@@ -52,7 +58,7 @@ export async function assessB24AutoClaimEligibility(
       showStaffSettingsHint: true,
     };
   }
-  return { eligible: true, staff };
+  return { eligible: true, mode: "staff", staff };
 }
 
 /** Same rejection rules as automatic reprocess (API wording unchanged). */

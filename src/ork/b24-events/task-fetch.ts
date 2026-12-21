@@ -21,6 +21,11 @@ export type FetchedB24Task = {
   responsibleId: number | null;
   createdAt: string | null;
   b24Url: string | null;
+  description: string;
+  createdById: number | null;
+  createdByName: string;
+  crm: unknown;
+  attachments: import("../agent-event-types").ClaimB24CommentAttachment[];
 };
 
 function taskRecord(result: unknown): Record<string, unknown> | null {
@@ -39,7 +44,10 @@ function parseResponsible(record: Record<string, unknown>): number | null {
 }
 
 export async function fetchB24Task(db: Db, taskId: number, claimId?: string | null): Promise<FetchedB24Task | null> {
-  const res = await orkB24CallWithRetries("tasks.task.get", { taskId, select: ["ID", "TITLE", "RESPONSIBLE_ID", "CREATED_DATE"] });
+  const res = await orkB24CallWithRetries("tasks.task.get", {
+    taskId,
+    select: ["ID", "TITLE", "RESPONSIBLE_ID", "CREATED_DATE", "DESCRIPTION", "CREATED_BY", "UF_CRM_TASK", "UF_TASK_WEBDAV_FILES"],
+  });
   if (!res.ok) {
     await notifyB24ReadFailure(db, { action: "tasks.task.get", taskId, claimId }, res.code);
     return null;
@@ -60,5 +68,21 @@ export async function fetchB24Task(db: Db, taskId: number, claimId?: string | nu
     config && responsibleId
       ? buildTaskPortalUrl(config.portalHost, portalPublic, String(taskId), String(responsibleId))
       : null;
-  return { taskId, title, responsibleId, createdAt, b24Url };
+  let description = "";
+  let createdById: number | null = null;
+  let createdByName = "";
+  let crm: unknown = null;
+  let attachments: FetchedB24Task["attachments"] = [];
+  try {
+    const { fetchB24TaskExtraFields } = await import("./task-attachments");
+    const extra = await fetchB24TaskExtraFields(db, taskId, record);
+    description = extra.description;
+    createdById = extra.createdById;
+    createdByName = extra.createdByName;
+    crm = extra.crm;
+    attachments = extra.attachments;
+  } catch {
+    await notifyB24ReadFailure(db, { action: "tasks.task.get.extra", taskId, claimId }, "EXTRA_FIELDS");
+  }
+  return { taskId, title, responsibleId, createdAt, b24Url, description, createdById, createdByName, crm, attachments };
 }
