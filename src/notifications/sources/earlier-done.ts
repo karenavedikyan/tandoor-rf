@@ -1,12 +1,10 @@
 import type { Pool } from "pg";
-import { loadOrkConfig } from "../../ork/config";
-import { adminTaskLkUrl } from "../../admin-tasks/messenger/presentation";
+import { adminTaskSourceLabel } from "./stored";
 import type { UnifiedNotificationRow } from "../types";
 import { earlierDoneId } from "../ids";
 
 export async function listEarlierDoneItems(pool: Pool, userId: string): Promise<UnifiedNotificationRow[]> {
   const since = new Date(Date.now() - 7 * 86400000);
-  const origin = loadOrkConfig().publicOrigin;
   const rows: UnifiedNotificationRow[] = [];
 
   const answered = await pool.query<{
@@ -108,9 +106,9 @@ export async function listEarlierDoneItems(pool: Pool, userId: string): Promise<
       source: "admin_task",
       kind: "admin_task",
       title: r.title,
-      subtitle: `Задача администратору · ${r.source}`,
+      subtitle: `Задача администратору · ${adminTaskSourceLabel(r.source)}`,
       at: r.done_at.toISOString(),
-      href: adminTaskLkUrl(origin, r.id),
+      href: `/admin/tasks?task=${encodeURIComponent(r.id)}`,
       state: "old",
       done: true,
     });

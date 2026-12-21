@@ -73,6 +73,19 @@ async function mock(page: Page, options: Mock = {}) {
       };
     } else if (path.startsWith("/api/access/notifications/")) {
       unread = 0; result = { ok: true };
+    } else if (path === "/api/notifications" || path === "/api/notifications/") {
+      result = {
+        serverNow: new Date().toISOString(),
+        counts: { act: 0, fresh: 1 },
+        act: [],
+        fresh: [{ id: "tan_tracker:lk:synthetic", source: "tan_tracker", kind: "event", title: "Тестовая передача",
+          subtitle: "Тан-трекер · «Без отправки»", at: "2026-11-12T09:00:00Z", href: "/tan-tracker", state: "new", done: false }],
+        earlier: [],
+        freshTotal: 1,
+        earlierTotal: 0,
+      };
+    } else if (path === "/api/notifications/read") {
+      result = { ok: true };
     } else if (path === "/api/tan-tracker/notifications") {
       result = { items: [{ id: "synthetic", title: "Тестовая передача", body: "Без отправки сообщений" }] };
     } else {
@@ -254,24 +267,23 @@ describe("header messenger settings (local synthetic API only)", { concurrency: 
     await page.close();
   });
 
-  it("keeps settings mounted in the tracker's separate bell when the feed refreshes", async () => {
+  it("keeps profile settings link in unified bell when the feed refreshes", async () => {
     const page = await browser.newPage();
     await mock(page);
     await page.goto(baseUrl + "/profile");
-    await page.locator("#an-bell").waitFor();
-    await page.addScriptTag({ url: baseUrl + "/tan-tracker-notifications.js" });
+    await page.addScriptTag({ url: baseUrl + "/lk-bell.js" });
     await page.evaluate(() => {
       const host = document.createElement("div");
       document.body.append(host);
-      (window as unknown as { mountTanTrackerNotifications: (el: HTMLElement) => void }).mountTanTrackerNotifications(host);
+      (window as unknown as { mountLkBell: (el: HTMLElement) => void }).mountLkBell(host);
     });
-    await page.locator("#tt-notif-bell").click();
-    const panel = page.locator("#tt-notif-panel");
-    await panel.getByRole("button", { name: "Подключить MAX", exact: true }).waitFor();
+    await page.locator("#lk-bell-btn").click();
+    const panel = page.locator(".lk-bell-panel");
     await panel.getByText("Тестовая передача", { exact: true }).waitFor();
-    await page.evaluate(() => window.dispatchEvent(new Event("tandoor:tt-notifications-refresh")));
-    assert.equal(await panel.locator(".mn-settings").count(), 1);
-    await panel.getByRole("button", { name: "Подключить Telegram", exact: true }).waitFor();
+    await panel.getByRole("link", { name: "Настройки каналов" }).waitFor();
+    await page.evaluate(() => window.dispatchEvent(new Event("tandoor:lk-bell-refresh")));
+    await panel.getByText("Тестовая передача", { exact: true }).waitFor();
+    assert.equal(await panel.getByRole("link", { name: "Настройки каналов" }).count(), 1);
     await page.close();
   });
 });
