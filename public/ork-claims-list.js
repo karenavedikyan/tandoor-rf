@@ -62,6 +62,7 @@
     fpGroupsOpen: false, fpFieldPick: null, fpSearch: "", docClickBound: false, colPopLayoutBound: false,
     saveViewOpen: null, selectedViewIdx: "",
     newClaimOpen: false, newClaimClientQ: "", newClaimClientPick: null, newClaimStatus: "",
+    viewMenuOpen: false,
   };
   var allRowsCache = [];
   var listCapabilities = { archive_actions: false, manage_deleted: false };
@@ -997,6 +998,15 @@
           (condCount ? '<span class="ork-cl-filtbtn__n">' + condCount + "</span>" : "") + "</button>";
         var viewToggle = '<div class="ork-cl-toggle"><button type="button" data-cl-view="list"' + (state.view === "list" ? ' class="ork-cl-toggle__on"' : "") +
           '>Список</button><button type="button" data-cl-view="summary"' + (state.view === "summary" ? ' class="ork-cl-toggle__on"' : "") + ">Сводка</button></div>";
+        var viewMenuInner = viewToggle + colsBtn + fsBtn;
+        var viewMenu = '<div class="ork-cl-view-menu-wrap"><button type="button" class="workspace-button workspace-button--secondary ork-cl-view-menu-btn" data-cl-view-menu aria-expanded="' +
+          (ui.viewMenuOpen ? "true" : "false") +
+          '" aria-haspopup="true">Вид ▾</button>' +
+          '<div class="ork-cl-view-menu' +
+          (ui.viewMenuOpen ? "" : " clients-hidden") +
+          '" data-cl-view-menu-panel role="menu">' +
+          viewMenuInner +
+          "</div></div>";
         var fsExitBtn = '<button type="button" class="ork-cl-exit" data-cl-fs-exit>Выйти <span class="ork-cl-exit__esc">Esc</span></button>';
         var fsBtn = '<button type="button" class="ork-cl-iconbtn ork-cl-toolbtn" data-cl-fs title="На весь экран" aria-label="На весь экран"><span class="ork-cl-iconbtn__ico ork-ico-fs" aria-hidden="true"></span><span class="ork-cl-iconbtn__txt">На весь экран</span></button>';
         var resetDotBtn = hasFilterActivity(state)
@@ -1017,10 +1027,10 @@
             '<div class="ork-cl-fs-row1">' +
             '<div class="ork-cl-fs-row1__search">' + searchBlock + "</div>" +
             '<div class="ork-cl-fs-row1__stats">' + statsLine + resetDotBtn + "</div>" +
-            '<div class="ork-cl-fs-row1__tools">' + filtBtn + colsBtnFs + viewToggle + fsExitBtn + "</div></div>" +
+            '<div class="ork-cl-fs-row1__tools">' + filtBtn + viewMenu + fsExitBtn + "</div></div>" +
             '<div class="ork-cl-fs-row2">' +
             '<div class="ork-cl-fs-row2__tabs"><div class="ork-cl-seg ork-cl-seg--tabs">' + tabSeg + "</div></div>" +
-            '<div class="ork-cl-fs-row2__chips">' + quickHtml + viewsBlock + "</div></div>" +
+            '<div class="ork-cl-fs-row2__chips">' + viewsBlock + "</div></div>" +
             (state.view === "summary" && summaryCtrls ? '<div class="ork-cl-fs-row3">' + summaryCtrls + "</div>" : "") +
             "</div>" +
             (data.truncated ? '<p class="ork-muted ork-cl-trunc">Показаны первые 3000</p>' : "") + "</div>";
@@ -1032,10 +1042,9 @@
             '<div class="ork-cl-bar1">' +
             '<div class="ork-cl-seg ork-cl-seg--tabs">' + tabSeg + "</div>" +
             '<div class="ork-cl-bar1__right">' + newBtn + searchBlock + filtBtn + "</div></div>" +
-            '<div class="ork-cl-bar2">' + quickHtml + viewsBlock + "</div>" +
             '<div class="' + bar3Cls + '">' +
-            '<div class="ork-cl-bar3__left">' + bar3Left + "</div>" +
-            '<div class="ork-cl-bar3__right">' + colsBtn + fsBtn + viewToggle + "</div></div>" +
+            '<div class="ork-cl-bar3__left">' + bar3Left + viewsBlock + "</div>" +
+            '<div class="ork-cl-bar3__right">' + viewMenu + "</div></div>" +
             condsRow +
             (data.truncated ? '<p class="ork-muted ork-cl-trunc">Показаны первые 3000</p>' : "") + "</div>";
         }
@@ -1515,6 +1524,12 @@
       return '<div class="ork-overlay" data-overlay="filters"><div class="ork-fp">' +
         '<div class="ork-fp__head"><h2>Фильтры</h2><button type="button" class="ork-fp__close" data-fp-close aria-label="Закрыть">×</button></div>' +
         '<div class="ork-fp__scroll">' +
+        '<div class="ork-fp-quick"><p class="ork-muted ork-fp-quick__title">Быстрые наборы</p><div class="ork-fp-quick__chips">' +
+        QUICK.map(function (q) {
+          var on = state.cond[q.id] === q.value ? " ork-chip--on" : "";
+          return '<button type="button" class="ork-chip' + on + '" data-cl-quick="' + esc(q.id) + '" data-cl-qval="' + esc(q.value) + '">' + esc(q.label) + "</button>";
+        }).join("") +
+        "</div></div>" +
         '<input class="field__input ork-fp-search" placeholder="Найти поле: клиент, фабрика, сумма" data-fp-search value="' + esc(ui.fpSearch || "") + '">' +
         (condLines ? '<div class="ork-fp-conds">' + condLines + "</div>" : '<p class="ork-muted ork-fp-empty">Условий пока нет. Добавьте поле, по которому нужно отобрать рекламации.</p>') +
         '<button type="button" class="ork-fp-addmain" data-fp-toggle>+ Добавить условие</button>' +
@@ -2135,6 +2150,14 @@
       root.querySelectorAll("[data-cl-view]").forEach(function (btn) {
         btn.addEventListener("click", function () { clearSelectedView(); state.view = btn.getAttribute("data-cl-view"); rerender(); });
       });
+      var viewMenuBtn = root.querySelector("[data-cl-view-menu]");
+      if (viewMenuBtn) {
+        viewMenuBtn.addEventListener("click", function (e) {
+          e.stopPropagation();
+          ui.viewMenuOpen = !ui.viewMenuOpen;
+          rerender();
+        });
+      }
       root.querySelectorAll("[data-cl-fs], [data-cl-fs-exit]").forEach(function (btn) {
         btn.addEventListener("click", function () { state.fs = btn.hasAttribute("data-cl-fs-exit") ? false : !state.fs; rerender(); });
       });
