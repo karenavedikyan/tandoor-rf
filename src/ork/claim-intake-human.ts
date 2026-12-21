@@ -129,6 +129,7 @@ export async function patchClaimIntakeByHuman(
     if (row.closed_at) throw new OrkError(409, "CLAIM_CLOSED", "Рекламация закрыта.");
     if (!canActOnClaimIntake(actor, row)) throw new OrkError(403, "FORBIDDEN", "Недостаточно прав.");
 
+    let { intake_no_data, intake_flags } = parseIntakeJsonFields(row.intake_no_data, row.intake_flags);
     const intakeBefore = computeClaimIntake(await loadClaimIntakeSource(db, claimId));
     const priorItem = intakeBefore.items.find((i) => i.key === key);
     const label = priorItem?.label ?? key;
@@ -136,12 +137,9 @@ export async function patchClaimIntakeByHuman(
       if (priorItem && (priorItem.state === "filled" || priorItem.state === "no_data")) {
         throw new OrkError(409, "INTAKE_STATE", "Поле уже заполнено или отмечено «Данных нет».");
       }
-    } else if (priorItem && priorItem.state === "filled" && priorItem.value_text && priorItem.value_text !== "—") {
+    } else if (body.no_data !== true && priorItem?.state === "filled" && !intake_flags[key]) {
       throw new OrkError(409, "INTAKE_STATE", "Поле уже заполнено.");
-    } else if (priorItem && priorItem.state === "no_data") {
-      throw new OrkError(409, "INTAKE_STATE", "Сначала снимите отметку «Данных нет» или заполните значение.");
     }
-    let { intake_no_data, intake_flags } = parseIntakeJsonFields(row.intake_no_data, row.intake_flags);
     let eventText: string;
     let intakeChange: Record<string, unknown>;
 
@@ -192,22 +190,30 @@ export async function patchClaimIntakeByHuman(
           JSON.stringify(intake_flags),
         ],
       );
-      eventText = `Данные рекламации: «${label}» заполнено: ${value.slice(0, 200)}`;
-      intakeChange = { key, action: "filled", value: value.slice(0, 500) };
-      await db.query(
+      eventText =
+        key === "contact"
+          ? `Данные рекламации: «${label}» заполнено.`
+          : `Данные рекламации: «${label}» заполнено: ${value.slice(0, 200)}`;
+      intakeChange = {
+        key,
+        action: "filled",
+        value: key === "contact" ? "[redacted]" : value.slice(0, 500),
+      };
+      const evIns = await db.query<{ id: string }>(
         `INSERT INTO ork_claim_events (claim_id, kind, text, actor_user_id, actor_label)
-         VALUES ($1::uuid, 'claim_intake_human', $2, $3::uuid, $4)`,
+         VALUES ($1::uuid, 'claim_intake_human', $2, $3::uuid, $4) RETURNING id::text`,
         [claimId, eventText, actor.userId, actor.fullName],
       );
       const intake = computeClaimIntake(await loadClaimIntakeSource(db, claimId));
       const settings = await loadOrkSettings(db);
       const manualMode = Boolean(row.manual_by);
       let outboxId: number | null = null;
+      const eventId = evIns.rows[0]?.id ?? String(Date.now());
       if (!manualMode && settings.executor === "agents") {
         const now = new Date();
         outboxId = await enqueueAgentEvent(
           db,
-          buildDeliveryId("intake", claimId, key, "fill"),
+          buildDeliveryId("intake", claimId, key, eventId),
           "claim.updated_by_human",
           intakeHumanWebhookPayload(row, claimId, actor, intakeChange, intake, now),
         );
@@ -223,19 +229,20 @@ export async function patchClaimIntakeByHuman(
       `UPDATE ork_claims SET intake_no_data = $2::jsonb, intake_flags = $3::jsonb, updated_at = NOW() WHERE id = $1::uuid`,
       [claimId, JSON.stringify(intake_no_data), JSON.stringify(intake_flags)],
     );
-    await db.query(
+    const evIns = await db.query<{ id: string }>(
       `INSERT INTO ork_claim_events (claim_id, kind, text, actor_user_id, actor_label)
-       VALUES ($1::uuid, 'claim_intake_human', $2, $3::uuid, $4)`,
+       VALUES ($1::uuid, 'claim_intake_human', $2, $3::uuid, $4) RETURNING id::text`,
       [claimId, eventText, actor.userId, actor.fullName],
     );
     const intake = computeClaimIntake(await loadClaimIntakeSource(db, claimId));
     const settings = await loadOrkSettings(db);
     let outboxId: number | null = null;
+    const eventId = evIns.rows[0]?.id ?? String(Date.now());
     if (!row.manual_by && settings.executor === "agents") {
       const now = new Date();
       outboxId = await enqueueAgentEvent(
         db,
-        buildDeliveryId("intake", claimId, key, "nodata"),
+        buildDeliveryId("intake", claimId, key, eventId),
         "claim.updated_by_human",
         intakeHumanWebhookPayload(row, claimId, actor, intakeChange, intake, now),
       );

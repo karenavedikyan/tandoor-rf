@@ -49,12 +49,13 @@ export async function putOrkB24Agent(
   const priorId = agent.rows[0].b24_user_id ? Number(agent.rows[0].b24_user_id) : null;
 
   if (b24UserId !== null) {
-    const taken = await pool.query<{ code: string; section: string }>(
-      `SELECT code, section FROM ork_agents WHERE b24_user_id = $1 AND code <> $2 LIMIT 1`,
+    const taken = await pool.query<{ code: string; title: string }>(
+      `SELECT code, title FROM ork_agents WHERE b24_user_id = $1 AND code <> $2 LIMIT 1`,
       [b24UserId, agentCode],
     );
     if (taken.rows[0]) {
-      throw new OrkError(409, "B24_USER_TAKEN", `Этот номер уже привязан к агенту «${taken.rows[0].code}».`);
+      const label = taken.rows[0].title?.trim() || taken.rows[0].code;
+      throw new OrkError(409, "B24_USER_TAKEN", `Этот номер уже привязан к агенту «${label}».`);
     }
     const lkName = await findLkUserConflictingB24Id(pool, b24UserId);
     if (lkName) {
@@ -92,16 +93,21 @@ export async function putOrkB24Agent(
     return { agent_code: agentCode, b24_user_id: b24UserId, b24_user_name: b24Name };
   }
 
+  if (priorId === null && agent.rows[0].b24_user_id === null) {
+    return { agent_code: agentCode, b24_user_id: null, b24_user_name: "" };
+  }
   await pool.query(
     `UPDATE ork_agents SET b24_user_id = NULL, b24_user_name = '', updated_at = NOW() WHERE code = $1 AND section = 'ork'`,
     [agentCode],
   );
-  await writeOrkAudit(pool, {
-    channel: "lk",
-    action: "b24.agent_unlinked",
-    actorUserId,
-    target: agentCode,
-    details: { prior_b24_user_id: priorId },
-  });
+  if (priorId !== null) {
+    await writeOrkAudit(pool, {
+      channel: "lk",
+      action: "b24.agent_unlinked",
+      actorUserId,
+      target: agentCode,
+      details: { prior_b24_user_id: priorId },
+    });
+  }
   return { agent_code: agentCode, b24_user_id: null, b24_user_name: "" };
 }

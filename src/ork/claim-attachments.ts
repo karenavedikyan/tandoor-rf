@@ -56,6 +56,7 @@ export async function insertB24ClaimAttachments(
   for (const a of attachments) {
     const fileId = Number(a.file_id);
     const b24Id = Number.isSafeInteger(fileId) && fileId > 0 ? fileId : null;
+    const byteSize = Math.min(Math.max(0, Number(a.size) || 0), 2147483647);
     await db.query(
       `INSERT INTO ork_claim_attachments (claim_id, source, b24_file_id, name, mime_type, byte_size, kind)
        VALUES ($1::uuid, $2, $3, $4, $5, $6, $7)
@@ -66,7 +67,7 @@ export async function insertB24ClaimAttachments(
         b24Id,
         a.name.slice(0, 255),
         a.mime.slice(0, 128),
-        a.size,
+        byteSize,
         b24KindToDb(a.kind),
       ],
     );
@@ -258,6 +259,11 @@ async function assertClaimAttachmentRouteView(
 }
 
 export async function orkClaimAttachmentUploadHandler(req: import("express").Request, res: Response): Promise<void> {
+  if (process.env.ORK_ENABLED !== "true") {
+    setNoStore(res);
+    res.status(404).json(apiError("NOT_FOUND", "Не найдено."));
+    return;
+  }
   const pool = getPool();
   if (!pool) {
     setNoStore(res);
@@ -282,8 +288,17 @@ export async function orkClaimAttachmentUploadHandler(req: import("express").Req
     await assertClaimAttachmentRouteView(pool, actor, claimId);
     const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.from([]);
     if (!buf.length) throw new OrkError(422, "VALIDATION_ERROR", "Пустой файл.");
-    const rawName = req.header("x-filename") ?? req.header("x-file-name") ?? "file";
-    const name = decodeURIComponent(String(rawName)).slice(0, 255);
+    const rawName = req.header("x-filename") ?? req.header("x-file-name");
+    if (!rawName || !String(rawName).trim()) {
+      throw new OrkError(400, "VALIDATION_ERROR", "Заголовок X-Filename обязателен.");
+    }
+    let name: string;
+    try {
+      name = decodeURIComponent(String(rawName)).trim().slice(0, 255);
+    } catch {
+      throw new OrkError(400, "VALIDATION_ERROR", "Некорректное имя файла в X-Filename.");
+    }
+    if (!name) throw new OrkError(400, "VALIDATION_ERROR", "Пустое имя файла.");
     const mime = String(req.header("content-type") ?? "application/octet-stream").slice(0, 128);
     const result = await uploadClaimAttachmentLk(pool, claimId, actor, { name, mime, content: buf });
     setNoStore(res);

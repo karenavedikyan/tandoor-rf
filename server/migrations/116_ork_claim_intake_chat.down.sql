@@ -1,3 +1,12 @@
+-- Сохраняем текст в журнале; для отката CHECK переводим в обычный комментарий.
+UPDATE ork_claim_events SET kind = 'comment' WHERE kind = 'claim_intake_human';
+
+DELETE FROM ork_agents a
+ WHERE a.code = 'coordinator'
+   AND a.section = 'ork'
+   AND a.responsibility = 'Вести претензию'
+   AND NOT EXISTS (SELECT 1 FROM ork_claims c WHERE c.current_agent_code = 'coordinator');
+
 ALTER TABLE ork_claim_events DROP CONSTRAINT IF EXISTS ork_claim_events_kind_check;
 ALTER TABLE ork_claim_events ADD CONSTRAINT ork_claim_events_kind_check
   CHECK (kind IN (

@@ -325,6 +325,20 @@ function maskIntakeForActor(intake: ClaimIntakeResult, hideContacts: boolean): C
   };
 }
 
+function maskClaimEventsForActor<T extends { kind: string; text: string }>(
+  events: T[],
+  hideContacts: boolean,
+): T[] {
+  if (!hideContacts) return events;
+  return events.map((e) => {
+    if (e.kind !== "claim_intake_human") return e;
+    if (/«Контакт клиента»/.test(e.text) && /заполнено:/.test(e.text)) {
+      return { ...e, text: e.text.replace(/заполнено:[\s\S]*$/, "заполнено.") };
+    }
+    return e;
+  });
+}
+
 async function inboxFor(pool: Pool, actor: OrkActor) {
   const r = await listOpenApprovalInboxForLkScreen(pool, actor.userId);
   const catalog = await loadOrkAgentTitleCatalog(pool);
@@ -1412,7 +1426,7 @@ export function createOrkLkRouter(): express.Router {
       stages: uiStages,
       manager_view: managerView,
       approvals: approvalRows,
-      events: events.rows,
+      events: maskClaimEventsForActor(events.rows, hideContacts),
       agent_question: agentQuestion,
       canComment:
         teamView ||

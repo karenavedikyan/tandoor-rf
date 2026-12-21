@@ -311,7 +311,7 @@ export function parseClaimInput(pathTaskId: string, body: unknown): ClaimInput {
     } else if (isObj(body.waiting_client)) {
       waitingClient = {
         since_at: dateTime(body.waiting_client.since_at, "waiting_client.since_at") ?? new Date().toISOString(),
-        note: str(body.waiting_client.note, "waiting_client.note", 300, { required: true }),
+        note: str(body.waiting_client.note, "waiting_client.note", 300, { required: false }),
       };
     } else {
       throw new OrkValidationError("waiting_client: объект или null.");
