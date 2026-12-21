@@ -3,9 +3,16 @@ import { loadOrkActor, type OrkActor } from "../../ork/access";
 import { canViewClaim } from "../../ork/claim-access";
 import { enrichClaimDrafts, firstDraftNeedingAction } from "../../ork/claim-draft-state";
 import { draftKindLabel } from "../../ork/format";
-import { listOpenAgentQuestionsForActor } from "../../ork/agent-questions-lk";
-import { listOpenApprovalInboxRows } from "../../ork/open-approval-inbox";
-import { userHasOpenApprovalOnClaimSql } from "../../ork/pending-approval-sql";
+import {
+  listDistinctOpenAgentQuestionClaimIds,
+  listOpenAgentQuestionsForActor,
+} from "../../ork/agent-questions-lk";
+import {
+  countDistinctOpenApprovalClaimsExcluding,
+  listOpenApprovalInboxRows,
+  OPEN_APPROVAL_INBOX_FROM,
+} from "../../ork/open-approval-inbox";
+import { openApprovalInboxPendingWhereSql, userHasOpenApprovalOnClaimSql } from "../../ork/pending-approval-sql";
 import type { UnifiedNotificationRow } from "../types";
 import { orkClaimActId } from "../ids";
 
@@ -106,8 +113,123 @@ async function listDraftActRows(pool: Pool, actor: OrkActor): Promise<UnifiedNot
   return rows;
 }
 
+async function countDraftActClaims(pool: Pool, actor: OrkActor, excluded: Set<string>): Promise<number> {
+  if (!canEditClaimDrafts(actor)) return 0;
+  const r = await pool.query<{
+    id: string;
+    lk_client_guid: string | null;
+    manager_b24_id: string | null;
+    drafts: unknown;
+    draft_decisions: unknown;
+  }>(
+    `SELECT c.id::text, c.lk_client_guid::text, c.manager_b24_id::text, c.drafts, c.draft_decisions
+       FROM ork_claims c
+      WHERE c.archived_at IS NULL AND c.deleted_at IS NULL AND c.closed_at IS NULL
+        AND c.manual_by IS NULL
+        AND jsonb_array_length(COALESCE(c.drafts, '[]'::jsonb)) > 0
+        AND (${userHasOpenApprovalOnClaimSql("c.id", 1)} OR c.responsible_user_id = $1::uuid)
+      ORDER BY c.updated_at DESC
+      LIMIT 30`,
+    [actor.userId],
+  );
+  if (!r.rows.length) return 0;
+  const claimIds = r.rows.map((row) => row.id);
+  const approvals = await pool.query<{
+    claim_id: string;
+    id: string;
+    action_code: string;
+    status: string;
+    draft_kind: string | null;
+    draft_text: string | null;
+  }>(
+    `SELECT claim_id::text, id, action_code, status, draft_kind, draft_text
+       FROM ork_approvals
+      WHERE claim_id = ANY($1::uuid[])
+      ORDER BY created_at`,
+    [claimIds],
+  );
+  const approvalsByClaim = new Map<string, typeof approvals.rows>();
+  for (const row of approvals.rows) {
+    const list = approvalsByClaim.get(row.claim_id) ?? [];
+    list.push(row);
+    approvalsByClaim.set(row.claim_id, list);
+  }
+  let n = 0;
+  for (const row of r.rows) {
+    if (excluded.has(row.id)) continue;
+    const claim = {
+      id: row.id,
+      lk_client_guid: row.lk_client_guid,
+      manager_b24_id: row.manager_b24_id,
+    };
+    if (!(await canViewClaim(pool, actor, claim))) continue;
+    const drafts = (row.drafts ?? []) as Array<{ kind: string; text: string }>;
+    const approvalRows = approvalsByClaim.get(row.id) ?? [];
+    const enriched = enrichClaimDrafts(drafts, approvalRows as never, row.draft_decisions as never);
+    const pending = firstDraftNeedingAction(enriched);
+    if (!pending || pending.linked_approval_id) continue;
+    n += 1;
+  }
+  return n;
+}
+
+async function distinctExpertActClaimIds(
+  pool: Pool,
+  userId: string,
+  excluded: Set<string>,
+): Promise<string[]> {
+  const params: unknown[] = [userId];
+  let extra = "";
+  if (excluded.size > 0) {
+    params.push([...excluded]);
+    extra = ` AND NOT (c.id = ANY($${params.length}::uuid[]))`;
+  }
+  const r = await pool.query<{ id: string }>(
+    `SELECT DISTINCT c.id::text AS id
+       FROM ork_claim_expert_requests r
+       JOIN ork_claims c ON c.id = r.claim_id
+      WHERE r.closed_at IS NULL AND r.expert_user_id = $1::uuid
+        AND c.archived_at IS NULL AND c.deleted_at IS NULL AND c.closed_at IS NULL${extra}`,
+    params,
+  );
+  return r.rows.map((row) => row.id);
+}
+
 export async function countOrkActItemsLight(pool: Pool, userId: string): Promise<number> {
-  return (await listOrkActItems(pool, userId)).length;
+  const actor = await loadOrkActor(pool, userId);
+  if (!actor) return 0;
+  const excluded = new Set<string>();
+  let total = 0;
+
+  for (const id of await listDistinctOpenAgentQuestionClaimIds(pool, actor)) {
+    excluded.add(id);
+    total += 1;
+  }
+
+  const approvalCount = await countDistinctOpenApprovalClaimsExcluding(pool, userId, [...excluded]);
+  total += approvalCount;
+  if (approvalCount > 0) {
+    const params: unknown[] = [userId];
+    let extra = "";
+    if (excluded.size > 0) {
+      params.push([...excluded]);
+      extra = ` AND NOT (c.id = ANY($${params.length}::uuid[]))`;
+    }
+    const apprIds = await pool.query<{ id: string }>(
+      `SELECT DISTINCT c.id::text AS id
+         ${OPEN_APPROVAL_INBOX_FROM}
+        WHERE ${openApprovalInboxPendingWhereSql(1)}${extra}`,
+      params,
+    );
+    for (const row of apprIds.rows) excluded.add(row.id);
+  }
+
+  const expertIds = await distinctExpertActClaimIds(pool, userId, excluded);
+  total += expertIds.length;
+  for (const id of expertIds) excluded.add(id);
+
+  total += await countDraftActClaims(pool, actor, excluded);
+  return total;
 }
 
 export async function listOrkActItems(pool: Pool, userId: string): Promise<UnifiedNotificationRow[]> {

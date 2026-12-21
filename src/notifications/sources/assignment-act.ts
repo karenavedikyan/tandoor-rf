@@ -107,5 +107,27 @@ export async function listAssignmentActItems(
 }
 
 export async function countAssignmentActItemsLight(pool: Pool, actor: AssignmentActor): Promise<number> {
-  return (await listAssignmentActItems(pool, actor)).length;
+  let n = 0;
+  if (actor.role === "coordinator") {
+    const pending = await pool.query<{ n: string }>(
+      `SELECT COUNT(*)::text AS n
+         FROM delegations d
+        WHERE d.status = 'pending_approval' OR EXISTS (
+          SELECT 1 FROM delegation_change_requests r
+           WHERE r.delegation_id = d.id AND r.status = 'pending_approval'
+        )`,
+    );
+    n += Number(pending.rows[0]?.n ?? 0);
+  }
+  if (actor.role === "manager") {
+    const reviews = await pendingAssignmentReviews(actor);
+    if (Number(reviews.count ?? 0) > 0 && reviews.assignmentId) n += 1;
+    const returned = await pool.query<{ n: string }>(
+      `SELECT COUNT(*)::text AS n FROM delegations d
+        WHERE d.delegator_user_id = $1::uuid AND d.status = 'draft' AND d.workflow_state = 'returned'`,
+      [actor.id],
+    );
+    n += Number(returned.rows[0]?.n ?? 0);
+  }
+  return n;
 }

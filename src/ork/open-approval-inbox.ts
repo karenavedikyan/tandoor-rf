@@ -64,11 +64,25 @@ export async function listOpenApprovalInboxForLkScreen(pool: Pool, userId: strin
 }
 
 export async function countDistinctOpenApprovalClaimsForUser(pool: Pool, userId: string): Promise<number> {
+  return countDistinctOpenApprovalClaimsExcluding(pool, userId, []);
+}
+
+export async function countDistinctOpenApprovalClaimsExcluding(
+  pool: Pool,
+  userId: string,
+  excludedClaimIds: string[],
+): Promise<number> {
+  const params: unknown[] = [userId];
+  let extra = "";
+  if (excludedClaimIds.length > 0) {
+    params.push(excludedClaimIds);
+    extra = ` AND NOT (c.id = ANY($${params.length}::uuid[]))`;
+  }
   const r = await pool.query<{ n: string }>(
     `SELECT COUNT(DISTINCT c.id)::text AS n
        ${OPEN_APPROVAL_INBOX_FROM}
-      WHERE ${openApprovalInboxPendingWhereSql(1)}`,
-    [userId],
+      WHERE ${openApprovalInboxPendingWhereSql(1)}${extra}`,
+    params,
   );
   return Number(r.rows[0]?.n ?? 0);
 }

@@ -16,6 +16,19 @@ type TransferActRow = {
   created_at: Date;
 };
 
+/** SQL: transfer is in «Ход за вами» for party (mirrors tanTrackerTransferActTitle). */
+export function tanTrackerActTransferWhereSql(partyParamRef: string): string {
+  return `t.deleted_at IS NULL AND t.general_archived_at IS NULL AND t.status <> 'obsolete'
+    AND (
+      (t.pending_party_id = ${partyParamRef} AND t.status NOT IN ('completed', 'obsolete'))
+      OR (
+        t.holder_party_id = ${partyParamRef}
+        AND t.pending_party_id IS NULL
+        AND t.status NOT IN ('completed', 'obsolete', 'delivered')
+      )
+    )`;
+}
+
 export async function queryTanTrackerActTransferRows(
   pool: Pool,
   authUser: UserDto,
@@ -28,9 +41,7 @@ export async function queryTanTrackerActTransferRows(
     `SELECT t.public_code, t.item_title, t.status, t.holder_party_id::text, t.pending_party_id::text,
             t.due_at, t.created_at
        FROM tt_transfers t
-      WHERE t.deleted_at IS NULL AND t.general_archived_at IS NULL
-        AND (t.holder_party_id = $1::uuid OR t.pending_party_id = $1::uuid)
-        AND t.status NOT IN ('obsolete')`,
+      WHERE ${tanTrackerActTransferWhereSql("$1::uuid")}`,
     [party.id],
   );
   const actorPartyId = party.id;
@@ -55,6 +66,12 @@ export async function countTanTrackerActItems(
   authUser: UserDto,
   access: AccessContext,
 ): Promise<number> {
-  const rows = await queryTanTrackerActTransferRows(pool, authUser, access);
-  return rows.length;
+  const user = resolveTanTrackerEffectiveUser(authUser, access);
+  const party = await findPartyByUserId(pool, user.id);
+  if (!party) return 0;
+  const res = await pool.query<{ n: string }>(
+    `SELECT COUNT(*)::text AS n FROM tt_transfers t WHERE ${tanTrackerActTransferWhereSql("$1::uuid")}`,
+    [party.id],
+  );
+  return Number(res.rows[0]?.n ?? 0);
 }

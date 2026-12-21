@@ -43,13 +43,13 @@
   }
 
   function iconClassFor(item) {
-    if (item.done) return "lk-bell-row__icon lk-bell-row__icon--done";
-    if (item.kind === "review") return "lk-bell-row__icon lk-bell-row__icon--review";
-    if (item.source === "ork") return "lk-bell-row__icon lk-bell-row__icon--ork";
-    if (item.source === "tan_tracker") return "lk-bell-row__icon lk-bell-row__icon--hand";
-    if (item.source === "admin_task") return "lk-bell-row__icon lk-bell-row__icon--admin";
-    if (item.source === "assignment") return "lk-bell-row__icon lk-bell-row__icon--assignment";
-    return "lk-bell-row__icon lk-bell-row__icon--hand";
+    if (item.done) return "lk-bell-row__icon ork-now__icon ork-now__icon--check";
+    if (item.kind === "review") return "lk-bell-row__icon ork-now__icon ork-now__icon--hourglass";
+    if (item.source === "ork") return "lk-bell-row__icon ork-now__icon ork-now__icon--bot";
+    if (item.source === "tan_tracker") return "lk-bell-row__icon ork-now__icon ork-now__icon--hand";
+    if (item.source === "admin_task") return "lk-bell-row__icon ork-now__icon ork-now__icon--archive";
+    if (item.source === "assignment") return "lk-bell-row__icon ork-now__icon ork-now__icon--hourglass";
+    return "lk-bell-row__icon ork-now__icon ork-now__icon--hand";
   }
 
   function mountLkBell(host) {
