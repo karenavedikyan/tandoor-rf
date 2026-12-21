@@ -8,6 +8,7 @@ import { textContainsOrkPublicationTag } from "../bitrix24/claims/ork-parser";
 import { ORK_EXPERT_CATEGORY_CODES, ORK_ROLES, type OrkRole } from "./format";
 import { isKnownOrkAgentCode, isKnownOrkClaimStage } from "./stage-catalog";
 import { isIntakeFieldKey, type WaitingClient } from "./claim-intake";
+import { OrkError } from "./errors";
 
 export class OrkValidationError extends Error {
   constructor(message: string) {
@@ -296,7 +297,7 @@ export function parseClaimInput(pathTaskId: string, body: unknown): ClaimInput {
     intakeFlagsReplace = true;
     if (!isObj(body.intake_flags)) throw new OrkValidationError("intake_flags: объект.");
     for (const [key, val] of Object.entries(body.intake_flags)) {
-      if (!isIntakeFieldKey(key)) throw new OrkValidationError(`intake_flags: неизвестный ключ ${key}.`);
+      if (!isIntakeFieldKey(key)) throw new OrkError(400, "VALIDATION_ERROR", `intake_flags: неизвестный ключ ${key}.`);
       if (!isObj(val)) throw new OrkValidationError(`intake_flags.${key}: объект.`);
       intakeFlags[key] = { note: str(val.note, `intake_flags.${key}.note`, 200) };
     }

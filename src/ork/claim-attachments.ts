@@ -2,13 +2,28 @@ import type { Response } from "express";
 import type { Pool, PoolClient } from "pg";
 import type { ClaimB24CommentAttachment } from "./agent-event-types";
 import { assertUploadFileAllowed } from "../kb/service";
+import { KbValidationError } from "../kb/errors";
+import { getPool } from "../db/pool";
+import { setNoStore } from "../http/no-store";
+import { apiError } from "../shared/errors";
 import { OrkError } from "./errors";
 import { streamB24FileToResponse } from "./b24-events/files";
 import { canActOnClaimIntake } from "./claim-intake-access";
 import { buildDeliveryId, deliverSoon, enqueueAgentEvent } from "./agent-webhook";
-import { assertClaimHumanMutationAllowed } from "./claim-lifecycle";
-import type { OrkActor } from "./access";
+import {
+  assertClaimHumanMutationAllowed,
+  canArchiveDeleteClaims,
+  canManageDeletedClaims,
+  claimIsArchived,
+  claimIsSoftDeleted,
+  isValidClaimUuid,
+  loadClaimLifecycleState,
+} from "./claim-lifecycle";
+import { loadOrkActor, type OrkActor } from "./access";
+import { canViewClaim } from "./claim-access";
+import { actorIsProjectExpert } from "./profile-roles";
 import { computeClaimIntake } from "./claim-intake";
+import { toMskIso } from "./format";
 import { loadClaimIntakeSource } from "./claim-intake-load";
 import { loadOrkSettings, withTx } from "./service";
 
@@ -140,8 +155,13 @@ export async function uploadClaimAttachmentLk(
   claimId: string,
   actor: OrkActor,
   file: { name: string; mime: string; content: Buffer },
-): Promise<{ id: string; intake: ReturnType<typeof computeClaimIntake> }> {
-  assertUploadFileAllowed(file.name, file.mime, file.content.length);
+): Promise<{ id: string; intake: ReturnType<typeof computeClaimIntake>; message: string }> {
+  try {
+    assertUploadFileAllowed(file.name, file.mime, file.content.length);
+  } catch (e) {
+    if (e instanceof KbValidationError) throw new OrkError(422, "VALIDATION_ERROR", e.message);
+    throw e;
+  }
   if (file.content.length > ORK_CLAIM_MAX_FILE_BYTES) {
     throw new OrkError(422, "VALIDATION_ERROR", "Файл слишком большой.");
   }
@@ -195,6 +215,10 @@ export async function uploadClaimAttachmentLk(
         claim_no: row.claim_no,
         claim_id: claimId,
         test_mode: row.test_mode,
+        author: { name: actor.fullName, user_id: actor.userId },
+        changes: [],
+        comment: null,
+        updated_at: toMskIso(new Date()),
         intake_changes: [{ key: "photo", action: "file_added", attachment_id: id, name: file.name }],
         intake,
       });
@@ -202,5 +226,78 @@ export async function uploadClaimAttachmentLk(
     return { id, intake, outboxId };
   });
   if (result.outboxId) deliverSoon(pool, result.outboxId);
-  return { id: result.id, intake: result.intake };
+  return {
+    id: result.id,
+    intake: result.intake,
+    message: `Данные рекламации: приложен файл ${file.name.slice(0, 120)}`,
+  };
+}
+
+async function assertClaimAttachmentRouteView(
+  pool: Pool,
+  actor: OrkActor,
+  claimId: string,
+): Promise<void> {
+  const r = await pool.query<{ id: string; lk_client_guid: string | null; manager_b24_id: string | null }>(
+    `SELECT id::text, lk_client_guid::text, manager_b24_id::text FROM ork_claims WHERE id = $1::uuid`,
+    [claimId],
+  );
+  const row = r.rows[0];
+  if (!row) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+  if (!(await canViewClaim(pool, actor, row))) {
+    if (actor.isOrkParticipant) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    throw new OrkError(403, "FORBIDDEN", "Претензия недоступна для вашей роли.");
+  }
+  const lifecycle = await loadClaimLifecycleState(pool, claimId);
+  if (lifecycle && claimIsSoftDeleted(lifecycle) && !canManageDeletedClaims(actor)) {
+    throw new OrkError(404, "claim_deleted", "Рекламация удалена.");
+  }
+  if (lifecycle && claimIsArchived(lifecycle) && actorIsProjectExpert(actor.orkRoles) && !canArchiveDeleteClaims(actor)) {
+    throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+  }
+}
+
+export async function orkClaimAttachmentUploadHandler(req: import("express").Request, res: Response): Promise<void> {
+  const pool = getPool();
+  if (!pool) {
+    setNoStore(res);
+    res.status(503).json(apiError("SERVICE_UNAVAILABLE", "Сервис недоступен."));
+    return;
+  }
+  const userId = (req as import("../access/middleware").AccessRequest).authUser?.id;
+  if (!userId) {
+    setNoStore(res);
+    res.status(401).json(apiError("UNAUTHORIZED", "Требуется вход."));
+    return;
+  }
+  const claimId = String(req.params.id ?? "").trim();
+  if (!isValidClaimUuid(claimId)) {
+    setNoStore(res);
+    res.status(422).json(apiError("VALIDATION_ERROR", "id: UUID рекламации."));
+    return;
+  }
+  try {
+    const actor = await loadOrkActor(pool, userId);
+    if (!actor) throw new OrkError(403, "FORBIDDEN", "Раздел недоступен.");
+    await assertClaimAttachmentRouteView(pool, actor, claimId);
+    const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.from([]);
+    if (!buf.length) throw new OrkError(422, "VALIDATION_ERROR", "Пустой файл.");
+    const rawName = req.header("x-filename") ?? req.header("x-file-name") ?? "file";
+    const name = decodeURIComponent(String(rawName)).slice(0, 255);
+    const mime = String(req.header("content-type") ?? "application/octet-stream").slice(0, 128);
+    const result = await uploadClaimAttachmentLk(pool, claimId, actor, { name, mime, content: buf });
+    setNoStore(res);
+    res.status(200).json(result);
+  } catch (error) {
+    setNoStore(res);
+    if (error instanceof KbValidationError) {
+      res.status(422).json(apiError("VALIDATION_ERROR", error.message));
+      return;
+    }
+    if (error instanceof OrkError) {
+      res.status(error.status).json(apiError(error.code, error.message));
+      return;
+    }
+    res.status(500).json(apiError("SERVICE_UNAVAILABLE", "Не удалось загрузить файл."));
+  }
 }

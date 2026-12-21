@@ -15,7 +15,31 @@ type PatchBody = { key?: string; value?: string; no_data?: boolean; reason?: str
 
 function valueMax(key: IntakeFieldKey): number {
   if (key === "defect" || key === "requirement") return 2000;
+  if (key === "contact") return 300;
   return 500;
+}
+
+function intakeHumanWebhookPayload(
+  row: { b24_task_id: string; claim_no: string; test_mode: boolean },
+  claimId: string,
+  actor: OrkActor,
+  intakeChange: Record<string, unknown>,
+  intake: ReturnType<typeof computeClaimIntake>,
+  now: Date,
+): Record<string, unknown> {
+  return {
+    event: "claim.updated_by_human",
+    claim_b24_task_id: Number(row.b24_task_id),
+    claim_no: row.claim_no,
+    claim_id: claimId,
+    test_mode: row.test_mode,
+    author: { name: actor.fullName, user_id: actor.userId },
+    changes: [],
+    comment: null,
+    updated_at: toMskIso(now),
+    intake_changes: [intakeChange],
+    intake,
+  };
 }
 
 function applyIntakeValue(
@@ -105,7 +129,18 @@ export async function patchClaimIntakeByHuman(
     if (row.closed_at) throw new OrkError(409, "CLAIM_CLOSED", "Рекламация закрыта.");
     if (!canActOnClaimIntake(actor, row)) throw new OrkError(403, "FORBIDDEN", "Недостаточно прав.");
 
-    const label = computeClaimIntake(await loadClaimIntakeSource(db, claimId)).items.find((i) => i.key === key)?.label ?? key;
+    const intakeBefore = computeClaimIntake(await loadClaimIntakeSource(db, claimId));
+    const priorItem = intakeBefore.items.find((i) => i.key === key);
+    const label = priorItem?.label ?? key;
+    if (body.no_data === true) {
+      if (priorItem && (priorItem.state === "filled" || priorItem.state === "no_data")) {
+        throw new OrkError(409, "INTAKE_STATE", "Поле уже заполнено или отмечено «Данных нет».");
+      }
+    } else if (priorItem && priorItem.state === "filled" && priorItem.value_text && priorItem.value_text !== "—") {
+      throw new OrkError(409, "INTAKE_STATE", "Поле уже заполнено.");
+    } else if (priorItem && priorItem.state === "no_data") {
+      throw new OrkError(409, "INTAKE_STATE", "Сначала снимите отметку «Данных нет» или заполните значение.");
+    }
     let { intake_no_data, intake_flags } = parseIntakeJsonFields(row.intake_no_data, row.intake_flags);
     let eventText: string;
     let intakeChange: Record<string, unknown>;
@@ -126,12 +161,18 @@ export async function patchClaimIntakeByHuman(
       const value = typeof body.value === "string" ? body.value.trim() : "";
       if (!value) throw new OrkError(422, "VALIDATION_ERROR", "Укажите значение.");
       if (value.length > valueMax(key)) throw new OrkError(422, "VALIDATION_ERROR", "Слишком длинное значение.");
+      const rowFields = (row.fields ?? {}) as Record<string, unknown>;
+      const filledBy =
+        rowFields.intake_filled_by && typeof rowFields.intake_filled_by === "object" && !Array.isArray(rowFields.intake_filled_by)
+          ? { ...(rowFields.intake_filled_by as Record<string, string>) }
+          : {};
+      filledBy[key] = actor.fullName;
       const merged = applyIntakeValue(key, value, {
         client_name: row.client_name,
         client_phone: row.client_phone,
         manager_name: row.manager_name,
         category: row.category,
-        fields: (row.fields ?? {}) as Record<string, unknown>,
+        fields: { ...rowFields, intake_filled_by: filledBy },
       });
       const cleared = mergeIntakeNoDataFlagClear(intake_no_data, intake_flags, key);
       intake_no_data = cleared.intake_no_data;
@@ -163,15 +204,13 @@ export async function patchClaimIntakeByHuman(
       const manualMode = Boolean(row.manual_by);
       let outboxId: number | null = null;
       if (!manualMode && settings.executor === "agents") {
-        outboxId = await enqueueAgentEvent(db, buildDeliveryId("intake", claimId, key, Date.now()), "claim.updated_by_human", {
-          event: "claim.updated_by_human",
-          claim_b24_task_id: Number(row.b24_task_id),
-          claim_no: row.claim_no,
-          claim_id: claimId,
-          test_mode: row.test_mode,
-          intake_changes: [intakeChange],
-          intake,
-        });
+        const now = new Date();
+        outboxId = await enqueueAgentEvent(
+          db,
+          buildDeliveryId("intake", claimId, key, "fill"),
+          "claim.updated_by_human",
+          intakeHumanWebhookPayload(row, claimId, actor, intakeChange, intake, now),
+        );
       }
       const message =
         intake.missing.length === 0
@@ -193,15 +232,13 @@ export async function patchClaimIntakeByHuman(
     const settings = await loadOrkSettings(db);
     let outboxId: number | null = null;
     if (!row.manual_by && settings.executor === "agents") {
-      outboxId = await enqueueAgentEvent(db, buildDeliveryId("intake", claimId, key, Date.now()), "claim.updated_by_human", {
-        event: "claim.updated_by_human",
-        claim_b24_task_id: Number(row.b24_task_id),
-        claim_no: row.claim_no,
-        claim_id: claimId,
-        test_mode: row.test_mode,
-        intake_changes: [intakeChange],
-        intake,
-      });
+      const now = new Date();
+      outboxId = await enqueueAgentEvent(
+        db,
+        buildDeliveryId("intake", claimId, key, "nodata"),
+        "claim.updated_by_human",
+        intakeHumanWebhookPayload(row, claimId, actor, intakeChange, intake, now),
+      );
     }
     const message =
       intake.missing.length === 0

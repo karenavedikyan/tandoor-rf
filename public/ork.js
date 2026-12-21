@@ -1202,7 +1202,7 @@
                   '">Отвязать</button>'
                 : "") +
               "</div>" +
-              '<span class="ork-status ork-b24-agent-status" role="alert"></span></div>";
+              '<span class="ork-status ork-b24-agent-status" role="alert"></span></div>';
           }
           return (
             '<li class="ork-b24-agent-row"><div class="ork-b24-agent-row__main"><div class="ork-b24-agent-row__title">' +
@@ -1250,6 +1250,10 @@
             .then(function () {
               editingCode = null;
               loadB24AgentsList(paint);
+              request("/api/ork/settings/connection-audit").then(function (r) {
+                settingsBundle.connectionAudit = (r && r.items) || [];
+                if (settingsTab === "journal") renderSettingsEditor();
+              }).catch(function () { /* ignore */ });
             })
             .catch(function (err) {
               if (st) st.textContent = (err && err.message) || "Не удалось сохранить.";
@@ -1267,6 +1271,10 @@
             .then(function () {
               editingCode = null;
               loadB24AgentsList(paint);
+              request("/api/ork/settings/connection-audit").then(function (r) {
+                settingsBundle.connectionAudit = (r && r.items) || [];
+                if (settingsTab === "journal") renderSettingsEditor();
+              }).catch(function () { /* ignore */ });
             })
             .catch(function (err) {
               if (st) st.textContent = (err && err.message) || "Не удалось отвязать.";
@@ -1843,7 +1851,7 @@
     return '<div class="ork-settings-layout">' +
       '<div class="ork-settings-main">' +
       renderExecutorCard(data) +
-      renderB24AgentsCard(canTech) +
+      renderB24AgentsCard(meCache && meCache.user && meCache.user.isAdmin) +
       '<section class="ork-settings-card"><h3 class="ork-h2">Доставка исполнителю</h3>' + readOnly +
       (canTech
         ? '<div class="ork-webhook-toolbar"><label class="ork-field"><span class="ork-field__label">Событие</span>' +
@@ -2037,7 +2045,7 @@
     if (settingsTab === "stages" && settingsBundle.stages) bindStagesEditor(el, settingsBundle.stages);
     if (settingsTab === "connection" && canAppr) {
       bindExecutorCard(el, data);
-      bindB24AgentsCard(el, canTech);
+      bindB24AgentsCard(el, meCache && meCache.user && meCache.user.isAdmin);
       bindAdminNotifyPanel(el, canTech);
       bindConnectionPanel(el, canTech);
     }
@@ -2614,6 +2622,7 @@
   var claimSectionOpen = {};
   var claimChatPollTimer = null;
   var claimChatAfterId = 0;
+  var claimChatLoadedFor = null;
   var claimAttachmentsCache = { claimId: null, items: [] };
   var claimHandoffUi = window.OrkClaimHandoffUi ? window.OrkClaimHandoffUi.initialState() : { step: "idle" };
   var claimLayoutMqBound = false;
@@ -3672,16 +3681,6 @@
         lines.push("Также ждём: " + x + ".");
       });
     }
-    if (c.stage === "P1" && data.intake && data.intake.missing && data.intake.missing.length) {
-      lines.push(
-        "Не хватает: " +
-          data.intake.missing
-            .map(function (m) {
-              return String(m.label || "").toLowerCase();
-            })
-            .join(", "),
-      );
-    }
     if (data.payment_hint && data.payment_hint_text) {
       var lead = "Не оплачивать подрядчику до решения по претензии.";
       var tail = data.payment_hint_text.indexOf(lead.replace(/\.$/, "")) === 0
@@ -3998,6 +3997,19 @@
     ) {
       actions = renderAgentQuestionActionsHtml(data, aq, pres, mobile);
     }
+    var intakeMissingHtml =
+      c.stage === "P1" && data.intake && data.intake.missing && data.intake.missing.length
+        ? '<p class="ork-now__intake-missing">' +
+          esc(
+            "Не хватает: " +
+              data.intake.missing
+                .map(function (m) {
+                  return String(m.label || "").toLowerCase();
+                })
+                .join(", "),
+          ) +
+          "</p>"
+        : "";
     var details = buildNowDetailLines(data, c, pres, mobile);
     if (
       aq &&
@@ -4030,6 +4042,7 @@
       bodyMain +
       approvalBlocks +
       handoffHtml +
+      intakeMissingHtml +
       noteHtml +
       (mobile && actions ? actions : "") +
       "</div>" +
@@ -4834,84 +4847,136 @@
       });
       thread.scrollTop = thread.scrollHeight;
     }
-    function refreshChat(appendOnly) {
-      if (!claimSectionOpen.chat) return Promise.resolve();
-      return request("/api/ork/claims/" + encodeURIComponent(c.id) + "/chat?after_id=" + (appendOnly ? claimChatAfterId : 0))
+    function updateChatSectionHead() {
+      var titleEl = root.querySelector('[data-claim-section="chat"] .ork-claim-section__title');
+      if (titleEl && window.OrkClaimSectionsUi) titleEl.textContent = window.OrkClaimSectionsUi.chatSummary(data.chat);
+    }
+    function scrollChatToBottom() {
+      var thread = root.querySelector("#ork-chat-thread");
+      if (thread) thread.scrollTop = thread.scrollHeight;
+    }
+    function paintChatPanel() {
+      var panel = root.querySelector("#ork-section-chat");
+      if (!panel || !window.OrkClaimChatUi) return;
+      var draft = "";
+      var prevInput = root.querySelector("#ork-chat-input");
+      if (prevInput) draft = prevInput.value || "";
+      panel.innerHTML = window.OrkClaimChatUi.renderChatSection(data, esc);
+      var inp = root.querySelector("#ork-chat-input");
+      if (inp && draft) inp.value = draft;
+      bindChatSendButton();
+      scrollChatToBottom();
+    }
+    function pollChatAppend() {
+      if (!claimSectionOpen.chat) return;
+      return request("/api/ork/claims/" + encodeURIComponent(c.id) + "/chat?after_id=" + claimChatAfterId)
         .then(function (r) {
-          data.chat_messages = appendOnly ? (data.chat_messages || []).concat(r.messages || []) : r.messages || [];
-          data.chat_responder = r.responder || data.chat_responder;
-          if (data.chat) {
-            data.chat.can_write = r.can_write;
+          if (r.messages && r.messages.length) {
+            appendChatDom(r.messages);
+            var last = r.messages[r.messages.length - 1];
+            if (last && data.chat) data.chat.last_author_kind = last.author_kind;
+            updateChatSectionHead();
           }
-          if (!appendOnly) {
-            var panel = root.querySelector("#ork-section-chat");
-            if (panel && window.OrkClaimChatUi) {
-              panel.innerHTML = window.OrkClaimChatUi.renderChatSection(data, esc);
-            }
-            bindClaimIntakeChatMedia(root, data);
-            return;
-          }
-          if (r.messages && r.messages.length) appendChatDom(r.messages);
         })
         .catch(function () { /* ignore poll errors */ });
     }
-    if (claimSectionOpen.chat) {
-      if (!data.chat_messages || !data.chat_messages.length) refreshChat(false);
-      else {
-        (data.chat_messages || []).forEach(function (m) {
-          if (m.id > claimChatAfterId) claimChatAfterId = m.id;
+    function loadChatInitial() {
+      if (claimChatLoadedFor === c.id) return;
+      claimChatLoadedFor = c.id;
+      return request("/api/ork/claims/" + encodeURIComponent(c.id) + "/chat?after_id=0")
+        .then(function (r) {
+          data.chat_messages = r.messages || [];
+          data.chat_responder = r.responder || data.chat_responder;
+          if (data.chat) data.chat.can_write = r.can_write;
+          claimChatAfterId = 0;
+          (data.chat_messages || []).forEach(function (m) {
+            if (m.id > claimChatAfterId) claimChatAfterId = m.id;
+          });
+          paintChatPanel();
+        })
+        .catch(function (err) {
+          claimChatLoadedFor = null;
+          var errBox = root.querySelector("#ork-chat-error");
+          if (errBox) errBox.textContent = (err && err.message) || "Не удалось загрузить чат.";
         });
-      }
-      claimChatPollTimer = setInterval(function () {
-        if (document.visibilityState !== "visible") return;
-        if (!claimSectionOpen.chat) return;
-        refreshChat(true);
-      }, 12000);
     }
-    var chatSend = root.querySelector("#ork-chat-send");
-    var chatInput = root.querySelector("#ork-chat-input");
-    if (chatSend && chatInput) {
+    function bindChatSendButton() {
+      var chatSend = root.querySelector("#ork-chat-send");
+      var chatInput = root.querySelector("#ork-chat-input");
+      if (!chatSend || chatSend.dataset.bound === "1") return;
+      chatSend.dataset.bound = "1";
       chatSend.addEventListener("click", function () {
-        var text = String(chatInput.value || "").trim();
+        var text = String((chatInput && chatInput.value) || "").trim();
+        var errBox = root.querySelector("#ork-chat-error");
         if (!text) {
-          chatInput.classList.add("ork-field--error");
+          if (chatInput) {
+            chatInput.classList.add("ork-field--error");
+            chatInput.setAttribute("aria-invalid", "true");
+          }
+          if (errBox) errBox.textContent = "Введите сообщение.";
           return;
         }
-        chatInput.classList.remove("ork-field--error");
+        if (chatInput) {
+          chatInput.classList.remove("ork-field--error");
+          chatInput.removeAttribute("aria-invalid");
+        }
+        if (errBox) errBox.textContent = "";
         chatSend.disabled = true;
         request("/api/ork/claims/" + encodeURIComponent(c.id) + "/chat", { method: "POST", body: { text: text } })
           .then(function () {
-            chatInput.value = "";
+            if (chatInput) chatInput.value = "";
+            data.chat = data.chat || {};
+            data.chat.count = (data.chat.count || 0) + 1;
+            data.chat.last_author_kind = "human";
+            updateChatSectionHead();
+            return pollChatAppend();
+          })
+          .then(function () {
             chatSend.disabled = false;
-            return refreshChat(false);
+            if (chatInput) chatInput.focus();
           })
           .catch(function (err) {
             chatSend.disabled = false;
-            showClaimToast((err && err.message) || "Не удалось отправить.");
+            if (errBox) errBox.textContent = (err && err.message) || "Не удалось отправить.";
           });
       });
     }
-    function uploadAttachment(file, done) {
-      var reader = new FileReader();
-      reader.onload = function () {
-        var dataUrl = String(reader.result || "");
-        var b64 = dataUrl.indexOf(",") >= 0 ? dataUrl.split(",")[1] : "";
-        request("/api/ork/claims/" + encodeURIComponent(c.id) + "/attachments", {
-          method: "POST",
-          body: { name: file.name, mime_type: file.type || "application/octet-stream", content_base64: b64 },
-        })
-          .then(function (res) {
-            if (res && res.message) showClaimToast(res.message);
-            return loadClaim();
-          })
-          .catch(function (err) {
-            showClaimToast((err && err.message) || "Не удалось загрузить файл.");
-          })
-          .finally(function () {
-            if (done) done();
+    if (claimSectionOpen.chat) {
+      if (!data.chat_messages || claimChatLoadedFor !== c.id) loadChatInitial();
+      else paintChatPanel();
+      claimChatPollTimer = setInterval(function () {
+        if (document.visibilityState !== "visible" || !claimSectionOpen.chat) return;
+        pollChatAppend();
+      }, 12000);
+    }
+    function uploadAttachment(file, statusEl) {
+      if (statusEl) statusEl.textContent = "Загрузка…";
+      return fetch(window.location.origin + "/api/ork/claims/" + encodeURIComponent(c.id) + "/attachments", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": file.type || "application/octet-stream",
+          "X-Filename": encodeURIComponent(file.name),
+        },
+        body: file,
+      })
+        .then(function (res) {
+          return res.json().then(function (body) {
+            if (!res.ok) {
+              var msg =
+                body && body.error && body.error.message ? body.error.message : "Не удалось загрузить файл.";
+              throw new Error(msg);
+            }
+            return body;
           });
-      };
-      reader.readAsDataURL(file);
+        })
+        .then(function (res) {
+          if (statusEl) statusEl.textContent = (res && res.message) || "Файл загружен.";
+          return loadClaim();
+        })
+        .catch(function (err) {
+          if (statusEl) statusEl.textContent = (err && err.message) || "Не удалось загрузить файл.";
+        });
     }
     var attachInput = root.querySelector("#ork-attach-file-input");
     var attachBtn = root.querySelector("#ork-attach-upload");
@@ -5296,7 +5361,11 @@
     function actionErr(err) {
       var el = document.getElementById("ork-action-status");
       var msg = (err && err.message) || "Ошибка";
-      if (el) el.textContent = msg;
+      if (el) {
+        el.textContent = msg;
+        el.classList.add("ork-status--wrap", "ork-action-status--alert");
+        el.setAttribute("role", "alert");
+      }
       if (err && err.code === "INTAKE_INCOMPLETE") showClaimFlash(msg);
     }
     var moreBtn = document.getElementById("ork-more-menu-btn");
@@ -6291,7 +6360,9 @@
           agent_work: data.agent_work,
           approvals: data.approvals,
           events: data.events,
-          mediaCount: c.media_count || 0,
+          mediaCount:
+            ((data.claim_attachments && data.claim_attachments.length) || 0) +
+            (((c.fields && c.fields.media) || []).length),
           claim: c,
           hasExpert: Boolean(data.open_expert_request),
           hasDrafts: hasDrafts,
@@ -6387,6 +6458,7 @@
       claimTimelineUiClaimId = c.id;
       stopClaimChatPoll();
       claimChatAfterId = 0;
+      claimChatLoadedFor = null;
       claimAttachmentsCache = { claimId: null, items: [] };
       claimTimelineTextExpanded = {};
       claimTimelineRouteGroupExpanded = {};

@@ -51,9 +51,7 @@ async function attachmentMeta(attachedId: string): Promise<ClaimB24CommentAttach
   const a = attached.result as Record<string, unknown> | null;
   const objectId = a?.OBJECT_ID ?? a?.objectId;
   if (objectId === null || objectId === undefined) return null;
-  const meta = await diskFileMeta(String(objectId));
-  if (!meta) return null;
-  return { ...meta, file_id: String(readField(a as Record<string, unknown>, ["ID", "id"]) ?? attachedId) };
+  return diskFileMeta(String(objectId));
 }
 
 export async function fetchB24TaskAttachments(

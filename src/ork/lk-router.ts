@@ -125,12 +125,11 @@ import { loadOrkClaimsList } from "./claims-list";
 import { getOrkB24Agents, putOrkB24Agent } from "./agents-b24-admin";
 import { patchClaimIntakeByHuman } from "./claim-intake-human";
 import { canActOnClaimIntake } from "./claim-intake-access";
-import { computeClaimIntake, intakeSectionSubtitle } from "./claim-intake";
+import { computeClaimIntake, intakeSectionSubtitle, type ClaimIntakeResult } from "./claim-intake";
 import { loadClaimIntakeSource } from "./claim-intake-load";
 import {
   listClaimAttachments,
   streamClaimAttachment,
-  uploadClaimAttachmentLk,
 } from "./claim-attachments";
 import { getClaimChatForLk, loadClaimChatSummary, postClaimChatByHuman } from "./claim-chat";
 import {
@@ -273,7 +272,13 @@ function handle(
         }
       } catch (error) {
         if (error instanceof OrkValidationError) return fail(res, 422, "VALIDATION_ERROR", error.message);
-        if (error instanceof OrkError) return fail(res, error.status, error.code, error.message);
+        if (error instanceof OrkError) {
+          setNoStore(res);
+          const payload = apiError(error.code, error.message) as { error: Record<string, unknown> };
+          if (error.details) Object.assign(payload.error, error.details);
+          res.status(error.status).json(payload);
+          return;
+        }
         throw error;
       }
     })().catch(next);
@@ -287,6 +292,37 @@ function isUuid(v: string): boolean {
 function parseClaimRouteId(id: string): string {
   if (!isValidClaimUuid(id)) throw new OrkValidationError("id: UUID рекламации.");
   return id;
+}
+
+async function resolveClaimForSubroute(pool: Pool, actor: OrkActor, claimId: string): Promise<void> {
+  const r = await pool.query<{ id: string; lk_client_guid: string | null; manager_b24_id: string | null }>(
+    `SELECT id::text, lk_client_guid::text, manager_b24_id::text FROM ork_claims WHERE id = $1::uuid`,
+    [claimId],
+  );
+  const row = r.rows[0];
+  if (!row) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+  if (!(await canViewClaim(pool, actor, row))) {
+    if (actor.isOrkParticipant) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    throw new OrkError(403, "FORBIDDEN", "Претензия недоступна для вашей роли.");
+  }
+  const lifecycle = await loadClaimLifecycleState(pool, claimId);
+  if (lifecycle && claimIsSoftDeleted(lifecycle) && !canManageDeletedClaims(actor)) {
+    throw new OrkError(404, "claim_deleted", "Рекламация удалена.");
+  }
+  if (lifecycle && claimIsArchived(lifecycle) && actorIsProjectExpert(actor.orkRoles) && !canArchiveDeleteClaims(actor)) {
+    throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+  }
+}
+
+function maskIntakeForActor(intake: ClaimIntakeResult, hideContacts: boolean): ClaimIntakeResult {
+  if (!hideContacts) return intake;
+  return {
+    ...intake,
+    items: intake.items.map((item) =>
+      item.key === "contact" ? { ...item, value_text: "скрыт" } : item,
+    ),
+    missing: intake.missing.map((m) => (m.key === "contact" ? { ...m, note: null } : m)),
+  };
 }
 
 async function inboxFor(pool: Pool, actor: OrkActor) {
@@ -1209,7 +1245,13 @@ export function createOrkLkRouter(): express.Router {
           })
         : null;
     const intakeSource = await loadClaimIntakeSource(pool, id);
-    const intake = computeClaimIntake(intakeSource);
+    const hideContacts = !canSeeClientContacts(actor);
+    let intake = maskIntakeForActor(computeClaimIntake(intakeSource), hideContacts);
+    if (hideContacts && claim.fields && typeof claim.fields === "object") {
+      const f = { ...(claim.fields as Record<string, unknown>) };
+      if (f.client_contact) f.client_contact = "";
+      claim.fields = f;
+    }
     const can_edit_intake = canActOnClaimIntake(actor, {
       responsible_user_id: claim.responsible_user_id as string | null,
       closed_at: claim.closed_at as Date | null,
@@ -1887,60 +1929,31 @@ export function createOrkLkRouter(): express.Router {
 
   router.get("/claims/:id/attachments", handle(async ({ pool, actor, req }) => {
     const id = parseClaimRouteId(String(req.params.id));
-    const cv = await pool.query<{ lk_client_guid: string | null; manager_b24_id: string | null }>(
-      `SELECT lk_client_guid::text, manager_b24_id::text FROM ork_claims WHERE id = $1::uuid`,
-      [id],
-    );
-    if (!cv.rows[0] || !(await canViewClaim(pool, actor, { id, ...cv.rows[0] }))) {
-      throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
-    }
+    await resolveClaimForSubroute(pool, actor, id);
     return { items: await listClaimAttachments(pool, id) };
-  }));
+  }, { orkMemberOnly: false }));
 
   router.get("/claims/:id/attachments/:attId", handle(async ({ pool, actor, req, res }) => {
     const id = parseClaimRouteId(String(req.params.id));
-    const cv = await pool.query<{ lk_client_guid: string | null; manager_b24_id: string | null }>(
-      `SELECT lk_client_guid::text, manager_b24_id::text FROM ork_claims WHERE id = $1::uuid`,
-      [id],
-    );
-    if (!cv.rows[0] || !(await canViewClaim(pool, actor, { id, ...cv.rows[0] }))) {
-      throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
-    }
+    await resolveClaimForSubroute(pool, actor, id);
     await streamClaimAttachment(pool, id, String(req.params.attId), res);
     return null;
-  }));
-
-  router.post("/claims/:id/attachments", handle(async ({ pool, actor, req }) => {
-    const id = parseClaimRouteId(String(req.params.id));
-    const body = (req.body ?? {}) as { name?: string; mime_type?: string; content_base64?: string };
-    const name = typeof body.name === "string" ? body.name.trim() : "";
-    const mime = typeof body.mime_type === "string" ? body.mime_type.trim() : "";
-    const b64 = typeof body.content_base64 === "string" ? body.content_base64.trim() : "";
-    if (!name || !mime || !b64) throw new OrkValidationError("name, mime_type, content_base64 обязательны.");
-  const content = Buffer.from(b64, "base64");
-    if (!content.length) throw new OrkValidationError("Пустой файл.");
-    return uploadClaimAttachmentLk(pool, id, actor, { name, mime, content });
-  }));
+  }, { orkMemberOnly: false }));
 
   router.get("/claims/:id/chat", handle(async ({ pool, actor, req }) => {
     const id = parseClaimRouteId(String(req.params.id));
-    const cv = await pool.query<{ lk_client_guid: string | null; manager_b24_id: string | null }>(
-      `SELECT lk_client_guid::text, manager_b24_id::text FROM ork_claims WHERE id = $1::uuid`,
-      [id],
-    );
-    if (!cv.rows[0] || !(await canViewClaim(pool, actor, { id, ...cv.rows[0] }))) {
-      throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
-    }
+    await resolveClaimForSubroute(pool, actor, id);
     const afterRaw = typeof req.query.after_id === "string" ? Number(req.query.after_id) : 0;
-    const afterId = Number.isFinite(afterRaw) && afterRaw > 0 ? afterRaw : 0;
+    const afterId = Number.isFinite(afterRaw) && afterRaw > 0 ? Math.floor(afterRaw) : 0;
     return getClaimChatForLk(pool, id, actor, afterId);
-  }));
+  }, { orkMemberOnly: false }));
 
   router.post("/claims/:id/chat", handle(async ({ pool, actor, req }) => {
     const id = parseClaimRouteId(String(req.params.id));
+    await resolveClaimForSubroute(pool, actor, id);
     const text = typeof (req.body as { text?: string })?.text === "string" ? (req.body as { text: string }).text : "";
     return postClaimChatByHuman(pool, id, actor, text);
-  }));
+  }, { orkMemberOnly: false }));
 
   router.post("/admin/b24-review/:taskId/dismiss", handle(async ({ pool, actor, req }) => {
     const taskId = Number(req.params.taskId);

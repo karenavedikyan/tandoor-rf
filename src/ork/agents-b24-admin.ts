@@ -70,8 +70,14 @@ export async function putOrkB24Agent(
     }
     const users = Array.isArray(userGet.result) ? userGet.result : userGet.result ? [userGet.result] : [];
     const rec = users[0] as Record<string, unknown> | undefined;
-    const nameParts = [rec?.NAME, rec?.LAST_NAME].filter(Boolean).map(String);
+    if (!rec) {
+      throw new OrkError(404, "B24_USER_NOT_FOUND", "Сотрудник не найден в Битрикс24.");
+    }
+    const nameParts = [rec.NAME, rec.LAST_NAME].filter(Boolean).map(String);
     const b24Name = nameParts.join(" ").trim().slice(0, 200);
+    if (!b24Name) {
+      throw new OrkError(404, "B24_USER_NOT_FOUND", "Сотрудник не найден в Битрикс24.");
+    }
     await pool.query(
       `UPDATE ork_agents SET b24_user_id = $2, b24_user_name = $3, updated_at = NOW() WHERE code = $1 AND section = 'ork'`,
       [agentCode, b24UserId, b24Name],

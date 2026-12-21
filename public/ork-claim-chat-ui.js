@@ -22,12 +22,15 @@
     var lifecycle = data.lifecycle_mode;
     var messages = data.chat_messages || [];
     var responder = data.chat_responder || {};
-    var head =
-      '<p class="ork-muted">Отвечает: ' +
-      esc(responder.title || "агент") +
-      ", агент этапа «" +
-      esc(responder.stage_title || "") +
-      "».</p>";
+    var head = "";
+    if (!manual) {
+      head =
+        '<p class="ork-muted">Отвечает: ' +
+        esc(responder.title || "агент") +
+        ", агент этапа «" +
+        esc(responder.stage_title || "") +
+        "».</p>";
+    }
     var list;
     if (messages.length) {
       var prevStage = "";
@@ -42,7 +45,19 @@
             }
             if (m.stage_title) prevStage = m.stage_title;
             var side = m.author_kind === "human" ? "ork-chat-msg--human" : "ork-chat-msg--agent";
-            var when = m.created_at ? new Date(m.created_at).toLocaleString("ru-RU") : "";
+            var when = "";
+            if (m.created_at) {
+              var cd = new Date(m.created_at);
+              when = Number.isNaN(cd.getTime())
+                ? ""
+                : cd.toLocaleString("ru-RU", {
+                    timeZone: "Europe/Moscow",
+                    day: "2-digit",
+                    month: "2-digit",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  });
+            }
             return (
               dividers +
               '<div class="ork-chat-msg ' +
@@ -59,23 +74,26 @@
           })
           .join("") +
         "</div>";
+    } else if (canWrite) {
+      list =
+        '<p class="ork-muted">Сообщений пока нет. Напишите агенту, если нужно что-то уточнить, поправить или подтолкнуть.</p>';
     } else {
-      list = "<p class=\"ork-muted\">Сообщений пока нет.</p>";
+      list = "";
     }
     var composer = "";
     if (manual) {
       composer = '<p class="ork-muted">Рекламацию ведут вручную, агент не подключён.</p>';
     } else if (lifecycle !== "active" || closed) {
-      composer =
-        '<p class="ork-muted">Рекламация закрыта. ' +
-        (messages.length ? "Переписка сохранена." : "Переписки с агентом не было.") +
-        "</p>";
+      composer = messages.length
+        ? '<p class="ork-muted">Рекламация закрыта. Переписка сохранена.</p>'
+        : '<p class="ork-muted">Рекламация закрыта. Переписки с агентом не было.</p>';
     } else if (canWrite) {
       composer =
         '<label class="ork-field"><span class="ork-field__label">Сообщение агенту</span>' +
         '<textarea class="field__input ork-chat-input" id="ork-chat-input" rows="3" maxlength="4000"></textarea></label>' +
         '<button type="button" class="workspace-button workspace-button--primary ork-chat-send" id="ork-chat-send">Отправить</button>' +
-        '<p class="ork-muted">Агент ответит здесь. Клиенту и фабрике он ничего не отправит без согласования.</p>';
+        '<p class="ork-muted">Агент ответит здесь. Клиенту и фабрике он ничего не отправит без согласования.</p>' +
+        '<p class="ork-inline-error" id="ork-chat-error" role="alert"></p>';
     } else {
       composer =
         '<p class="ork-muted">Писать агенту могут ответственный этапа, координатор и администратор.</p>';

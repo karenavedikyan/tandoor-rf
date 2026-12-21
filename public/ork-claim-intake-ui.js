@@ -33,12 +33,14 @@
         var st = intakeFieldStateLabel(item);
         var meta = "";
         if (item.state === "missing") {
-          if (waiting && waiting.note) meta = "Запрошено у клиента.";
-          else if (item.note) meta = item.note;
-          else meta = "Агент собирает данные.";
+          var parts = [];
+          if (item.note) parts.push(item.note);
+          if (waiting && waiting.note) parts.push("Запрошено у клиента.");
+          else if (!item.note) parts.push("Агент собирает данные.");
+          meta = parts.join(" ");
         }
         if (item.state === "no_data" && item.no_data) {
-          meta = "Данных нет: " + item.no_data.reason + " · " + item.no_data.by_name;
+          meta = item.no_data.reason + " · " + item.no_data.by_name;
         }
         var actions = "";
         if (canEdit && item.state === "missing") {
@@ -63,7 +65,13 @@
           esc(item.state) +
           '" aria-hidden="true"></span><div class="ork-intake-row__text"><div class="ork-intake-row__name">' +
           esc(item.label) +
-          (st ? ' <span class="ork-intake-tag">' + esc(st) + "</span>" : "") +
+          (st
+            ? ' <span class="ork-intake-tag' +
+              (item.state === "missing" ? " ork-intake-tag--missing" : "") +
+              '">' +
+              esc(st) +
+              "</span>"
+            : "") +
           '</div><div class="ork-intake-row__value">' +
           esc(item.value_text) +
           "</div>" +

@@ -1174,8 +1174,16 @@
       if (row.repeat) tagParts.push('<span class="ork-cl-lbl ork-cl-lbl--repeat">ПОВТОР</span>');
       if (row.expert === "Да") tagParts.push('<span class="ork-cl-lbl">ЭКСПЕРТ</span>');
       var tags = tagParts.join("");
-      return '<div class="ork-cl-client"><span class="ork-cl-client__line"><strong class="ork-cl-client__name">' + esc(row.client) + "</strong>" +
-        (tags ? '<span class="ork-cl-tags">' + tags + "</span>" : "") + "</span></div>";
+      var sub = row.b24_task_title ? '<div class="ork-cl-meta">Задача Битрикс24: ' + esc(row.b24_task_title) + "</div>" : "";
+      return (
+        '<div class="ork-cl-client"><span class="ork-cl-client__line"><strong class="ork-cl-client__name">' +
+        esc(row.client) +
+        "</strong>" +
+        (tags ? '<span class="ork-cl-tags">' + tags + "</span>" : "") +
+        "</span>" +
+        sub +
+        "</div>"
+      );
     },
     stageCell: function (esc, row) {
       var code = row.stage || "";
@@ -1252,6 +1260,13 @@
       var turnHtml = turnParts.length ? esc(turnParts.join(" · ")) : "";
       if (waitLine) {
         turnHtml += (turnHtml ? "<br>" : "") + '<span class="ork-cl-meta ork-cl-meta--wait">' + esc(waitLine) + "</span>";
+      }
+      if (row.intake_missing_label) {
+        turnHtml +=
+          (turnHtml ? "<br>" : "") +
+          '<span class="ork-cl-meta ork-cl-meta--intake-missing">' +
+          esc(row.intake_missing_label) +
+          "</span>";
       }
       var meta = cols.indexOf("claim") >= 0 ? claimMetaLineHtml(esc, fmtRub, row) : "";
       return (

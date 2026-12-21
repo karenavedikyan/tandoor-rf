@@ -11,7 +11,8 @@ import { claimLkUrl, withTx } from "./service";
 import { toMskIso } from "./format";
 import { orkStageTitle, resolveOrkAgentTitle, defaultAgentCodeForStage } from "./stage-catalog";
 import { loadOrkAgentTitleCatalog } from "./agents-catalog";
-import { notifyClaimLkFeedEventToUser } from "./claim-lk-notify";
+import { notifyClaimLkBellOnlyToUser } from "./claim-lk-notify";
+import { ORK_CLAIM_CHAT_AGENT_EVENT, orkClaimLkBody } from "./claim-lk-event-types";
 
 type Db = Pool | PoolClient;
 
@@ -258,17 +259,14 @@ export async function postClaimChatByAgent(
       notifyUserId = lastHuman.rows[0]?.author_user_id ?? null;
     }
     if (notifyUserId) {
-      await notifyClaimLkFeedEventToUser(db, {
+      await notifyClaimLkBellOnlyToUser(db, {
         recipientUserId: notifyUserId,
         claimId: row.id,
-        claimNo: row.claim_no,
-        clientName: row.client_name,
-        testMode: row.test_mode,
         title: `Агент ответил в чате · Рекламация №${row.claim_no} · ${row.client_name || "клиент"}`,
+        body: orkClaimLkBody(row.claim_no, row.client_name),
         actorUserId: null,
         idempotencyKey: `ork:claim:chat:${row.id}:${messageId}`,
-        eventType: "ork_claim_chat_agent",
-        outboxEventKey: `ork:claim:chat:${messageId}`,
+        eventType: ORK_CLAIM_CHAT_AGENT_EVENT,
       });
     }
     return { id: messageId };

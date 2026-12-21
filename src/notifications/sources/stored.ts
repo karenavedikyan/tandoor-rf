@@ -53,11 +53,13 @@ export async function listStoredFreshAndEarlier(
     const isOrk = row.event_type.startsWith("ork.") || row.claim_id != null;
     const source = isOrk ? "ork" : "tan_tracker";
     const href =
-      row.claim_id != null
-        ? `/ork/claims/${row.claim_id}`
-        : row.transfer_id
-          ? `/tan-tracker#?tt_screen=detail&tt_id=${encodeURIComponent(row.transfer_id)}`
-          : "/tan-tracker";
+      row.claim_id != null && row.event_type === "ork.claim.chat_agent"
+        ? `/ork/claims/${row.claim_id}?pane=chat`
+        : row.claim_id != null
+          ? `/ork/claims/${row.claim_id}`
+          : row.transfer_id
+            ? `/tan-tracker#?tt_screen=detail&tt_id=${encodeURIComponent(row.transfer_id)}`
+            : "/tan-tracker";
     const subtitle = isOrk
       ? row.body.split("\n")[0]?.slice(0, 160) || "Рекламация"
       : `Тан-трекер · «${row.body.slice(0, 80)}»`;

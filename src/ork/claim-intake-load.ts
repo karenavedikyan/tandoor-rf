@@ -28,6 +28,11 @@ export async function loadClaimIntakeSource(db: Db, claimId: string): Promise<Cl
   );
   const attachment_kinds = new Set(kinds.rows.map((k) => k.kind));
   const fields = (row.fields ?? {}) as Record<string, unknown>;
+  const filledRaw = fields.intake_filled_by;
+  const filled_by =
+    filledRaw && typeof filledRaw === "object" && !Array.isArray(filledRaw)
+      ? (filledRaw as Partial<Record<string, string | null>>)
+      : undefined;
   const media = fields.media;
   const has_media_links = Array.isArray(media) && media.length > 0;
   return {
@@ -38,6 +43,7 @@ export async function loadClaimIntakeSource(db: Db, claimId: string): Promise<Cl
     fields,
     intake_no_data,
     intake_flags,
+    filled_by,
     attachment_kinds,
     has_media_links,
     closed: Boolean(row.closed_at),
