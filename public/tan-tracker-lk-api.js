@@ -4,6 +4,11 @@
   var api = window.TandoorRf;
   var ORIGIN = window.location.origin;
 
+  function notifyLkBellRefresh() {
+    if (typeof window.refreshLkBell === "function") void window.refreshLkBell();
+    else window.dispatchEvent(new Event("tandoor:lk-bell-refresh"));
+  }
+
   var STAGING_UPLOAD_TIMEOUT_MS = 120000;
   var MESSENGER_INVITE_TIMEOUT_MS = 45000;
 
@@ -228,6 +233,7 @@
           var publicCode = result.data.publicCode;
           if (result.data.bootstrap) {
             window.TanTrackerPrototype.hydrateFromServer(result.data.bootstrap);
+            notifyLkBellRefresh();
             return { publicCode: publicCode, refreshFailed: false };
           }
           if (result.data.refreshRequired) {
@@ -256,6 +262,7 @@
         .then(function (result) {
           if (result.response.status === 200 && result.data && result.data.bootstrap) {
             window.TanTrackerPrototype.hydrateFromServer(result.data.bootstrap);
+            notifyLkBellRefresh();
             return true;
           }
           throw new Error(api.extractErrorMessage(result.data, "Неверный код."));
@@ -395,6 +402,7 @@
         .then(function (result) {
           if (result.response.status === 200 && result.data && result.data.bootstrap) {
             window.TanTrackerPrototype.hydrateFromServer(result.data.bootstrap);
+            notifyLkBellRefresh();
             return true;
           }
           throw new Error(api.extractErrorMessage(result.data, "Не удалось отменить ожидание."));
@@ -409,6 +417,7 @@
         .then(function (result) {
           if (result.response.status === 200 && result.data && result.data.bootstrap) {
             window.TanTrackerPrototype.hydrateFromServer(result.data.bootstrap);
+            notifyLkBellRefresh();
             return true;
           }
           throw new Error(api.extractErrorMessage(result.data, "Не удалось сменить получателя."));
@@ -454,7 +463,9 @@
         if (window.__TT_PUBLIC_RECIPIENT__) {
           return result.data && result.data.receipt ? result.data.receipt : { publicCode: order.id };
         }
-        return refreshBootstrap();
+        return refreshBootstrap().then(function () {
+          notifyLkBellRefresh();
+        });
       });
     },
     declineExternalRequest: function (transferId, reason) {
@@ -480,6 +491,7 @@
         .then(function (result) {
           if (result.response.status === 200 && result.data && result.data.bootstrap) {
             window.TanTrackerPrototype.hydrateFromServer(result.data.bootstrap);
+            notifyLkBellRefresh();
             return true;
           }
           throw new Error(api.extractErrorMessage(result.data, "Не удалось завершить передачу."));

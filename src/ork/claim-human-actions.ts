@@ -65,6 +65,7 @@ export async function loadOpenExpertRequest(
   question_text: string;
   requested_at: Date;
   requested_by_name: string;
+  requested_by_user_id: string;
 } | null> {
   const r = await db.query<{
     id: string;
@@ -75,11 +76,13 @@ export async function loadOpenExpertRequest(
     question_text: string;
     requested_at: Date;
     requested_by_name: string;
+    requested_by_user_id: string;
   }>(
     `SELECT r.id::text, r.expert_user_id::text, u.full_name AS expert_name,
             COALESCE(p.expert_categories, '{}') AS expert_categories,
             COALESCE(p.factory_coordinator, FALSE) AS factory_coordinator,
-            r.question_text, r.requested_at, ru.full_name AS requested_by_name
+            r.question_text, r.requested_at, ru.full_name AS requested_by_name,
+            r.requested_by_user_id::text
        FROM ork_claim_expert_requests r
        JOIN users u ON u.id = r.expert_user_id
        LEFT JOIN ork_profiles p ON p.user_id = u.id
@@ -667,8 +670,8 @@ export async function addClaimCommentWithCategory(
   const userId = actor.userId;
   const r = await withTx(pool, async (db) => {
     await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
-    const claim = await db.query<{ b24_task_id: string; claim_no: string; test_mode: boolean; category: string | null; stage: string | null; manual_by: string | null }>(
-      `SELECT b24_task_id::text, claim_no, test_mode, category, stage, manual_by::text FROM ork_claims WHERE id=$1::uuid`,
+    const claim = await db.query<{ b24_task_id: string; claim_no: string; client_name: string; test_mode: boolean; category: string | null; stage: string | null; manual_by: string | null }>(
+      `SELECT b24_task_id::text, claim_no, client_name, test_mode, category, stage, manual_by::text FROM ork_claims WHERE id=$1::uuid`,
       [claimId],
     );
     if (!claim.rows[0]) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
@@ -709,6 +712,16 @@ export async function addClaimCommentWithCategory(
          VALUES ($1::uuid, 'expert_answered', $2, $3::uuid, $4, $5::jsonb)`,
         [claimId, "Эксперт ответил комментарием", userId, u.rows[0]?.full_name ?? "", JSON.stringify({ request_id: openReq.id })],
       );
+      const { notifyExpertAnsweredForRequester } = await import("./claim-lk-notify");
+      await notifyExpertAnsweredForRequester(db, {
+        claimId,
+        claimNo: claim.rows[0].claim_no as string,
+        clientName: claim.rows[0].client_name as string,
+        testMode: Boolean(claim.rows[0].test_mode),
+        requesterUserId: openReq.requested_by_user_id,
+        expertUserId: userId,
+        requestId: openReq.id,
+      });
     }
     const eventType = expertClosed ? "claim.expert_answered" : "claim.comment";
     const claimStage = claim.rows[0].stage as string | null;

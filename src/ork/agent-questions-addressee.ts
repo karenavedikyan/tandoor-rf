@@ -92,6 +92,22 @@ async function pickFactoryCoordinator(db: Db): Promise<string | null> {
   return r.rows[0]?.user_id ?? null;
 }
 
+export async function resolveClaimLkFeedRecipient(db: Db, claimId: string): Promise<string | null> {
+  const r = await db.query<ClaimBrief>(
+    `SELECT c.id::text AS id, c.category, c.stage, c.client_is_top, c.client_is_key, c.amount_estimate::text,
+            COALESCE(c.repeat_of, '{}') AS repeat_of, c.lk_client_guid::text, c.responsible_user_id::text, c.agent_blocks
+       FROM ork_claims c WHERE c.id = $1::uuid`,
+    [claimId],
+  );
+  const claim = r.rows[0];
+  if (!claim?.stage) return null;
+  if (claim.responsible_user_id) {
+    const ok = await db.query("SELECT 1 FROM users WHERE id=$1::uuid AND status='active'", [claim.responsible_user_id]);
+    if (ok.rowCount) return claim.responsible_user_id;
+  }
+  return fallbackChain(db, claim);
+}
+
 async function fallbackChain(db: Db, claim: ClaimBrief): Promise<string | null> {
   if (claim.responsible_user_id) {
     const ok = await db.query("SELECT 1 FROM users WHERE id=$1::uuid AND status='active'", [claim.responsible_user_id]);
