@@ -6,6 +6,7 @@ import { OrkValidationError } from "./validate";
 import { withTx } from "./service";
 import type { OrkActor } from "./access";
 import { assertClaimHumanMutationAllowed } from "./claim-lifecycle";
+import { canActOnDraftHandoff } from "./claim-draft-handoff";
 
 export type DraftUiStatus =
   | "draft"
@@ -140,12 +141,17 @@ export function enrichClaimDrafts(
 
 export function firstDraftNeedingAction(
   enriched: EnrichedDraft[],
+  assigneeKinds?: ReadonlySet<string>,
 ): EnrichedDraft | null {
+  if (assigneeKinds && assigneeKinds.size === 0) return null;
   for (const d of enriched) {
-    if (d.status === "draft") return d;
+    if (d.status === "draft") {
+      if (!assigneeKinds || assigneeKinds.has(d.kind)) return d;
+      continue;
+    }
     if (d.status === "pending" || d.status === "awaiting_second") return null;
   }
-  return enriched.find((d) => d.status === "draft") ?? null;
+  return enriched.find((d) => d.status === "draft" && (!assigneeKinds || assigneeKinds.has(d.kind))) ?? null;
 }
 
 export async function decideUnlinkedDraft(
@@ -160,6 +166,10 @@ export async function decideUnlinkedDraft(
   const actorName = actor.fullName;
   return withTx(pool, async (db) => {
     await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
+    const handoff = await canActOnDraftHandoff(db, claimId, kind, actor);
+    if (!handoff.canDecide) {
+      throw new OrkError(403, "FORBIDDEN", "Нет прав согласовать этот черновик.");
+    }
     const claim = await db.query<{
       b24_task_id: string;
       claim_no: string;

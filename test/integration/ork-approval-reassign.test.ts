@@ -1,0 +1,127 @@
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import request from "supertest";
+import { Pool } from "pg";
+import type express from "express";
+import { resetPoolForTests } from "../../src/db/pool";
+import { createTestUser, getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
+import { setOrkWebhookFetchForTests } from "../../src/ork/agent-webhook";
+
+const ORIGIN = "http://127.0.0.1:3000";
+const PASSWORD = "StrongPass123!";
+const AGENT_KEY = "test-agent-key-0123456789abcdef-XYZ";
+
+let db: Pool;
+let app: express.Application;
+const users: Record<string, { id: string; email: string }> = {};
+const cookies: Record<string, string> = {};
+
+function agent(method: "put" | "post", path: string) {
+  return request(app)[method](`/api/ork/v1${path}`)
+    .set("Content-Type", "application/json")
+    .set("Authorization", `Bearer ${AGENT_KEY}`);
+}
+
+function lk(method: "get" | "post", path: string, who: string) {
+  return request(app)[method](`/api/ork${path}`).set({
+    Origin: ORIGIN,
+    "Content-Type": "application/json",
+    Cookie: cookies[who]!,
+  });
+}
+
+function approvalBody(taskId: number) {
+  return {
+    claim_b24_task_id: taskId,
+    stage: "P4",
+    approver_roles: ["ork_head"],
+    approver_b24_ids: [991150],
+    question: "Согласовать ответ?",
+    options: ["ok", "no", "edit"],
+    amount: 0,
+    due_at: new Date(Date.now() + 86400000).toISOString(),
+    priority: "normal",
+  };
+}
+
+describe("ORK approval reassign", { concurrency: false }, () => {
+  let claimId = "";
+  let approvalId = "";
+  const taskId = 1100501;
+
+  before(async () => {
+    const url = getIntegrationDatabaseUrl();
+    setIntegrationEnv(url);
+    process.env.ORK_ENABLED = "true";
+    process.env.ORK_AGENT_API_KEY = AGENT_KEY;
+    await prepareDatabase(url);
+    await resetPoolForTests();
+    db = new Pool({ connectionString: url, max: 3 });
+    setOrkWebhookFetchForTests((async () => new Response("{}", { status: 200 })) as typeof fetch);
+
+    const head = await createTestUser({ databaseUrl: url, email: "ork-reassign-head@test.local", password: PASSWORD, fullName: "Head", role: "manager" });
+    const other = await createTestUser({ databaseUrl: url, email: "ork-reassign-other@test.local", password: PASSWORD, fullName: "Other", role: "manager" });
+    const admin = await createTestUser({ databaseUrl: url, email: "ork-reassign-admin@test.local", password: PASSWORD, fullName: "Admin", role: "admin" });
+    users.head = { id: head.id, email: head.email };
+    users.other = { id: other.id, email: other.email };
+    users.admin = { id: admin.id, email: admin.email };
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active) VALUES ($1::uuid, 'ork_head', 991150, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET ork_role='ork_head', b24_user_id=991150, active=TRUE`,
+      [head.id],
+    );
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active) VALUES ($1::uuid, 'ork_executor', 991151, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET ork_role='ork_executor', b24_user_id=991151, active=TRUE`,
+      [other.id],
+    );
+
+    const { createApp } = await import("../../src/server");
+    app = createApp();
+    for (const key of Object.keys(users)) {
+      const res = await request(app).post("/api/auth/login").set({ Origin: ORIGIN, "Content-Type": "application/json" }).send({
+        email: users[key]!.email,
+        password: PASSWORD,
+      });
+      cookies[key] = res.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
+    }
+
+    await agent("put", `/claims/${taskId}`).send({
+      b24_task_id: taskId,
+      claim_no: String(taskId),
+      client: { name: "Клиент" },
+      manager: { name: "Менеджер", b24_id: 881100 },
+      category: "VH",
+      stage: "P4",
+      test_mode: true,
+    });
+    const claim = await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
+    claimId = claim.rows[0]!.id;
+
+    const ap = await agent("post", "/approvals").send(approvalBody(taskId));
+    assert.equal(ap.status, 201);
+    approvalId = ap.body.approval_id as string;
+  });
+
+  after(async () => {
+    await db?.end();
+  });
+
+  it("approver transfers to other and returns self", async () => {
+    const res = await lk("post", `/approvals/${approvalId}/reassign`, "head").send({ user_id: users.other!.id });
+    assert.equal(res.status, 200);
+  const back = await lk("post", `/approvals/${approvalId}/reassign`, "head").send({ return_to_self: true });
+    assert.equal(back.status, 200);
+    const pending = await db.query<{ user_id: string }>(
+      `SELECT user_id::text FROM ork_approval_approvers WHERE approval_id=$1 AND decision IS NULL AND NOT closed_without_decision`,
+      [approvalId],
+    );
+    assert.equal(pending.rows[0]?.user_id, users.head!.id);
+  });
+
+  it("409 when already decided", async () => {
+    await lk("post", `/approvals/${approvalId}/decision`, "head").send({ decision: "ok", comment: "" });
+    const res = await lk("post", `/approvals/${approvalId}/reassign`, "admin").send({ user_id: users.other!.id });
+    assert.equal(res.status, 409);
+  });
+});
