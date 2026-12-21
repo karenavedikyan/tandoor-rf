@@ -13,8 +13,68 @@
     return "Чат с агентом · сообщений: " + n + " · ждём ответ агента";
   }
 
+  function formatMsgWhen(created_at) {
+    if (!created_at) return "";
+    var cd = new Date(created_at);
+    if (Number.isNaN(cd.getTime())) return "";
+    return cd.toLocaleString("ru-RU", {
+      timeZone: "Europe/Moscow",
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+
+  function renderChatMessageHtml(m, esc, prevStage) {
+    var dividers = "";
+    if (m.stage_title && prevStage && prevStage !== m.stage_title) {
+      dividers = '<div class="ork-chat-stage-divider ork-muted">' + esc(m.stage_title) + "</div>";
+    }
+    var stage = m.stage_title || prevStage;
+    var side = m.author_kind === "human" ? "ork-chat-msg--human" : "ork-chat-msg--agent";
+    var when = formatMsgWhen(m.created_at);
+    var role = esc(m.author_role_label || "");
+    return (
+      dividers +
+      '<div class="ork-chat-msg ' +
+      side +
+      '" data-chat-msg-id="' +
+      esc(String(m.id)) +
+      '"><div class="ork-chat-msg__meta"><strong class="ork-chat-msg__name">' +
+      esc(m.author_name) +
+      '</strong><span class="ork-chat-msg__role">' +
+      role +
+      "</span>" +
+      (when ? '<span class="ork-chat-msg__time">' + esc(when) + "</span>" : "") +
+      '</div><div class="ork-chat-msg__text">' +
+      esc(m.text) +
+      "</div></div>"
+    );
+  }
+
+  function renderChatThreadInner(messages, esc) {
+    esc = esc || function (s) {
+      return String(s ?? "");
+    };
+    messages = messages || [];
+    if (!messages.length) {
+      return '<p class="ork-chat-empty ork-muted">Сообщений пока нет. Напишите агенту, если нужно что-то уточнить, поправить или подтолкнуть.</p>';
+    }
+    var prevStage = "";
+    var html = "";
+    messages.forEach(function (m) {
+      var chunk = renderChatMessageHtml(m, esc, prevStage);
+      if (m.stage_title) prevStage = m.stage_title;
+      html += chunk;
+    });
+    return html;
+  }
+
   function renderChatSection(data, esc) {
-    esc = esc || function (s) { return String(s ?? ""); };
+    esc = esc || function (s) {
+      return String(s ?? "");
+    };
     var chat = data.chat || {};
     var canWrite = Boolean(chat.can_write);
     var manual = data.manual_lead && data.manual_lead.active;
@@ -31,55 +91,10 @@
         esc(responder.stage_title || "") +
         "».</p>";
     }
-    var list;
-    if (messages.length) {
-      var prevStage = "";
-      list =
-        '<div class="ork-chat-thread" id="ork-chat-thread">' +
-        messages
-          .map(function (m) {
-            var dividers = "";
-            if (m.stage_title && prevStage && prevStage !== m.stage_title) {
-              dividers =
-                '<div class="ork-chat-stage-divider ork-muted">' + esc(m.stage_title) + "</div>";
-            }
-            if (m.stage_title) prevStage = m.stage_title;
-            var side = m.author_kind === "human" ? "ork-chat-msg--human" : "ork-chat-msg--agent";
-            var when = "";
-            if (m.created_at) {
-              var cd = new Date(m.created_at);
-              when = Number.isNaN(cd.getTime())
-                ? ""
-                : cd.toLocaleString("ru-RU", {
-                    timeZone: "Europe/Moscow",
-                    day: "2-digit",
-                    month: "2-digit",
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  });
-            }
-            return (
-              dividers +
-              '<div class="ork-chat-msg ' +
-              side +
-              '"><div class="ork-chat-msg__meta">' +
-              esc(m.author_name) +
-              " · " +
-              esc(m.author_role_label) +
-              (when ? " · " + esc(when) : "") +
-              '</div><div class="ork-chat-msg__text">' +
-              esc(m.text) +
-              "</div></div>"
-            );
-          })
-          .join("") +
-        "</div>";
-    } else if (canWrite) {
-      list =
-        '<p class="ork-muted">Сообщений пока нет. Напишите агенту, если нужно что-то уточнить, поправить или подтолкнуть.</p>';
-    } else {
-      list = "";
-    }
+    var list =
+      '<div class="ork-chat-thread" id="ork-chat-thread" aria-live="polite">' +
+      renderChatThreadInner(messages, esc) +
+      "</div>";
     var composer = "";
     if (manual) {
       composer = '<p class="ork-muted">Рекламацию ведут вручную, агент не подключён.</p>';
@@ -104,6 +119,8 @@
   global.OrkClaimChatUi = {
     chatSectionTitle: chatSectionTitle,
     renderChatSection: renderChatSection,
+    renderChatThreadInner: renderChatThreadInner,
+    formatMsgWhen: formatMsgWhen,
   };
   if (typeof module !== "undefined" && module.exports) {
     module.exports = global.OrkClaimChatUi;

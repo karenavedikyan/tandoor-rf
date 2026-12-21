@@ -35,9 +35,12 @@
         if (item.state === "missing") {
           var parts = [];
           if (item.note) parts.push(item.note);
-          if (waiting && waiting.note) parts.push("Запрошено у клиента.");
+          if (waiting) parts.push("Запрошено у клиента.");
           else if (!item.note) parts.push("Агент собирает данные.");
           meta = parts.join(" ");
+        }
+        if (item.state === "filled" && item.filled_by_name) {
+          meta = "заполнил: " + item.filled_by_name;
         }
         if (item.state === "no_data" && item.no_data) {
           meta = item.no_data.reason + " · " + item.no_data.by_name;
