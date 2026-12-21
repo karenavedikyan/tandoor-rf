@@ -23,6 +23,12 @@ describe("ork claim sections ui", () => {
     assert.match(t, /согласовано: 1/);
   });
 
+  it("timeline summary with one event", () => {
+    const t = ui.timelineSummary([{ id: 1 }]);
+    assert.match(t, /1 запись/);
+    assert.match(t, /Ход работы/);
+  });
+
   it("default sections order starts with intake and chat", () => {
     const s = ui.defaultSections({
       intake: { section_subtitle: "заполнено 0 из 10" },

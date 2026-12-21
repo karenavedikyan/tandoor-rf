@@ -49,8 +49,8 @@ export async function putOrkB24Agent(
   const priorId = agent.rows[0].b24_user_id ? Number(agent.rows[0].b24_user_id) : null;
 
   if (b24UserId !== null) {
-    const taken = await pool.query<{ code: string }>(
-      `SELECT code FROM ork_agents WHERE section = 'ork' AND b24_user_id = $1 AND code <> $2 LIMIT 1`,
+    const taken = await pool.query<{ code: string; section: string }>(
+      `SELECT code, section FROM ork_agents WHERE b24_user_id = $1 AND code <> $2 LIMIT 1`,
       [b24UserId, agentCode],
     );
     if (taken.rows[0]) {

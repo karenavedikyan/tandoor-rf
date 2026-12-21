@@ -9,12 +9,33 @@ CREATE UNIQUE INDEX IF NOT EXISTS ork_agents_b24_user_id_uq
 
 UPDATE ork_agents a
    SET b24_user_id = s.agent_b24_user_id,
-       b24_user_name = COALESCE(a.b24_user_name, '')
+       b24_user_name = COALESCE(NULLIF(BTRIM(a.b24_user_name), ''), 'Координатор')
   FROM ork_settings s
  WHERE s.id = 1
    AND a.code = 'coordinator'
+   AND a.section = 'ork'
    AND s.agent_b24_user_id IS NOT NULL
+   AND s.agent_b24_user_id >= 1
+   AND s.agent_b24_user_id <= 999999999
    AND a.b24_user_id IS NULL;
+
+INSERT INTO ork_agents (code, section, title, responsibility, sort_order, active, b24_user_id, b24_user_name)
+SELECT
+  'coordinator',
+  'ork',
+  'Координатор',
+  'Вести претензию',
+  COALESCE((SELECT MAX(sort_order) + 1 FROM ork_agents WHERE section = 'ork'), 1),
+  TRUE,
+  s.agent_b24_user_id,
+  'Координатор'
+FROM ork_settings s
+WHERE s.id = 1
+  AND s.agent_b24_user_id IS NOT NULL
+  AND s.agent_b24_user_id >= 1
+  AND s.agent_b24_user_id <= 999999999
+  AND NOT EXISTS (SELECT 1 FROM ork_agents WHERE code = 'coordinator')
+ON CONFLICT (code) DO NOTHING;
 
 ALTER TABLE ork_claims
   ADD COLUMN IF NOT EXISTS b24_task_title TEXT NOT NULL DEFAULT '',

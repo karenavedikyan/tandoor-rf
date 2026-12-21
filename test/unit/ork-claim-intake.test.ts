@@ -44,6 +44,20 @@ describe("computeClaimIntake", () => {
     assert.equal(client?.state, "no_data");
   });
 
+  it("filled clears missing and nodata marker", () => {
+    const r = computeClaimIntake(
+      emptySource({
+        client_name: "Клиент",
+        intake_no_data: {
+          client: { reason: "устарело", by_user_id: "u", by_name: "X", at: "2026-01-01" },
+        },
+      }),
+    );
+    const client = r.items.find((i) => i.key === "client");
+    assert.equal(client?.state, "filled");
+    assert.equal(r.missing.find((m) => m.key === "client"), undefined);
+  });
+
   it("agent flag keeps filled field as missing", () => {
     const r = computeClaimIntake(
       emptySource({
@@ -87,11 +101,74 @@ describe("list and waiting presentation", () => {
     assert.equal(w.label, "клиент");
   });
 
-  it("intake section subtitle", () => {
+  it("intake section subtitle full when complete", () => {
     const intake = computeClaimIntake(
-      emptySource({ client_name: "A", manager_name: "B", category: "VH", fields: { product: "x", qty: 1, realization_no: "r", defect_reason: "d", client_requirement: "c", client_contact: "p" }, attachment_kinds: new Set(["image"]) }),
+      emptySource({
+        client_name: "A",
+        client_phone: "+7",
+        manager_name: "B",
+        category: "VH",
+        fields: {
+          product: "x",
+          qty: "1",
+          realization_no: "r",
+          defect_reason: "d",
+          client_requirement: "c",
+          client_contact: "p",
+        },
+        attachment_kinds: new Set(["image"]),
+      }),
     );
-    assert.ok(intakeSectionSubtitle(intake).includes("из 10"));
-    assert.ok(intakeMissingFieldLabels(intake).length >= 0);
+    assert.equal(intake.missing.length, 0);
+    assert.equal(intakeSectionSubtitle(intake), "заполнено 10 из 10");
+  });
+
+  it("computeListStatus priority: approval before client", () => {
+    assert.equal(
+      computeListStatus({
+        closed: false,
+        waitingMe: false,
+        waitingOthers: true,
+        waitingClient: true,
+        agentStatusLabel: "Агент",
+      }),
+      "Ждёт согласования",
+    );
+  });
+
+  it("computeListStatus priority: client before agent label", () => {
+    assert.equal(
+      computeListStatus({
+        closed: false,
+        waitingMe: false,
+        waitingOthers: false,
+        waitingClient: true,
+        agentStatusLabel: "Координатор думает",
+      }),
+      "Ждём: клиент",
+    );
+  });
+
+  it("buildClaimWaitingOn priority: question before approval", () => {
+    const w = buildClaimWaitingOn({
+      closedAt: null,
+      agentTitle: "Координатор",
+      slaDueAt: null,
+      agentQuestion: { addressee_name: "Иванов", escalate_at: null },
+      waitingClient: { since_at: "2026-01-01T10:00:00.000Z", note: "ждём" },
+      approvals: [{ status: "pending", due_at: null, approvers: [{ name: "Петров", decision: null }] }],
+    });
+    assert.equal(w.kind, "agent_question");
+  });
+
+  it("buildClaimWaitingOn priority: approval before client", () => {
+    const w = buildClaimWaitingOn({
+      closedAt: null,
+      agentTitle: "Координатор",
+      slaDueAt: null,
+      waitingClient: { since_at: "2026-01-01T10:00:00.000Z", note: "ждём" },
+      approvals: [{ status: "pending", due_at: null, approvers: [{ name: "Петров", decision: null }] }],
+    });
+    assert.equal(w.kind, "approval");
   });
 });

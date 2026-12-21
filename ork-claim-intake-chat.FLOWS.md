@@ -16,9 +16,9 @@
 - `src/ork/b24-events/process.ts`, `task-fetch.ts`, `review-eligibility.ts`, `review-admin.ts`
 - `src/ork/lk-router.ts`, `service.ts`, `validate.ts`, `claim-human-actions.ts`, `claim-manual-lead.ts`, `claims-list.ts`, `claim-stage-scale.ts`
 - `src/ork/agent-api-router.ts`, `claim-agent-snapshot.ts`
-- `public/ork.js`, `public/ork.css`, `public/ork-claim-sections-ui.js`, `public/ork-claim-intake-ui.js`, `public/ork-claim-chat-ui.js`
+- `public/ork.js`, `public/ork.css`, `public/ork-claim.html`, `public/ork-claims-list.js`, `public/ork-claim-now-ui.js`, `public/ork-claim-sections-ui.js`, `public/ork-claim-intake-ui.js`, `public/ork-claim-chat-ui.js`
 - `docs/ork-claims-mvp.md`
-- `test/unit/ork-claim-intake*.test.ts`, `test/integration/ork-claim-intake-chat.test.ts`, `test/browser/ork-claim-intake-chat.browser.test.ts`
+- `test/unit/ork-claim-intake*.test.ts`, `test/unit/ork-public-js-syntax.test.ts`, `test/integration/ork-claim-intake-chat.test.ts`
 
 ## Сценарии (часть А — агенты и автоподхват)
 
@@ -63,5 +63,4 @@
 - `npm run typecheck`
 - `npm test`
 - `npm run build`
-- `npm run test:integration` (новый `ork-claim-intake-chat.test.ts`, расширение `ork-b24-events.test.ts`)
-- `npm run test:browser` (`ork-claim-intake-chat.browser.test.ts`)
+- `npm run test:integration` — `ork-claim-intake-chat.test.ts` (нужен `TEST_DATABASE_URL`)
