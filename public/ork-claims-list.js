@@ -1211,6 +1211,10 @@
       if (row.waits && row.waits.length) {
         waitSub = '<div class="ork-cl-meta ork-cl-meta--wait">ждём: ' + esc(row.waits.join(", ")) + "</div>";
       }
+      if (row.intake_missing_label) {
+        waitSub +=
+          '<div class="ork-cl-meta ork-cl-meta--intake-missing">' + esc(row.intake_missing_label) + "</div>";
+      }
       return '<span class="ork-cl-status-txt">' + esc(row.status) + "</span>" + waitSub;
     },
     slaHtml: function (row) {

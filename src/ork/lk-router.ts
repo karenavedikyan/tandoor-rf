@@ -634,6 +634,18 @@ export function createOrkLkRouter(): express.Router {
     return { items: r.rows };
   }, { approvals: true }));
 
+  router.get("/settings/connection-audit", handle(async ({ pool }) => {
+    const r = await pool.query(
+      `SELECT a.action, a.target AS agent_code, a.details, a.created_at, u.full_name AS actor_name
+         FROM ork_audit_log a
+         LEFT JOIN users u ON u.id = a.actor_user_id
+        WHERE a.action IN ('b24.agent_linked', 'b24.agent_unlinked')
+        ORDER BY a.created_at DESC
+        LIMIT 80`,
+    );
+    return { items: r.rows };
+  }, { approvals: true }));
+
   router.get("/settings/stages", handle(async ({ pool }) => {
     await ensureOrkStageCache(pool);
     const agents = await pool.query<{ code: string; title: string }>(

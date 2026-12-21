@@ -30,18 +30,28 @@
       "».</p>";
     var list;
     if (messages.length) {
+      var prevStage = "";
       list =
         '<div class="ork-chat-thread" id="ork-chat-thread">' +
         messages
           .map(function (m) {
+            var dividers = "";
+            if (m.stage_title && prevStage && prevStage !== m.stage_title) {
+              dividers =
+                '<div class="ork-chat-stage-divider ork-muted">' + esc(m.stage_title) + "</div>";
+            }
+            if (m.stage_title) prevStage = m.stage_title;
             var side = m.author_kind === "human" ? "ork-chat-msg--human" : "ork-chat-msg--agent";
+            var when = m.created_at ? new Date(m.created_at).toLocaleString("ru-RU") : "";
             return (
+              dividers +
               '<div class="ork-chat-msg ' +
               side +
               '"><div class="ork-chat-msg__meta">' +
               esc(m.author_name) +
               " · " +
               esc(m.author_role_label) +
+              (when ? " · " + esc(when) : "") +
               '</div><div class="ork-chat-msg__text">' +
               esc(m.text) +
               "</div></div>"

@@ -2441,7 +2441,16 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
 .ork-chat-msg { max-width: 92%; padding: 10px 12px; border-radius: 10px; background: var(--ork-surface-2, #f4f4f5); }
 .ork-chat-msg--human { margin-left: auto; background: var(--ork-accent-soft, #e8f0fe); }
 .ork-b24-agents-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.ork-b24-agent-row { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--ork-border, #e5e5e5); }
+.ork-b24-agent-row__main { display: flex; flex-direction: column; gap: 4px; }
+.ork-b24-agent-edit { margin-top: 8px; display: grid; gap: 8px; }
+.ork-b24-agent-edit__btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.ork-intake-edit { margin-top: 8px; display: grid; gap: 8px; }
+.ork-intake-edit__btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.ork-chat-stage-divider { text-align: center; font-size: 12px; padding: 6px 0; }
+.ork-cl-meta--intake-missing { white-space: normal; }
 @media (max-width: 375px) {
   .ork-intake-row__actions .workspace-button { flex: 1 1 45%; }
   .ork-chat-send { width: 100%; }
+  .ork-b24-agent-row .workspace-button { width: 100%; }
 }
