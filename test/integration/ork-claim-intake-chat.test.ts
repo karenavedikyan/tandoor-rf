@@ -423,21 +423,33 @@ describe("ORK block1 intake chat integration", { concurrency: false }, () => {
   it("agent PUT with intake_flags does not wipe client", async () => {
     const taskId = 887007;
     await agent("put", `/claims/${taskId}`).send(
-      claimBody(taskId, { client: { name: "Сохранить клиента", phone: "+7" }, manager: { name: "М", b24_id: 1 } }),
+      claimBody(taskId, {
+        client: { name: "Сохранить клиента", phone: "+7", inn: "7701234567" },
+        manager: { name: "М", b24_id: 1 },
+      }),
     );
     const before = await db.query<{ client_name: string; manager_name: string }>(
       `SELECT client_name, manager_name FROM ork_claims WHERE b24_task_id = $1`,
       [taskId],
     );
-    await agent("put", `/claims/${taskId}`).send({
+    const flagPut = await agent("put", `/claims/${taskId}`).send({
+      b24_task_id: taskId,
+      claim_no: String(taskId).slice(-6),
+      client: { name: "Сохранить клиента", phone: "+7", inn: "7701234567" },
+      manager: { name: "М", b24_id: 1 },
       intake_flags: { photo: { note: "нужно фото" } },
     });
-    const after = await db.query<{ client_name: string; manager_name: string }>(
-      `SELECT client_name, manager_name FROM ork_claims WHERE b24_task_id = $1`,
-      [taskId],
-    );
+    assert.ok(flagPut.status === 200 || flagPut.status === 201, JSON.stringify(flagPut.body));
+    const after = await db.query<{
+      client_name: string;
+      client_inn: string;
+      manager_name: string;
+      manager_b24_id: string | null;
+    }>(`SELECT client_name, client_inn, manager_name, manager_b24_id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
     assert.equal(after.rows[0]?.client_name, before.rows[0]?.client_name);
     assert.equal(after.rows[0]?.manager_name, before.rows[0]?.manager_name);
+    assert.equal(after.rows[0]?.client_inn, "7701234567");
+    assert.equal(after.rows[0]?.manager_b24_id, "1");
   });
 
   it("attachments: insert without duplicate b24 file id", async () => {
@@ -529,6 +541,8 @@ describe("ORK block1 intake chat integration", { concurrency: false }, () => {
     );
     const card = await lk("get", `/claims/${claimId}`, "viewer");
     assert.equal(card.status, 200);
+    const contactItem = (card.body.intake?.items || []).find((i: { key: string }) => i.key === "contact");
+    assert.equal(contactItem?.value_text, "скрыт");
     const leaked = (card.body.events || []).find(
       (e: { kind: string; text: string }) => e.kind === "claim_intake_human" && e.text.includes("900"),
     );
@@ -538,6 +552,10 @@ describe("ORK block1 intake chat integration", { concurrency: false }, () => {
     );
     assert.ok(contactLine);
     assert.ok(/заполнено\.?\s*$/.test(contactLine.text));
+    const adminCard = await lk("get", `/claims/${claimId}`, "admin");
+    assert.equal(adminCard.status, 200);
+    const adminContact = (adminCard.body.intake?.items || []).find((i: { key: string }) => i.key === "contact");
+    assert.ok(String(adminContact?.value_text || "").includes("900"));
     await db.query(
       `UPDATE ork_profiles SET ork_role = 'client_manager', expert_categories = '{}'::text[] WHERE user_id = $1::uuid`,
       [viewerId],
@@ -554,14 +572,24 @@ describe("ORK block1 intake chat integration", { concurrency: false }, () => {
   it("b24 agents: repeated unlink does not duplicate audit", async () => {
     await putOrkB24Agent(db, "intake_bot", { b24_user_id: 90012 }, adminId);
     await putOrkB24Agent(db, "intake_bot", { b24_user_id: null }, adminId);
-    const before = await db.query<{ n: string }>(
+    const once = await db.query<{ n: string }>(
       `SELECT COUNT(*)::text AS n FROM ork_audit_log WHERE action = 'b24.agent_unlinked' AND target = 'intake_bot'`,
     );
+    assert.equal(once.rows[0]?.n, "1");
     await putOrkB24Agent(db, "intake_bot", { b24_user_id: null }, adminId);
-    const after = await db.query<{ n: string }>(
+    const twice = await db.query<{ n: string }>(
       `SELECT COUNT(*)::text AS n FROM ork_audit_log WHERE action = 'b24.agent_unlinked' AND target = 'intake_bot'`,
     );
-    assert.equal(before.rows[0]?.n, after.rows[0]?.n);
+    assert.equal(twice.rows[0]?.n, "1");
+  });
+
+  it("b24 agents: HTTP 409 B24_USER_LK_STAFF when id belongs to LK employee", async () => {
+    const conflictId = 90077;
+    await db.query(`UPDATE users SET b24_user_id = $1 WHERE id = $2::uuid`, [conflictId, executorId]);
+    const res = await lkAdmin("put", "/admin/b24-agents/intake_bot", "admin").send({ b24_user_id: conflictId });
+    assert.equal(res.status, 409);
+    assert.equal(res.body.error?.code, "B24_USER_LK_STAFF");
+    await db.query(`UPDATE users SET b24_user_id = NULL WHERE id = $1::uuid`, [executorId]);
   });
 
   it("intake flags affect computeClaimIntake", async () => {

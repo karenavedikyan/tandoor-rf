@@ -26,6 +26,23 @@
     });
   }
 
+  function chatEmptyHint(input) {
+    input = input || {};
+    var chat = input.chat || {};
+    var manual = input.manual_lead && input.manual_lead.active;
+    var closed = Boolean(input.claim && input.claim.closed_at);
+    var lifecycle = input.lifecycle_mode;
+    var canWrite = Boolean(chat.can_write);
+    if (manual) return "Сообщений пока нет. Рекламацию ведут вручную.";
+    if (lifecycle !== "active" || closed) {
+      return chat.count ? "Переписка сохранена." : "Переписки с агентом не было.";
+    }
+    if (canWrite) {
+      return "Сообщений пока нет. Напишите агенту, если нужно что-то уточнить, поправить или подтолкнуть.";
+    }
+    return "Сообщений пока нет.";
+  }
+
   function renderChatMessageHtml(m, esc, prevStage) {
     var dividers = "";
     if (m.stage_title && prevStage && prevStage !== m.stage_title) {
@@ -53,13 +70,13 @@
     );
   }
 
-  function renderChatThreadInner(messages, esc) {
+  function renderChatThreadInner(messages, esc, emptyHint) {
     esc = esc || function (s) {
       return String(s ?? "");
     };
     messages = messages || [];
     if (!messages.length) {
-      return '<p class="ork-chat-empty ork-muted">Сообщений пока нет. Напишите агенту, если нужно что-то уточнить, поправить или подтолкнуть.</p>';
+      return '<p class="ork-chat-empty ork-muted">' + esc(emptyHint || "Сообщений пока нет.") + "</p>";
     }
     var prevStage = "";
     var html = "";
@@ -82,6 +99,7 @@
     var lifecycle = data.lifecycle_mode;
     var messages = data.chat_messages || [];
     var responder = data.chat_responder || {};
+    var emptyHint = chatEmptyHint(data);
     var head = "";
     if (!manual) {
       head =
@@ -93,7 +111,7 @@
     }
     var list =
       '<div class="ork-chat-thread" id="ork-chat-thread" aria-live="polite">' +
-      renderChatThreadInner(messages, esc) +
+      renderChatThreadInner(messages, esc, emptyHint) +
       "</div>";
     var composer = "";
     if (manual) {
@@ -120,6 +138,7 @@
     chatSectionTitle: chatSectionTitle,
     renderChatSection: renderChatSection,
     renderChatThreadInner: renderChatThreadInner,
+    chatEmptyHint: chatEmptyHint,
     formatMsgWhen: formatMsgWhen,
   };
   if (typeof module !== "undefined" && module.exports) {

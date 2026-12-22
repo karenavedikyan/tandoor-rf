@@ -2433,11 +2433,11 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
 .ork-intake-row__main { display: flex; gap: 10px; align-items: flex-start; }
 .ork-intake-row__actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .ork-intake-tag { font-size: 12px; font-weight: 600; color: var(--rf-text-muted); }
-.ork-intake-tag--missing { color: var(--rf-danger, #b91c1c); font-weight: 600; }
-.ork-now__intake-missing { margin: 0.5rem 0 0; font-weight: 600; color: var(--rf-danger, #b91c1c); }
+.ork-intake-tag--missing { color: var(--rf-preview-banner-error-text); font-weight: 600; }
+.ork-now__intake-missing { margin: 0.5rem 0 0; font-weight: 600; color: var(--rf-preview-banner-error-text); }
 .ork-intake-state { width: 10px; height: 10px; border-radius: 50%; margin-top: 6px; flex-shrink: 0; }
-.ork-intake-state--missing { background: var(--rf-danger, #b91c1c); }
-.ork-intake-state--filled { background: var(--rf-success, #15803d); }
+.ork-intake-state--missing { background: var(--rf-preview-banner-error-border); }
+.ork-intake-state--filled { background: var(--rf-primary-hover, #507f22); }
 .ork-intake-state--no_data { background: var(--rf-text-muted); border: 1px solid var(--rf-border); box-sizing: border-box; }
 .ork-chat-thread { display: grid; gap: 12px; max-height: 420px; overflow: auto; }
 .ork-chat-msg { max-width: 92%; padding: 10px 12px; border-radius: 10px; background: var(--rf-surface-muted); word-break: break-word; overflow-wrap: anywhere; }
@@ -2449,8 +2449,9 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
 .ork-chat-msg__meta span.ork-chat-msg__time::before { content: "·"; margin-right: 6px; color: var(--rf-text-muted); }
 .ork-chat-msg__text { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
 .ork-chat-msg--human { margin-left: auto; background: color-mix(in srgb, var(--rf-primary-hover, #507f22) 14%, var(--rf-surface)); }
-.ork-inline-error { color: var(--rf-danger, #b91c1c); font-size: 14px; margin: 6px 0 0; }
-.ork-status--wrap { white-space: normal; overflow: visible; text-overflow: unset; max-width: 100%; }
+.ork-inline-error { color: var(--rf-preview-banner-error-text); font-size: 14px; margin: 6px 0 0; }
+.ork-status--wrap { white-space: normal; overflow: visible; text-overflow: unset; max-width: 100%; word-break: break-word; overflow-wrap: anywhere; }
+.ork-attach-upload-status { display: block; margin-top: 8px; }
 .ork-action-status--alert { display: block; margin-top: 8px; }
 .ork-b24-agents-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
 .ork-b24-agent-row { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--rf-border); }
@@ -2463,8 +2464,14 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
 .ork-chat-stage-divider { text-align: center; font-size: 12px; padding: 6px 0; }
 .ork-cl-meta--intake-missing { white-space: normal; }
 @media (max-width: 600px) {
-  .ork-intake-row__actions .workspace-button { flex: 1 1 45%; }
+  .ork-intake-row { max-width: 100%; overflow: hidden; }
+  .ork-intake-row__main { min-width: 0; }
+  .ork-intake-row__actions { width: 100%; max-width: 100%; }
+  .ork-intake-row__actions .workspace-button { flex: 1 1 100%; max-width: 100%; }
   .ork-chat-send { width: 100%; }
   .ork-b24-agent-row .workspace-button { width: 100%; }
+  .ork-claim-section__body .ork-status,
+  .ork-attach-upload-status,
+  .ork-intake-status { white-space: normal; max-width: 100%; }
 }
 .ork-attach-row { word-break: break-word; overflow-wrap: anywhere; }

@@ -25,6 +25,7 @@ import { actorIsProjectExpert } from "./profile-roles";
 import { computeClaimIntake } from "./claim-intake";
 import { toMskIso } from "./format";
 import { loadClaimIntakeSource } from "./claim-intake-load";
+import { loadOrkConfig } from "./config";
 import { loadOrkSettings, withTx } from "./service";
 
 type Db = Pool | PoolClient;
@@ -259,7 +260,7 @@ async function assertClaimAttachmentRouteView(
 }
 
 export async function orkClaimAttachmentUploadHandler(req: import("express").Request, res: Response): Promise<void> {
-  if (process.env.ORK_ENABLED !== "true") {
+  if (!loadOrkConfig().enabled) {
     setNoStore(res);
     res.status(404).json(apiError("NOT_FOUND", "Не найдено."));
     return;

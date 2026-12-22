@@ -94,6 +94,18 @@ describe("computeClaimIntake", () => {
     );
     assert.equal(r.items.find((i) => i.key === "client")?.state, "filled");
   });
+
+  it("attachment clears no_data display state for photo", () => {
+    const r = computeClaimIntake(
+      emptySource({
+        intake_no_data: {
+          photo: { reason: "нет фото", by_user_id: "u", by_name: "X", at: "2026-01-01" },
+        },
+        attachment_kinds: new Set(["image"]),
+      }),
+    );
+    assert.equal(r.items.find((i) => i.key === "photo")?.state, "filled");
+  });
 });
 
 describe("list and waiting presentation", () => {

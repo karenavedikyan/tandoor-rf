@@ -137,7 +137,7 @@ export async function patchClaimIntakeByHuman(
       if (priorItem && (priorItem.state === "filled" || priorItem.state === "no_data")) {
         throw new OrkError(409, "INTAKE_STATE", "Поле уже заполнено или отмечено «Данных нет».");
       }
-    } else if (body.no_data !== true && priorItem?.state === "filled" && !intake_flags[key]) {
+    } else if (priorItem?.state === "filled" && !intake_flags[key]) {
       throw new OrkError(409, "INTAKE_STATE", "Поле уже заполнено.");
     }
     let eventText: string;
@@ -197,7 +197,7 @@ export async function patchClaimIntakeByHuman(
       intakeChange = {
         key,
         action: "filled",
-        value: key === "contact" ? "[redacted]" : value.slice(0, 500),
+        value: value.slice(0, 500),
       };
       const evIns = await db.query<{ id: string }>(
         `INSERT INTO ork_claim_events (claim_id, kind, text, actor_user_id, actor_label)
