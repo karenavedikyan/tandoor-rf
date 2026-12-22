@@ -136,6 +136,109 @@ describe("ork chats list API", { concurrency: false }, () => {
     assert.ok(foreignIds.includes(expertOnlyId));
   });
 
+  it("GET claim chat questions: statuses, can_answer, visibility", async () => {
+    const claimId = "00000000-0000-4000-8000-00000000c201";
+    const hiddenId = "00000000-0000-4000-8000-00000000c202";
+    const admin = await createTestUser({
+      databaseUrl,
+      email: "ork-chats-q-admin@test.local",
+      password: PASSWORD,
+      fullName: "Админ вопросов",
+      role: "admin",
+    });
+    const addressee = await createTestUser({
+      databaseUrl,
+      email: "ork-chats-q-addr@test.local",
+      password: PASSWORD,
+      fullName: "Адресат вопроса",
+      role: "manager",
+    });
+    const deputy = await createTestUser({
+      databaseUrl,
+      email: "ork-chats-q-dep@test.local",
+      password: PASSWORD,
+      fullName: "Заместитель",
+      role: "manager",
+    });
+    const bystander = await createTestUser({
+      databaseUrl,
+      email: "ork-chats-q-other@test.local",
+      password: PASSWORD,
+      fullName: "Посторонний",
+      role: "manager",
+    });
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, expert_categories, active)
+       VALUES ($1::uuid, 'ork_executor', '{}'::text[], TRUE),
+              ($2::uuid, 'ork_executor', '{}'::text[], TRUE),
+              ($3::uuid, 'ork_executor', '{}'::text[], TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET ork_role = EXCLUDED.ork_role, active = TRUE`,
+      [addressee.id, bystander.id, deputy.id],
+    );
+    await db.query(
+      `INSERT INTO user_work_settings (user_id, work_start, work_end, absent, deputy_user_id)
+       VALUES ($1::uuid, '09:00', '18:00', TRUE, $2::uuid)
+       ON CONFLICT (user_id) DO UPDATE SET absent = TRUE, deputy_user_id = EXCLUDED.deputy_user_id`,
+      [addressee.id, deputy.id],
+    );
+    await db.query(
+      `INSERT INTO ork_claims (id, claim_no, client_name, b24_task_id, stage, category, test_mode, responsible_user_id)
+       VALUES ($1::uuid, '201', 'Вопросы чат', 900201, 'P4', 'VH', true, $2::uuid),
+              ($3::uuid, '202', 'Скрытая МК', 900202, 'P4', 'MK', true, $2::uuid)`,
+      [claimId, executorId, hiddenId],
+    );
+    await db.query(
+      `INSERT INTO ork_agent_questions
+         (id, claim_id, stage, agent_code, kind, question, options, addressee_user_id, addressee_source, status,
+          answer_text, answered_by_user_id, answered_actor_label, answered_at, test_mode)
+       VALUES
+         ('aq_open00001', $1::uuid, 'P4', 'coordinator', 'decision', 'Открытый?', '[{"key":"o1","label":"Да","text":null,"kb_entry_id":null}]'::jsonb,
+          $2::uuid, 'stage_role', 'open', NULL, NULL, NULL, NULL, true),
+         ('aq_answ00002', $1::uuid, 'P4', 'coordinator', 'decision', 'Отвеченный?', '[]'::jsonb,
+          $2::uuid, 'stage_role', 'answered', 'Готово', $2::uuid, 'Адресат вопроса', NOW(), true),
+         ('aq_canc00003', $1::uuid, 'P4', 'coordinator', 'decision', 'Отменён?', '[]'::jsonb,
+          $2::uuid, 'stage_role', 'cancelled', NULL, NULL, NULL, NULL, true)`,
+      [claimId, addressee.id],
+    );
+    const extraCookies: Record<string, string> = {};
+    for (const [key, email] of [
+      ["admin", "ork-chats-q-admin@test.local"],
+      ["addr", "ork-chats-q-addr@test.local"],
+      ["dep", "ork-chats-q-dep@test.local"],
+      ["other", "ork-chats-q-other@test.local"],
+    ] as const) {
+      const res = await request(app).post("/api/auth/login").set({ Origin: ORIGIN }).send({ email, password: PASSWORD });
+      extraCookies[key] = res.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
+    }
+    function chatGet(who: string, id: string) {
+      return request(app)
+        .get(`/api/ork/claims/${id}/chat`)
+        .set({ Origin: ORIGIN, Cookie: extraCookies[who] || cookies[who]! });
+    }
+    const addrChat = await chatGet("addr", claimId);
+    assert.equal(addrChat.status, 200);
+    assert.equal(addrChat.body.questions.length, 2);
+    const openQ = addrChat.body.questions.find((q: { id: string }) => q.id === "aq_open00001");
+    assert.ok(openQ?.can_answer);
+    const ansQ = addrChat.body.questions.find((q: { id: string }) => q.id === "aq_answ00002");
+    assert.equal(ansQ?.status, "answered");
+    assert.equal(ansQ?.can_answer, false);
+
+    const depChat = await chatGet("dep", claimId);
+    assert.equal(depChat.body.questions.find((q: { id: string }) => q.id === "aq_open00001")?.can_answer, true);
+
+    const adminChat = await chatGet("admin", claimId);
+    assert.equal(adminChat.body.questions.find((q: { id: string }) => q.id === "aq_open00001")?.can_answer, true);
+
+    const otherChat = await chatGet("other", claimId);
+    assert.equal(otherChat.body.questions.find((q: { id: string }) => q.id === "aq_open00001")?.can_answer, false);
+
+    const hidden = await chatGet("exec", hiddenId);
+    assert.equal(hidden.status, 200);
+    const foreign = await chatGet("expert", claimId);
+    assert.ok(foreign.status === 403 || foreign.status === 404);
+  });
+
   it("GET claim chat adds mine on human messages", async () => {
     const claimId = "00000000-0000-4000-8000-00000000c105";
     await db.query(

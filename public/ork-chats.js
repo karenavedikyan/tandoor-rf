@@ -23,9 +23,13 @@
     pickerQ: "",
     draft: "",
     menu: false,
-    err: "",
+    sendErr: "",
+    loadErr: "",
     loading: false,
     sending: false,
+    qUi: {},
+    renderedFeedFp: "",
+    renderedQUiFp: "",
     copyFeedback: null,
     scrollPinned: true,
     logScrollTop: 0,
@@ -34,8 +38,136 @@
     footMode: "",
     renderedFootClaimId: "",
     renderedChatMetaFp: "",
-    renderedErr: "",
+    renderedSendErr: "",
+    renderedLoadErr: "",
   };
+
+  function chatQuestions() {
+    return (st.chat && st.chat.questions) || [];
+  }
+
+  function qUiFor(id) {
+    if (!st.qUi[id]) {
+      st.qUi[id] = { choice: "", ownText: "", remember: true, err: "", busy: false };
+    }
+    return st.qUi[id];
+  }
+
+  function questionSubtitle(q) {
+    if (q.status === "answered") return "";
+    if (q.can_answer) return "вопрос вам";
+    return "вопрос";
+  }
+
+  function questionCardHtml(q) {
+    var ui = qUiFor(q.id);
+    var sub = questionSubtitle(q);
+    var head =
+      '<div class="oc-q-head"><span class="oc-ava oc-ava-s">' +
+      ico("bot") +
+      "</span><div class=\"oc-q-titles\"><strong>" +
+      esc(q.agent_title || "Агент") +
+      "</strong>" +
+      (sub ? '<span class="oc-q-sub">' + esc(sub) + "</span>" : "") +
+      "</div></div>";
+    var body = '<p class="oc-q-text">' + esc(q.question) + "</p>";
+    body += '<p class="oc-q-to">Кому: ' + esc(q.addressee_name || "—") + "</p>";
+    if (q.status === "answered") {
+      if (ui.err) {
+        body += '<p class="ork-aq__error oc-q-err" role="alert">' + esc(ui.err) + "</p>";
+      }
+      body +=
+        '<p class="oc-q-ans-label">Ответ: ' +
+        esc(q.answer_text || "—") +
+        "</p>" +
+        (q.answered_by
+          ? '<p class="oc-q-ans-meta">' +
+            esc(q.answered_by) +
+            (q.answered_at ? " · " + esc(formatTime(q.answered_at)) : "") +
+            "</p>"
+          : q.answered_at
+            ? '<p class="oc-q-ans-meta">' + esc(formatTime(q.answered_at)) + "</p>"
+            : "");
+    } else if (q.kind === "client_text") {
+      if (q.can_answer && st.claim) {
+        body +=
+          '<div class="oc-q-actions"><a class="workspace-button workspace-button--primary oc-q-pick" href="/ork/claims/' +
+          esc(st.claim.id) +
+          '" data-oc-q-pick="1">Выбрать текст</a></div>';
+      } else {
+        body += '<p class="oc-q-wait">Ждём ответ: ' + esc(q.addressee_name || "—") + "</p>";
+      }
+    } else if (q.can_answer) {
+      var choice = ui.choice;
+      var ownOpen = choice === "own";
+      var opts = (q.options || [])
+        .map(function (o) {
+          var on = choice === o.key ? " ork-aq__opt--on" : "";
+          return (
+            '<label class="ork-aq__opt' +
+            on +
+            '"><input type="radio" name="oc-q-' +
+            esc(q.id) +
+            '" class="ork-aq__radio" data-oc-q-choice="' +
+            esc(o.key) +
+            '"' +
+            (choice === o.key ? " checked" : "") +
+            ' /><span class="ork-aq__opt-body"><span class="ork-aq__opt-label">' +
+            esc(o.label || o.key) +
+            "</span></span></label>"
+          );
+        })
+        .join("");
+      opts +=
+        '<label class="ork-aq__opt' +
+        (ownOpen ? " ork-aq__opt--on" : "") +
+        '"><input type="radio" name="oc-q-' +
+        esc(q.id) +
+        '" class="ork-aq__radio" data-oc-q-choice="own"' +
+        (ownOpen ? " checked" : "") +
+        ' /><span class="ork-aq__opt-body">Свой ответ</span></label>';
+      body +=
+        '<div class="ork-aq oc-q-form" data-oc-q-id="' +
+        esc(q.id) +
+        '">' +
+        opts +
+        '<div class="ork-aq__own' +
+        (ownOpen ? "" : " clients-hidden") +
+        '"><textarea class="ork-textarea ork-aq__textarea" rows="3" data-oc-q-own="' +
+        esc(q.id) +
+        '" placeholder="Ваш ответ">' +
+        esc(ui.ownText || "") +
+        "</textarea></div>" +
+        '<label class="ork-aq__remember"><input type="checkbox" data-oc-q-remember="' +
+        esc(q.id) +
+        '"' +
+        (ui.remember ? " checked" : "") +
+        ' /><span>Запомнить для похожих случаев</span></label>' +
+        (ui.err ? '<p class="ork-aq__error oc-q-err" role="alert">' + esc(ui.err) + "</p>" : "") +
+        '<button type="button" class="workspace-button workspace-button--primary oc-q-submit" data-oc-q-submit="' +
+        esc(q.id) +
+        '"' +
+        (ui.busy ? " disabled" : "") +
+        ">Ответить агенту</button></div>";
+    } else {
+      body += '<p class="oc-q-wait">Ждём ответ: ' + esc(q.addressee_name || "—") + "</p>";
+    }
+    return (
+      '<article class="oc-qcard" data-testid="oc-question" data-oc-qcard="' +
+      esc(q.id) +
+      '">' +
+      head +
+      body +
+      '<p class="oc-q-time">' +
+      esc(formatTime(q.created_at)) +
+      "</p></article>"
+    );
+  }
+
+  function footErrHtml() {
+    var err = st.sendErr || st.loadErr;
+    return err ? '<p class="oc-err" role="alert">' + esc(err) + "</p>" : "";
+  }
 
   function jsonHeaders() {
     return { Origin: ORIGIN, "Content-Type": "application/json" };
@@ -216,14 +348,20 @@
 
   function chatLogHtml() {
     var msgs = (st.chat && st.chat.messages) || [];
-    if (!msgs.length) {
+    var questions = chatQuestions();
+    if (logic.chatLogEmpty(msgs, questions)) {
       return (
         '<div class="oc-blank">' +
         ico("users") +
         "<strong>Сообщений пока нет</strong><span>Напишите участникам общей группы.</span></div>"
       );
     }
-    return msgs.map(msgHtml).join("");
+  return logic
+      .mergeFeedItems(msgs, questions)
+      .map(function (item) {
+        return item.kind === "question" ? questionCardHtml(item.data) : msgHtml(item.data);
+      })
+      .join("");
   }
 
   function inputHint() {
@@ -243,7 +381,7 @@
     if (mode.indexOf("ro:") === 0) {
       return (
         '<div class="oc-foot-wrap">' +
-        (st.err ? '<p class="oc-err" role="alert">' + esc(st.err) + "</p>" : "") +
+        footErrHtml() +
         '<div class="oc-readonly" data-testid="oc-readonly">' +
         esc(logic.readOnlyBanner(st.chat && st.chat.cannot_write_reason)) +
         "</div></div>"
@@ -251,7 +389,7 @@
     }
     return (
       '<div class="oc-foot-wrap">' +
-      (st.err ? '<p class="oc-err" role="alert">' + esc(st.err) + "</p>" : "") +
+      footErrHtml() +
       '<p class="oc-hint">' +
       esc(inputHint()) +
       '</p><form class="oc-form" data-oc-send="1"><textarea id="oc-in" rows="1" maxlength="4000" placeholder="Сообщение…">' +
@@ -350,6 +488,119 @@
     st.scrollPinned = lg.scrollHeight - lg.scrollTop - lg.clientHeight < 48;
   }
 
+  function scrollLogToBottom() {
+    var lg = document.getElementById("oc-log");
+    if (!lg) return;
+    lg.scrollTop = lg.scrollHeight;
+    st.scrollPinned = true;
+  }
+
+  function captureQuestionInputState() {
+    var snap = { areas: [], focusChoice: null };
+    var lg = document.getElementById("oc-log");
+    if (!lg) return snap;
+    lg.querySelectorAll("[data-oc-q-own]").forEach(function (ta) {
+      if (!(ta instanceof HTMLTextAreaElement)) return;
+      var qid = ta.getAttribute("data-oc-q-own");
+      if (!qid) return;
+      qUiFor(qid).ownText = ta.value;
+      if (document.activeElement === ta) {
+        snap.areas.push({
+          qid: qid,
+          start: ta.selectionStart,
+          end: ta.selectionEnd,
+          scrollTop: ta.scrollTop,
+        });
+      }
+    });
+    var active = document.activeElement;
+    if (active instanceof HTMLInputElement && active.matches("[data-oc-q-choice]")) {
+      var card = active.closest("[data-oc-qcard]");
+      if (card) {
+        snap.focusChoice = {
+          qid: card.getAttribute("data-oc-qcard"),
+          choice: active.getAttribute("data-oc-q-choice"),
+        };
+      }
+    }
+    return snap;
+  }
+
+  function restoreQuestionInputState(snap) {
+    if (!snap) return;
+    var lg = document.getElementById("oc-log");
+    if (!lg) return;
+    (snap.areas || []).forEach(function (row) {
+      var ta = lg.querySelector('[data-oc-q-own="' + row.qid + '"]');
+      if (!(ta instanceof HTMLTextAreaElement)) return;
+      var ui = qUiFor(row.qid);
+      ta.value = ui.ownText || "";
+      ta.focus();
+      var len = ta.value.length;
+      var start = typeof row.start === "number" ? Math.min(row.start, len) : len;
+      var end = typeof row.end === "number" ? Math.min(row.end, len) : len;
+      try {
+        ta.setSelectionRange(start, end);
+      } catch (_e) {
+        /* ignore */
+      }
+      ta.scrollTop = typeof row.scrollTop === "number" ? row.scrollTop : ta.scrollHeight;
+    });
+    if (snap.focusChoice && snap.focusChoice.qid && snap.focusChoice.choice) {
+      var sel = lg.querySelector(
+        '[data-oc-qcard="' +
+          snap.focusChoice.qid +
+          '"] [data-oc-q-choice="' +
+          snap.focusChoice.choice +
+          '"]',
+      );
+      if (sel instanceof HTMLInputElement) sel.focus();
+    }
+  }
+
+  function syncQuestionForms(lg) {
+    if (!lg) lg = document.getElementById("oc-log");
+    if (!lg) return;
+    lg.querySelectorAll("[data-oc-qcard]").forEach(function (card) {
+      var qid = card.getAttribute("data-oc-qcard");
+      if (!qid) return;
+      var ui = qUiFor(qid);
+      var form = card.querySelector(".oc-q-form");
+      var errHost = form || card;
+      var errInCard = errHost.querySelector(".oc-q-err");
+      if (ui.err) {
+        if (!errInCard) {
+          errInCard = document.createElement("p");
+          errInCard.className = "ork-aq__error oc-q-err";
+          errInCard.setAttribute("role", "alert");
+          var submitAnchor = form && form.querySelector(".oc-q-submit");
+          if (submitAnchor) form.insertBefore(errInCard, submitAnchor);
+          else errHost.appendChild(errInCard);
+        }
+        errInCard.textContent = ui.err;
+      } else if (errInCard) errInCard.remove();
+      if (!form) return;
+      form.querySelectorAll("[data-oc-q-choice]").forEach(function (inp) {
+        if (!(inp instanceof HTMLInputElement)) return;
+        var key = inp.getAttribute("data-oc-q-choice") || "";
+        inp.checked = key === ui.choice;
+        var lab = inp.closest(".ork-aq__opt");
+        if (lab) lab.classList.toggle("ork-aq__opt--on", key === ui.choice);
+      });
+      var ownWrap = form.querySelector(".ork-aq__own");
+      if (ownWrap) ownWrap.classList.toggle("clients-hidden", ui.choice !== "own");
+      var ta = form.querySelector("[data-oc-q-own]");
+      if (ta instanceof HTMLTextAreaElement && document.activeElement !== ta) {
+        ta.value = ui.ownText || "";
+      }
+      var rem = form.querySelector("[data-oc-q-remember]");
+      if (rem instanceof HTMLInputElement) rem.checked = Boolean(ui.remember);
+      var submitBtn = form.querySelector(".oc-q-submit");
+      if (submitBtn instanceof HTMLButtonElement) submitBtn.disabled = Boolean(ui.busy);
+    });
+    st.renderedQUiFp = logic.qUiFingerprint(st.qUi);
+  }
+
   function grow() {
     var ta = document.getElementById("oc-in");
     if (!ta) return;
@@ -381,25 +632,28 @@
     st.footMode = footModeNow();
     st.renderedFootClaimId = st.claimId;
     st.renderedChatMetaFp = logic.chatMetaFingerprint(st.chat);
-    st.renderedErr = st.err;
+    st.renderedSendErr = st.sendErr;
+    st.renderedLoadErr = st.loadErr;
     grow();
   }
 
   function syncFootExtras(chatSection) {
     var errEl = chatSection.querySelector(".oc-err");
-    if (st.err) {
+    var errText = st.sendErr || st.loadErr;
+    if (errText) {
       if (!errEl) {
         var fw = chatSection.querySelector(".oc-foot-wrap");
         if (fw) {
           var e = document.createElement("p");
           e.className = "oc-err";
           e.setAttribute("role", "alert");
-          e.textContent = st.err;
+          e.textContent = errText;
           fw.insertBefore(e, fw.firstChild);
         }
-      } else errEl.textContent = st.err;
+      } else errEl.textContent = errText;
     } else if (errEl) errEl.remove();
-    st.renderedErr = st.err;
+    st.renderedSendErr = st.sendErr;
+    st.renderedLoadErr = st.loadErr;
     syncSendDisabled();
   }
 
@@ -429,7 +683,9 @@
     st.footMode = footModeNow();
     st.renderedFootClaimId = st.claimId;
     st.renderedChatMetaFp = logic.chatMetaFingerprint(st.chat);
-    st.renderedErr = st.err;
+    st.renderedSendErr = st.sendErr;
+    st.renderedLoadErr = st.loadErr;
+    st.renderedFeedFp = logic.feedFingerprint(st.chat && st.chat.messages, chatQuestions());
     st.renderedMsgFp = logic.messagesFingerprint(st.chat && st.chat.messages);
     document.body.classList.add("oc-screen");
     syncLayout();
@@ -438,9 +694,10 @@
     fit();
     var lg = document.getElementById("oc-log");
     if (lg) {
-      if (st.scrollPinned || full) lg.scrollTop = lg.scrollHeight;
+      if (st.scrollPinned || full) scrollLogToBottom();
       else lg.scrollTop = st.logScrollTop;
     }
+    syncQuestionForms(lg);
     grow();
   }
 
@@ -472,19 +729,26 @@
     var curTop = chat.querySelector("header.oc-top");
     if (nextTop && curTop) curTop.replaceWith(nextTop);
 
-    var fp = logic.messagesFingerprint(st.chat && st.chat.messages);
+    var fp = logic.feedFingerprint(st.chat && st.chat.messages, chatQuestions());
     var lg = document.getElementById("oc-log");
-    if (lg && fp !== st.renderedMsgFp) {
+    var qSnap = captureQuestionInputState();
+    var qUiFp = logic.qUiFingerprint(st.qUi);
+    var feedChanged = Boolean(lg && fp !== st.renderedFeedFp);
+    var qUiChanged = qUiFp !== st.renderedQUiFp;
+    if (lg && feedChanged) {
       captureScroll();
       var atBottom = st.scrollPinned;
       var prevTop = st.logScrollTop;
       lg.innerHTML = chatLogHtml();
-      st.renderedMsgFp = fp;
-      if (atBottom) lg.scrollTop = lg.scrollHeight;
+      st.renderedFeedFp = fp;
+      st.renderedMsgFp = logic.messagesFingerprint(st.chat && st.chat.messages);
+      restoreQuestionInputState(qSnap);
+      if (atBottom) scrollLogToBottom();
       else lg.scrollTop = prevTop;
     } else if (lg && st.copyFeedback) {
       syncCopyButtons(lg);
     }
+    if (lg && (feedChanged || qUiChanged)) syncQuestionForms(lg);
 
     if (footNeedsRebuild()) replaceFoot(chat);
     else syncFootExtras(chat);
@@ -513,13 +777,17 @@
     return api.apiRequest(path).then(function (r) {
       if (seq !== st.chatLoadSeq || claimId !== st.claimId) return;
       if (!r.response.ok) {
-        st.err = (r.data && r.data.message) || "Не удалось загрузить переписку.";
+        st.loadErr =
+          api.extractErrorMessage(r.data, "") ||
+          (r.data && r.data.message) ||
+          "Не удалось загрузить переписку.";
         paintBackground();
         return;
       }
-      st.err = "";
+      st.loadErr = "";
       var prev = claimId === st.claimId && st.chat && st.chat.messages ? st.chat.messages : [];
       var data = r.data || {};
+      if (!Array.isArray(data.questions)) data.questions = [];
       if (afterId > 0 && prev.length) {
         var merged = prev.slice();
         var seen = new Set(merged.map(function (m) {
@@ -575,11 +843,14 @@
     st.claimId = id;
     st.claim = it;
     st.chat = null;
+    st.renderedFeedFp = "";
     st.renderedMsgFp = "";
     st.renderedFootClaimId = "";
     st.renderedChatMetaFp = "";
     if (!opts.keepDraft) st.draft = "";
-    st.err = "";
+    st.sendErr = "";
+    st.loadErr = "";
+    st.qUi = {};
     st.sending = false;
     st.menu = false;
     st.pane = "chat";
@@ -602,14 +873,16 @@
     var claimId = st.claimId;
     var msgs = (st.chat && st.chat.messages) || [];
     var after = msgs.length ? msgs[msgs.length - 1].id : 0;
-    var prevFp = logic.messagesFingerprint(msgs);
+    var prevQs = (st.chat && st.chat.questions) || [];
+    var prevFp = logic.feedFingerprint(msgs, prevQs);
     loadChat(after, claimId).then(function () {
       if (seq !== st.chatLoadSeq || claimId !== st.claimId) return;
-      var nextFp = logic.messagesFingerprint(st.chat && st.chat.messages);
+      var nextFp = logic.feedFingerprint(st.chat && st.chat.messages, chatQuestions());
       var msgChanged = nextFp !== prevFp;
       var metaFp = logic.chatMetaFingerprint(st.chat);
       var metaChanged = metaFp !== st.renderedChatMetaFp;
-      var errChanged = st.err !== st.renderedErr;
+      var errChanged =
+        st.sendErr !== st.renderedSendErr || st.loadErr !== st.renderedLoadErr;
       if (!msgChanged && !metaChanged && !errChanged && !st.copyFeedback) return;
       paintBackground();
     });
@@ -643,8 +916,9 @@
     if (!text || !(st.chat && st.chat.can_write)) return;
     var claimId = st.claimId;
     var seq = st.chatLoadSeq;
+    var draftAtSend = st.draft;
+    var sentText = text;
     st.sending = true;
-    st.err = "";
     syncSendDisabled();
     api
       .apiRequest("/api/ork/claims/" + encodeURIComponent(claimId) + "/chat", {
@@ -655,15 +929,20 @@
         st.sending = false;
         if (claimId !== st.claimId || seq !== st.chatLoadSeq) return;
         if (!r.response.ok) {
-          st.err = (r.data && r.data.message) || "Не удалось отправить сообщение.";
+          st.sendErr =
+            api.extractErrorMessage(r.data, "") ||
+            (r.data && r.data.message) ||
+            "Не удалось отправить сообщение.";
           paintBackground();
           return;
         }
-        st.draft = "";
-        st.scrollPinned = true;
+        st.sendErr = "";
         var ta = document.getElementById("oc-in");
+        var currentDraft = ta instanceof HTMLTextAreaElement ? ta.value : st.draft;
+        st.draft = logic.draftAfterSuccessfulSend(draftAtSend, sentText, currentDraft);
+        st.scrollPinned = true;
         if (ta instanceof HTMLTextAreaElement) {
-          ta.value = "";
+          ta.value = st.draft;
           grow();
           ta.focus();
         }
@@ -678,10 +957,80 @@
       .catch(function () {
         st.sending = false;
         if (claimId !== st.claimId) return;
-        st.err = "Не удалось отправить сообщение.";
+        st.sendErr = "Не удалось отправить сообщение.";
         paintBackground();
         var taErr = document.getElementById("oc-in");
         if (taErr instanceof HTMLTextAreaElement) taErr.focus();
+      });
+  }
+
+  function submitQuestionAnswer(qid) {
+    var questions = chatQuestions();
+    var q = questions.find(function (row) {
+      return row.id === qid;
+    });
+    if (!q || !q.can_answer || q.kind === "client_text") return;
+    var ui = qUiFor(qid);
+    if (ui.busy) return;
+    var choice = ui.choice;
+    if (!choice) {
+      ui.err = "Выберите вариант или напишите свой ответ.";
+      syncQuestionForms();
+      return;
+    }
+    var body = { remember: Boolean(ui.remember) };
+    if (choice === "own") {
+      var txt = String(ui.ownText || "").trim();
+      if (!txt) {
+        ui.err = "Напишите ответ.";
+        syncQuestionForms();
+        return;
+      }
+      body.own_text = ui.ownText;
+    } else {
+      body.option_key = choice;
+    }
+    var claimId = st.claimId;
+    var seq = st.chatLoadSeq;
+    ui.busy = true;
+    ui.err = "";
+    syncQuestionForms();
+    api
+      .apiRequest("/api/ork/agent-questions/" + encodeURIComponent(qid) + "/answer", {
+        method: "POST",
+        body: body,
+      })
+      .then(function (r) {
+        if (claimId !== st.claimId || seq !== st.chatLoadSeq) {
+          ui.busy = false;
+          return;
+        }
+        ui.busy = false;
+        if (!r.response.ok) {
+          ui.err =
+            api.extractErrorMessage(r.data, "") ||
+            (r.data && r.data.message) ||
+            "Не удалось ответить.";
+          if (r.response.status === 409) {
+            return loadChat(0, claimId).then(function () {
+              st.renderedFeedFp = "";
+              paintBackground();
+            });
+          }
+          syncQuestionForms();
+          return;
+        }
+        delete st.qUi[qid];
+        return loadChat(0, claimId).then(function () {
+          if (claimId !== st.claimId || seq !== st.chatLoadSeq) return;
+          paintBackground();
+        });
+      })
+      .catch(function () {
+        ui.busy = false;
+        if (claimId !== st.claimId) return;
+        ui.err = "Не удалось ответить.";
+        syncQuestionForms();
       });
   }
 
@@ -742,10 +1091,18 @@
     }
     var cp = t.closest("[data-oc-msgcopy]");
     if (cp) onCopy(cp.getAttribute("data-oc-msgcopy") || "");
+    var qSub = t.closest("[data-oc-q-submit]");
+    if (qSub) {
+      ev.preventDefault();
+      submitQuestionAnswer(qSub.getAttribute("data-oc-q-submit") || "");
+      return;
+    }
     if (t.closest("[data-oc-thread]") && !wide()) {
       st.pane = "chat";
+      st.scrollPinned = true;
       syncLayout();
       paintBackground();
+      scrollLogToBottom();
     }
   });
 
@@ -756,12 +1113,38 @@
     sendMessage();
   });
 
+  rootEl.addEventListener("change", function (ev) {
+    var t = ev.target;
+    if (t instanceof HTMLInputElement && t.matches("[data-oc-q-choice]")) {
+      var card = t.closest("[data-oc-qcard]");
+      var qid = card && card.getAttribute("data-oc-qcard");
+      if (qid) {
+        qUiFor(qid).choice = t.getAttribute("data-oc-q-choice") || "";
+        qUiFor(qid).err = "";
+        syncQuestionForms();
+      }
+    }
+    if (t instanceof HTMLInputElement && t.matches("[data-oc-q-remember]")) {
+      var qcard = t.closest("[data-oc-qcard]");
+      var qrid = qcard && qcard.getAttribute("data-oc-qcard");
+      if (qrid) qUiFor(qrid).remember = t.checked;
+    }
+  });
+
   rootEl.addEventListener("input", function (ev) {
     var t = ev.target;
     if (t instanceof HTMLTextAreaElement && t.id === "oc-in") {
       st.draft = t.value;
+      if (st.sendErr) {
+        st.sendErr = "";
+        syncFootExtras(document.querySelector("section.oc-chat") || rootEl);
+      }
       grow();
       syncSendDisabled();
+    }
+    var qOwn = t instanceof HTMLTextAreaElement ? t.getAttribute("data-oc-q-own") : null;
+    if (qOwn) {
+      qUiFor(qOwn).ownText = t.value;
     }
     if (t instanceof HTMLInputElement && t.id === "oc-picker-q") {
       st.pickerQ = t.value;

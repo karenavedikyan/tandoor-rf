@@ -28,4 +28,14 @@ describe("ork chats logic", () => {
     const b = logic.messagesFingerprint([{ id: 1, text: "a" }, { id: 2, text: "b" }]);
     assert.notEqual(a, b);
   });
+
+  it("draftAfterSuccessfulSend keeps only text appended during send", () => {
+    const logicExt = logic as typeof logic & {
+      draftAfterSuccessfulSend: (a: string, b: string, c: string) => string;
+    };
+    assert.equal(
+      logicExt.draftAfterSuccessfulSend("Первое сообщение", "Первое сообщение", "Первое сообщение и второе"),
+      " и второе",
+    );
+  });
 });

@@ -13,6 +13,7 @@ import { orkStageTitle, resolveOrkAgentTitle, defaultAgentCodeForStage } from ".
 import { loadOrkAgentTitleCatalog } from "./agents-catalog";
 import { notifyClaimLkBellOnlyToUser } from "./claim-lk-notify";
 import { ORK_CLAIM_CHAT_AGENT_EVENT, orkClaimLkBody } from "./claim-lk-event-types";
+import { listClaimChatQuestions } from "./agent-questions-lk";
 import { block1ChatScopeSql, claimChatStorageReady, ensureCommonThread } from "./claim-chat-common-thread";
 
 type Db = Pool | PoolClient;
@@ -149,7 +150,8 @@ export async function getClaimChatForLk(
   else if (row.closed_at) cannot_write_reason = "closed";
   else if (canActOnClaimIntake(actor, row)) can_write = true;
   else cannot_write_reason = "no_right";
-  return { messages, can_write, cannot_write_reason, responder };
+  const questions = await listClaimChatQuestions(pool, claimId, actor, row);
+  return { messages, questions, can_write, cannot_write_reason, responder };
 }
 
 export async function postClaimChatByHuman(
