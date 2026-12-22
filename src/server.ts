@@ -472,6 +472,10 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
     sendHtmlPage(res, publicDir, "ork.html");
   });
 
+  app.get("/ork/chats", (_req: Request, res: Response) => {
+    sendHtmlPage(res, publicDir, "ork-chats.html");
+  });
+
   app.get("/kb/mine", (_req: Request, res: Response) => {
     sendHtmlPage(res, publicDir, "kb.html");
   });

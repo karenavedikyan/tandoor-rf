@@ -48,3 +48,23 @@ export async function claimChatStorageReady(db: Db): Promise<boolean> {
   if (!(await claimChatThreadsTableExists(db))) return false;
   return claimChatThreadIdColumnExists(db);
 }
+
+/** Block-1 common thread + human/agent user messages; claim id comes from message row (batch-safe). */
+export async function block1ChatBatchScopeSql(db: Db, msgAlias = "m"): Promise<string> {
+  const parts: string[] = [`${msgAlias}.author_kind IN ('human', 'agent')`];
+  if (await claimChatMessageKindColumnExists(db)) {
+    parts.push(`COALESCE(${msgAlias}.message_kind, 'user') = 'user'`);
+  }
+  if (await claimChatThreadIdColumnExists(db)) {
+    parts.push(`(
+      ${msgAlias}.thread_id IS NULL OR ${msgAlias}.thread_id IN (
+        SELECT t.id FROM ork_claim_chat_threads t
+         WHERE t.claim_id = ${msgAlias}.claim_id AND t.kind = 'common' AND t.deleted_at IS NULL
+      )
+    )`);
+  }
+  if (!(await claimChatThreadsTableExists(db))) {
+    return parts.length ? ` AND ${parts.join(" AND ")}` : "";
+  }
+  return parts.length ? ` AND ${parts.join(" AND ")}` : "";
+}

@@ -1,0 +1,973 @@
+/* Чат агентов: вид мессенджера. Цвета из переменных темы кабинета. */
+.ork-chats-page .legacy-content.ork-chats-layout,
+.ork-chats-page .oc-root {
+  --bg: var(--rf-surface-muted, #f3f5f6);
+  --surface: var(--rf-surface, #fff);
+  --text: var(--rf-text, #232c35);
+  --muted: var(--rf-text-muted, #697683);
+  --line: var(--rf-border, #e1e6e9);
+  --green: #507f22;
+  --tint: #eef5e7;
+  --warn: #93600d;
+  --bad: #ac4343;
+}
+[data-theme="dark"] .ork-chats-page .legacy-content.ork-chats-layout,
+[data-theme="dark"] .ork-chats-page .oc-root {
+  --bg: #172019;
+  --surface: #222c25;
+  --text: #ecf0e9;
+  --muted: #a7b2a9;
+  --line: #39483d;
+  --green: #a8cb78;
+  --tint: #31422b;
+  --warn: #e5bd70;
+  --bad: #f2a4a4;
+}
+
+.oc-root {
+  --oc-deep: color-mix(in srgb, var(--green) 80%, var(--text));
+  --oc-soft: color-mix(in srgb, var(--green) 6%, var(--surface));
+  --oc-on: #4fae35;
+  max-width: 1180px;
+}
+.ork-chats-layout:has(.oc-root) {
+  align-self: start;
+  margin-top: 0;
+}
+.oc-shell {
+  position: relative;
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr);
+  height: clamp(480px, calc(100dvh - var(--oc-top, 210px) - 24px), 820px);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.oc-shell > * {
+  min-width: 0;
+  min-height: 0;
+}
+.oc-root svg {
+  flex: none;
+}
+
+.oc-ava {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  background: var(--tint);
+  color: var(--green);
+}
+.oc-ava svg {
+  width: 20px;
+  height: 20px;
+}
+.oc-ava-s {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+}
+.oc-ava-s svg {
+  width: 16px;
+  height: 16px;
+}
+.oc-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--muted);
+  box-shadow: 0 0 0 2.5px var(--surface);
+}
+.oc-dot.on,
+.oc-live.on {
+  background: var(--oc-on);
+}
+.oc-live {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.oc-nav {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  border-right: 1px solid var(--line);
+}
+.oc-scroll {
+  padding: 6px 8px 12px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.oc-sec {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 4px 4px 12px;
+}
+.oc-sec h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+}
+.oc-sec h3 span {
+  font-weight: 500;
+  letter-spacing: 0;
+  opacity: 0.8;
+}
+.oc-wh {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+}
+.oc-root button.oc-plus {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--green);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.oc-root button.oc-plus:hover {
+  background: var(--tint);
+}
+.oc-plus svg {
+  width: 15px;
+  height: 15px;
+}
+.oc-rows {
+  display: grid;
+  gap: 2px;
+}
+.oc-root button.oc-row {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 1px;
+  width: 100%;
+  min-height: 64px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.oc-root button.oc-row:hover {
+  background: var(--bg);
+}
+.oc-root button.oc-row.is-sel {
+  background: var(--tint);
+}
+.oc-row .oc-ava {
+  grid-row: 1 / 3;
+}
+.oc-row.is-sel .oc-ava {
+  background: var(--green);
+  color: var(--surface);
+}
+.oc-row.is-sel .oc-dot {
+  box-shadow: 0 0 0 2.5px var(--tint);
+}
+.oc-rt,
+.oc-rb {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.oc-rt strong {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-time {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+.oc-prev {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-un {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--green);
+  color: var(--surface);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+.oc-none {
+  margin: 0;
+  padding: 6px 12px 10px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.oc-chat {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  background: color-mix(in srgb, var(--bg) 55%, var(--surface));
+}
+.oc-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 68px;
+  padding: 10px 12px 10px 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.oc-tt {
+  display: grid;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+.oc-tt strong {
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-sub {
+  display: block;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-root button.oc-ib {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.oc-root button.oc-ib:hover,
+.oc-root button.oc-ib[aria-expanded="true"] {
+  background: var(--bg);
+  color: var(--text);
+}
+.oc-ib svg {
+  width: 20px;
+  height: 20px;
+}
+.oc-root button.oc-back {
+  display: none;
+}
+.oc-mw {
+  position: relative;
+  flex: none;
+}
+.oc-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 5;
+  display: grid;
+  gap: 2px;
+  min-width: 210px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow:
+    0 2px 4px rgba(20, 30, 20, 0.06),
+    0 14px 32px rgba(20, 30, 20, 0.16);
+}
+.oc-root .oc-menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.oc-root .oc-menu button:hover {
+  background: var(--bg);
+}
+.oc-root .oc-menu button.is-bad {
+  color: var(--bad);
+}
+.oc-root .oc-menu button.is-bad:hover {
+  background: color-mix(in srgb, var(--bad) 10%, var(--surface));
+}
+.oc-menu svg {
+  width: 17px;
+  height: 17px;
+}
+
+.oc-log {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 24px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.oc-log > :first-child {
+  margin-top: auto;
+}
+.oc-msg {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: min(78%, 560px);
+}
+.oc-msg.is-me {
+  align-self: flex-end;
+  width: max-content;
+}
+.oc-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+.oc-msg.is-me .oc-stack {
+  align-items: flex-end;
+}
+.oc-b {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+.oc-from {
+  padding-left: 2px;
+  color: var(--green);
+  font-size: 12px;
+  font-weight: 600;
+}
+.oc-text {
+  padding: 9px 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px 16px 16px 5px;
+  background: var(--surface);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.oc-msg.is-me .oc-text {
+  border-color: transparent;
+  border-radius: 16px 16px 5px 16px;
+  background: linear-gradient(135deg, var(--green), var(--oc-deep));
+  color: var(--surface);
+}
+.oc-msg.is-off .oc-from,
+.oc-msg.is-off .oc-text {
+  color: var(--muted);
+}
+.oc-msg.is-off .oc-ava {
+  background: var(--bg);
+  color: var(--muted);
+}
+.oc-msg .oc-ava-s {
+  margin-bottom: 20px;
+}
+.oc-grp {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 3px;
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+.oc-grp svg {
+  width: 13px;
+  height: 13px;
+}
+.oc-foot {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  width: max-content;
+  max-width: 100%;
+  flex-shrink: 0;
+}
+.oc-foot .oc-time,
+.oc-foot .oc-st {
+  flex-shrink: 0;
+}
+.oc-msg.is-me .oc-foot {
+  justify-content: flex-end;
+}
+.oc-msg:not(.is-me) .oc-foot {
+  padding-left: 2px;
+}
+.oc-copy {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  margin: -16px 0;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.oc-copy svg {
+  width: 14px;
+  height: 14px;
+}
+.oc-copy:hover,
+.oc-copy:focus-visible {
+  color: var(--green);
+  outline: none;
+}
+.oc-copy:focus-visible {
+  box-shadow: 0 0 0 2px var(--green);
+  border-radius: 4px;
+}
+.oc-copy.is-done {
+  color: var(--green);
+}
+.oc-st {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.oc-st svg {
+  width: 14px;
+  height: 14px;
+}
+.oc-st.is-read {
+  color: var(--green);
+}
+.oc-st.is-queued {
+  color: var(--warn);
+}
+.oc-blank {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 4px;
+  margin: auto;
+  padding: 24px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
+}
+.oc-blank svg {
+  width: 44px;
+  height: 44px;
+  margin-bottom: 8px;
+  padding: 11px;
+  border-radius: 14px;
+  background: var(--tint);
+  color: var(--green);
+}
+.oc-blank strong {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
+.oc-blank span {
+  max-width: 280px;
+}
+.oc-chat > .oc-blank {
+  grid-row: 1 / -1;
+}
+
+.oc-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 12px 16px 16px 24px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+.oc-root .oc-form textarea {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  min-height: 44px;
+  max-height: 140px;
+  padding: 10px 16px;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  outline: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  line-height: 22px;
+  resize: none;
+  scrollbar-width: thin;
+}
+.oc-root .oc-form textarea:focus {
+  border-color: var(--green);
+  background: var(--surface);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 16%, transparent);
+}
+.oc-root button.oc-send {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--green), var(--oc-deep));
+  color: var(--surface);
+  cursor: pointer;
+}
+.oc-root button.oc-send:disabled {
+  background: var(--line);
+  color: var(--muted);
+  cursor: default;
+}
+.oc-send svg {
+  width: 20px;
+  height: 20px;
+}
+
+.oc-toast {
+  position: absolute;
+  left: calc(50% + 160px);
+  bottom: 88px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+  padding: 9px 16px;
+  border-radius: 999px;
+  background: var(--text);
+  color: var(--surface);
+  font-size: 13px;
+  font-weight: 500;
+  translate: -50% 0;
+}
+.oc-toast svg {
+  width: 16px;
+  height: 16px;
+}
+.oc-toast.is-warn {
+  background: var(--warn);
+  color: var(--surface);
+}
+
+.oc-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(18, 26, 20, 0.45);
+  overflow-y: auto;
+}
+.oc-win {
+  display: grid;
+  gap: 14px;
+  width: min(440px, 100%);
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+}
+.oc-wh h3 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+.oc-f {
+  display: grid;
+  gap: 14px;
+}
+.oc-fg {
+  display: grid;
+  gap: 6px;
+}
+.oc-fg > span {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.oc-root .oc-fg input[type="text"] {
+  width: 100%;
+  min-height: 46px;
+  padding: 4px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+.oc-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.oc-err {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bad) 10%, var(--surface));
+  color: var(--bad);
+  font-size: 13px;
+  font-weight: 500;
+}
+.oc-cks {
+  display: grid;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.oc-ck {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 50px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.oc-ck.on {
+  border-color: var(--green);
+  background: var(--oc-soft);
+}
+.oc-ck input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.oc-ava-sm {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+}
+.oc-ava-sm svg {
+  width: 18px;
+  height: 18px;
+}
+.oc-ckn {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+.oc-box {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-left: 0;
+  border: 2px solid var(--line);
+  border-radius: 6px;
+  flex-shrink: 0;
+  color: var(--surface);
+  background: transparent;
+}
+.oc-ck.on .oc-box {
+  border-color: var(--green);
+  background: var(--green);
+}
+.oc-box svg {
+  width: 14px;
+  height: 14px;
+}
+.oc-root .oc-acts button.oc-btn-ico {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.oc-code {
+  display: block;
+  padding: 14px;
+  border: 1px dashed color-mix(in srgb, var(--green) 45%, var(--line));
+  border-radius: 12px;
+  background: var(--oc-soft);
+  font: 600 14px/1.5 ui-monospace, monospace;
+  text-align: center;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.oc-acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.oc-root .oc-acts button {
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+}
+.oc-root .oc-acts button.primary {
+  background: var(--green);
+  border-color: var(--green);
+  color: var(--surface);
+}
+.oc-root button.oc-danger {
+  background: var(--bad);
+  color: var(--surface);
+  border: 0;
+}
+
+.agent-chat-header-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+@media (max-width: 760px) {
+  body.oc-chat-mobile-full #lk-tan-dock .lk-tan-fab {
+    display: none !important;
+  }
+  body.oc-chat-mobile-full .ork-chats-page .clients-page-header {
+    display: none;
+  }
+  body.oc-chat-mobile-full .ork-chats-layout {
+    padding-top: 0;
+  }
+  body.oc-chat-mobile-full .oc-shell {
+    height: calc(100dvh - var(--oc-top, 72px) - 12px);
+    max-height: none;
+    border-radius: 0;
+    border-left: 0;
+    border-right: 0;
+  }
+  .oc-shell {
+    grid-template-columns: minmax(0, 1fr);
+    height: clamp(440px, calc(100dvh - var(--oc-top, 200px) - 16px), 820px);
+  }
+  .oc-shell.is-list .oc-chat,
+  .oc-shell.is-chat .oc-nav {
+    display: none;
+  }
+  .oc-root button.oc-back {
+    display: grid;
+  }
+  .oc-toast {
+    left: 50%;
+    bottom: 80px;
+  }
+  .oc-msg.is-me {
+    max-width: 100%;
+  }
+  .oc-msg.is-me .oc-stack {
+    width: 100%;
+  }
+}
+
+body.oc-screen #ta-dock,
+body.oc-screen .tan-assist-dock {
+  display: none !important;
+}
+
+body.ork-chats-page #lk-tan-dock .lk-tan-fab {
+  display: none !important;
+}
+
+.oc-claim-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% - 16px);
+  min-height: 44px;
+  margin: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--text);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.oc-claim-pick span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-claim-pick svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+}
+
+.oc-readonly {
+  padding: 14px 16px;
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 40%, var(--surface));
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.45;
+}
+.oc-hint {
+  margin: 0;
+  padding: 8px 16px 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.oc-err {
+  margin: 0;
+  padding: 8px 16px 0;
+  color: var(--bad);
+  font-size: 13px;
+}
+
+.oc-picker {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: stretch;
+  background: color-mix(in srgb, var(--text) 28%, transparent);
+}
+.oc-picker-win {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  max-height: min(92dvh, 720px);
+  margin: auto 12px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  overflow: hidden;
+}
+.oc-picker-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.oc-picker-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.oc-picker-search {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.oc-picker-search input {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 16px;
+}
+.oc-picker-list {
+  overflow-y: auto;
+  padding: 6px;
+}
+.oc-pick-row {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.oc-pick-row:hover {
+  background: var(--bg);
+}
+.oc-pick-meta {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.35;
+}
