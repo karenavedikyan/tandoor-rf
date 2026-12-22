@@ -16,7 +16,7 @@ describe("ork claim chat ui", () => {
 
   it("chat section title when can write and empty", () => {
     const t = ui.chatSectionTitle({ count: 0, can_write: true });
-    assert.match(t, /напишите агенту/);
+    assert.match(t, /общую группу/);
   });
 
   it("chat section title when read-only empty", () => {
