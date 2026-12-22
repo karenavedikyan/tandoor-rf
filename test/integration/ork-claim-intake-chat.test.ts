@@ -517,6 +517,8 @@ describe("ORK block1 intake chat integration", { concurrency: false }, () => {
   it("photo no_data after agent re-flags: agent PUT P1 to P2", async () => {
     const taskId = 892013;
     const { fullFields } = await seedPhotoNoDataAfterAgentReflag(taskId);
+    const before = await db.query<{ stage: string }>(`SELECT stage FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
+    assert.equal(before.rows[0]?.stage, "P1");
     const agentP2 = await agent("put", `/claims/${taskId}`).send(claimBody(taskId, { fields: fullFields, stage: "P2" }));
     assert.ok(agentP2.status === 200 || agentP2.status === 201, JSON.stringify(agentP2.body));
     const stage = await db.query<{ stage: string }>(`SELECT stage FROM ork_claims WHERE b24_task_id = $1`, [taskId]);

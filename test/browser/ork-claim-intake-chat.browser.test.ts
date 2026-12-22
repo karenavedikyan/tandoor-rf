@@ -6,7 +6,12 @@ import { startBrowserHttpFixture, stopBrowserHttpFixture, type BrowserHttpFixtur
 
 const AGENT_KEY = "test-agent-key-0123456789abcdef-XYZ";
 
-async function seedClaim(pool: Pool, fixture: BrowserHttpFixture, taskId: number) {
+async function seedClaim(
+  pool: Pool,
+  fixture: BrowserHttpFixture,
+  taskId: number,
+  fields: Record<string, unknown> = { client_contact: "test@local" },
+) {
   const put = await fetch(`${fixture.baseUrl}/api/ork/v1/claims/${taskId}`, {
     method: "PUT",
     headers: {
@@ -23,11 +28,12 @@ async function seedClaim(pool: Pool, fixture: BrowserHttpFixture, taskId: number
       stage: "P1",
       test_mode: true,
       current_agent_code: "coordinator",
-      fields: { client_contact: "test@local" },
+      fields,
     }),
   });
   assert.equal(put.status, 201);
-  return (await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId])).rows[0]!.id;
+  const claimId = (await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId])).rows[0]!.id;
+  return { claimId, taskId };
 }
 
 describe("ORK block1 intake chat browser", () => {
@@ -79,7 +85,7 @@ describe("ORK block1 intake chat browser", () => {
   });
 
   it("card P1 shows intake section and b24 agents settings page loads", async () => {
-    const claimId = await seedClaim(pool, fixture, 7766001);
+    const { claimId } = await seedClaim(pool, fixture, 7766001);
     const page = await fixture.browser.newPage({
       viewport: { width: 1366, height: 768 },
       extraHTTPHeaders: { Cookie: cookie },
@@ -106,7 +112,7 @@ describe("ORK block1 intake chat browser", () => {
   });
 
   it("chat draft survives rerenders; clears after send", async () => {
-    const claimId = await seedClaim(pool, fixture, 7766002);
+    const { claimId } = await seedClaim(pool, fixture, 7766002);
     const page = await fixture.browser.newPage({
       viewport: { width: 375, height: 812 },
       colorScheme: "dark",
@@ -152,6 +158,59 @@ describe("ORK block1 intake chat browser", () => {
     }
     await page.waitForSelector("#ork-chat-input", { timeout: 15_000 });
     assert.equal(await chatInput.inputValue(), "");
+    await page.close();
+  });
+
+  it("chat follows server after manual release and stage change", async () => {
+    const taskId = 7766003;
+    const fullFields = {
+      client_contact: "test@local",
+      product: "Дверь",
+      qty: 1,
+      realization_no: "Р-1",
+      defect_reason: "скол",
+      client_requirement: "замена",
+      media: [{ name: "p.jpg", url: "https://example.com/p.jpg" }],
+    };
+    const { claimId } = await seedClaim(pool, fixture, taskId, fullFields);
+    const take = await fetch(`${fixture.baseUrl}/api/ork/claims/${claimId}/take-manual`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: fixture.baseUrl, Cookie: cookie },
+      body: "{}",
+    });
+    assert.ok(take.status === 200 || take.status === 201, await take.text());
+    const page = await fixture.browser.newPage({
+      viewport: { width: 1366, height: 768 },
+      extraHTTPHeaders: { Cookie: cookie },
+    });
+    await page.goto(`${fixture.baseUrl}/ork/claims/${claimId}`, { waitUntil: "networkidle" });
+    await page.locator('[data-claim-section-toggle="chat"]').click();
+    await page.waitForSelector("#ork-section-chat", { timeout: 15_000 });
+    assert.equal(await page.locator("#ork-chat-input").count(), 0);
+    await page.locator("#ork-more-menu-btn").click();
+    await page.locator('[data-claim-release-manual]').click();
+    await page.waitForSelector("#ork-chat-input", { timeout: 20_000 });
+    const headBefore = await page.locator("#ork-section-chat .ork-muted").first().innerText();
+    assert.ok(headBefore.length > 0);
+    const agentStage = await fetch(`${fixture.baseUrl}/api/ork/v1/claims/${taskId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${AGENT_KEY}` },
+      body: JSON.stringify({
+        b24_task_id: taskId,
+        claim_no: String(taskId).slice(-6),
+        stage: "P2",
+        client: { name: "Браузерный клиент", phone: "+79990001122" },
+        manager: { name: "М", b24_id: 501 },
+        category: "VH",
+        fields: fullFields,
+      }),
+    });
+    assert.ok(agentStage.status === 200 || agentStage.status === 201, await agentStage.text());
+    await page.reload({ waitUntil: "networkidle" });
+    await page.locator('[data-claim-section-toggle="chat"]').click();
+    await page.waitForSelector("#ork-section-chat .ork-muted", { timeout: 15_000 });
+    const headAfter = await page.locator("#ork-section-chat .ork-muted").first().innerText();
+    assert.notEqual(headAfter, headBefore);
     await page.close();
   });
 });

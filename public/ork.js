@@ -2627,7 +2627,7 @@
   var claimChatPollTimer = null;
   var claimChatAfterId = 0;
   var claimChatLoadedFor = null;
-  var claimChatCache = { claimId: null, messages: [], afterId: 0, responder: null, canWrite: null };
+  var claimChatCache = { claimId: null, messages: [], afterId: 0, responder: null, responderKey: null };
   var claimUiDraftState = { claimId: null, chatDraft: "", intakeEdits: [] };
   var claimUploadFeedback = { attach: "", intakeKey: "", message: "", isError: false };
 
@@ -2658,12 +2658,19 @@
     }
   }
 
+  function chatResponderKey(claim) {
+    return String((claim && claim.stage) || "") + "|" + String((claim && claim.current_agent_code) || "");
+  }
+
   function applyChatCacheToClaimData(data) {
     if (!data || !data.claim || claimChatCache.claimId !== data.claim.id) return;
-    if (claimChatCache.responder) data.chat_responder = claimChatCache.responder;
-    if (claimChatCache.canWrite !== null) {
-      data.chat = data.chat || {};
-      data.chat.can_write = claimChatCache.canWrite;
+    if (claimChatCache.responder) {
+      if (claimChatCache.responderKey === chatResponderKey(data.claim)) data.chat_responder = claimChatCache.responder;
+      else {
+        claimChatCache.responder = null;
+        claimChatCache.responderKey = null;
+        claimChatLoadedFor = null;
+      }
     }
     if (!claimChatCache.messages.length) return;
     data.chat_messages = mergeChatMessages(data.chat_messages, claimChatCache.messages);
@@ -4981,8 +4988,8 @@
       claimChatCache.afterId = claimChatAfterId;
       if (data.chat_responder && (data.chat_responder.title || data.chat_responder.stage_title)) {
         claimChatCache.responder = data.chat_responder;
+        claimChatCache.responderKey = chatResponderKey(c);
       }
-      if (data.chat && data.chat.can_write !== undefined) claimChatCache.canWrite = data.chat.can_write;
     }
     function refreshChatThreadDom() {
       var thread = root.querySelector("#ork-chat-thread");
@@ -5041,7 +5048,6 @@
           data.chat_messages = r.messages || [];
           data.chat_responder = r.responder || data.chat_responder;
           if (data.chat) data.chat.can_write = r.can_write;
-          claimChatCache.canWrite = r.can_write;
           claimChatAfterId = 0;
           (data.chat_messages || []).forEach(function (m) {
             if (m.id > claimChatAfterId) claimChatAfterId = m.id;
@@ -5138,7 +5144,7 @@
           var intakeKey = claimUploadFeedback.intakeKey || "";
           var msg = (res && res.message) || "Файл загружен.";
           if (intakeKey === "photo") {
-            claimUploadFeedback = { attach: c.id, intakeKey: "", message: "", isError: false };
+            claimUploadFeedback = { attach: c.id, intakeKey: "photo", message: msg, isError: false };
           } else if (intakeKey) {
             claimUploadFeedback = { attach: c.id, intakeKey: intakeKey, message: msg, isError: false };
           } else {
@@ -5192,7 +5198,12 @@
           document.body.removeChild(input);
           if (!file) return;
           var row = btn.closest(".ork-intake-row");
-          var statusEl = row ? row.querySelector(".ork-intake-status") : null;
+          var statusEl = row ? row.querySelector(".ork-intake-upload-status") : null;
+          if (row) {
+            row.querySelectorAll(".ork-intake-upload-status").forEach(function (el, idx) {
+              if (idx > 0) el.remove();
+            });
+          }
           if (!statusEl && row) {
             statusEl = document.createElement("p");
             statusEl.className = "ork-status ork-intake-upload-status ork-status--wrap";
@@ -6684,7 +6695,7 @@
       stopClaimChatPoll();
       claimChatAfterId = 0;
       claimChatLoadedFor = null;
-      claimChatCache = { claimId: null, messages: [], afterId: 0, responder: null, canWrite: null };
+      claimChatCache = { claimId: null, messages: [], afterId: 0, responder: null, responderKey: null };
       claimUiDraftState = { claimId: null, chatDraft: "", intakeEdits: [] };
       claimUploadFeedback = { attach: "", intakeKey: "", message: "", isError: false };
       claimAttachmentsCache = { claimId: null, items: [] };
