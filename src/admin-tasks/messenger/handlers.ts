@@ -5,7 +5,6 @@ import type { TanbotMaxMessageApi } from "../../ork/messenger/tanbot-message-api
 import { runAdminTaskAction } from "../actions";
 import type { AdminTaskRow } from "../service";
 import { getAdminTaskById } from "../service";
-import { buildOrkReviewCreateClaimMessengerDenial } from "./ork-review-denial";
 import { parseAdminTaskCallbackPayload } from "./update-parse";
 
 async function isActiveAdmin(pool: Pool, userId: string): Promise<boolean> {
@@ -25,18 +24,6 @@ export async function messengerReplyForActionError(
     if (error.status === 404) return "Кнопка устарела.";
     if (error.status === 409) {
       if (error.code === "CONFLICT" || error.code === "REVIEW_CLOSED") return "Дело уже закрыто";
-      if (ctx.row.kind === "ork_review" && ctx.code === "create_claim") {
-        if (error.code === "CLAIM_EXISTS") {
-          return "Не создано: по этой задаче рекламация уже есть";
-        }
-        const b24TaskId = Number(ctx.row.dedupe_key);
-        if (error.code === "B24_TASK_UNAVAILABLE") {
-          return "Не создано: не удалось прочитать задачу в Битрикс24. Повторите позже";
-        }
-        if (error.code === "EXECUTOR_NOT_ELIGIBLE" && Number.isFinite(b24TaskId)) {
-          return buildOrkReviewCreateClaimMessengerDenial(pool, b24TaskId);
-        }
-      }
       if (error.code === "ALREADY_DECIDED") return "Решение уже принято.";
       const reason = (error.message || "").trim();
       return reason ? "Не выполнено: " + reason : "Не выполнено: действие сейчас недоступно";
