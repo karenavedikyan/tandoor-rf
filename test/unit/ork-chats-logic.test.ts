@@ -29,6 +29,44 @@ describe("ork chats logic", () => {
     assert.notEqual(a, b);
   });
 
+  it("mergeFeedItems hides agent work in important mode", () => {
+    const logicExt = logic as typeof logic & {
+      mergeFeedItems: (
+        m: unknown[],
+        q: unknown[],
+        f: Array<{ id: string; type: string; created_at: string }>,
+        s: unknown[],
+        mode: string,
+      ) => Array<{ kind: string }>;
+    };
+    var feed = [
+      { id: "1", type: "work", text: "log", created_at: "2026-01-01T12:00:00.000Z" },
+      { id: "2", type: "system", text: "sys", created_at: "2026-01-01T12:00:01.000Z" },
+    ];
+    var imp = logicExt.mergeFeedItems([], [], feed, [], "important");
+    assert.ok(imp.some(function (it) { return it.kind === "system"; }));
+    assert.ok(!imp.some(function (it) { return it.kind === "work"; }));
+    var all = logicExt.mergeFeedItems([], [], feed, [], "all");
+    assert.ok(all.some(function (it) { return it.kind === "work"; }));
+  });
+
+  it("collapseStageDividers keeps last divider only", () => {
+    const logicExt = logic as typeof logic & {
+      collapseStageDividers: (items: Array<{ kind: string; data: { stage: string } }>) => unknown[];
+    };
+    var items = [
+      { kind: "stage", data: { stage: "P1" } },
+      { kind: "stage", data: { stage: "P2" } },
+      { kind: "message", data: { stage: "x" } },
+      { kind: "stage", data: { stage: "P3" } },
+    ];
+    var out = logicExt.collapseStageDividers(items);
+    assert.equal(out.length, 3);
+    assert.equal((out[0] as { data: { stage: string } }).data.stage, "P2");
+    assert.equal((out[1] as { kind: string }).kind, "message");
+    assert.equal((out[2] as { data: { stage: string } }).data.stage, "P3");
+  });
+
   it("draftAfterSuccessfulSend keeps only text appended during send", () => {
     const logicExt = logic as typeof logic & {
       draftAfterSuccessfulSend: (a: string, b: string, c: string) => string;
