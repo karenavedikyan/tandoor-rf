@@ -1,4 +1,6 @@
-import type { PoolClient } from "pg";
+import type { Pool, PoolClient } from "pg";
+
+type Db = Pool | PoolClient;
 import {
   ORK_CLAIM_APPROVAL_EVENT,
   ORK_CLAIM_CLOSED_EVENT,
@@ -56,7 +58,7 @@ export async function notifyClaimLkFeedEventToUser(
 
 /** Колокольчик ЛК без доставки в Telegram/MAX (чат с агентом и др.). */
 export async function notifyClaimLkBellOnlyToUser(
-  client: PoolClient,
+  client: Db,
   input: {
     recipientUserId: string;
     claimId: string;

@@ -107,6 +107,10 @@ export async function attemptAgentDelivery(pool: Pool, outboxId: number): Promis
          consumed_by='agents', last_http_status=$3, last_error=NULL, locked_until=NULL, updated_at=NOW() WHERE id=$1`,
       [outboxId, attempts, httpStatus],
     );
+    if (row.event_type === "claim.chat_message") {
+      const { onAgentChatWebhookDelivered } = await import("./claim-chat");
+      await onAgentChatWebhookDelivered(pool, row.delivery_id);
+    }
   } else {
     const delay = AGENT_WEBHOOK_RETRY_MINUTES[attempts - 1];
     status = delay === undefined ? "failed" : "pending";
