@@ -5,6 +5,39 @@ DROP FUNCTION IF EXISTS ork_claim_chat_messages_default_thread();
 
 DO $$
 BEGIN
+  IF to_regclass('public.ork_claim_chat_threads') IS NOT NULL THEN
+    IF to_regclass('public.rollback_117_ork_claim_chat_threads') IS NULL THEN
+      CREATE TABLE rollback_117_ork_claim_chat_threads AS
+        SELECT * FROM ork_claim_chat_threads WHERE FALSE;
+      CREATE TABLE rollback_117_ork_claim_chat_thread_members AS
+        SELECT * FROM ork_claim_chat_thread_members WHERE FALSE;
+      CREATE TABLE rollback_117_ork_claim_chat_messages AS
+        SELECT * FROM ork_claim_chat_messages WHERE FALSE;
+    ELSE
+      TRUNCATE rollback_117_ork_claim_chat_messages;
+      TRUNCATE rollback_117_ork_claim_chat_thread_members;
+      TRUNCATE rollback_117_ork_claim_chat_threads;
+    END IF;
+
+    INSERT INTO rollback_117_ork_claim_chat_threads
+    SELECT * FROM ork_claim_chat_threads WHERE kind = 'dm';
+
+    INSERT INTO rollback_117_ork_claim_chat_thread_members
+    SELECT m.*
+      FROM ork_claim_chat_thread_members m
+      JOIN ork_claim_chat_threads t ON t.id = m.thread_id
+     WHERE t.kind = 'dm';
+
+    INSERT INTO rollback_117_ork_claim_chat_messages
+    SELECT m.*
+      FROM ork_claim_chat_messages m
+      JOIN ork_claim_chat_threads t ON t.id = m.thread_id
+     WHERE t.kind = 'dm';
+  END IF;
+END $$;
+
+DO $$
+BEGIN
   IF to_regclass('public.ork_claim_chat_message_receipts') IS NOT NULL THEN
     DELETE FROM ork_claim_chat_message_receipts r
      USING ork_claim_chat_messages m

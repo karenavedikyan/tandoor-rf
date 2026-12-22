@@ -131,3 +131,35 @@ CREATE TABLE IF NOT EXISTS ork_claim_chat_thread_reads (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (thread_id, user_id)
 );
+
+-- Restore personal threads archived by 117_ork_claim_chat_threads.down.sql (no-op when archives absent).
+DO $$
+DECLARE
+  has_archive BOOLEAN;
+BEGIN
+  IF to_regclass('public.rollback_117_ork_claim_chat_threads') IS NULL THEN
+    RETURN;
+  END IF;
+  EXECUTE 'SELECT EXISTS (SELECT 1 FROM rollback_117_ork_claim_chat_threads LIMIT 1)' INTO has_archive;
+  IF NOT has_archive THEN
+    RETURN;
+  END IF;
+  INSERT INTO ork_claim_chat_threads
+  SELECT r.*
+    FROM rollback_117_ork_claim_chat_threads r
+    JOIN ork_claims c ON c.id = r.claim_id
+  ON CONFLICT (id) DO NOTHING;
+  INSERT INTO ork_claim_chat_thread_members
+  SELECT m.*
+    FROM rollback_117_ork_claim_chat_thread_members m
+    JOIN ork_claim_chat_threads t ON t.id = m.thread_id
+  ON CONFLICT (id) DO NOTHING;
+  INSERT INTO ork_claim_chat_messages
+  SELECT msg.*
+    FROM rollback_117_ork_claim_chat_messages msg
+    JOIN ork_claim_chat_threads t ON t.id = msg.thread_id
+  ON CONFLICT (id) DO NOTHING;
+  DROP TABLE rollback_117_ork_claim_chat_messages;
+  DROP TABLE rollback_117_ork_claim_chat_thread_members;
+  DROP TABLE rollback_117_ork_claim_chat_threads;
+END $$;

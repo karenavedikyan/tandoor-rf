@@ -1,0 +1,361 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { after, before, describe, it } from "node:test";
+import request from "supertest";
+import { Pool } from "pg";
+import type express from "express";
+import { resetPoolForTests } from "../../src/db/pool";
+import { resolveMigrationsDir } from "../../src/db/migrate-runner";
+import { resetClaimChatSchemaCacheForTests } from "../../src/ork/claim-chat-schema";
+import { deliverDueAgentEvents, setOrkWebhookFetchForTests } from "../../src/ork/agent-webhook";
+import { ORK_DM_AGENT_BODY_PREFIX } from "../../src/ork/claim-lk-event-types";
+import { listStoredFreshAndEarlier } from "../../src/notifications/sources/stored";
+import { loadOrkActor } from "../../src/ork/access";
+import {
+  createTestUser,
+  getIntegrationDatabaseUrl,
+  prepareDatabase,
+  setIntegrationEnv,
+} from "../helpers/test-db";
+
+const ORIGIN = "http://127.0.0.1:3000";
+const PASSWORD = "StrongPass123!";
+const AGENT_KEY = "test-agent-key-0123456789abcdef-XYZ";
+const AGENT_TOKEN = "agent-webhook-token-123";
+
+let db: Pool;
+let app: express.Application;
+let databaseUrl: string;
+let adminId = "";
+let ownerId = "";
+let otherId = "";
+const cookies: Record<string, string> = {};
+const hookBodies: Array<Record<string, unknown>> = [];
+
+function agent(method: "put" | "post" | "get", p: string) {
+  return request(app)[method](`/api/ork/v1${p}`)
+    .set("Content-Type", "application/json")
+    .set("Authorization", `Bearer ${AGENT_KEY}`);
+}
+
+function lk(method: "get" | "post", p: string, who: string, qs = "") {
+  return request(app)[method](`/api/ork${p}${qs}`).set({
+    Origin: ORIGIN,
+    "Content-Type": "application/json",
+    Cookie: cookies[who]!,
+  });
+}
+
+function claimBody(taskId: number, over: Record<string, unknown> = {}) {
+  return {
+    b24_task_id: taskId,
+    claim_no: String(taskId).slice(-6),
+    client: { name: `Клиент ${taskId}`, phone: "+79990001122" },
+    manager: { name: "Менеджер", b24_id: 501101 },
+    fields: { product: "Дверь" },
+    category: "VH",
+    type: "defect",
+    stage: "P1",
+    test_mode: true,
+    current_agent_code: "coordinator",
+    ...over,
+  };
+}
+
+describe("ork claim chat dm (4a)", { concurrency: false }, () => {
+  before(async () => {
+    databaseUrl = getIntegrationDatabaseUrl();
+    setIntegrationEnv(databaseUrl, ORIGIN);
+    Object.assign(process.env, {
+      ORK_ENABLED: "true",
+      ORK_AGENT_API_KEY: AGENT_KEY,
+      AGENT_WEBHOOK_URL: "http://127.0.0.1:9/hook",
+      AGENT_WEBHOOK_TOKEN: AGENT_TOKEN,
+    });
+    resetClaimChatSchemaCacheForTests();
+    await resetPoolForTests();
+    await prepareDatabase(databaseUrl);
+    db = new Pool({ connectionString: databaseUrl, max: 4 });
+    await db.query(`UPDATE ork_settings SET executor = 'agents' WHERE id = 1`);
+
+    const admin = await createTestUser({
+      databaseUrl,
+      email: "ork-dm-admin@test.local",
+      password: PASSWORD,
+      fullName: "Админ ЛК",
+      role: "admin",
+    });
+    adminId = admin.id;
+    const owner = await createTestUser({
+      databaseUrl,
+      email: "ork-dm-owner@test.local",
+      password: PASSWORD,
+      fullName: "Владелец ЛС",
+      role: "manager",
+    });
+    ownerId = owner.id;
+    const other = await createTestUser({
+      databaseUrl,
+      email: "ork-dm-other@test.local",
+      password: PASSWORD,
+      fullName: "Другой ОРК",
+      role: "manager",
+    });
+    otherId = other.id;
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, active)
+       VALUES ($1::uuid, 'ork_head', TRUE), ($2::uuid, 'ork_head', TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET ork_role = EXCLUDED.ork_role, active = TRUE`,
+      [ownerId, otherId],
+    );
+    await db.query(
+      `INSERT INTO ork_agents (code, section, title, responsibility, sort_order, active)
+       VALUES ('coordinator', 'ork', 'Координатор', '', 1, TRUE),
+              ('intake_bot', 'ork', 'Приём', '', 2, FALSE)
+       ON CONFLICT (code) DO UPDATE SET active = EXCLUDED.active, title = EXCLUDED.title, section = 'ork'`,
+    );
+
+    const { createApp } = await import("../../src/server");
+    app = createApp();
+    for (const [key, email] of [
+      ["admin", "ork-dm-admin@test.local"],
+      ["owner", "ork-dm-owner@test.local"],
+      ["other", "ork-dm-other@test.local"],
+    ] as const) {
+      const res = await request(app).post("/api/auth/login").set({ Origin: ORIGIN }).send({ email, password: PASSWORD });
+      cookies[key] = res.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
+    }
+    setOrkWebhookFetchForTests((async (_url, init) => {
+      hookBodies.push(JSON.parse(String(init?.body ?? "{}")));
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch);
+  });
+
+  after(async () => {
+    setOrkWebhookFetchForTests(undefined);
+    await db.end();
+    await resetPoolForTests();
+  });
+
+  it("rights: foreign dm 404 by agent and thread_id; admin read-only; no foreign_dms for others", async () => {
+    const taskId = 8802001;
+    await agent("put", `/claims/${taskId}`).send(claimBody(taskId));
+    const claimId = (await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId])).rows[0]!
+      .id;
+    await db.query(`UPDATE ork_claims SET responsible_user_id = $1::uuid WHERE id = $2::uuid`, [ownerId, claimId]);
+    const post = await lk("post", `/claims/${claimId}/chat`, "owner", "?agent=coordinator").send({ text: "Личное A" });
+    assert.ok(post.status === 200 || post.status === 201);
+    const thread = await db.query<{ id: string }>(
+      `SELECT id::text FROM ork_claim_chat_threads WHERE claim_id = $1::uuid AND kind = 'dm'`,
+      [claimId],
+    );
+    const threadId = thread.rows[0]!.id;
+    const r1 = await lk("get", `/claims/${claimId}/chat`, "other", "?agent=coordinator");
+    assert.equal(r1.status, 404);
+    const r2 = await lk("post", `/claims/${claimId}/chat`, "other", "?agent=coordinator").send({ text: "чужое" });
+    assert.equal(r2.status, 404);
+    const r3 = await lk("get", `/claims/${claimId}/chat`, "other", `?thread_id=${threadId}`);
+    assert.equal(r3.status, 404);
+    const r4 = await lk("post", `/claims/${claimId}/chat`, "other", `?thread_id=${threadId}`).send({ text: "x" });
+    assert.equal(r4.status, 404);
+    const adminRead = await lk("get", `/claims/${claimId}/chat`, "admin", `?thread_id=${threadId}`);
+    assert.equal(adminRead.status, 200);
+    assert.equal(adminRead.body.thread?.read_only, true);
+    assert.equal(adminRead.body.messages?.length, 1);
+    const adminWrite = await lk("post", `/claims/${claimId}/chat`, "admin", `?thread_id=${threadId}`).send({ text: "nope" });
+    assert.equal(adminWrite.status, 403);
+    const threadsOther = await lk("get", `/claims/${claimId}/chat/threads`, "other");
+    assert.equal(threadsOther.status, 200);
+    assert.equal(threadsOther.body.foreign_dms, undefined);
+    const threadsAdmin = await lk("get", `/claims/${claimId}/chat/threads`, "admin");
+    assert.ok(Array.isArray(threadsAdmin.body.foreign_dms));
+    assert.ok(threadsAdmin.body.foreign_dms.some((d: { thread_id: number }) => Number(d.thread_id) === Number(threadId)));
+  });
+
+  it("isolation: dm not in common chat, chats list, or agent common GET", async () => {
+    const taskId = 8802002;
+    await agent("put", `/claims/${taskId}`).send(claimBody(taskId));
+    const claimId = (await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId])).rows[0]!
+      .id;
+    await db.query(`UPDATE ork_claims SET responsible_user_id = $1::uuid WHERE id = $2::uuid`, [ownerId, claimId]);
+    await lk("post", `/claims/${claimId}/chat`, "owner").send({ text: "Общее" });
+    await lk("post", `/claims/${claimId}/chat`, "owner", "?agent=coordinator").send({ text: "Секрет ЛС" });
+    const common = await lk("get", `/claims/${claimId}/chat`, "owner");
+    assert.equal(common.body.messages?.length, 1);
+    assert.equal(common.body.messages[0]?.text, "Общее");
+    const list = await request(app)
+      .get("/api/ork/chats")
+      .set({ Origin: ORIGIN, Cookie: cookies.owner! });
+    assert.equal(list.status, 200);
+    const row = list.body.items?.find((i: { id: string }) => i.id === claimId);
+    assert.ok(row);
+    assert.equal(row.last_message_text, "Общее");
+    const agentCommon = await agent("get", `/claims/${taskId}/chat`);
+    assert.equal(agentCommon.body.messages?.length, 1);
+    assert.equal(agentCommon.body.messages[0]?.text, "Общее");
+  });
+
+  it("event claim.chat_message: dm vs common thread payload", async () => {
+    const taskId = 8802003;
+    await agent("put", `/claims/${taskId}`).send(claimBody(taskId));
+    const claimId = (await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId])).rows[0]!
+      .id;
+    await db.query(`UPDATE ork_claims SET responsible_user_id = $1::uuid WHERE id = $2::uuid`, [ownerId, claimId]);
+    hookBodies.length = 0;
+    await lk("post", `/claims/${claimId}/chat`, "owner").send({ text: "общая" });
+    await deliverDueAgentEvents(db, 20);
+    const commonEv = hookBodies.find((b) => b.event === "claim.chat_message");
+    assert.equal((commonEv?.thread as { kind: string })?.kind, "common");
+    hookBodies.length = 0;
+    await lk("post", `/claims/${claimId}/chat`, "owner", "?agent=coordinator").send({ text: "личное" });
+    await deliverDueAgentEvents(db, 20);
+    const dmEv = hookBodies.find((b) => b.event === "claim.chat_message" && (b.message as { text: string })?.text === "личное");
+    assert.equal(dmEv?.agent_code, "coordinator");
+    assert.equal((dmEv?.thread as { kind: string })?.kind, "dm");
+    const hist = (dmEv?.history as unknown[]) ?? [];
+    assert.ok(hist.every((h) => typeof h === "object"));
+    assert.ok(hist.length <= 10);
+  });
+
+  it("agent reply: thread_id, reply_to, validation, bell link", async () => {
+    const taskId = 8802004;
+    await agent("put", `/claims/${taskId}`).send(claimBody(taskId));
+    const claimId = (await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId])).rows[0]!
+      .id;
+    await db.query(`UPDATE ork_claims SET responsible_user_id = $1::uuid WHERE id = $2::uuid`, [ownerId, claimId]);
+    await lk("post", `/claims/${claimId}/chat`, "owner", "?agent=coordinator").send({ text: "вопрос" });
+    const threadId = Number(
+      (await db.query<{ id: string }>(`SELECT id::text FROM ork_claim_chat_threads WHERE claim_id = $1::uuid AND kind = 'dm'`, [claimId]))
+        .rows[0]!.id,
+    );
+    const withThread = await agent("post", `/claims/${taskId}/chat`).send({
+      text: "ответ 1",
+      agent_code: "coordinator",
+      thread_id: threadId,
+    });
+    assert.ok(withThread.status === 200 || withThread.status === 201);
+    const dmNote = await db.query<{ event_type: string; body: string }>(
+      `SELECT event_type, body FROM tt_lk_notifications
+        WHERE claim_id = $1::uuid AND user_id = $2::uuid AND event_type = 'ork.claim.chat_agent_dm'
+        ORDER BY id DESC LIMIT 1`,
+      [claimId, ownerId],
+    );
+    assert.equal(dmNote.rows[0]?.event_type, "ork.claim.chat_agent_dm");
+    assert.ok(dmNote.rows[0]?.body.includes(ORK_DM_AGENT_BODY_PREFIX + "coordinator"));
+    const humanMsgId = (
+      await db.query<{ id: string }>(
+        `SELECT id::text FROM ork_claim_chat_messages WHERE thread_id = $1 AND author_kind = 'human' ORDER BY id DESC LIMIT 1`,
+        [threadId],
+      )
+    ).rows[0]!.id;
+    const withReply = await agent("post", `/claims/${taskId}/chat`).send({
+      text: "ответ 2",
+      agent_code: "coordinator",
+      reply_to: Number(humanMsgId),
+    });
+    assert.ok(withReply.status === 200 || withReply.status === 201);
+    const badAgent = await agent("post", `/claims/${taskId}/chat`).send({
+      text: "x",
+      agent_code: "intake_bot",
+      reply_to: Number(humanMsgId),
+    });
+    assert.equal(badAgent.status, 422);
+    const actor = await loadOrkActor(db, ownerId);
+    assert.ok(actor);
+    const inbox = await listStoredFreshAndEarlier(db, actor, null);
+    const fresh = [...inbox.fresh, ...inbox.earlier];
+    const n = fresh.find((x) => x.href?.includes("/ork/chats?") && x.title.includes("Агент ответил"));
+    assert.ok(n?.href?.includes(`/ork/chats?claim=${encodeURIComponent(claimId)}`));
+    assert.ok(n?.href?.includes("agent=coordinator"));
+    await lk("post", `/claims/${claimId}/chat`, "owner").send({ text: "в общую" });
+    const commonOnly = await agent("post", `/claims/${taskId}/chat`).send({ text: "в общую от агента", agent_code: "coordinator" });
+    assert.ok(commonOnly.status === 200 || commonOnly.status === 201);
+  });
+
+  it("threads list: leads_stage, inactive agent omitted, read does not insert, closed claim", async () => {
+    const taskId = 8802005;
+    await agent("put", `/claims/${taskId}`).send(claimBody(taskId, { current_agent_code: "coordinator" }));
+    const claimId = (await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId])).rows[0]!
+      .id;
+    await db.query(`UPDATE ork_claims SET responsible_user_id = $1::uuid WHERE id = $2::uuid`, [ownerId, claimId]);
+    await db.query(
+      `INSERT INTO ork_claim_events (claim_id, kind, text, agent_code, actor_label)
+       VALUES ($1::uuid, 'agent_log', 'работал', 'intake_bot', 'ИИ')`,
+      [claimId],
+    );
+    const before = await db.query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM ork_claim_chat_threads WHERE claim_id = $1::uuid`, [claimId]);
+    const threads = await lk("get", `/claims/${claimId}/chat/threads`, "owner");
+    assert.equal(threads.status, 200);
+    assert.ok(threads.body.agents.some((a: { code: string; leads_stage: boolean }) => a.code === "coordinator" && a.leads_stage));
+    assert.ok(!threads.body.agents.some((a: { code: string }) => a.code === "intake_bot"));
+    const after = await db.query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM ork_claim_chat_threads WHERE claim_id = $1::uuid AND kind = 'dm'`, [claimId]);
+    assert.equal(before.rows[0]?.n, after.rows[0]?.n);
+    await db.query(`UPDATE ork_claims SET closed_at = NOW() WHERE id = $1::uuid`, [claimId]);
+    const closedChat = await lk("get", `/claims/${claimId}/chat`, "owner", "?agent=coordinator");
+    assert.equal(closedChat.body.can_write, false);
+    const closedPost = await lk("post", `/claims/${claimId}/chat`, "owner", "?agent=coordinator").send({ text: "поздно" });
+    assert.ok(closedPost.status === 403 || closedPost.status === 409);
+  });
+
+  it("migration 117 rollback restores dm after re-apply", async () => {
+    const claimId = (
+      await db.query<{ id: string }>(
+        `INSERT INTO ork_claims (b24_task_id, claim_no, client_name, stage, responsible_user_id)
+         VALUES (8802006, '880206', 'Клиент', 'P1', $1::uuid) RETURNING id::text`,
+        [ownerId],
+      )
+    ).rows[0]!.id;
+    const commonId = (
+      await db.query<{ id: string }>(`INSERT INTO ork_claim_chat_threads (claim_id, kind) VALUES ($1::uuid, 'common') RETURNING id::text`, [claimId])
+    ).rows[0]!.id;
+    await db.query(
+      `INSERT INTO ork_claim_chat_messages (claim_id, thread_id, stage, author_kind, author_name, text)
+       VALUES ($1::uuid, $2, 'P1', 'human', 'А', 'общий')`,
+      [claimId, commonId],
+    );
+    const dmId = (
+      await db.query<{ id: string }>(
+        `INSERT INTO ork_claim_chat_threads (claim_id, kind, dm_human_user_id, dm_agent_code, created_by_user_id)
+         VALUES ($1::uuid, 'dm', $2::uuid, 'coordinator', $2::uuid) RETURNING id::text`,
+        [claimId, ownerId],
+      )
+    ).rows[0]!.id;
+    await db.query(
+      `INSERT INTO ork_claim_chat_thread_members (thread_id, member_kind, user_id) VALUES ($1, 'human', $2::uuid)`,
+      [dmId, ownerId],
+    );
+    const dmMsg = (
+      await db.query<{ id: string }>(
+        `INSERT INTO ork_claim_chat_messages (claim_id, thread_id, stage, author_kind, author_name, text)
+         VALUES ($1::uuid, $2, 'P1', 'human', 'А', 'личный текст') RETURNING id::text`,
+        [claimId, dmId],
+      )
+    ).rows[0]!.id;
+    const dir = resolveMigrationsDir();
+    const down = fs.readFileSync(path.join(dir, "117_ork_claim_chat_threads.down.sql"), "utf8");
+    await db.query(down);
+    resetClaimChatSchemaCacheForTests();
+    const card = await lk("get", `/claims/${claimId}/chat`, "owner");
+    assert.equal(card.status, 200);
+    assert.equal(card.body.messages?.length, 1);
+    assert.equal(card.body.messages[0]?.text, "общий");
+    await db.query(down);
+    resetClaimChatSchemaCacheForTests();
+    const up = fs.readFileSync(path.join(dir, "117_ork_claim_chat_threads.sql"), "utf8");
+    await db.query(up);
+    resetClaimChatSchemaCacheForTests();
+    const restored = await db.query<{ text: string }>(
+      `SELECT text FROM ork_claim_chat_messages WHERE id = $1`,
+      [dmMsg],
+    );
+    assert.equal(restored.rows[0]?.text, "личный текст");
+    const arch = await db.query<{ reg: string | null }>(
+      `SELECT to_regclass('public.rollback_117_ork_claim_chat_threads')::text AS reg`,
+    );
+    assert.equal(arch.rows[0]?.reg, null);
+    const dmRead = await lk("get", `/claims/${claimId}/chat`, "owner", "?agent=coordinator");
+    assert.equal(dmRead.body.messages?.[0]?.text, "личный текст");
+    await db.query(`DELETE FROM ork_claims WHERE id = $1::uuid`, [claimId]);
+  });
+});

@@ -130,6 +130,7 @@ import {
   streamClaimAttachment,
 } from "./claim-attachments";
 import { getClaimChatForLk, loadClaimChatSummary, postClaimChatByHuman } from "./claim-chat";
+import { listClaimChatThreadsForLk } from "./claim-chat-dm";
 import { maskClaimEventsForActor } from "./claim-event-mask";
 import { loadOrkChatsList } from "./ork-chats-list";
 import {
@@ -1935,19 +1936,56 @@ export function createOrkLkRouter(): express.Router {
     return loadOrkChatsList(pool, actor, q);
   }, { orkMemberOnly: false }));
 
+  router.get("/claims/:id/chat/threads", handle(async ({ pool, actor, req }) => {
+    const id = parseClaimRouteId(String(req.params.id));
+    await resolveClaimForSubroute(pool, actor, id);
+    const claim = await pool.query<{
+      stage: string | null;
+      current_agent_code: string | null;
+      category: string | null;
+      manual_by: string | null;
+      closed_at: Date | null;
+      archived_at: Date | null;
+      deleted_at: Date | null;
+      responsible_user_id: string | null;
+    }>(
+      `SELECT stage, current_agent_code, category, manual_by::text, closed_at, archived_at, deleted_at,
+              responsible_user_id::text
+         FROM ork_claims WHERE id = $1::uuid`,
+      [id],
+    );
+    const row = claim.rows[0];
+    if (!row) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    return listClaimChatThreadsForLk(pool, id, actor, row);
+  }, { orkMemberOnly: false }));
+
   router.get("/claims/:id/chat", handle(async ({ pool, actor, req }) => {
     const id = parseClaimRouteId(String(req.params.id));
     await resolveClaimForSubroute(pool, actor, id);
     const afterRaw = typeof req.query.after_id === "string" ? Number(req.query.after_id) : 0;
     const afterId = Number.isFinite(afterRaw) && afterRaw > 0 ? Math.floor(afterRaw) : 0;
-    return getClaimChatForLk(pool, id, actor, afterId);
+    const agentQ = typeof req.query.agent === "string" ? req.query.agent : null;
+    const threadRaw = typeof req.query.thread_id === "string" ? Number(req.query.thread_id) : null;
+    const thread_id =
+      threadRaw != null && Number.isFinite(threadRaw) && threadRaw > 0 ? Math.floor(threadRaw) : null;
+    return getClaimChatForLk(pool, id, actor, afterId, { agent: agentQ, thread_id });
   }, { orkMemberOnly: false }));
 
   router.post("/claims/:id/chat", handle(async ({ pool, actor, req }) => {
     const id = parseClaimRouteId(String(req.params.id));
     await resolveClaimForSubroute(pool, actor, id);
-    const text = typeof (req.body as { text?: string })?.text === "string" ? (req.body as { text: string }).text : "";
-    return postClaimChatByHuman(pool, id, actor, text);
+    const body = (req.body ?? {}) as { text?: string; agent?: string };
+    const text = typeof body.text === "string" ? body.text : "";
+    const agentQ = typeof req.query.agent === "string" ? req.query.agent : typeof body.agent === "string" ? body.agent : null;
+    const threadRaw = typeof req.query.thread_id === "string" ? Number(req.query.thread_id) : null;
+    if (threadRaw != null && Number.isFinite(threadRaw) && threadRaw > 0) {
+      const { isLkRoleAdmin, resolveDmThreadAccess } = await import("./claim-chat-dm");
+      const access = await resolveDmThreadAccess(pool, id, actor, { threadId: Math.floor(threadRaw) });
+      if (access.mode === "admin_ro") {
+        throw new OrkError(403, "FORBIDDEN", "Администратор может только читать чужую переписку.");
+      }
+    }
+    return postClaimChatByHuman(pool, id, actor, text, agentQ);
   }, { orkMemberOnly: false }));
 
   router.get("/admin/settings", handle(async ({ pool }) => loadOrkSettings(pool), { admin: true }));
