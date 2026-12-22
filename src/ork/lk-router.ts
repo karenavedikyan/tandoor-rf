@@ -130,6 +130,7 @@ import {
   streamClaimAttachment,
 } from "./claim-attachments";
 import { getClaimChatForLk, loadClaimChatSummary, postClaimChatByHuman } from "./claim-chat";
+import { maskClaimEventsForActor } from "./claim-event-mask";
 import { loadOrkChatsList } from "./ork-chats-list";
 import {
   createManualOrkClaim,
@@ -322,20 +323,6 @@ function maskIntakeForActor(intake: ClaimIntakeResult, hideContacts: boolean): C
     ),
     missing: intake.missing.map((m) => (m.key === "contact" ? { ...m, note: null } : m)),
   };
-}
-
-function maskClaimEventsForActor<T extends { kind: string; text: string }>(
-  events: T[],
-  hideContacts: boolean,
-): T[] {
-  if (!hideContacts) return events;
-  return events.map((e) => {
-    if (e.kind !== "claim_intake_human") return e;
-    if (/«Контакт клиента»/.test(e.text) && /заполнено:/.test(e.text)) {
-      return { ...e, text: e.text.replace(/заполнено:[\s\S]*$/, "заполнено.") };
-    }
-    return e;
-  });
 }
 
 async function inboxFor(pool: Pool, actor: OrkActor) {

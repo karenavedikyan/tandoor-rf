@@ -40,7 +40,29 @@
     renderedChatMetaFp: "",
     renderedSendErr: "",
     renderedLoadErr: "",
+    feedMode: "important",
   };
+
+  function chatWorkFeed() {
+    return (st.chat && st.chat.feed) || [];
+  }
+
+  function chatWorkStages() {
+    return (st.chat && st.chat.stages) || [];
+  }
+
+  function feedFpFromChat() {
+    return (
+      String(st.feedMode) +
+      "|" +
+      logic.feedFingerprint(
+        (st.chat && st.chat.messages) || [],
+        chatQuestions(),
+        chatWorkFeed(),
+        chatWorkStages(),
+      )
+    );
+  }
 
   function chatQuestions() {
     return (st.chat && st.chat.questions) || [];
@@ -292,7 +314,38 @@
     return '<div class="oc-menu" role="menu">' + items + "</div>";
   }
 
-  function chatTopHtml() {
+  function feedFilterHtml() {
+    if (!st.chat || !st.chat.show_work_feed) return "";
+    var counts = logic.feedModeCounts(
+      (st.chat && st.chat.messages) || [],
+      chatQuestions(),
+      chatWorkFeed(),
+    );
+    var impOn = st.feedMode !== "all";
+    return (
+      '<div class="oc-feed-bar" data-testid="oc-feed-filter">' +
+      '<button type="button" class="oc-feed-btn' +
+      (impOn ? " is-on" : "") +
+      '" data-oc-feed-mode="important" aria-pressed="' +
+      (impOn ? "true" : "false") +
+      '">Важное <span class="oc-feed-n">' +
+      esc(String(counts.important)) +
+      "</span></button>" +
+      '<button type="button" class="oc-feed-btn' +
+      (!impOn ? " is-on" : "") +
+      '" data-oc-feed-mode="all" aria-pressed="' +
+      (!impOn ? "true" : "false") +
+      '">Всё <span class="oc-feed-n">' +
+      esc(String(counts.all)) +
+      "</span></button></div>"
+    );
+  }
+
+  function chatHasFeedFilter() {
+    return Boolean(st.chat && st.chat.show_work_feed);
+  }
+
+  function chatHeaderHtml() {
     return (
       '<header class="oc-top">' +
       '<button type="button" class="oc-ib oc-back" data-oc-back="1" aria-label="Назад">' +
@@ -311,6 +364,80 @@
       "</button>" +
       menuHtml() +
       "</div></header>"
+    );
+  }
+
+  function syncChatChrome(chat) {
+    if (!chat) return;
+    chat.classList.toggle("has-feed-filter", chatHasFeedFilter());
+    var headWrap = document.createElement("div");
+    headWrap.innerHTML = chatHeaderHtml();
+    var nextHead = headWrap.firstElementChild;
+    var curHead = chat.querySelector("header.oc-top");
+    if (nextHead && curHead) curHead.replaceWith(nextHead);
+    var barHtml = feedFilterHtml();
+    var curBar = chat.querySelector(".oc-feed-bar");
+    if (barHtml) {
+      var barWrap = document.createElement("div");
+      barWrap.innerHTML = barHtml;
+      var nextBar = barWrap.firstElementChild;
+      if (curBar && nextBar) curBar.replaceWith(nextBar);
+      else if (!curBar && nextBar) {
+        var logEl = chat.querySelector(".oc-log");
+        if (logEl) chat.insertBefore(nextBar, logEl);
+        else {
+          var head = chat.querySelector("header.oc-top");
+          if (head) head.insertAdjacentElement("afterend", nextBar);
+        }
+      }
+    } else if (curBar) curBar.remove();
+  }
+
+  function stageDividerHtml(stageRow) {
+    var agent =
+      stageRow.agent_title && String(stageRow.agent_title).trim()
+        ? " · ведёт " + stageRow.agent_title
+        : "";
+    return (
+      '<div class="oc-stage-div" data-testid="oc-stage-divider"><span>' +
+      esc(String(stageRow.title || "") + agent) +
+      "</span></div>"
+    );
+  }
+
+  function workRowHtml(row) {
+    var title = row.agent_title || "Агент";
+    return (
+      '<div class="oc-msg oc-work" data-testid="oc-work-log" data-msg-id="' +
+      esc(String(row.id)) +
+      '"><span class="oc-ava oc-ava-s">' +
+      ico("bot") +
+      '</span><div class="oc-stack"><div class="oc-b"><span class="oc-from">' +
+      esc(title) +
+      '</span><span class="oc-work-tag">работа агента</span><div class="oc-text">' +
+      esc(row.text) +
+      '</div></div><div class="oc-foot"><span class="oc-time">' +
+      esc(formatTime(row.created_at)) +
+      "</span>" +
+      logic.messageCopyButtonHtml(logic.copyKeyForFeedWork(row.id), st.copyFeedback, Date.now(), ico) +
+      "</div></div></div>"
+    );
+  }
+
+  function systemRowHtml(row) {
+    var head = row.actor
+      ? '<span class="oc-sys-who">' + esc(row.actor) + "</span>"
+      : "";
+    return (
+      '<div class="oc-sys" data-testid="oc-system-log" data-msg-id="' +
+      esc(String(row.id)) +
+      '">' +
+      head +
+      '<span class="oc-sys-text">' +
+      esc(row.text) +
+      '</span><span class="oc-sys-time">' +
+      esc(formatTime(row.created_at)) +
+      "</span></div>"
     );
   }
 
@@ -341,7 +468,7 @@
       '</div></div><div class="oc-foot"><span class="oc-time">' +
       esc(formatTime(m.created_at)) +
       "</span>" +
-      logic.messageCopyButtonHtml(m.id, st.copyFeedback, Date.now(), ico) +
+      logic.messageCopyButtonHtml(logic.copyKeyForMessage(m.id), st.copyFeedback, Date.now(), ico) +
       "</div></div></div>"
     );
   }
@@ -349,17 +476,29 @@
   function chatLogHtml() {
     var msgs = (st.chat && st.chat.messages) || [];
     var questions = chatQuestions();
-    if (logic.chatLogEmpty(msgs, questions)) {
+    var feed = chatWorkFeed();
+    var stages = chatWorkStages();
+    var mode = st.feedMode === "all" ? "all" : "important";
+    if (logic.chatLogEmpty(msgs, questions, feed, mode)) {
+      var hint = logic.chatLogEmptyHint(msgs, questions, feed);
       return (
         '<div class="oc-blank">' +
         ico("users") +
-        "<strong>Сообщений пока нет</strong><span>Напишите участникам общей группы.</span></div>"
+        "<strong>" +
+        esc(hint.title) +
+        "</strong><span>" +
+        esc(hint.sub) +
+        "</span></div>"
       );
     }
-  return logic
-      .mergeFeedItems(msgs, questions)
+    return logic
+      .mergeFeedItems(msgs, questions, feed, stages, mode)
       .map(function (item) {
-        return item.kind === "question" ? questionCardHtml(item.data) : msgHtml(item.data);
+        if (item.kind === "question") return questionCardHtml(item.data);
+        if (item.kind === "stage") return stageDividerHtml(item.data);
+        if (item.kind === "work") return workRowHtml(item.data);
+        if (item.kind === "system") return systemRowHtml(item.data);
+        return msgHtml(item.data);
       })
       .join("");
   }
@@ -411,8 +550,11 @@
       );
     }
     return (
-      '<section class="oc-chat">' +
-      chatTopHtml() +
+      '<section class="oc-chat' +
+      (chatHasFeedFilter() ? " has-feed-filter" : "") +
+      '">' +
+      chatHeaderHtml() +
+      feedFilterHtml() +
       '<div class="oc-log" id="oc-log">' +
       chatLogHtml() +
       "</div>" +
@@ -685,7 +827,7 @@
     st.renderedChatMetaFp = logic.chatMetaFingerprint(st.chat);
     st.renderedSendErr = st.sendErr;
     st.renderedLoadErr = st.loadErr;
-    st.renderedFeedFp = logic.feedFingerprint(st.chat && st.chat.messages, chatQuestions());
+    st.renderedFeedFp = feedFpFromChat();
     st.renderedMsgFp = logic.messagesFingerprint(st.chat && st.chat.messages);
     document.body.classList.add("oc-screen");
     syncLayout();
@@ -723,13 +865,9 @@
       return;
     }
 
-    var topWrap = document.createElement("div");
-    topWrap.innerHTML = chatTopHtml();
-    var nextTop = topWrap.firstElementChild;
-    var curTop = chat.querySelector("header.oc-top");
-    if (nextTop && curTop) curTop.replaceWith(nextTop);
+    syncChatChrome(chat);
 
-    var fp = logic.feedFingerprint(st.chat && st.chat.messages, chatQuestions());
+    var fp = feedFpFromChat();
     var lg = document.getElementById("oc-log");
     var qSnap = captureQuestionInputState();
     var qUiFp = logic.qUiFingerprint(st.qUi);
@@ -788,6 +926,8 @@
       var prev = claimId === st.claimId && st.chat && st.chat.messages ? st.chat.messages : [];
       var data = r.data || {};
       if (!Array.isArray(data.questions)) data.questions = [];
+      if (!Array.isArray(data.feed)) data.feed = [];
+      if (!Array.isArray(data.stages)) data.stages = [];
       if (afterId > 0 && prev.length) {
         var merged = prev.slice();
         var seen = new Set(merged.map(function (m) {
@@ -874,10 +1014,12 @@
     var msgs = (st.chat && st.chat.messages) || [];
     var after = msgs.length ? msgs[msgs.length - 1].id : 0;
     var prevQs = (st.chat && st.chat.questions) || [];
-    var prevFp = logic.feedFingerprint(msgs, prevQs);
+    var prevFeed = (st.chat && st.chat.feed) || [];
+    var prevStages = (st.chat && st.chat.stages) || [];
+    var prevFp = logic.feedFingerprint(msgs, prevQs, prevFeed, prevStages);
     loadChat(after, claimId).then(function () {
       if (seq !== st.chatLoadSeq || claimId !== st.claimId) return;
-      var nextFp = logic.feedFingerprint(st.chat && st.chat.messages, chatQuestions());
+      var nextFp = feedFpFromChat();
       var msgChanged = nextFp !== prevFp;
       var metaFp = logic.chatMetaFingerprint(st.chat);
       var metaChanged = metaFp !== st.renderedChatMetaFp;
@@ -896,15 +1038,16 @@
     done(false);
   }
 
-  function onCopy(id) {
-    var msgs = (st.chat && st.chat.messages) || [];
-    var m = msgs.find(function (row) {
-      return String(row.id) === String(id);
-    });
-    if (!m) return;
-    copyMessageText(m.text, function (ok) {
+  function onCopy(copyKey) {
+    var text = logic.resolveChatCopyText(
+      (st.chat && st.chat.messages) || [],
+      chatWorkFeed(),
+      copyKey,
+    );
+    if (!text) return;
+    copyMessageText(text, function (ok) {
       if (!ok) return;
-      st.copyFeedback = logic.copyFeedbackAfterClick(id, Date.now());
+      st.copyFeedback = logic.copyFeedbackAfterClick(copyKey, Date.now());
       scheduleCopyFeedbackClear(st.copyFeedback.until);
       syncCopyButtons();
     });
@@ -1082,6 +1225,17 @@
       window.open(st.claim.b24_url, "_blank", "noopener,noreferrer");
       st.menu = false;
       paintBackground();
+      return;
+    }
+    var feedModeBtn = t.closest("[data-oc-feed-mode]");
+    if (feedModeBtn) {
+      var nextMode = feedModeBtn.getAttribute("data-oc-feed-mode") || "";
+      if (nextMode && nextMode !== st.feedMode) {
+        st.feedMode = nextMode;
+        st.scrollPinned = true;
+        paintBackground();
+        scrollLogToBottom();
+      }
       return;
     }
     if (t.closest("[data-oc-do-send]")) {

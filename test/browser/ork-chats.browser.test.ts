@@ -8,6 +8,18 @@ import { startBrowserHttpFixture, stopBrowserHttpFixture, type BrowserHttpFixtur
 const ARTIFACTS = "/opt/cursor/artifacts";
 const AGENT_KEY = "test-agent-key-0123456789abcdef-XYZ";
 
+async function assertLogTopBelowFeedBar(page: import("@playwright/test").Page) {
+  const ok = await page.evaluate(() => {
+    const bar = document.querySelector(".oc-feed-bar");
+    const log = document.getElementById("oc-log");
+    if (!bar || !log) return true;
+    const br = bar.getBoundingClientRect();
+    const lr = log.getBoundingClientRect();
+    return lr.top >= br.bottom - 1;
+  });
+  assert.ok(ok, "oc-log must not overlap oc-feed-bar");
+}
+
 async function seedClaim(pool: Pool, fixture: BrowserHttpFixture, taskId: number, extra: Record<string, unknown> = {}) {
   const put = await fetch(`${fixture.baseUrl}/api/ork/v1/claims/${taskId}`, {
     method: "PUT",
@@ -693,6 +705,131 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
 
     await bystander.close();
     await expertPage.close();
+    await page.close();
+  });
+
+  it("work feed filter: counts, modes, poll with draft", async () => {
+    const claimId = await seedClaim(pool, fx, 8800401);
+    await pool.query(
+      `INSERT INTO ork_agents (code, section, title, responsibility, sort_order, active)
+       VALUES ('coordinator', 'ork', 'Агент ОРК', 'Вести', 1, TRUE)
+       ON CONFLICT (code) DO UPDATE SET title = 'Агент ОРК'`,
+    );
+    const t0 = new Date("2026-06-01T10:00:00.000Z");
+    const t1 = new Date("2026-06-01T11:00:00.000Z");
+    const t2 = new Date("2026-06-01T12:00:00.000Z");
+    await pool.query(
+      `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, agent_code, payload, created_at)
+       VALUES ($1::uuid, 'claim_upsert', '', 'ИИ-агент ОРК', 'coordinator', '{"stage":"P1"}'::jsonb, $2),
+              ($1::uuid, 'agent_log', 'Скрытая работа агента', 'ИИ-агент ОРК', 'coordinator', '{}'::jsonb, $3),
+              ($1::uuid, 'approval_decision', 'Решение видно всегда', 'ОРК Чаты', NULL, '{}'::jsonb, $4)`,
+      [claimId, t0, t1, t2],
+    );
+
+    const page = await fx.browser.newPage({
+      viewport: { width: 1366, height: 800 },
+      extraHTTPHeaders: { Cookie: cookie },
+    });
+    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("[data-testid=oc-feed-filter]", { timeout: 15_000 });
+    await assertLogTopBelowFeedBar(page);
+    assert.equal(await page.locator('[data-testid="oc-work-log"]').count(), 0);
+    assert.ok(await page.locator('[data-testid="oc-system-log"]').count());
+    const impBtn = page.locator('[data-oc-feed-mode="important"] .oc-feed-n');
+    assert.equal(await impBtn.innerText(), "1");
+    const allBtn = page.locator('[data-oc-feed-mode="all"] .oc-feed-n');
+    assert.equal(await allBtn.innerText(), "2");
+    await page.locator('[data-oc-feed-mode="all"]').click();
+    await page.waitForSelector('[data-testid="oc-work-log"]', { timeout: 5000 });
+    assert.equal(await page.locator('[data-oc-feed-mode="all"]').getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator('[data-oc-feed-mode="important"]').getAttribute("aria-pressed"), "false");
+    await assertLogTopBelowFeedBar(page);
+    assert.ok((await page.locator('text=Скрытая работа агента').count()) > 0);
+
+    await pool.query(
+      `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, agent_code, payload, created_at)
+       VALUES ($1::uuid, 'agent_log', 'Ещё работа для опроса', 'ИИ-агент ОРК', 'coordinator', '{}'::jsonb, NOW())`,
+      [claimId],
+    );
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-oc-feed-mode="all"] .oc-feed-n');
+        return el && el.textContent === "3";
+      },
+      { timeout: 25_000 },
+    );
+
+    await page.waitForSelector("#oc-in:not([disabled])", { timeout: 10_000 });
+    await page.locator("#oc-in").fill("Черновик ");
+    await fetch(`${fx.baseUrl}/api/ork/v1/claims/8800401/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${AGENT_KEY}` },
+      body: JSON.stringify({ text: "Свежее в чате", agent_code: "coordinator" }),
+    });
+    await page.waitForSelector("text=Свежее в чате", { timeout: 25_000 });
+    assert.equal(await page.locator("#oc-in").inputValue(), "Черновик ");
+
+    for (const [theme, w, tag] of [
+      ["light", 375, "feed-important-375-light"],
+      ["dark", 375, "feed-important-375-dark"],
+      ["light", 1366, "feed-important-1366-light"],
+      ["dark", 1366, "feed-important-1366-dark"],
+    ] as const) {
+      const p = await fx.browser.newPage({
+        viewport: { width: w, height: w >= 1000 ? 800 : 812 },
+        colorScheme: theme,
+        extraHTTPHeaders: { Cookie: cookie },
+      });
+      await p.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}`, { waitUntil: "domcontentloaded" });
+      if (w < 1000) {
+        await p.waitForSelector("[data-oc-thread]", { timeout: 15_000 });
+        await p.locator("[data-oc-thread]").click();
+        await p.waitForSelector(".oc-shell.is-chat", { timeout: 10_000 });
+      }
+      await p.waitForSelector("[data-testid=oc-feed-filter]", { timeout: 15_000 });
+      await assertLogTopBelowFeedBar(p);
+      const feedBtn = p.locator("[data-oc-feed-mode]").first();
+      const box = await feedBtn.boundingBox();
+      assert.ok(!box || box.height >= 44);
+      const overflow = await p.evaluate(() => ({
+        sw: document.documentElement.scrollWidth,
+        cw: document.documentElement.clientWidth,
+      }));
+      assert.ok(overflow.sw <= overflow.cw + 2);
+      await shot(p, `ork-chats-${tag}`);
+      await p.close();
+    }
+
+    for (const [theme, w, tag] of [
+      ["light", 375, "feed-all-375-light"],
+      ["dark", 375, "feed-all-375-dark"],
+      ["light", 1366, "feed-all-1366-light"],
+      ["dark", 1366, "feed-all-1366-dark"],
+    ] as const) {
+      const p = await fx.browser.newPage({
+        viewport: { width: w, height: w >= 1000 ? 800 : 812 },
+        colorScheme: theme,
+        extraHTTPHeaders: { Cookie: cookie },
+      });
+      await p.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}`, { waitUntil: "domcontentloaded" });
+      if (w < 1000) {
+        await p.waitForSelector("[data-oc-thread]", { timeout: 15_000 });
+        await p.locator("[data-oc-thread]").click();
+        await p.waitForSelector(".oc-shell.is-chat", { timeout: 10_000 });
+      }
+      await p.waitForSelector("[data-testid=oc-feed-filter]", { timeout: 15_000 });
+      await assertLogTopBelowFeedBar(p);
+      await p.locator('[data-oc-feed-mode="all"]').click();
+      await p.waitForSelector('[data-testid="oc-work-log"]', { timeout: 15_000 });
+      await assertLogTopBelowFeedBar(p);
+      const overflow = await p.evaluate(() => ({
+        sw: document.documentElement.scrollWidth,
+        cw: document.documentElement.clientWidth,
+      }));
+      assert.ok(overflow.sw <= overflow.cw + 2);
+      await shot(p, `ork-chats-${tag}`);
+      await p.close();
+    }
     await page.close();
   });
 });

@@ -104,8 +104,33 @@
       .join(";");
   }
 
-  function feedFingerprint(messages, questions) {
-    return messagesFingerprint(messages) + "|" + questionsFingerprint(questions);
+  function workFeedFingerprint(feed, stages) {
+    var f = feed || [];
+    var s = stages || [];
+    if (!f.length && !s.length) return "0";
+    var lastF = f[f.length - 1];
+    var lastS = s[s.length - 1];
+    return (
+      String(f.length) +
+      "/" +
+      String(s.length) +
+      ":" +
+      String((lastF && lastF.id) || "") +
+      ":" +
+      String((lastF && lastF.text) || "").slice(0, 40) +
+      ":" +
+      String((lastS && lastS.stage) || "")
+    );
+  }
+
+  function feedFingerprint(messages, questions, feed, stages) {
+    return (
+      messagesFingerprint(messages) +
+      "|" +
+      questionsFingerprint(questions) +
+      "|" +
+      workFeedFingerprint(feed, stages)
+    );
   }
 
   function qUiFingerprint(qUi) {
@@ -145,23 +170,123 @@
     return Number.isNaN(d.getTime()) ? 0 : d.getTime();
   }
 
-  function mergeFeedItems(messages, questions) {
+  function collapseStageDividers(items) {
+    var out = [];
+    var list = items || [];
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i].kind !== "stage") {
+        out.push(list[i]);
+        continue;
+      }
+      var j = i;
+      while (j + 1 < list.length && list[j + 1].kind === "stage") j += 1;
+      out.push(list[j]);
+      i = j;
+    }
+    return out;
+  }
+
+  function mergeFeedItems(messages, questions, feed, stages, mode) {
+    var view = mode === "all" ? "all" : "important";
     var items = [];
-    (messages || []).forEach(function (m) {
-      items.push({ kind: "message", sortMs: feedTimeMs(m.created_at), tie: 2, data: m });
+    (stages || []).forEach(function (st) {
+      items.push({
+        kind: "stage",
+        sortMs: feedTimeMs(st.reached_at),
+        tie: 0,
+        data: st,
+      });
     });
     (questions || []).forEach(function (q) {
       items.push({ kind: "question", sortMs: feedTimeMs(q.created_at), tie: 1, data: q });
+    });
+    (feed || []).forEach(function (row) {
+      if (view === "important" && row.type === "work") return;
+      items.push({
+        kind: row.type === "work" ? "work" : "system",
+        sortMs: feedTimeMs(row.created_at),
+        tie: row.type === "work" ? 2 : 3,
+        data: row,
+      });
+    });
+    (messages || []).forEach(function (m) {
+      items.push({ kind: "message", sortMs: feedTimeMs(m.created_at), tie: 4, data: m });
     });
     items.sort(function (a, b) {
       if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs;
       return a.tie - b.tie;
     });
-    return items;
+    return collapseStageDividers(items);
   }
 
-  function chatLogEmpty(messages, questions) {
-    return (!messages || !messages.length) && (!questions || !questions.length);
+  function feedModeCounts(messages, questions, feed) {
+    var msgs = (messages || []).length;
+    var qs = (questions || []).length;
+    var workRows = feed || [];
+    var workN = 0;
+    var importantN = msgs + qs;
+    workRows.forEach(function (row) {
+      if (row.type === "work") workN += 1;
+      else importantN += 1;
+    });
+    return { all: importantN + workN, important: importantN };
+  }
+
+  function chatLogEmpty(messages, questions, feed, mode) {
+    var merged = mergeFeedItems(messages, questions, feed, [], mode);
+    return !merged.length;
+  }
+
+  function chatLogEmptyHint(messages, questions, feed) {
+    if (chatLogEmpty(messages, questions, feed, "important")) {
+      var onlyWork =
+        !(messages || []).length &&
+        !(questions || []).length &&
+        (feed || []).length > 0 &&
+        (feed || []).every(function (row) {
+          return row.type === "work";
+        });
+      if (onlyWork) {
+        return {
+          title: "Важного пока нет",
+          sub: 'Нажмите «Всё», чтобы увидеть работу агентов.',
+        };
+      }
+    }
+    return {
+      title: "Сообщений пока нет",
+      sub: "Напишите участникам общей группы.",
+    };
+  }
+
+  var COPY_KEY_MSG = "msg:";
+  var COPY_KEY_FEED_WORK = "feed-work:";
+
+  function copyKeyForMessage(id) {
+    return COPY_KEY_MSG + String(id);
+  }
+
+  function copyKeyForFeedWork(id) {
+    return COPY_KEY_FEED_WORK + String(id);
+  }
+
+  function resolveChatCopyText(messages, feed, copyKey) {
+    var key = String(copyKey || "");
+    if (key.indexOf(COPY_KEY_MSG) === 0) {
+      var mid = key.slice(COPY_KEY_MSG.length);
+      var m = (messages || []).find(function (row) {
+        return String(row.id) === mid;
+      });
+      return m ? String(m.text || "") : "";
+    }
+    if (key.indexOf(COPY_KEY_FEED_WORK) === 0) {
+      var fid = key.slice(COPY_KEY_FEED_WORK.length);
+      var w = (feed || []).find(function (row) {
+        return String(row.id) === fid && row.type === "work";
+      });
+      return w ? String(w.text || "") : "";
+    }
+    return "";
   }
 
   function previewLine(author, text) {
@@ -184,9 +309,16 @@
     chatMetaFingerprint: chatMetaFingerprint,
     questionsFingerprint: questionsFingerprint,
     feedFingerprint: feedFingerprint,
+    workFeedFingerprint: workFeedFingerprint,
     qUiFingerprint: qUiFingerprint,
     draftAfterSuccessfulSend: draftAfterSuccessfulSend,
     mergeFeedItems: mergeFeedItems,
+    feedModeCounts: feedModeCounts,
     chatLogEmpty: chatLogEmpty,
+    chatLogEmptyHint: chatLogEmptyHint,
+    collapseStageDividers: collapseStageDividers,
+    copyKeyForMessage: copyKeyForMessage,
+    copyKeyForFeedWork: copyKeyForFeedWork,
+    resolveChatCopyText: resolveChatCopyText,
   };
 })(typeof window !== "undefined" ? window : globalThis);

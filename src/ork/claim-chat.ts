@@ -15,6 +15,8 @@ import { notifyClaimLkBellOnlyToUser } from "./claim-lk-notify";
 import { ORK_CLAIM_CHAT_AGENT_EVENT, orkClaimLkBody } from "./claim-lk-event-types";
 import { listClaimChatQuestions } from "./agent-questions-lk";
 import { block1ChatScopeSql, claimChatStorageReady, ensureCommonThread } from "./claim-chat-common-thread";
+import { canSeeClientContacts, hasOrkClaimTeamView } from "./access";
+import { loadClaimChatWorkFeed } from "./claim-chat-work-feed";
 
 type Db = Pool | PoolClient;
 
@@ -104,13 +106,14 @@ export async function getClaimChatForLk(
   const claim = await pool.query<{
     stage: string | null;
     current_agent_code: string | null;
+    category: string | null;
     closed_at: Date | null;
     archived_at: Date | null;
     deleted_at: Date | null;
     manual_by: string | null;
     responsible_user_id: string | null;
   }>(
-    `SELECT stage, current_agent_code, closed_at, archived_at, deleted_at, manual_by::text, responsible_user_id::text
+    `SELECT stage, current_agent_code, category, closed_at, archived_at, deleted_at, manual_by::text, responsible_user_id::text
        FROM ork_claims WHERE id = $1::uuid`,
     [claimId],
   );
@@ -151,7 +154,29 @@ export async function getClaimChatForLk(
   else if (canActOnClaimIntake(actor, row)) can_write = true;
   else cannot_write_reason = "no_right";
   const questions = await listClaimChatQuestions(pool, claimId, actor, row);
-  return { messages, questions, can_write, cannot_write_reason, responder };
+  const showWorkFeed = hasOrkClaimTeamView(actor);
+  let feed: Awaited<ReturnType<typeof loadClaimChatWorkFeed>>["feed"] = [];
+  let stages: Awaited<ReturnType<typeof loadClaimChatWorkFeed>>["stages"] = [];
+  if (showWorkFeed) {
+    const work = await loadClaimChatWorkFeed(
+      pool,
+      claimId,
+      row.category,
+      !canSeeClientContacts(actor),
+    );
+    feed = work.feed;
+    stages = work.stages;
+  }
+  return {
+    messages,
+    questions,
+    feed,
+    stages,
+    show_work_feed: showWorkFeed,
+    can_write,
+    cannot_write_reason,
+    responder,
+  };
 }
 
 export async function postClaimChatByHuman(
