@@ -130,6 +130,7 @@ import {
   streamClaimAttachment,
 } from "./claim-attachments";
 import { getClaimChatForLk, loadClaimChatSummary, postClaimChatByHuman } from "./claim-chat";
+import { loadOrkChatsList } from "./ork-chats-list";
 import {
   createManualOrkClaim,
   markClaimCompensationReceived,
@@ -1940,6 +1941,11 @@ export function createOrkLkRouter(): express.Router {
     await resolveClaimForSubroute(pool, actor, id);
     await streamClaimAttachment(pool, id, String(req.params.attId), res);
     return null;
+  }, { orkMemberOnly: false }));
+
+  router.get("/chats", handle(async ({ pool, actor, req }) => {
+    const q = typeof req.query.q === "string" ? req.query.q : "";
+    return loadOrkChatsList(pool, actor, q);
   }, { orkMemberOnly: false }));
 
   router.get("/claims/:id/chat", handle(async ({ pool, actor, req }) => {

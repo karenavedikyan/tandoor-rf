@@ -115,7 +115,31 @@ export async function getClaimChatForLk(
   );
   const row = claim.rows[0];
   if (!row) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
-  const messages = await listClaimChatMessages(pool, claimId, afterId);
+  const scope = await block1ChatScopeSql(pool, "$1");
+  const chatParams: unknown[] = [claimId];
+  let chatSql = `SELECT id, stage, author_kind, author_user_id::text AS author_user_id, author_name, author_role_label, agent_code, text, created_at
+                   FROM ork_claim_chat_messages WHERE claim_id = $1::uuid${scope}`;
+  if (afterId > 0) {
+    chatParams.push(afterId);
+    chatSql += ` AND id > $2`;
+  }
+  chatSql += ` ORDER BY id ASC LIMIT 500`;
+  const chatRows = await pool.query(chatSql, chatParams);
+  const messages = chatRows.rows.map((row) => ({
+    id: Number(row.id),
+    stage: row.stage,
+    stage_title: orkStageTitle(row.stage),
+    author_kind: row.author_kind,
+    author_name: row.author_name,
+    author_role_label: row.author_role_label,
+    agent_code: row.agent_code,
+    text: row.text,
+    created_at: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+    mine:
+      row.author_kind === "human"
+      && row.author_user_id != null
+      && String(row.author_user_id) === actor.userId,
+  }));
   const responder = await buildChatResponder(pool, row);
   let cannot_write_reason: "closed" | "archived" | "manual" | "no_right" | null = null;
   let can_write = false;
