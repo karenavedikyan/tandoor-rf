@@ -67,7 +67,8 @@
       return g.OrkClaimChatUi.chatSectionTitle(chat);
     }
     var n = chat.count || 0;
-    return n ? "Чат с агентом · сообщений: " + n : "Чат с агентом";
+    if (chat.link) return chat.link;
+    return n ? "Чат рекламации · сообщений: " + n : "Чат рекламации";
   }
 
   function defaultSections(input) {
@@ -75,7 +76,7 @@
     var sections = [];
     sections.push({ id: "intake", title: intakeSummary(input.intake), defaultOpen: false });
     sections.push({ id: "chat", title: chatSummary(input.chat), defaultOpen: false });
-    if (input.hasAgentWork !== false) {
+    if (input.hasAgentWork === true) {
       sections.push({ id: "agents", title: agentWorkSummary(input.agent_work), defaultOpen: false });
     }
     if (input.hasApprovals) {

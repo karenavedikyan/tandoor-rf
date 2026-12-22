@@ -185,6 +185,7 @@
 
   function orkSidebarActiveKey() {
     var p = window.location.pathname;
+    if (p.indexOf("/ork/chats") === 0) return "ork-chats";
     if (p.indexOf("/ork/claims") === 0) return "ork-claims";
     if (p.indexOf("/ork/dash") === 0) return "ork-dash";
     if (p.indexOf("/ork/agents") === 0) return "ork-agents";
@@ -909,6 +910,13 @@
         }));
       }
       if (menu.claims) groupLinks.push(navLink("/ork/claims", "Рекламации", "orkClaims", active, "ork-claims"));
+      if (menu.chats) {
+        var chatsN = Number(r.data.chats_waiting_me);
+        groupLinks.push(navLink("/ork/chats", "Чаты", "orkChats", active, "ork-chats", {
+          badgeHtml: chatsN > 0 ? '<span class="ork-nav-count">' + chatsN + "</span>" : "",
+          badgeCount: chatsN > 0 ? chatsN : 0,
+        }));
+      }
       if (menu.dashboard) groupLinks.push(navLink("/ork/dash", "Дашборд", "orkDash", active, "ork-dash"));
       if (menu.agents) groupLinks.push(navLink("/ork/agents", "Агенты", "orkAgents", active, "ork-agents"));
       if (menu.settings) groupLinks.push(navLink("/ork/settings", "Настройка", "orkSettings", active, "ork-settings"));

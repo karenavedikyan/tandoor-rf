@@ -5,12 +5,10 @@
     chat = chat || {};
     var n = chat.count || 0;
     if (!n) {
-      return chat.can_write
-        ? "Чат с агентом · напишите агенту, который ведёт этап"
-        : "Чат с агентом · сообщений нет";
+      return chat.can_write ? "Чат рекламации · напишите в общую группу" : "Чат рекламации · сообщений нет";
     }
-    if (chat.last_author_kind === "agent") return "Чат с агентом · сообщений: " + n + " · агент ответил";
-    return "Чат с агентом · сообщений: " + n + " · ждём ответ агента";
+    if (chat.last_author_kind === "agent") return "Чат рекламации · сообщений: " + n + " · агент ответил";
+    return "Чат рекламации · сообщений: " + n + " · ждём ответ агента";
   }
 
   function formatMsgWhen(created_at) {

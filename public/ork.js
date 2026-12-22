@@ -6602,7 +6602,7 @@
           hasExpert: Boolean(data.open_expert_request),
           hasDrafts: hasDrafts,
           hasApprovals: data.can_view_approval_route || (data.approvals && data.approvals.length),
-          hasAgentWork: Boolean(agentWorkHtml),
+          hasAgentWork: false,
         })
       : [];
     function sectionPanel(id, inner, extraId) {
@@ -6612,10 +6612,20 @@
       if (id === "intake" && window.OrkClaimIntakeUi) {
         return window.OrkClaimIntakeUi.renderIntakeSection(data, esc);
       }
-      if (id === "chat" && window.OrkClaimChatUi) {
-        data.chat_messages = data.chat_messages || [];
-        data.chat_responder = data.chat_responder || {};
-        return window.OrkClaimChatUi.renderChatSection(data, esc);
+      if (id === "chat") {
+        var tid = (data.chat && data.chat.common_thread_id) || "";
+        var href =
+          "/ork/chats?claim=" +
+          encodeURIComponent(c.id) +
+          (tid ? "&thread=" + encodeURIComponent(String(tid)) : "");
+        var hint = data.chat && data.chat.last_author_kind === "agent" ? "Агент ответил — откройте чат" : "Переписка с агентами и коллегами";
+        return (
+          '<p class="ork-muted">' +
+          esc(hint) +
+          '</p><p><a class="clients-btn clients-btn--primary" href="' +
+          esc(href) +
+          '">Чат рекламации</a></p>'
+        );
       }
       if (id === "agents") return agentWorkHtml || '<p class="ork-muted">Нет данных агентов.</p>';
       if (id === "drafts") return draftsInner;

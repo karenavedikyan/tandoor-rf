@@ -1,0 +1,92 @@
+.ork-chats-page .ork-chats-layout,
+.ork-chats-page .oc-root {
+  --line: var(--rf-border, #e1e6e9);
+  --surface: var(--rf-surface, #fff);
+  --text: var(--rf-text, #232c35);
+  --muted: var(--rf-text-muted, #697683);
+  --green: #507f22;
+  --tint: #eef5e7;
+}
+.oc-root { max-width: 1180px; }
+.oc-shell {
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr);
+  height: clamp(480px, calc(100dvh - 220px), 820px);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.oc-shell.is-chat .oc-list { display: none; }
+.oc-shell.is-list .oc-main { display: none; }
+@media (min-width: 761px) {
+  .oc-shell.is-chat .oc-list,
+  .oc-shell.is-list .oc-main { display: block; }
+}
+.oc-list { border-right: 1px solid var(--line); overflow: auto; padding: 8px; }
+.oc-main { display: flex; flex-direction: column; min-height: 0; }
+.oc-claim-pick {
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  min-height: 44px;
+  margin-bottom: 8px;
+}
+.oc-sec-h {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13px;
+  color: var(--muted);
+  margin: 8px 4px;
+}
+.oc-row {
+  display: grid;
+  grid-template-columns: 42px 1fr;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 8px;
+  border: 0;
+  background: transparent;
+  border-radius: 10px;
+  min-height: 44px;
+  cursor: pointer;
+  color: var(--text);
+}
+.oc-row.is-sel { background: var(--tint); }
+.oc-ava {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  background: var(--tint);
+  color: var(--green);
+}
+.oc-dot { position: absolute; right: 2px; bottom: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--green); opacity: 0; }
+.oc-dot.on { opacity: 1; }
+.oc-rt { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; }
+.oc-rb { grid-column: 2; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; }
+.oc-un { background: var(--green); color: #fff; border-radius: 8px; padding: 0 6px; font-size: 11px; }
+.oc-chat { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.oc-chat-h { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); min-height: 44px; }
+.oc-chat-h h2 { font-size: 16px; margin: 0; flex: 1; }
+.oc-back { min-width: 44px; min-height: 44px; border: 0; background: transparent; }
+.oc-feed-toggle { display: flex; gap: 8px; padding: 8px 12px; }
+.oc-pill { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 6px 12px; min-height: 44px; }
+.oc-pill.on { background: var(--tint); border-color: var(--green); }
+.oc-thread { flex: 1; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.oc-msg { max-width: 85%; padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, var(--line) 35%, var(--surface)); }
+.oc-msg--mine { align-self: flex-end; background: var(--tint); }
+.oc-msg__meta { font-size: 12px; color: var(--muted); display: flex; gap: 8px; margin-bottom: 4px; }
+.oc-msg__foot { margin-top: 6px; font-size: 12px; display: flex; gap: 12px; }
+.oc-compose { border-top: 1px solid var(--line); padding: 10px; display: grid; gap: 8px; }
+.oc-compose textarea { width: 100%; resize: vertical; min-height: 44px; }
+.oc-stage-div { text-align: center; font-size: 12px; color: var(--muted); padding: 6px; }
+.oc-link { background: none; border: 0; color: var(--green); cursor: pointer; min-height: 44px; padding: 0 4px; }
+.oc-readonly { padding: 12px; }
