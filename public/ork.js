@@ -2627,7 +2627,7 @@
   var claimChatPollTimer = null;
   var claimChatAfterId = 0;
   var claimChatLoadedFor = null;
-  var claimChatCache = { claimId: null, messages: [], afterId: 0 };
+  var claimChatCache = { claimId: null, messages: [], afterId: 0, responder: null, canWrite: null };
   var claimUiDraftState = { claimId: null, chatDraft: "", intakeEdits: [] };
   var claimUploadFeedback = { attach: "", intakeKey: "", message: "", isError: false };
 
@@ -2660,6 +2660,11 @@
 
   function applyChatCacheToClaimData(data) {
     if (!data || !data.claim || claimChatCache.claimId !== data.claim.id) return;
+    if (claimChatCache.responder) data.chat_responder = claimChatCache.responder;
+    if (claimChatCache.canWrite !== null) {
+      data.chat = data.chat || {};
+      data.chat.can_write = claimChatCache.canWrite;
+    }
     if (!claimChatCache.messages.length) return;
     data.chat_messages = mergeChatMessages(data.chat_messages, claimChatCache.messages);
     if (claimChatCache.afterId > claimChatAfterId) claimChatAfterId = claimChatCache.afterId;
@@ -2799,7 +2804,14 @@
         ? root.querySelector('.ork-intake-row[data-intake-row="' + claimUploadFeedback.intakeKey + '"]')
         : root.querySelector("#ork-attachments-card");
       if (host) {
-        var statusEl = host.querySelector(claimUploadFeedback.intakeKey ? ".ork-intake-status" : ".ork-attach-upload-status");
+        var intakeStatusSel = claimUploadFeedback.intakeKey ? ".ork-intake-upload-status" : ".ork-attach-upload-status";
+        var statusEl = host.querySelector(intakeStatusSel);
+        if (!statusEl && claimUploadFeedback.intakeKey) {
+          statusEl = document.createElement("p");
+          statusEl.className = "ork-status ork-intake-upload-status ork-status--wrap";
+          var actions = host.querySelector(".ork-intake-row__actions");
+          if (actions) actions.insertAdjacentElement("afterend", statusEl);
+        }
         if (!statusEl && !claimUploadFeedback.intakeKey) {
           var attachBtn = root.querySelector("#ork-attach-upload");
           if (attachBtn) {
@@ -4967,6 +4979,10 @@
       claimChatCache.claimId = c.id;
       claimChatCache.messages = (data.chat_messages || []).slice();
       claimChatCache.afterId = claimChatAfterId;
+      if (data.chat_responder && (data.chat_responder.title || data.chat_responder.stage_title)) {
+        claimChatCache.responder = data.chat_responder;
+      }
+      if (data.chat && data.chat.can_write !== undefined) claimChatCache.canWrite = data.chat.can_write;
     }
     function refreshChatThreadDom() {
       var thread = root.querySelector("#ork-chat-thread");
@@ -5002,7 +5018,6 @@
     function paintChatPanel() {
       var panel = root.querySelector("#ork-section-chat");
       if (!panel || !window.OrkClaimChatUi) return;
-      syncClaimUiDraftFromDom(root);
       panel.innerHTML = window.OrkClaimChatUi.renderChatSection(data, esc);
       var inp = root.querySelector("#ork-chat-input");
       if (inp && claimUiDraftState.chatDraft) inp.value = claimUiDraftState.chatDraft;
@@ -5026,11 +5041,13 @@
           data.chat_messages = r.messages || [];
           data.chat_responder = r.responder || data.chat_responder;
           if (data.chat) data.chat.can_write = r.can_write;
+          claimChatCache.canWrite = r.can_write;
           claimChatAfterId = 0;
           (data.chat_messages || []).forEach(function (m) {
             if (m.id > claimChatAfterId) claimChatAfterId = m.id;
           });
           persistChatCache();
+          syncClaimUiDraftFromDom(root);
           paintChatPanel();
         })
         .catch(function (err) {
@@ -5121,7 +5138,6 @@
           var intakeKey = claimUploadFeedback.intakeKey || "";
           var msg = (res && res.message) || "Файл загружен.";
           if (intakeKey === "photo") {
-            showClaimToast(msg);
             claimUploadFeedback = { attach: c.id, intakeKey: "", message: "", isError: false };
           } else if (intakeKey) {
             claimUploadFeedback = { attach: c.id, intakeKey: intakeKey, message: msg, isError: false };
@@ -5136,9 +5152,9 @@
           claimUploadFeedback = { attach: c.id, intakeKey: intakeKey, message: msg, isError: true };
           if (statusEl) {
             statusEl.textContent = msg;
-            statusEl.className = (statusEl.className || "").replace(/\s*ork-inline-error\s*/g, " ").trim();
-            statusEl.classList.add("ork-muted");
-            statusEl.setAttribute("role", "status");
+            statusEl.classList.add("ork-inline-error");
+            statusEl.classList.remove("ork-muted");
+            statusEl.setAttribute("role", "alert");
           }
         });
     }
@@ -5178,12 +5194,17 @@
           var row = btn.closest(".ork-intake-row");
           var statusEl = row ? row.querySelector(".ork-intake-status") : null;
           if (!statusEl && row) {
-            statusEl = document.createElement("span");
-            statusEl.className = "ork-status ork-intake-status";
+            statusEl = document.createElement("p");
+            statusEl.className = "ork-status ork-intake-upload-status ork-status--wrap";
             statusEl.setAttribute("role", "alert");
-            row.appendChild(statusEl);
+            var actions = row.querySelector(".ork-intake-row__actions");
+            if (actions) actions.insertAdjacentElement("afterend", statusEl);
+            else row.appendChild(statusEl);
           }
-          if (statusEl) statusEl.textContent = "";
+          if (statusEl) {
+            statusEl.textContent = "";
+            statusEl.classList.remove("ork-inline-error", "ork-muted");
+          }
           claimUploadFeedback.intakeKey = key;
           uploadAttachment(file, statusEl);
         });
@@ -6663,7 +6684,7 @@
       stopClaimChatPoll();
       claimChatAfterId = 0;
       claimChatLoadedFor = null;
-      claimChatCache = { claimId: null, messages: [], afterId: 0 };
+      claimChatCache = { claimId: null, messages: [], afterId: 0, responder: null, canWrite: null };
       claimUiDraftState = { claimId: null, chatDraft: "", intakeEdits: [] };
       claimUploadFeedback = { attach: "", intakeKey: "", message: "", isError: false };
       claimAttachmentsCache = { claimId: null, items: [] };

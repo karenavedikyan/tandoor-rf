@@ -6,6 +6,30 @@ import { startBrowserHttpFixture, stopBrowserHttpFixture, type BrowserHttpFixtur
 
 const AGENT_KEY = "test-agent-key-0123456789abcdef-XYZ";
 
+async function seedClaim(pool: Pool, fixture: BrowserHttpFixture, taskId: number) {
+  const put = await fetch(`${fixture.baseUrl}/api/ork/v1/claims/${taskId}`, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${AGENT_KEY}`,
+    },
+    body: JSON.stringify({
+      b24_task_id: taskId,
+      claim_no: String(taskId).slice(-6),
+      client: { name: "Браузерный клиент", phone: "+79990001122" },
+      manager: { name: "М", b24_id: 501 },
+      category: "VH",
+      type: "defect",
+      stage: "P1",
+      test_mode: true,
+      current_agent_code: "coordinator",
+      fields: { client_contact: "test@local" },
+    }),
+  });
+  assert.equal(put.status, 201);
+  return (await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId])).rows[0]!.id;
+}
+
 describe("ORK block1 intake chat browser", () => {
   let fixture: BrowserHttpFixture;
   let pool: Pool;
@@ -33,7 +57,7 @@ describe("ORK block1 intake chat browser", () => {
     await pool.query(
       `INSERT INTO ork_agents (code, section, title, responsibility, sort_order, active)
        VALUES ('coordinator', 'ork', 'Координатор', 'Вести претензию', 1, TRUE)
-       ON CONFLICT (code) DO UPDATE SET section = 'ork', active = TRUE`,
+       ON CONFLICT (code) DO UPDATE SET section = 'ork', title = 'Координатор', active = TRUE`,
     );
     await pool.query(
       `INSERT INTO ork_profiles (user_id, ork_role, active)
@@ -55,36 +79,15 @@ describe("ORK block1 intake chat browser", () => {
   });
 
   it("card P1 shows intake section and b24 agents settings page loads", async () => {
-    const taskId = 7766001;
-    const put = await fetch(`${fixture.baseUrl}/api/ork/v1/claims/${taskId}`, {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${AGENT_KEY}`,
-      },
-      body: JSON.stringify({
-        b24_task_id: taskId,
-        claim_no: String(taskId).slice(-6),
-        client: { name: "Браузерный клиент" },
-        manager: { name: "М" },
-        category: "VH",
-        type: "defect",
-        stage: "P1",
-        test_mode: true,
-        current_agent_code: "coordinator",
-      }),
-    });
-    assert.equal(put.status, 201);
-    const claimId = (await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId])).rows[0]!
-      .id;
+    const claimId = await seedClaim(pool, fixture, 7766001);
     const page = await fixture.browser.newPage({
       viewport: { width: 1366, height: 768 },
       extraHTTPHeaders: { Cookie: cookie },
     });
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(String(err)));
+    const claimNo = "766001";
     await page.goto(`${fixture.baseUrl}/ork/claims/${claimId}`, { waitUntil: "networkidle" });
-    const claimNo = String(taskId).slice(-6);
     try {
       await page.waitForFunction((no) => document.title.includes(no), claimNo, { timeout: 25_000 });
     } catch {
@@ -99,6 +102,56 @@ describe("ORK block1 intake chat browser", () => {
     await page.waitForSelector("text=Агенты в Битрикс24", { timeout: 20_000 });
     const agentsHeading = await page.locator("text=Агенты в Битрикс24").first().textContent();
     assert.ok(agentsHeading);
+    await page.close();
+  });
+
+  it("chat draft survives rerenders; clears after send", async () => {
+    const claimId = await seedClaim(pool, fixture, 7766002);
+    const page = await fixture.browser.newPage({
+      viewport: { width: 375, height: 812 },
+      colorScheme: "dark",
+      extraHTTPHeaders: { Cookie: cookie },
+    });
+    await page.goto(`${fixture.baseUrl}/ork/claims/${claimId}`, { waitUntil: "networkidle" });
+    await page.waitForSelector('[data-claim-section="chat"]', { timeout: 20_000 });
+    await page.locator('[data-claim-section-toggle="chat"]').click();
+    await page.waitForSelector("#ork-chat-input", { timeout: 15_000 });
+    const draft = "черновик чата блок1";
+    await page.locator("#ork-chat-input").fill(draft);
+    assert.equal(await page.locator("#ork-chat-input").inputValue(), draft);
+
+    await page.locator('[data-claim-section-toggle="intake"]').click();
+    await page.waitForSelector('.ork-intake-fill[data-intake-key="product"]', { timeout: 10_000 });
+    await page.locator('.ork-intake-fill[data-intake-key="product"]').click();
+    await page.locator(".ork-intake-value").fill("Дверь браузер");
+    await page.locator(".ork-intake-save").click();
+    await page.waitForFunction(
+      () => !document.querySelector(".ork-intake-edit"),
+      undefined,
+      { timeout: 15_000 },
+    );
+
+    await page.waitForSelector("#ork-chat-input", { timeout: 15_000 });
+    assert.equal(await page.locator("#ork-chat-input").inputValue(), draft);
+
+    await page.locator("#ork-chat-send").click();
+    await page.waitForFunction(
+      () => {
+        const inp = document.querySelector("#ork-chat-input");
+        return inp && "value" in inp && !(inp as HTMLTextAreaElement).value;
+      },
+      undefined,
+      { timeout: 15_000 },
+    );
+
+    await page.locator('[data-claim-section-toggle="documents"]').click();
+    await page.waitForSelector("#ork-attach-upload", { timeout: 15_000 });
+    const chatInput = page.locator("#ork-chat-input");
+    if ((await chatInput.count()) === 0) {
+      await page.locator('[data-claim-section-toggle="chat"]').click();
+    }
+    await page.waitForSelector("#ork-chat-input", { timeout: 15_000 });
+    assert.equal(await chatInput.inputValue(), "");
     await page.close();
   });
 });
