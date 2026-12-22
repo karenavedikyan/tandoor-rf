@@ -32,14 +32,22 @@ function retryDelayMs(attemptIndex: number): number {
   return RETRY_DELAYS_MS[attemptIndex] ?? 1000;
 }
 
+export type OrkB24CallOptions = {
+  maxAttempts?: number;
+};
+
 export async function orkB24Call(
   method: Bitrix24AllowedMethod,
   body: Record<string, unknown>,
+  callOpts?: OrkB24CallOptions,
 ): Promise<Bitrix24TransportResult> {
   if (transportOverride) return transportOverride(method, body);
   const loaded = loadBitrix24Config();
   if (!loaded.ok) return { ok: false, code: "API_ERROR", message: loaded.message, retryable: false };
-  const opts = pinnedOverride ? { pinnedRequest: pinnedOverride } : {};
+  const opts = {
+    ...(pinnedOverride ? { pinnedRequest: pinnedOverride } : {}),
+    ...(callOpts?.maxAttempts !== undefined ? { maxAttempts: callOpts.maxAttempts } : {}),
+  };
   return callBitrix24Method(loaded.config, method, body, opts);
 }
 

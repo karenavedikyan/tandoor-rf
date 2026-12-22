@@ -56,7 +56,7 @@ export async function processB24TaskAdded(pool: Pool, taskId: number): Promise<v
   const coordId = await loadIntakeCoordinatorB24UserId(pool);
   if (!coordId) return;
 
-  const task = await fetchB24Task(pool, taskId);
+  const task = await fetchB24Task(pool, taskId, null, { intakeCoordinatorId: coordId });
   if (!task) return;
 
   if (task.responsibleId !== coordId) return;
@@ -83,7 +83,12 @@ export async function processB24TaskUpdated(pool: Pool, taskId: number): Promise
   const coordId = await loadIntakeCoordinatorB24UserId(pool);
   if (!coordId) return;
 
-  const task = await fetchB24Task(pool, taskId, null, { failureMode: "audit_only", singleAttempt: true });
+  const task = await fetchB24Task(pool, taskId, null, {
+    failureMode: "audit_only",
+    singleAttempt: true,
+    transportMaxAttempts: 1,
+    intakeCoordinatorId: coordId,
+  });
   if (!task) return;
 
   if (task.responsibleId !== coordId) return;

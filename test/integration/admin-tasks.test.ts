@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import request from "supertest";
 import type { PoolClient } from "pg";
 import { closePool, getPool, resetPoolForTests } from "../../src/db/pool";
+import { resolveMigrationsDir } from "../../src/db/migrate-runner";
 import { createTestUser, getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
 import { onKbQuestionDecided, onOrkApprovalOverdue } from "../../src/admin-tasks/hooks";
 import { getAdminTaskById, openAdminTask, resolveAdminTask } from "../../src/admin-tasks/service";
@@ -526,23 +529,11 @@ describe("admin tasks", { concurrency: false }, () => {
        VALUES ('ork_review', $1, 'ork', 'Разбор задачи Б24', 'Решить', '/ork/claims', 'open')`,
       [String(b24TaskId)],
     );
-    await db.query(`
-      UPDATE admin_tasks
-         SET status = 'done',
-             done_at = COALESCE(done_at, NOW()),
-             result_text = 'Правило изменено: рекламации создаёт только Координатор'
-       WHERE kind = 'ork_review' AND status = 'open';
-      UPDATE ork_b24_review_queue
-         SET resolved_at = COALESCE(resolved_at, NOW()),
-             resolution = COALESCE(resolution, 'ignored'),
-             resolution_note = CASE
-               WHEN BTRIM(resolution_note) = '' THEN 'Правило изменено: рекламации создаёт только Координатор'
-               WHEN resolution_note NOT LIKE '%Правило изменено: рекламации создаёт только Координатор%'
-               THEN resolution_note || E'\\nПравило изменено: рекламации создаёт только Координатор'
-               ELSE resolution_note
-             END
-       WHERE resolved_at IS NULL;
-    `);
+    const migration118 = fs.readFileSync(
+      path.join(resolveMigrationsDir(), "118_ork_b24_coordinator_intake_only.sql"),
+      "utf8",
+    );
+    await db.query(migration118);
     const openTasks = await db.query(
       `SELECT 1 FROM admin_tasks WHERE kind = 'ork_review' AND status = 'open' AND dedupe_key = $1`,
       [String(b24TaskId)],
@@ -555,6 +546,7 @@ describe("admin tasks", { concurrency: false }, () => {
     assert.ok(queueRow.rows[0]?.resolved_at);
     assert.match(queueRow.rows[0]!.resolution_note, /Правило изменено: рекламации создаёт только Координатор/);
     assert.match(queueRow.rows[0]!.resolution_note, /Было в очереди/);
+    assert.ok(queueRow.rows[0]!.resolution_note.includes("\n"), "migration appends note on a new line");
   });
 
   it("API access and manual done", async () => {

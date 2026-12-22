@@ -17,6 +17,8 @@ const MAX_READ_RETRIES = 3;
 export type Bitrix24TransportOptions = {
   operation?: Bitrix24OperationContext;
   pinnedRequest?: PinnedRequestFn;
+  /** Defaults to {@link MAX_READ_RETRIES}. Use 1 for single-attempt reads (e.g. ONTASKUPDATE intake). */
+  maxAttempts?: number;
 };
 
 function isAllowedMethod(method: string): method is Bitrix24AllowedMethod {
@@ -197,9 +199,10 @@ export async function callBitrix24Method(
   }
 
   const url = buildMethodUrl(config, method);
+  const maxAttempts = Math.max(1, Math.min(options.maxAttempts ?? MAX_READ_RETRIES, MAX_READ_RETRIES));
   let attempt = 0;
 
-  while (attempt < MAX_READ_RETRIES) {
+  while (attempt < maxAttempts) {
     attempt += 1;
     if (deadline.expired()) {
       return safeTransportFailure("TOTAL_DURATION_EXCEEDED");
@@ -234,7 +237,7 @@ export async function callBitrix24Method(
 
       if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
         const failure = classifyHttpFailure(response.statusCode, response.body);
-        if (failure.ok === false && failure.retryable && attempt < MAX_READ_RETRIES) {
+        if (failure.ok === false && failure.retryable && attempt < maxAttempts) {
           const retryAfterMs = parseRetryAfterMs(response.headers, Date.now());
           const waitMs = retryAfterMs ?? Math.min(1000 * attempt, 5000);
           if (waitMs > deadline.remainingMs()) {
@@ -250,7 +253,7 @@ export async function callBitrix24Method(
       }
 
       const parsed = parseBitrixResponse(response.body);
-      if (!parsed.ok && parsed.retryable && attempt < MAX_READ_RETRIES) {
+      if (!parsed.ok && parsed.retryable && attempt < maxAttempts) {
         const retryAfterMs = parseRetryAfterMs(response.headers, Date.now());
         const waitMs = retryAfterMs ?? Math.min(1000 * attempt, 5000);
         if (waitMs > deadline.remainingMs()) {
@@ -265,7 +268,7 @@ export async function callBitrix24Method(
       return parsed;
     } catch (error) {
       const mapped = mapThrownError(error);
-      if (mapped.retryable && attempt < MAX_READ_RETRIES) {
+      if (mapped.retryable && attempt < maxAttempts) {
         const waitMs = Math.min(1000 * attempt, 5000);
         if (waitMs > deadline.remainingMs()) {
           return mapped;

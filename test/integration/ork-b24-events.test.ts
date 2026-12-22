@@ -45,7 +45,28 @@ let bitrixHandlers: Record<string, unknown> = {};
 /** Fails only tasks.task.get for this task id (other Bitrix methods unaffected). */
 let bitrixFailForTaskId: number | null = null;
 let bitrixFailRemaining = 0;
+let bitrixFailPermanent = false;
 const taskGetCalls = new Map<number, number>();
+let diskAttachedObjectGetCalls = 0;
+
+function armTaskGetFailure(taskId: number, mode: "permanent" | number): void {
+  bitrixFailForTaskId = taskId;
+  if (mode === "permanent") {
+    bitrixFailPermanent = true;
+    bitrixFailRemaining = 0;
+    return;
+  }
+  bitrixFailPermanent = false;
+  bitrixFailRemaining = mode;
+}
+
+async function assertReadFailedCount(taskId: number, expected: number): Promise<void> {
+  const row = await db.query<{ n: string }>(
+    `SELECT COUNT(*)::text AS n FROM ork_audit_log WHERE action = 'b24.read_failed' AND target = $1`,
+    [String(taskId)],
+  );
+  assert.equal(row.rows[0]!.n, String(expected));
+}
 
 async function waitFor<T>(fn: () => Promise<T | null | undefined | false>, ms = 3000): Promise<T> {
   const start = Date.now();
@@ -126,6 +147,7 @@ async function waitForInboundSettled(taskId: number, options?: { expectTaskGet?:
 function resetBitrixFailState(): void {
   bitrixFailForTaskId = null;
   bitrixFailRemaining = 0;
+  bitrixFailPermanent = false;
 }
 
 function defaultCommentListHandler() {
@@ -227,14 +249,15 @@ function rebuildBitrixMock() {
         if (Number.isFinite(taskId)) {
           taskGetCalls.set(taskId, (taskGetCalls.get(taskId) ?? 0) + 1);
         }
-        if (
-          bitrixFailForTaskId !== null &&
-          taskId === bitrixFailForTaskId &&
-          bitrixFailRemaining > 0
-        ) {
-          bitrixFailRemaining -= 1;
-          return { status: 503, body: { error: "QUERY_LIMIT_EXCEEDED" } };
+        if (bitrixFailForTaskId !== null && taskId === bitrixFailForTaskId) {
+          if (bitrixFailPermanent || bitrixFailRemaining > 0) {
+            if (!bitrixFailPermanent) bitrixFailRemaining -= 1;
+            return { status: 503, body: { error: "QUERY_LIMIT_EXCEEDED" } };
+          }
         }
+      }
+      if (url.includes("disk.attachedObject.get")) {
+        diskAttachedObjectGetCalls += 1;
       }
       if (typeof handler === "function") return (handler as (b: unknown) => unknown)(body);
       return handler;
@@ -970,11 +993,11 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     const taskId = 910205;
     taskGetCalls.delete(taskId);
     globalThis.__testResponsible = COORD_B24_ID;
-    bitrixFailForTaskId = taskId;
-    bitrixFailRemaining = 1;
+    armTaskGetFailure(taskId, "permanent");
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKUPDATE", "data[FIELDS_AFTER][ID]": String(taskId) });
     await waitForB24InboundDone(taskId);
     assert.equal(taskGetCalls.get(taskId) ?? 0, 1);
+    await assertReadFailedCount(taskId, 1);
     assert.equal((await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [taskId])).rows.length, 0);
 
     resetBitrixFailState();
@@ -999,11 +1022,12 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     resetBitrixFailState();
     const failTaskId = 910221;
     taskGetCalls.delete(failTaskId);
-    bitrixFailForTaskId = failTaskId;
-    bitrixFailRemaining = 1;
     globalThis.__testResponsible = COORD_B24_ID;
+    armTaskGetFailure(failTaskId, "permanent");
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKUPDATE", "data[FIELDS_AFTER][ID]": String(failTaskId) });
     await waitForB24InboundDone(failTaskId);
+    assert.equal(taskGetCalls.get(failTaskId) ?? 0, 1);
+    await assertReadFailedCount(failTaskId, 1);
     resetBitrixFailState();
     rebuildBitrixMock();
 
@@ -1024,10 +1048,11 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     hookBodies.length = 0;
     const taskId = 910206;
     globalThis.__testResponsible = COORD_B24_ID;
-    await Promise.all([
-      b24Post(B24_EVENTS_SECRET, { event: "ONTASKUPDATE", "data[FIELDS_AFTER][ID]": String(taskId) }),
-      b24Post(B24_EVENTS_SECRET, { event: "ONTASKUPDATE", "data[FIELDS_AFTER][ID]": String(taskId) }),
-    ]);
+    await Promise.all(
+      Array.from({ length: 8 }, () =>
+        b24Post(B24_EVENTS_SECRET, { event: "ONTASKUPDATE", "data[FIELDS_AFTER][ID]": String(taskId) }),
+      ),
+    );
     await waitFor(async () => {
       const row = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
       return row.rows[0] ? true : null;
@@ -1086,27 +1111,26 @@ describe("ork b24 events integration", { concurrency: false }, () => {
   it("ONTASKUPDATE with non-coordinator responsible is ignored", async () => {
     const taskId = 910202;
     globalThis.__testResponsible = 77001;
+    diskAttachedObjectGetCalls = 0;
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKUPDATE", "data[FIELDS_AFTER][ID]": String(taskId) });
     await waitForB24InboundDone(taskId);
     const claim = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
     assert.equal(claim.rows.length, 0);
+    assert.equal(taskGetCalls.get(taskId) ?? 0, 1);
+    assert.equal(diskAttachedObjectGetCalls, 0);
   });
 
   it("ONTASKUPDATE Bitrix read failure returns 200 and audit only", async () => {
     resetBitrixFailState();
     const taskId = 910203;
     taskGetCalls.delete(taskId);
-    bitrixFailForTaskId = taskId;
-    bitrixFailRemaining = 1;
+    armTaskGetFailure(taskId, "permanent");
     globalThis.__testResponsible = COORD_B24_ID;
     const r = await b24Post(B24_EVENTS_SECRET, { event: "ONTASKUPDATE", "data[FIELDS_AFTER][ID]": String(taskId) });
     assert.equal(r.status, 200);
-    await waitFor(async () => {
-      const n = taskGetCalls.get(taskId) ?? 0;
-      return n >= 1 ? true : null;
-    });
-    assert.equal(taskGetCalls.get(taskId), 1);
     await waitForB24InboundDone(taskId);
+    assert.equal(taskGetCalls.get(taskId), 1);
+    await assertReadFailedCount(taskId, 1);
     const adminOpen = await db.query(
       `SELECT 1 FROM admin_tasks WHERE kind='ork_review' AND dedupe_key=$1 AND status='open'`,
       [String(taskId)],
