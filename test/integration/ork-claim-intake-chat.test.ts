@@ -477,8 +477,7 @@ describe("ORK block1 intake chat integration", { concurrency: false }, () => {
     assert.equal(afterEmptyNames.rows[0]?.manager_name, before.rows[0]?.manager_name);
   });
 
-  it("photo no_data after agent re-flags intake allows P1 to P2", async () => {
-    const taskId = 892013;
+  async function seedPhotoNoDataAfterAgentReflag(taskId: number) {
     const fullFields = {
       product: "Дверь",
       qty: 1,
@@ -512,10 +511,27 @@ describe("ORK block1 intake chat integration", { concurrency: false }, () => {
     const photo = (card.body.intake?.items || []).find((i: { key: string }) => i.key === "photo");
     assert.equal(photo?.state, "no_data");
     assert.equal(photo?.no_data?.reason, "этикетки на снимке нет");
+    return { claimId, fullFields };
+  }
+
+  it("photo no_data after agent re-flags: agent PUT P1 to P2", async () => {
+    const taskId = 892013;
+    const { fullFields } = await seedPhotoNoDataAfterAgentReflag(taskId);
     const agentP2 = await agent("put", `/claims/${taskId}`).send(claimBody(taskId, { fields: fullFields, stage: "P2" }));
     assert.ok(agentP2.status === 200 || agentP2.status === 201, JSON.stringify(agentP2.body));
+    const stage = await db.query<{ stage: string }>(`SELECT stage FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
+    assert.equal(stage.rows[0]?.stage, "P2");
+  });
+
+  it("photo no_data after agent re-flags: LK PATCH P1 to P2", async () => {
+    const taskId = 892014;
+    const { claimId } = await seedPhotoNoDataAfterAgentReflag(taskId);
+    const before = await db.query<{ stage: string }>(`SELECT stage FROM ork_claims WHERE id = $1::uuid`, [claimId]);
+    assert.equal(before.rows[0]?.stage, "P1");
     const p2 = await lk("patch", `/claims/${claimId}`, "exec").send({ stage: "P2" });
     assert.equal(p2.status, 200, JSON.stringify(p2.body));
+    const after = await db.query<{ stage: string }>(`SELECT stage FROM ork_claims WHERE id = $1::uuid`, [claimId]);
+    assert.equal(after.rows[0]?.stage, "P2");
   });
 
   it("attachments: insert without duplicate b24 file id", async () => {

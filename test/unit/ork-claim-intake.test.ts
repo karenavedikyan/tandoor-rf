@@ -130,6 +130,40 @@ describe("list and waiting presentation", () => {
     assert.equal(intakeMissingListLabel(3), "не хватает 3 полей");
   });
 
+  it("buildClaimWaitingOn client kind", () => {
+    const w = buildClaimWaitingOn({
+      closedAt: null,
+      agentTitle: "Координатор",
+      slaDueAt: null,
+      waitingClient: { since_at: "2026-01-01T10:00:00.000Z", note: "ждём фото" },
+      approvals: [],
+    });
+    assert.equal(w.kind, "client");
+    assert.equal(w.label, "клиент");
+  });
+
+  it("intake section subtitle full when complete", () => {
+    const intake = computeClaimIntake(
+      emptySource({
+        client_name: "A",
+        client_phone: "+7",
+        manager_name: "B",
+        category: "VH",
+        fields: {
+          product: "x",
+          qty: "1",
+          realization_no: "r",
+          defect_reason: "d",
+          client_requirement: "c",
+          client_contact: "p",
+        },
+        attachment_kinds: new Set(["image"]),
+      }),
+    );
+    assert.equal(intake.missing.length, 0);
+    assert.equal(intakeSectionSubtitle(intake), "заполнено 10 из 10");
+  });
+
   it("computeListStatus priority: approval before client", () => {
     assert.equal(
       computeListStatus({
