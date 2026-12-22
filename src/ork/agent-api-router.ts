@@ -43,7 +43,8 @@ import { ensureOrkStageCache, listOrkStagesForAgentApi } from "./stage-registry"
 import { assertB24FileLinkedToTask, streamB24FileToResponse } from "./b24-events/files";
 import { loadClaimAgentIntakeBundle } from "./claim-agent-intake-api";
 import { listClaimAttachments, streamClaimAttachment } from "./claim-attachments";
-import { listClaimChatMessages, postClaimChatByAgent } from "./claim-chat";
+import { listClaimChatMessages, markClaimChatReadByAgent, postClaimChatByAgent } from "./claim-chat";
+import { ensureCommonThread } from "./claim-chat-threads";
 import { touchBuiltinAgentLastSeen } from "../agent-chat/last-seen";
 
 type Handler = (pool: Pool, req: Request) => Promise<{ status: number; body: unknown }>;
@@ -380,7 +381,9 @@ export function createOrkAgentApiRouter(): express.Router {
     if (!row.rows[0]) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
     const afterRaw = typeof req.query.after_id === "string" ? Number(req.query.after_id) : 0;
     const afterId = Number.isFinite(afterRaw) && afterRaw > 0 ? afterRaw : 0;
-    return { status: 200, body: { messages: await listClaimChatMessages(pool, row.rows[0].id, afterId) } };
+    const threadRaw = typeof req.query.thread_id === "string" ? Number(req.query.thread_id) : 0;
+    const threadId = Number.isFinite(threadRaw) && threadRaw > 0 ? threadRaw : await ensureCommonThread(pool, row.rows[0].id);
+    return { status: 200, body: { messages: await listClaimChatMessages(pool, row.rows[0].id, afterId, threadId), thread_id: threadId } };
   }));
 
   router.post("/claims/:taskId/chat", run("claims.chat.post", async (pool, req) => {
@@ -397,12 +400,37 @@ export function createOrkAgentApiRouter(): express.Router {
         : typeof replyRaw === "number"
           ? replyRaw
           : Number(String(replyRaw));
+    const threadRaw = body.thread_id;
+    const thread_id =
+      threadRaw === undefined || threadRaw === null
+        ? null
+        : typeof threadRaw === "number"
+          ? threadRaw
+          : Number(String(threadRaw));
+    const b24Link = typeof body.b24_link === "string" ? body.b24_link.trim() : "";
     const r = await postClaimChatByAgent(pool, taskId, {
       text,
       agent_code: agentCode,
       reply_to: Number.isFinite(reply_to) && reply_to! > 0 ? reply_to! : null,
+      thread_id: Number.isFinite(thread_id) && thread_id! > 0 ? thread_id! : null,
+      b24_link: b24Link || null,
     });
     return { status: 201, body: r };
+  }));
+
+  router.post("/claims/:taskId/chat/read", run("claims.chat.read", async (pool, req) => {
+    const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const agentCode = typeof body.agent_code === "string" ? body.agent_code.trim() : "";
+    if (!agentCode) throw new OrkValidationError("agent_code обязателен.");
+    const threadId = Number(body.thread_id);
+    const upToId = Number(body.up_to_id);
+    if (!Number.isFinite(threadId) || threadId <= 0 || !Number.isFinite(upToId) || upToId <= 0) {
+      throw new OrkValidationError("thread_id и up_to_id обязательны.");
+    }
+    if (!taskId) throw new OrkValidationError("Поле b24_task_id обязательно.");
+    await markClaimChatReadByAgent(pool, taskId, { thread_id: threadId, up_to_id: upToId, agent_code: agentCode });
+    return { status: 204, body: null };
   }));
 
   router.get("/claims/:taskId/b24-files/:fileId", (req: Request, res: Response, next: NextFunction) => {

@@ -114,7 +114,9 @@
 
 - `claim.created` дополнен: `title`, `description` (до 20000, `description_truncated`), `created_by`, `crm`, `attachments[]`, `intake`.
 - `claim.updated_by_human`: `intake_changes[]` (`filled` | `no_data` | `file_added`), актуальный `intake`.
-- `claim.chat_message`: `message`, `history`, `intake.missing`, `agent_code`.
+- `claim.chat_message`: `message`, `history`, `intake.missing`, `agent_code`, `thread` (`id`, `kind`: `common` | `dm` | `group`, `name`), `members` (`agents[]`, `humans[]`). Без `thread_id` в API агента пишется в общую группу.
+- `claim.chat_joined`: при добавлении агента в общую или свою группу (переписка, кто добавил, 10 последних сообщений).
+- `POST /claims/:taskId/chat/read`: `thread_id`, `up_to_id`, `agent_code`.
 - PUT `/claims/:taskId`: `intake_flags`, `waiting_client`, `fields.client_contact`; пустые `client`/`manager`/`category` не затирают значения.
 - Ответ `409` `INTAKE_INCOMPLETE` при смене этапа с P1 без данных.
 - ЛК: `PATCH /api/ork/claims/:id/intake`, вложения, чат; агент: `GET/POST .../attachments`, `GET/POST .../chat`.

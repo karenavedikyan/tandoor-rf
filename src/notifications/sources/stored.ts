@@ -37,11 +37,12 @@ export async function listStoredFreshAndEarlier(
     transfer_id: string | null;
     event_type: string;
     claim_id: string | null;
+    idempotency_key: string;
     created_at: Date;
     read_at: Date | null;
   }>(
     `SELECT n.id::text, n.title, n.body, n.transfer_id, n.event_type, n.claim_id::text,
-            n.created_at, n.read_at
+            n.idempotency_key, n.created_at, n.read_at
        FROM tt_lk_notifications n
       WHERE n.user_id = $1::uuid AND n.event_type <> $2
       ORDER BY n.created_at DESC
@@ -52,14 +53,18 @@ export async function listStoredFreshAndEarlier(
   for (const row of tt.rows) {
     const isOrk = row.event_type.startsWith("ork.") || row.claim_id != null;
     const source = isOrk ? "ork" : "tan_tracker";
-    const href =
-      row.claim_id != null && row.event_type === "ork.claim.chat_agent"
-        ? `/ork/claims/${row.claim_id}?pane=chat`
-        : row.claim_id != null
+    let href =
+      row.claim_id != null
           ? `/ork/claims/${row.claim_id}`
           : row.transfer_id
             ? `/tan-tracker#?tt_screen=detail&tt_id=${encodeURIComponent(row.transfer_id)}`
             : "/tan-tracker";
+    if (row.claim_id != null && row.event_type === "ork.claim.chat_thread") {
+      const m = /chat_thread:(\d+):/.exec(row.idempotency_key ?? "");
+      href = m ? `/ork/chats?claim=${row.claim_id}&thread=${m[1]}` : `/ork/chats?claim=${row.claim_id}`;
+    } else if (row.claim_id != null && row.event_type === "ork.claim.chat_agent") {
+      href = `/ork/chats?claim=${row.claim_id}`;
+    }
     const subtitle = isOrk
       ? row.body.split("\n")[0]?.slice(0, 160) || "Рекламация"
       : `Тан-трекер · «${row.body.slice(0, 80)}»`;
