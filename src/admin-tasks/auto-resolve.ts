@@ -23,17 +23,6 @@ export async function shouldResolveAdminTask(client: PoolClient, row: AdminTaskR
       const status = r.rows[0]?.status;
       return !status || (status !== "draft" && status !== "review");
     }
-    case "ork_review": {
-      const taskId = Number(row.dedupe_key);
-      if (!Number.isFinite(taskId)) return false;
-      const claim = await client.query(`SELECT 1 FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
-      if ((claim.rowCount ?? 0) > 0) return true;
-      const resolved = await client.query(
-        `SELECT resolved_at FROM ork_b24_review_queue WHERE b24_task_id = $1`,
-        [taskId],
-      );
-      return resolved.rows[0]?.resolved_at != null;
-    }
     case "ork_delivery": {
       const failed = await client.query<{ n: string }>(
         `SELECT COUNT(*)::text AS n FROM ork_agent_webhook_outbox WHERE status = 'failed'`,

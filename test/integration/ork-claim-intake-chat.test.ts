@@ -13,7 +13,6 @@ import { createBitrixMockPinnedRequest, sampleWebhookConfig } from "../helpers/b
 import { createAutoClaimFromB24Task, processB24CommentAdded, processB24TaskAdded } from "../../src/ork/b24-events/process";
 import type { FetchedB24Task } from "../../src/ork/b24-events/task-fetch";
 import { insertB24ClaimAttachments } from "../../src/ork/claim-attachments";
-import { reprocessB24ReviewQueueTask } from "../../src/ork/b24-events/review-admin";
 import { OrkError } from "../../src/ork/errors";
 import { deliverDueAgentEvents, setOrkWebhookFetchForTests } from "../../src/ork/agent-webhook";
 
@@ -284,7 +283,7 @@ describe("ORK block1 intake chat integration", { concurrency: false }, () => {
       attachments: [{ file_id: 1001, name: "a.png", mime: "image/png", size: 10, kind: "image" }],
       crm: [],
     };
-    const created = await createAutoClaimFromB24Task(db, taskId, task, { eligible: true, mode: "coordinator" });
+    const created = await createAutoClaimFromB24Task(db, taskId, task);
     assert.ok(created?.claimId);
     if (created?.outboxId) await deliverDueAgentEvents(db);
     const claim = await db.query<{ stage: string; responsible_user_id: string | null }>(
@@ -300,31 +299,14 @@ describe("ORK block1 intake chat integration", { concurrency: false }, () => {
     assert.ok(createdHook.intake);
   });
 
-  it("task without pretension to non-staff goes to review queue", async () => {
+  it("task with non-coordinator responsible does not create claim or review queue", async () => {
     globalThis.__intakeResponsible = 999888;
     globalThis.__intakeTaskTitle = "претензия постороннему";
-    globalThis.__intakeResponsible = 999888;
     await processB24TaskAdded(db, 882002);
     const q = await db.query(`SELECT 1 FROM ork_b24_review_queue WHERE b24_task_id = 882002 AND resolved_at IS NULL`);
-    assert.ok(q.rows[0]);
+    assert.equal(q.rows.length, 0);
     const claim = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id = 882002`);
     assert.equal(claim.rows.length, 0);
-  });
-
-  it("reprocess review creates claim when coordinator responsible", async () => {
-    await putOrkB24Agent(db, "coordinator", { b24_user_id: 88002 }, adminId);
-    const taskId = 883003;
-    await db.query(
-      `INSERT INTO ork_b24_review_queue (b24_task_id, title, responsible_b24_id, responsible_name, reason)
-       VALUES ($1, 'претензия reprocess', $2, 'Координатор', 'test')`,
-      [taskId, 88002],
-    );
-    globalThis.__intakeResponsible = 88002;
-    globalThis.__intakeTaskTitle = "претензия reprocess";
-    const r = await reprocessB24ReviewQueueTask(db, taskId, adminId);
-    assert.ok(r.claim_id);
-    const exists = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
-    assert.ok(exists.rows[0]);
   });
 
   it("skips agent b24 comment for webhook", async () => {
@@ -341,7 +323,7 @@ describe("ORK block1 intake chat integration", { concurrency: false }, () => {
       createdByName: "",
       attachments: [],
       crm: [],
-    }, { eligible: true, mode: "coordinator" });
+    });
     assert.ok(created);
     hookBodies.length = 0;
     bitrixHandlers = {
@@ -549,7 +531,7 @@ describe("ORK block1 intake chat integration", { concurrency: false }, () => {
       createdByName: "",
       attachments: [],
       crm: [],
-    }, { eligible: true, mode: "coordinator" });
+    });
     assert.ok(created);
     const att = [{ file_id: 555, name: "f.pdf", mime: "application/pdf", size: 100, kind: "doc" as const }];
     await insertB24ClaimAttachments(db, created!.claimId, "b24_task", att);

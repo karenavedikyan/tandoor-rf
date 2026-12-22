@@ -25,22 +25,6 @@ export async function syncOpenAdminTasksFromSources(client: PoolClient): Promise
     await openAdminTask(client, "kb_draft", e.id, label, "Откройте базу знаний и подтвердите или архивируйте запись", "/kb", "kb");
   }
 
-  const reviews = await client.query<{ b24_task_id: string; title: string }>(
-    `SELECT b24_task_id::text, title FROM ork_b24_review_queue WHERE resolved_at IS NULL ORDER BY received_at DESC LIMIT 200`,
-  );
-  for (const item of reviews.rows) {
-    const n = item.b24_task_id;
-    await openAdminTask(
-      client,
-      "ork_review",
-      n,
-      `Задача Б24 не привязана к рекламации, №${n}`,
-      "Разберите задачу и создайте рекламацию или отклоните",
-      "/ork/claims",
-      "ork",
-    );
-  }
-
   const overdue = await client.query<{ id: string; claim_no: string; claim_id: string }>(
     `SELECT a.id, c.claim_no, c.id::text AS claim_id
        FROM ork_approvals a
