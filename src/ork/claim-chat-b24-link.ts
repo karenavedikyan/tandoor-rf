@@ -34,9 +34,9 @@ export function assertClaimChatB24Link(
     throw new OrkError(422, "VALIDATION_ERROR", "Ссылка должна вести на портал задачи Битрикс24.");
   }
   if (opts?.b24TaskId != null && opts.b24TaskId > 0) {
-    const task = String(opts.b24TaskId);
-    const path = `${url.pathname}${url.search}`;
-    if (!path.includes(task)) {
+    const want = String(opts.b24TaskId);
+    const match = /\/tasks\/task\/view\/(\d+)/i.exec(url.pathname);
+    if (!match || match[1] !== want) {
       throw new OrkError(422, "VALIDATION_ERROR", "Ссылка должна открывать задачу этой рекламации в Битрикс24.");
     }
   }

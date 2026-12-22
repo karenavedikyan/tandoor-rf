@@ -276,6 +276,40 @@ describe("ork claim chats integration", { concurrency: false }, () => {
     assert.equal(replay.body.id, id1);
   });
 
+  it("agent GET chat returns 404 for foreign dm thread_id", async () => {
+    const claimId = "00000000-0000-4000-8000-000000000210";
+    await db.query(
+      `INSERT INTO ork_claims (id, claim_no, client_name, b24_task_id, stage, test_mode, responsible_user_id)
+       VALUES ($1::uuid, '210', 'Клиент', 900210, 'P1', true, $2::uuid)`,
+      [claimId, executorId],
+    );
+    const dmExec = await ensureDmThread(db, claimId, executorId, "coordinator", executorId);
+    const dmOther = await ensureDmThread(db, claimId, otherId, "expert", otherId);
+    const foreign = await request(app)
+      .get(`/api/ork/v1/claims/900210/chat?thread_id=${dmOther}&agent_code=coordinator`)
+      .set({ Authorization: `Bearer ${AGENT_KEY}` });
+    assert.equal(foreign.status, 404);
+    const own = await request(app)
+      .get(`/api/ork/v1/claims/900210/chat?thread_id=${dmExec}&agent_code=coordinator`)
+      .set({ Authorization: `Bearer ${AGENT_KEY}` });
+    assert.equal(own.status, 200);
+  });
+
+  it("create group with only creator returns 422", async () => {
+    const claimId = "00000000-0000-4000-8000-000000000211";
+    await db.query(
+      `INSERT INTO ork_claims (id, claim_no, client_name, b24_task_id, stage, test_mode, current_agent_code, responsible_user_id)
+       VALUES ($1::uuid, '211', 'Клиент', 900211, 'P1', true, 'coordinator', $2::uuid)`,
+      [claimId, executorId],
+    );
+    const r = await lk("post", `/claim-chats/claims/${claimId}/groups`, "exec", {
+      title: "Пустая",
+      agent_codes: [],
+      user_ids: [],
+    });
+    assert.equal(r.status, 422);
+  });
+
   it("post common chat sends claim.chat_message with thread", async () => {
     hookBodies.length = 0;
     const claimId = "00000000-0000-4000-8000-000000000203";

@@ -778,7 +778,6 @@
   function tryMount() {
     var shell = window.ClientsShell;
     if (!shell || !shell.ensureAuthenticated) return;
-    if (typeof location !== "undefined" && /^\/ork\/chats\/?$/.test(location.pathname)) return;
     shell.ensureAuthenticated(function (user) {
       if (!user || (user.role !== "admin" && user.role !== "director")) return;
       fetch("/api/lk-analyst-chat/status", { credentials: "same-origin" })

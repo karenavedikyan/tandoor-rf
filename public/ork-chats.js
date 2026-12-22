@@ -43,6 +43,7 @@
     lockDraft: false,
     feedLoading: false,
     sending: false,
+    scrollToQuestion: false,
   };
 
   function jsonHeaders() {
@@ -98,7 +99,24 @@
 
   function restoreScroll() {
     var el = document.getElementById("oc-thread");
-    if (el && st.threadScroll) el.scrollTop = st.threadScroll;
+    if (!el) return;
+    if (st.scrollToQuestion) {
+      st.scrollToQuestion = false;
+      scrollThreadToFocus();
+      return;
+    }
+    if (st.threadScroll) el.scrollTop = st.threadScroll;
+  }
+
+  function scrollThreadToFocus() {
+    var th = document.getElementById("oc-thread");
+    if (!th) return;
+    var aq = th.querySelector(".oc-aq:not(.oc-aq--done)");
+    if (aq) {
+      aq.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    th.scrollTop = th.scrollHeight;
   }
 
   function closeModal() {
@@ -125,7 +143,9 @@
   function claimPickLabel() {
     var sc = st.screen;
     if (!sc || !sc.claim) return "Рекламация";
+    var stageLbl = sc.claim.stage_title || sc.claim.stage || "";
     var base = "Рекламация · №" + sc.claim.claim_no + " · " + (sc.claim.client_name || "клиент");
+    if (stageLbl) base += " · " + stageLbl;
     if (st.waitingYouCount > 0) base += " · ждут вас: " + st.waitingYouCount;
     return base;
   }
@@ -308,7 +328,12 @@
         : "";
     var stLbl = logic.humanStatusLabel(m.status);
     var copyKey = "m" + m.id;
-    var copied = logic.messageCopyShowsCopied(st.copyFeedback === copyKey ? Date.now() : 0);
+    var copied =
+      st.copyFeedback &&
+      acLogic &&
+      acLogic.messageCopyShowsCopied
+        ? acLogic.messageCopyShowsCopied(m.id, st.copyFeedback, Date.now())
+        : false;
     return (
       '<div class="oc-msg ' +
       side +
@@ -551,6 +576,15 @@
         err +
         '<div class="oc-modal-acts"><button type="button" data-oc-close="1">Отмена</button><button type="button" class="clients-btn clients-btn--primary" data-oc-modal-save="1">Добавить</button></div>';
     }
+    if (m.t === "aq-own-text") {
+      title = "Текст для клиента";
+      body =
+        '<label class="oc-fg"><span>Ответ</span><textarea id="oc-aq-own" rows="5" maxlength="8000">' +
+        esc(m.ownText || "") +
+        '</textarea></label>' +
+        err +
+        '<div class="oc-modal-acts"><button type="button" data-oc-close="1">Отмена</button><button type="button" class="clients-btn clients-btn--primary" data-oc-modal-save="1">Отправить</button></div>';
+    }
     if (m.t === "confirm-del") {
       title = "Удалить группу?";
       body =
@@ -662,7 +696,10 @@
       map.set(feedItemKey(it), it);
     });
     return Array.from(map.values()).sort(function (a, b) {
-      return String(a.at || "").localeCompare(String(b.at || ""));
+      var ta = Date.parse(a.at || "") || 0;
+      var tb = Date.parse(b.at || "") || 0;
+      if (ta !== tb) return ta - tb;
+      return (a.sort_id || 0) - (b.sort_id || 0);
     });
   }
 
@@ -772,12 +809,16 @@
         st.openThreadFromUrl = Boolean(fromUrl.thread);
         if (fromUrl.thread) st.pane = "chat";
         return loadPicker().then(function () {
-          return loadScreen()
-            .then(loadFeed)
-            .then(function () {
+          return loadScreen().then(function () {
+            if (!st.threadId) st.threadId = logic.defaultThreadId(st.screen);
+            if (st.threadId) {
+              st.pane = "chat";
+              st.scrollToQuestion = true;
+            }
+            return loadFeed().then(function () {
               pushUrl(true);
-            })
-            .then(paint);
+            });
+          }).then(paint);
         });
       }
       return api.apiRequest("/api/ork/claim-chats/claims").then(function (p) {
@@ -813,34 +854,6 @@
     text = String(text).trim();
     if (!text || !st.threadId) return;
     var tid = st.threadId;
-    var q = openAgentQuestion();
-    if (q && !(st.screen && st.screen.manual_mode)) {
-      st.sending = true;
-      var body = q.kind === "client_text" ? { option_key: "own_text", text: text } : { text: text };
-      api
-        .apiRequest("/api/ork/agent-questions/" + encodeURIComponent(String(q.id)) + "/answer", {
-          method: "POST",
-          body: body,
-        })
-        .then(function (r) {
-          if (!r.response.ok) throw new Error((r.data && r.data.message) || "Не удалось ответить на вопрос");
-          st.draft = "";
-          st.lockDraft = true;
-          return loadFeed().then(function () {
-            paint();
-            st.lockDraft = false;
-            st.sending = false;
-            var inp = document.getElementById("oc-draft");
-            if (inp) inp.focus();
-          });
-        })
-        .catch(function (e) {
-          st.sending = false;
-          st.err = e.message || "Ошибка";
-          paint();
-        });
-      return;
-    }
     st.sending = true;
   if (!st.sendIdemKey) {
       st.sendIdemKey =
@@ -900,6 +913,31 @@
   function saveModal() {
     var m = st.modal;
     if (!m) return;
+    if (m.t === "aq-own-text") {
+      var ownEl = document.getElementById("oc-aq-own");
+      var own = ownEl ? String(ownEl.value).trim() : "";
+      if (!own) {
+        st.modalErr = "Напишите текст.";
+        paint();
+        return;
+      }
+      api
+        .apiRequest("/api/ork/agent-questions/" + encodeURIComponent(String(m.qid)) + "/answer", {
+          method: "POST",
+          body: { own_text: own },
+        })
+        .then(function (r) {
+          if (!r.response.ok) throw new Error((r.data && r.data.message) || "Не удалось ответить");
+          closeModal();
+          st.scrollToQuestion = true;
+          return loadFeed().then(loadScreen).then(paint);
+        })
+        .catch(function (e) {
+          st.modalErr = e.message || "Ошибка";
+          paint();
+        });
+      return;
+    }
     var agents = st.modalPickA.slice();
     var users = st.modalPickU.slice();
     if (m.t === "common-add") {
@@ -1106,12 +1144,21 @@
         var btn = ev.target.closest("[data-oc-aq-opt]");
         var qid = btn.closest("[data-oc-aq]") && btn.closest("[data-oc-aq]").getAttribute("data-oc-aq");
         var key = btn.getAttribute("data-oc-aq-key");
+        if (btn.getAttribute("data-oc-aq-client")) {
+          openModal("aq-own-text", { qid: qid, ownText: "" });
+          return;
+        }
         var body = key ? { option_key: key } : {};
-        if (btn.getAttribute("data-oc-aq-client")) body.option_key = "own_text";
         api
           .apiRequest("/api/ork/agent-questions/" + encodeURIComponent(qid) + "/answer", { method: "POST", body: body })
-          .then(function () {
+          .then(function (r) {
+            if (!r.response.ok) throw new Error((r.data && r.data.message) || "Не удалось ответить");
+            st.scrollToQuestion = true;
             return loadFeed().then(paint);
+          })
+          .catch(function (e) {
+            st.err = e.message || "Ошибка";
+            paint();
           });
         return;
       }
@@ -1209,13 +1256,13 @@
         ((st.feed && st.feed.items) || []).forEach(function (it) {
           if (it.kind === "message" && it.message && String(it.message.id) === mid) txt = it.message.text || "";
         });
-        if (acLogic && acLogic.copyFeedbackAfterClick) {
-          acLogic.copyFeedbackAfterClick(txt, function () {
-            st.copyFeedback = "m" + id;
-            paint();
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(txt).then(function () {
+            if (acLogic && acLogic.copyFeedbackAfterClick) {
+              st.copyFeedback = acLogic.copyFeedbackAfterClick(mid, Date.now());
+              paint();
+            }
           });
-        } else if (navigator.clipboard) {
-          navigator.clipboard.writeText(txt);
         }
       }
     });
@@ -1268,9 +1315,9 @@
       if (pollTimer) return;
       pollTimer = window.setInterval(function () {
         if (document.visibilityState !== "visible" || !st.claimId || !st.threadId || st.pollBusy) return;
-        if (!st.feed || (st.feed.items && st.feed.items.length)) {
+        if (st.feed) {
           st.pollBusy = true;
-          loadFeed({ incremental: true })
+          loadFeed({ incremental: !st.feed.items || !st.feed.items.length ? false : true })
             .then(function () {
               refreshFeedDom();
             })
@@ -1280,7 +1327,7 @@
         }
       }, 12000);
     }
-    window.setTimeout(startPoll, 15000);
+    startPoll();
   }
 
   bootstrap().finally(function () {

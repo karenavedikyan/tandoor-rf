@@ -8,9 +8,8 @@ import { computeClaimIntake } from "./claim-intake";
 import { loadClaimIntakeSource } from "./claim-intake-load";
 import { OrkError } from "./errors";
 import { assertClaimHumanMutationAllowed } from "./claim-lifecycle";
-import { getPool } from "../db/pool";
 import { claimLkUrl, withTx } from "./service";
-import { toMskIso } from "./format";
+import { feedAtIso, toMskIso } from "./format";
 import { orkStageTitle, resolveOrkAgentTitle, defaultAgentCodeForStage } from "./stage-catalog";
 import { notifyClaimLkBellOnlyToUser } from "./claim-lk-notify";
 import { ORK_CLAIM_CHAT_THREAD_EVENT, orkClaimLkBody } from "./claim-lk-event-types";
@@ -95,20 +94,14 @@ export async function ensureDmThread(
 async function ensureDmMembers(db: Db, threadId: number, humanUserId: string, agentCode: string, addedBy: string): Promise<void> {
   await db.query(
     `INSERT INTO ork_claim_chat_thread_members (thread_id, member_kind, user_id, added_by_user_id)
-     SELECT $1, 'human', $2::uuid, $3::uuid
-      WHERE NOT EXISTS (
-        SELECT 1 FROM ork_claim_chat_thread_members
-         WHERE thread_id = $1 AND member_kind = 'human' AND user_id = $2::uuid AND removed_at IS NULL
-      )`,
+     VALUES ($1, 'human', $2::uuid, $3::uuid)
+     ON CONFLICT (thread_id, user_id) WHERE member_kind = 'human' AND removed_at IS NULL DO NOTHING`,
     [threadId, humanUserId, addedBy],
   );
   await db.query(
     `INSERT INTO ork_claim_chat_thread_members (thread_id, member_kind, agent_code, added_by_user_id)
-     SELECT $1, 'agent', $2, $3::uuid
-      WHERE NOT EXISTS (
-        SELECT 1 FROM ork_claim_chat_thread_members
-         WHERE thread_id = $1 AND member_kind = 'agent' AND agent_code = $2 AND removed_at IS NULL
-      )`,
+     VALUES ($1, 'agent', $2, $3::uuid)
+     ON CONFLICT (thread_id, agent_code) WHERE member_kind = 'agent' AND removed_at IS NULL DO NOTHING`,
     [threadId, agentCode, addedBy],
   );
 }
@@ -390,9 +383,8 @@ export async function postThreadChatByHuman(
   const result = isPoolClient(pool)
     ? await postThreadChatByHumanInTx(pool, claimId, threadId, actor, text)
     : await withTx(pool, (db) => postThreadChatByHumanInTx(db, claimId, threadId, actor, text));
-  const poolForDeliver = isPoolClient(pool) ? getPool() : pool;
-  if (poolForDeliver) {
-    for (const oid of result.outboxIds) deliverSoon(poolForDeliver, oid);
+  if (!isPoolClient(pool)) {
+    for (const oid of result.outboxIds) deliverSoon(pool, oid);
   }
   return { id: result.id, outboxIds: result.outboxIds };
 }
@@ -470,6 +462,7 @@ export async function resolveAgentChatListThread(
   db: Db,
   claimId: string,
   threadId: number | null,
+  agentCode?: string | null,
 ): Promise<number | null> {
   const threadsReady = await claimChatThreadsTableExists(db);
   const colReady = threadsReady ? await claimChatThreadIdColumnExists(db) : false;
@@ -477,6 +470,10 @@ export async function resolveAgentChatListThread(
   if (threadId && threadId > 0) {
     const thread = await loadThreadOr404(db, threadId, claimId);
     if (thread.deleted_at) throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
+    const code = agentCode?.trim() ?? "";
+    if (code && !(await agentMayWriteInThread(db, thread, claimId, code))) {
+      throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
+    }
     return threadId;
   }
   return ensureCommonThread(db, claimId);
@@ -810,7 +807,7 @@ export async function getThreadFeedForLk(
           kind: "message" as const,
           message: m,
           important: true,
-          at: String(row.created_at ?? ""),
+          at: feedAtIso(row.created_at),
         };
       }),
       counts: { all: enriched.length, important: enriched.length },
@@ -848,7 +845,11 @@ export async function getThreadFeedForLk(
                  FROM ork_claim_events WHERE claim_id = $1::uuid ORDER BY created_at ASC LIMIT 500`,
               [claimId],
             );
-  const openQuestion = await loadClaimAgentQuestionForCard(pool, claimId, claim.stage, actor);
+  const openQuestionRaw = await loadClaimAgentQuestionForCard(pool, claimId, claim.stage, actor);
+  if (openQuestionRaw && "created_at" in openQuestionRaw) {
+    (openQuestionRaw as { created_at: string }).created_at = feedAtIso(openQuestionRaw.created_at);
+  }
+  const openQuestion = openQuestionRaw;
   const catalog = await loadOrkAgentTitleCatalog(pool);
   const feed = buildCommonFeed({
     messages: enriched,
@@ -967,7 +968,8 @@ export async function createClaimChatGroup(
   const agents = [...new Set(input.agent_codes.map((c) => c.trim()).filter(Boolean))];
   const users = [...new Set(input.user_ids.filter(Boolean))];
   if (!users.includes(actor.userId)) users.push(actor.userId);
-  if (!agents.length && !users.length) {
+  const otherHumans = users.filter((u) => u !== actor.userId);
+  if (!agents.length && !otherHumans.length) {
     throw new OrkError(422, "VALIDATION_ERROR", "Отметьте хотя бы одного агента или сотрудника.");
   }
   return withTx(pool, async (db) => {

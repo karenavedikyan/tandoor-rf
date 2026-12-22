@@ -133,6 +133,7 @@ import { getClaimChatForLk, loadClaimChatSummary, postClaimChatByHuman } from ".
 import {
   createClaimChatGroup,
   deleteClaimChatGroup,
+  ensureCommonThread,
   getClaimChatsScreen,
   getThreadFeedForLk,
   postThreadChatByHuman,
@@ -146,7 +147,7 @@ import {
   patchClaimChatGroup,
   removeCommonThreadMember,
 } from "./claim-chat-thread-ops";
-import { assertClaimChatsFeatureReady } from "./claim-chat-schema";
+import { assertClaimChatsFeatureReady, claimChatThreadsTableExists } from "./claim-chat-schema";
 import {
   beginIdempotentRequest,
   idempotencyRequestHash,
@@ -1987,15 +1988,40 @@ export function createOrkLkRouter(): express.Router {
     const scopedRoute = `${req.method} ${req.originalUrl.split("?")[0]}`;
     const key = parseIdempotencyKey(req.header("idempotency-key")?.trim() ?? "");
     const hash = idempotencyRequestHash(scopedRoute, req.body);
-    if (key) {
-      const prior = await loadIdempotencyReplay(pool, key, scopedRoute, hash);
-      if (prior === "conflict") throw new OrkError(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key уже использован с другим телом запроса.");
-      if (prior) return prior.body;
-    }
     const text = typeof (req.body as { text?: string })?.text === "string" ? (req.body as { text: string }).text : "";
-    const result = await postClaimChatByHuman(pool, id, actor, text);
-    if (key) await storeIdempotency(pool, key, scopedRoute, hash, 200, result);
-    return result;
+    if (!(await claimChatThreadsTableExists(pool))) {
+      if (key) {
+        const prior = await loadIdempotencyReplay(pool, key, scopedRoute, hash);
+        if (prior === "conflict") {
+          throw new OrkError(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key уже использован с другим телом запроса.");
+        }
+        if (prior) return prior.body;
+      }
+      const legacy = await postClaimChatByHuman(pool, id, actor, text);
+      if (key) await storeIdempotency(pool, key, scopedRoute, hash, 200, legacy);
+      return legacy;
+    }
+    let outboxIds: number[] = [];
+    const result = await withTx(pool, async (db) => {
+      if (key) {
+        const begun = await beginIdempotentRequest(db, key, scopedRoute, hash);
+        if (begun === "conflict") {
+          throw new OrkError(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key уже использован с другим телом запроса.");
+        }
+        if (begun) return begun.body as { id: number; outboxId?: number | null };
+      }
+      const threadId = await ensureCommonThread(db, id);
+      const posted = await postThreadChatByHuman(db, id, threadId, actor, text);
+      outboxIds = posted.outboxIds;
+      const body = { id: posted.id, outboxId: posted.outboxIds[0] ?? null };
+      if (key) await storeIdempotency(db, key, scopedRoute, hash, 200, { id: body.id, outboxId: body.outboxId });
+      return body;
+    });
+    if (outboxIds.length) {
+      const { deliverSoon } = await import("./agent-webhook");
+      for (const oid of outboxIds) deliverSoon(pool, oid);
+    }
+    return { id: result.id, outboxId: result.outboxId ?? null };
   }, { orkMemberOnly: false }));
 
   router.get("/claim-chats/claims", handle(async ({ pool, actor, req }) => {
@@ -2087,18 +2113,26 @@ export function createOrkLkRouter(): express.Router {
     const key = parseIdempotencyKey(req.header("idempotency-key")?.trim() ?? "");
     const hash = idempotencyRequestHash(scopedRoute, req.body);
     const text = typeof (req.body as { text?: string })?.text === "string" ? (req.body as { text: string }).text : "";
-    return withTx(pool, async (db) => {
+    let outboxIds: number[] = [];
+    const result = await withTx(pool, async (db) => {
       if (key) {
         const begun = await beginIdempotentRequest(db, key, scopedRoute, hash);
         if (begun === "conflict") {
           throw new OrkError(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key уже использован с другим телом запроса.");
         }
-        if (begun) return begun.body;
+        if (begun) return begun.body as { id: number; outboxIds?: number[] };
       }
-      const result = await postThreadChatByHuman(db, id, threadId, actor, text);
-      if (key) await storeIdempotency(db, key, scopedRoute, hash, 200, result);
-      return result;
+      const posted = await postThreadChatByHuman(db, id, threadId, actor, text);
+      outboxIds = posted.outboxIds;
+      const body = { id: posted.id };
+      if (key) await storeIdempotency(db, key, scopedRoute, hash, 200, body);
+      return { ...body, outboxIds: posted.outboxIds };
     });
+    if (outboxIds.length) {
+      const { deliverSoon } = await import("./agent-webhook");
+      for (const oid of outboxIds) deliverSoon(pool, oid);
+    }
+    return { id: result.id };
   }, { orkMemberOnly: false }));
 
   router.post("/claim-chats/claims/:id/groups", handle(async ({ pool, actor, req }) => {

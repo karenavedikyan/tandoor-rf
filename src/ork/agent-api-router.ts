@@ -381,10 +381,17 @@ export function createOrkAgentApiRouter(): express.Router {
     if (!row.rows[0]) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
     const afterRaw = typeof req.query.after_id === "string" ? Number(req.query.after_id) : 0;
     const afterId = Number.isFinite(afterRaw) && afterRaw > 0 ? afterRaw : 0;
-    const threadRaw = typeof req.query.thread_id === "string" ? Number(req.query.thread_id) : 0;
-    const threadQuery = Number.isFinite(threadRaw) && threadRaw > 0 ? threadRaw : null;
+    const threadIdRaw = req.query.thread_id;
+    let threadQuery: number | null = null;
+    if (threadIdRaw !== undefined && threadIdRaw !== null && String(threadIdRaw).trim() !== "") {
+      const threadRaw = Number(String(threadIdRaw));
+      if (!Number.isFinite(threadRaw) || threadRaw <= 0) {
+        throw new OrkValidationError("Некорректный thread_id.");
+      }
+      threadQuery = threadRaw;
+    }
     const code = typeof req.query.agent_code === "string" ? req.query.agent_code.trim() : "";
-    const threadId = await resolveAgentChatListThread(pool, row.rows[0].id, threadQuery);
+    const threadId = await resolveAgentChatListThread(pool, row.rows[0].id, threadQuery, code || null);
     const messages = await listClaimChatMessages(
       pool,
       row.rows[0].id,

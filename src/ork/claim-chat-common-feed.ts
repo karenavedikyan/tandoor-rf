@@ -1,3 +1,5 @@
+import { feedAtIso } from "./format";
+
 export type CommonFeedItemKind = "message" | "stage_divider" | "journal" | "agent_question";
 
 export type CommonFeedItem = {
@@ -87,7 +89,7 @@ export function buildCommonFeed(input: {
     if (m.message_kind === "system") continue;
     push({
       kind: "message",
-      at: String(m.created_at ?? ""),
+      at: feedAtIso(m.created_at),
       important:
         m.author_kind === "human" || m.author_kind === "agent" || m.message_kind === "user",
       message: m,
@@ -105,7 +107,7 @@ export function buildCommonFeed(input: {
         lastDividerStage = next || lastDividerStage;
         push({
           kind: "stage_divider",
-          at: e.created_at,
+          at: feedAtIso(e.created_at),
           important: true,
           divider: {
             stage: next,
@@ -121,7 +123,7 @@ export function buildCommonFeed(input: {
       if (!text && e.kind !== "agent_question_answered") continue;
       push({
         kind: "journal",
-        at: e.created_at,
+        at: feedAtIso(e.created_at),
         important: journalImportant(e.kind),
         journal: {
           event_kind: e.kind,
@@ -150,7 +152,7 @@ export function buildCommonFeed(input: {
     if (input.openQuestion) {
       push({
         kind: "agent_question",
-        at: String(input.openQuestion.created_at ?? ""),
+        at: feedAtIso(input.openQuestion.created_at),
         important: true,
         agent_question: input.openQuestion,
       });

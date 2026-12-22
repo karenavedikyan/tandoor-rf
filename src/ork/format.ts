@@ -158,3 +158,14 @@ export function formatRub(amount: number | null): string {
 export function clip(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }
+
+/** ISO-8601 with milliseconds for feed ordering and client merge. */
+export function feedAtIso(raw: unknown): string {
+  if (raw instanceof Date) return raw.toISOString();
+  if (typeof raw === "string" && raw.trim()) {
+    const t = Date.parse(raw);
+    if (!Number.isNaN(t)) return new Date(t).toISOString();
+    return raw.trim();
+  }
+  return "";
+}
