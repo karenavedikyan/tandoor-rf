@@ -13,6 +13,7 @@ import { orkStageTitle, resolveOrkAgentTitle, defaultAgentCodeForStage } from ".
 import { loadOrkAgentTitleCatalog } from "./agents-catalog";
 import { notifyClaimLkBellOnlyToUser } from "./claim-lk-notify";
 import { ORK_CLAIM_CHAT_AGENT_EVENT, orkClaimLkBody } from "./claim-lk-event-types";
+import { block1ChatScopeSql, claimChatStorageReady, ensureCommonThread } from "./claim-chat-common-thread";
 
 type Db = Pool | PoolClient;
 
@@ -24,10 +25,12 @@ function humanRoleLabel(actor: OrkActor): string {
 }
 
 export async function loadClaimChatSummary(db: Db, claimId: string) {
+  const scope = await block1ChatScopeSql(db, "$1");
   const r = await db.query<{ n: string; last_kind: string | null }>(
     `SELECT COUNT(*)::text AS n,
-            (SELECT author_kind FROM ork_claim_chat_messages WHERE claim_id = $1::uuid ORDER BY id DESC LIMIT 1) AS last_kind
-       FROM ork_claim_chat_messages WHERE claim_id = $1::uuid`,
+            (SELECT author_kind FROM ork_claim_chat_messages
+              WHERE claim_id = $1::uuid${scope} ORDER BY id DESC LIMIT 1) AS last_kind
+       FROM ork_claim_chat_messages WHERE claim_id = $1::uuid${scope}`,
     [claimId],
   );
   const count = Number(r.rows[0]?.n ?? 0);
@@ -51,9 +54,10 @@ export async function listClaimChatMessages(
     created_at: string;
   }>
 > {
+  const scope = await block1ChatScopeSql(db, "$1");
   const params: unknown[] = [claimId];
   let sql = `SELECT id, stage, author_kind, author_name, author_role_label, agent_code, text, created_at
-               FROM ork_claim_chat_messages WHERE claim_id = $1::uuid`;
+               FROM ork_claim_chat_messages WHERE claim_id = $1::uuid${scope}`;
   if (afterId > 0) {
     params.push(afterId);
     sql += ` AND id > $2`;
@@ -134,6 +138,7 @@ export async function postClaimChatByHuman(
   if (text.length < 1 || text.length > 4000) {
     throw new OrkError(422, "VALIDATION_ERROR", "Сообщение: от 1 до 4000 символов.");
   }
+  const storageReady = await claimChatStorageReady(pool);
   const result = await withTx(pool, async (db) => {
     await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
     const claim = await db.query<{
@@ -162,18 +167,29 @@ export async function postClaimChatByHuman(
     }
     if (!canActOnClaimIntake(actor, row)) throw new OrkError(403, "FORBIDDEN", "Недостаточно прав.");
     const stage = row.stage ?? "P1";
+    const threadId = storageReady ? await ensureCommonThread(db, claimId) : null;
     const ins = await db.query<{ id: string }>(
-      `INSERT INTO ork_claim_chat_messages (
-         claim_id, stage, author_kind, author_user_id, author_name, author_role_label, text
-       ) VALUES ($1::uuid, $2, 'human', $3::uuid, $4, $5, $6)
-       RETURNING id::text`,
-      [claimId, stage, actor.userId, actor.fullName, humanRoleLabel(actor), text],
+      storageReady
+        ? `INSERT INTO ork_claim_chat_messages (
+             claim_id, thread_id, stage, author_kind, author_user_id, author_name, author_role_label, text
+           ) VALUES ($1::uuid, $2, $3, 'human', $4::uuid, $5, $6, $7)
+           RETURNING id::text`
+        : `INSERT INTO ork_claim_chat_messages (
+             claim_id, stage, author_kind, author_user_id, author_name, author_role_label, text
+           ) VALUES ($1::uuid, $2, 'human', $3::uuid, $4, $5, $6)
+           RETURNING id::text`,
+      storageReady
+        ? [claimId, threadId, stage, actor.userId, actor.fullName, humanRoleLabel(actor), text]
+        : [claimId, stage, actor.userId, actor.fullName, humanRoleLabel(actor), text],
     );
     const messageId = Number(ins.rows[0]!.id);
     const history = await db.query(
-      `SELECT id, author_kind, author_name, text, created_at FROM ork_claim_chat_messages
-        WHERE claim_id = $1::uuid AND id < $2 ORDER BY id DESC LIMIT 10`,
-      [claimId, messageId],
+      storageReady
+        ? `SELECT id, author_kind, author_name, text, created_at FROM ork_claim_chat_messages
+            WHERE thread_id = $1 AND id < $2 ORDER BY id DESC LIMIT 10`
+        : `SELECT id, author_kind, author_name, text, created_at FROM ork_claim_chat_messages
+            WHERE claim_id = $1::uuid AND id < $2 ORDER BY id DESC LIMIT 10`,
+      storageReady ? [threadId, messageId] : [claimId, messageId],
     );
     const responder = await buildChatResponder(db, row);
     const intake = computeClaimIntake(await loadClaimIntakeSource(db, claimId));
@@ -216,6 +232,7 @@ export async function postClaimChatByAgent(
   if (text.length < 1 || text.length > 8000) {
     throw new OrkError(422, "VALIDATION_ERROR", "Сообщение: от 1 до 8000 символов.");
   }
+  const storageReady = await claimChatStorageReady(pool);
   return withTx(pool, async (db) => {
     const claim = await db.query<{
       id: string;
@@ -234,12 +251,20 @@ export async function postClaimChatByAgent(
     const catalog = await loadOrkAgentTitleCatalog(db);
     const agentName = resolveOrkAgentTitle(input.agent_code, catalog);
     const stage = row.stage ?? "P1";
+    const threadId = storageReady ? await ensureCommonThread(db, row.id) : null;
     const ins = await db.query<{ id: string; author_user_id: string | null }>(
-      `INSERT INTO ork_claim_chat_messages (
-         claim_id, stage, author_kind, author_name, author_role_label, agent_code, reply_to_id, text
-       ) VALUES ($1::uuid, $2, 'agent', $3, 'агент', $4, $5, $6)
-       RETURNING id::text`,
-      [row.id, stage, agentName, input.agent_code, input.reply_to ?? null, text],
+      storageReady
+        ? `INSERT INTO ork_claim_chat_messages (
+             claim_id, thread_id, stage, author_kind, author_name, author_role_label, agent_code, reply_to_id, text
+           ) VALUES ($1::uuid, $2, $3, 'agent', $4, 'агент', $5, $6, $7)
+           RETURNING id::text`
+        : `INSERT INTO ork_claim_chat_messages (
+             claim_id, stage, author_kind, author_name, author_role_label, agent_code, reply_to_id, text
+           ) VALUES ($1::uuid, $2, 'agent', $3, 'агент', $4, $5, $6)
+           RETURNING id::text`,
+      storageReady
+        ? [row.id, threadId, stage, agentName, input.agent_code, input.reply_to ?? null, text]
+        : [row.id, stage, agentName, input.agent_code, input.reply_to ?? null, text],
     );
     const messageId = Number(ins.rows[0]!.id);
     let notifyUserId: string | null = null;
@@ -252,9 +277,12 @@ export async function postClaimChatByAgent(
     }
     if (!notifyUserId) {
       const lastHuman = await db.query<{ author_user_id: string | null }>(
-        `SELECT author_user_id::text FROM ork_claim_chat_messages
-          WHERE claim_id = $1::uuid AND author_kind = 'human' ORDER BY id DESC LIMIT 1`,
-        [row.id],
+        storageReady
+          ? `SELECT author_user_id::text FROM ork_claim_chat_messages
+              WHERE thread_id = $1 AND author_kind = 'human' ORDER BY id DESC LIMIT 1`
+          : `SELECT author_user_id::text FROM ork_claim_chat_messages
+              WHERE claim_id = $1::uuid AND author_kind = 'human' ORDER BY id DESC LIMIT 1`,
+        storageReady ? [threadId] : [row.id],
       );
       notifyUserId = lastHuman.rows[0]?.author_user_id ?? null;
     }

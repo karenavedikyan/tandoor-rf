@@ -1,0 +1,133 @@
+-- ORK claim chats block 2: threads, members, receipts, message extensions
+
+CREATE TABLE IF NOT EXISTS ork_claim_chat_threads (
+  id BIGSERIAL PRIMARY KEY,
+  claim_id UUID NOT NULL REFERENCES ork_claims (id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('common', 'dm', 'group')),
+  title TEXT NOT NULL DEFAULT '' CHECK (char_length(title) <= 40),
+  dm_human_user_id UUID NULL REFERENCES users (id),
+  dm_agent_code TEXT NULL,
+  created_by_user_id UUID NULL REFERENCES users (id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  deleted_at TIMESTAMPTZ NULL,
+  CONSTRAINT ork_claim_chat_threads_dm_chk CHECK (
+    (kind = 'dm' AND dm_human_user_id IS NOT NULL AND dm_agent_code IS NOT NULL AND char_length(dm_agent_code) >= 1)
+    OR (kind <> 'dm' AND dm_human_user_id IS NULL AND dm_agent_code IS NULL)
+  ),
+  CONSTRAINT ork_claim_chat_threads_common_no_del_chk CHECK (
+    kind <> 'common' OR deleted_at IS NULL)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ork_claim_chat_threads_common_uq
+  ON ork_claim_chat_threads (claim_id) WHERE kind = 'common';
+
+CREATE UNIQUE INDEX IF NOT EXISTS ork_claim_chat_threads_dm_uq
+  ON ork_claim_chat_threads (claim_id, dm_human_user_id, dm_agent_code)
+  WHERE kind = 'dm' AND deleted_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS ork_claim_chat_threads_claim_idx
+  ON ork_claim_chat_threads (claim_id, kind, deleted_at);
+
+CREATE TABLE IF NOT EXISTS ork_claim_chat_thread_members (
+  id BIGSERIAL PRIMARY KEY,
+  thread_id BIGINT NOT NULL REFERENCES ork_claim_chat_threads (id) ON DELETE CASCADE,
+  member_kind TEXT NOT NULL CHECK (member_kind IN ('human', 'agent')),
+  user_id UUID NULL REFERENCES users (id),
+  agent_code TEXT NULL,
+  manual_common BOOLEAN NOT NULL DEFAULT FALSE,
+  added_by_user_id UUID NULL REFERENCES users (id),
+  added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  removed_at TIMESTAMPTZ NULL,
+  CONSTRAINT ork_claim_chat_thread_members_who_chk CHECK (
+    (member_kind = 'human' AND user_id IS NOT NULL AND agent_code IS NULL)
+    OR (member_kind = 'agent' AND agent_code IS NOT NULL AND char_length(agent_code) >= 1 AND user_id IS NULL)
+  )
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ork_claim_chat_thread_members_human_uq
+  ON ork_claim_chat_thread_members (thread_id, user_id)
+  WHERE member_kind = 'human' AND removed_at IS NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS ork_claim_chat_thread_members_agent_uq
+  ON ork_claim_chat_thread_members (thread_id, agent_code)
+  WHERE member_kind = 'agent' AND removed_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS ork_claim_chat_thread_members_thread_idx
+  ON ork_claim_chat_thread_members (thread_id) WHERE removed_at IS NULL;
+
+ALTER TABLE ork_claim_chat_messages
+  ADD COLUMN IF NOT EXISTS thread_id BIGINT NULL REFERENCES ork_claim_chat_threads (id) ON DELETE CASCADE,
+  ADD COLUMN IF NOT EXISTS message_kind TEXT NOT NULL DEFAULT 'user'
+    CHECK (message_kind IN ('user', 'system')),
+  ADD COLUMN IF NOT EXISTS b24_link TEXT NULL;
+
+-- Backfill common threads for claims that already have chat messages
+INSERT INTO ork_claim_chat_threads (claim_id, kind, created_at)
+SELECT m.claim_id, 'common', MIN(m.created_at)
+  FROM ork_claim_chat_messages m
+ WHERE NOT EXISTS (
+   SELECT 1 FROM ork_claim_chat_threads t
+    WHERE t.claim_id = m.claim_id AND t.kind = 'common'
+ )
+ GROUP BY m.claim_id;
+
+UPDATE ork_claim_chat_messages m
+   SET thread_id = t.id
+  FROM ork_claim_chat_threads t
+ WHERE t.claim_id = m.claim_id
+   AND t.kind = 'common'
+   AND m.thread_id IS NULL;
+
+CREATE INDEX IF NOT EXISTS ork_claim_chat_messages_thread_idx
+  ON ork_claim_chat_messages (thread_id, id);
+
+CREATE TABLE IF NOT EXISTS ork_claim_chat_message_receipts (
+  id BIGSERIAL PRIMARY KEY,
+  message_id BIGINT NOT NULL REFERENCES ork_claim_chat_messages (id) ON DELETE CASCADE,
+  recipient_kind TEXT NOT NULL CHECK (recipient_kind IN ('human', 'agent')),
+  recipient_user_id UUID NULL REFERENCES users (id),
+  recipient_agent_code TEXT NULL,
+  delivered_at TIMESTAMPTZ NULL,
+  read_at TIMESTAMPTZ NULL,
+  CONSTRAINT ork_claim_chat_message_receipts_who_chk CHECK (
+    (recipient_kind = 'human' AND recipient_user_id IS NOT NULL AND recipient_agent_code IS NULL)
+    OR (recipient_kind = 'agent' AND recipient_agent_code IS NOT NULL AND recipient_user_id IS NULL)
+  )
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ork_claim_chat_message_receipts_human_uq
+  ON ork_claim_chat_message_receipts (message_id, recipient_user_id)
+  WHERE recipient_kind = 'human';
+
+CREATE UNIQUE INDEX IF NOT EXISTS ork_claim_chat_message_receipts_agent_uq
+  ON ork_claim_chat_message_receipts (message_id, recipient_agent_code)
+  WHERE recipient_kind = 'agent';
+
+CREATE OR REPLACE FUNCTION ork_claim_chat_messages_default_thread()
+RETURNS TRIGGER AS $$
+BEGIN
+  IF NEW.thread_id IS NULL THEN
+    INSERT INTO ork_claim_chat_threads (claim_id, kind)
+    VALUES (NEW.claim_id, 'common')
+    ON CONFLICT (claim_id) WHERE (kind = 'common') DO NOTHING;
+    SELECT t.id INTO NEW.thread_id
+      FROM ork_claim_chat_threads t
+     WHERE t.claim_id = NEW.claim_id AND t.kind = 'common'
+     LIMIT 1;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS ork_claim_chat_messages_default_thread_tr ON ork_claim_chat_messages;
+CREATE TRIGGER ork_claim_chat_messages_default_thread_tr
+BEFORE INSERT ON ork_claim_chat_messages
+FOR EACH ROW EXECUTE FUNCTION ork_claim_chat_messages_default_thread();
+
+CREATE TABLE IF NOT EXISTS ork_claim_chat_thread_reads (
+  thread_id BIGINT NOT NULL REFERENCES ork_claim_chat_threads (id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES users (id),
+  read_up_to_id BIGINT NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (thread_id, user_id)
+);

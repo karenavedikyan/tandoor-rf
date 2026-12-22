@@ -1,15 +1,29 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import request from "supertest";
 import { Pool } from "pg";
 import type express from "express";
+import { loadBitrix24Config } from "../../src/bitrix24/config";
+import { OperationDeadline } from "../../src/bitrix24/deadline";
+import { callBitrix24Method } from "../../src/bitrix24/transport";
+import type { Bitrix24AllowedMethod, Bitrix24TransportResult } from "../../src/bitrix24/types";
 import { resetPoolForTests } from "../../src/db/pool";
+import { resolveMigrationsDir } from "../../src/db/migrate-runner";
 import { computeClaimIntake } from "../../src/ork/claim-intake";
 import { loadClaimIntakeSource } from "../../src/ork/claim-intake-load";
 import { putOrkB24Agent, getOrkB24Agents } from "../../src/ork/agents-b24-admin";
-import { createTestUser, getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
-import { setOrkB24ReadPinnedRequestForTests } from "../../src/ork/b24-events/b24-read";
-import { createBitrixMockPinnedRequest, sampleWebhookConfig } from "../helpers/bitrix24-mock-fetch";
+import { resetClaimChatSchemaCacheForTests } from "../../src/ork/claim-chat-schema";
+import {
+  createTestUser,
+  getIntegrationDatabaseUrl,
+  prepareDatabase,
+  resetDatabase,
+  setIntegrationEnv,
+} from "../helpers/test-db";
+import { setOrkB24ReadPinnedRequestForTests, setOrkB24TransportForTests } from "../../src/ork/b24-events/b24-read";
+import { createBitrixMockPinnedRequest, createSafePortalResolver, sampleWebhookConfig } from "../helpers/bitrix24-mock-fetch";
 import { createAutoClaimFromB24Task, processB24CommentAdded, processB24TaskAdded } from "../../src/ork/b24-events/process";
 import type { FetchedB24Task } from "../../src/ork/b24-events/task-fetch";
 import { insertB24ClaimAttachments } from "../../src/ork/claim-attachments";
@@ -23,6 +37,7 @@ const AGENT_TOKEN = "agent-webhook-token-123";
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe]);
 
 let db: Pool;
+let dbClosedForSuite = false;
 let app: express.Application;
 let databaseUrl: string;
 const cookies: Record<string, string> = {};
@@ -35,7 +50,51 @@ function rebuildBitrixMock(): void {
   for (const [suffix, handler] of Object.entries(bitrixHandlers)) {
     handlers[`${config.webhookBaseUrl}${suffix}`] = handler;
   }
-  setOrkB24ReadPinnedRequestForTests(createBitrixMockPinnedRequest(handlers as never).pinnedRequest);
+  const mock = createBitrixMockPinnedRequest(handlers as never);
+  setOrkB24ReadPinnedRequestForTests(mock.pinnedRequest);
+  setOrkB24TransportForTests(
+    async (method: Bitrix24AllowedMethod, body: Record<string, unknown>): Promise<Bitrix24TransportResult> => {
+      const loaded = loadBitrix24Config();
+      if (!loaded.ok) {
+        return { ok: false, code: "API_ERROR", message: loaded.message, retryable: false };
+      }
+      return callBitrix24Method(loaded.config, method, body, {
+        pinnedRequest: mock.pinnedRequest,
+        operation: {
+          deadline: OperationDeadline.fromDuration(loaded.config.requestTimeoutMs),
+          resolvePortalAddresses: createSafePortalResolver(),
+        },
+      });
+    },
+  );
+}
+
+async function prepareDatabaseThroughMigration(lastFilename: string): Promise<void> {
+  await resetDatabase(databaseUrl);
+  const dir = resolveMigrationsDir();
+  const files = fs
+    .readdirSync(dir)
+    .filter((name) => name.endsWith(".sql") && !name.endsWith(".down.sql"))
+    .sort();
+  const pool = new Pool({ connectionString: databaseUrl, max: 1 });
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        filename TEXT PRIMARY KEY,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    for (const filename of files) {
+      const sql = fs.readFileSync(path.join(dir, filename), "utf8");
+      await pool.query(sql);
+      await pool.query(`INSERT INTO schema_migrations (filename) VALUES ($1) ON CONFLICT DO NOTHING`, [filename]);
+      if (filename === lastFilename) break;
+    }
+  } finally {
+    await pool.end();
+  }
+  resetClaimChatSchemaCacheForTests();
+  await resetPoolForTests();
 }
 
 function agent(method: "put" | "post" | "get", path: string) {
@@ -185,7 +244,10 @@ describe("ORK block1 intake chat integration", { concurrency: false }, () => {
   after(async () => {
     setOrkWebhookFetchForTests(undefined);
     setOrkB24ReadPinnedRequestForTests(undefined);
-    await db?.end();
+    setOrkB24TransportForTests(undefined);
+    if (!dbClosedForSuite) {
+      await db?.end();
+    }
     await resetPoolForTests();
   });
 
@@ -667,5 +729,222 @@ describe("ORK block1 intake chat integration", { concurrency: false }, () => {
     const intake = computeClaimIntake(await loadClaimIntakeSource(db, ins.rows[0]!.id));
     assert.ok(intake.missing.some((m) => m.key === "photo"));
     await db.query(`DELETE FROM ork_claims WHERE id = $1::uuid`, [ins.rows[0]!.id]);
+  });
+
+  it("migration 117: backfill keeps messages in common thread", async () => {
+    const claim = await db.query<{ id: string }>(
+      `INSERT INTO ork_claims (b24_task_id, claim_no, client_name, stage)
+       VALUES (991117, '991117', 'Тест', 'P1') RETURNING id::text`,
+    );
+    const claimId = claim.rows[0]!.id;
+    const dir = resolveMigrationsDir();
+    const down = fs.readFileSync(path.join(dir, "117_ork_claim_chat_threads.down.sql"), "utf8");
+    await db.query(down);
+    resetClaimChatSchemaCacheForTests();
+    await db.query(
+      `INSERT INTO ork_claim_chat_messages (claim_id, stage, author_kind, author_name, text)
+       VALUES ($1::uuid, 'P1', 'human', 'Тестер', 'до миграции')`,
+      [claimId],
+    );
+    const up = fs.readFileSync(path.join(dir, "117_ork_claim_chat_threads.sql"), "utf8");
+    await db.query(up);
+    resetClaimChatSchemaCacheForTests();
+    const rows = await db.query<{ n: string; thread_kind: string; thread_id: string | null }>(
+      `SELECT COUNT(*)::text AS n,
+              (SELECT kind FROM ork_claim_chat_threads t WHERE t.id = m.thread_id) AS thread_kind,
+              m.thread_id::text
+         FROM ork_claim_chat_messages m WHERE claim_id = $1::uuid
+        GROUP BY m.thread_id, thread_kind`,
+      [claimId],
+    );
+    assert.equal(rows.rows[0]?.n, "1");
+    assert.equal(rows.rows[0]?.thread_kind, "common");
+    assert.ok(rows.rows[0]?.thread_id);
+    const threadCount = await db.query<{ n: string }>(
+      `SELECT COUNT(*)::text AS n FROM ork_claim_chat_threads WHERE claim_id = $1::uuid AND kind = 'common'`,
+      [claimId],
+    );
+    assert.equal(threadCount.rows[0]?.n, "1");
+    await db.query(up);
+    const again = await db.query<{ n: string }>(
+      `SELECT COUNT(*)::text AS n FROM ork_claim_chat_messages WHERE claim_id = $1::uuid`,
+      [claimId],
+    );
+    assert.equal(again.rows[0]?.n, "1");
+    await db.query(`DELETE FROM ork_claims WHERE id = $1::uuid`, [claimId]);
+  });
+
+  it("migration 117: eight parallel first messages share one common thread", async () => {
+    const taskId = 992117;
+    await agent("put", `/claims/${taskId}`).send(claimBody(taskId));
+    const claimId = (await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]))
+      .rows[0]!.id;
+    await db.query(`DELETE FROM ork_claim_chat_messages WHERE claim_id = $1::uuid`, [claimId]);
+    await db.query(`DELETE FROM ork_claim_chat_threads WHERE claim_id = $1::uuid`, [claimId]);
+    const posts = await Promise.all(
+      Array.from({ length: 8 }, (_, i) => lk("post", `/claims/${claimId}/chat`, "exec").send({ text: `Параллель ${i + 1}` })),
+    );
+    for (const res of posts) assert.ok(res.status === 200 || res.status === 201, JSON.stringify(res.body));
+    const msgs = await db.query<{ n: string }>(
+      `SELECT COUNT(*)::text AS n FROM ork_claim_chat_messages WHERE claim_id = $1::uuid AND message_kind = 'user'`,
+      [claimId],
+    );
+    assert.equal(msgs.rows[0]?.n, "8");
+    const threads = await db.query<{ n: string }>(
+      `SELECT COUNT(*)::text AS n FROM ork_claim_chat_threads WHERE claim_id = $1::uuid AND kind = 'common'`,
+      [claimId],
+    );
+    assert.equal(threads.rows[0]?.n, "1");
+  });
+
+  it("migration 117: system and non-common messages hidden from LK and agent", async () => {
+    const taskId = 993117;
+    await agent("put", `/claims/${taskId}`).send(claimBody(taskId));
+    const claimId = (await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]))
+      .rows[0]!.id;
+    const human = await lk("post", `/claims/${claimId}/chat`, "exec").send({ text: "Видимое" });
+    assert.ok(human.status === 200 || human.status === 201);
+    const dmThread = await db.query<{ id: string }>(
+      `INSERT INTO ork_claim_chat_threads (claim_id, kind, dm_human_user_id, dm_agent_code, created_by_user_id)
+       VALUES ($1::uuid, 'dm', $2::uuid, 'coordinator', $2::uuid) RETURNING id::text`,
+      [claimId, executorId],
+    );
+    const dmThreadId = Number(dmThread.rows[0]!.id);
+    await db.query(
+      `INSERT INTO ork_claim_chat_messages (claim_id, thread_id, stage, author_kind, author_name, text, message_kind)
+       VALUES ($1::uuid, $2, 'P1', 'human', 'Скрытое', 'личное', 'user')`,
+      [claimId, dmThreadId],
+    );
+    await db.query(
+      `INSERT INTO ork_claim_chat_messages (claim_id, thread_id, stage, author_kind, author_name, text, message_kind)
+       VALUES ($1::uuid, (SELECT id FROM ork_claim_chat_threads WHERE claim_id = $1::uuid AND kind = 'common'), 'P1', 'human', 'Система', 'служебное', 'system')`,
+      [claimId],
+    );
+    const lkChat = await lk("get", `/claims/${claimId}/chat`, "exec");
+    assert.equal(lkChat.status, 200);
+    assert.equal(lkChat.body.messages?.length, 1);
+    assert.equal(lkChat.body.messages[0]?.text, "Видимое");
+    const agentChat = await agent("get", `/claims/${taskId}/chat`);
+    assert.equal(agentChat.status, 200);
+    assert.equal(agentChat.body.messages?.length, 1);
+  });
+
+  it("migration 117: down twice with reply_to on removed message", async () => {
+    const claim = await db.query<{ id: string }>(
+      `INSERT INTO ork_claims (b24_task_id, claim_no, client_name, stage)
+       VALUES (994117, '994117', 'Тест', 'P1') RETURNING id::text`,
+    );
+    const claimId = claim.rows[0]!.id;
+    const commonId = (
+      await db.query<{ id: string }>(
+        `INSERT INTO ork_claim_chat_threads (claim_id, kind) VALUES ($1::uuid, 'common') RETURNING id::text`,
+        [claimId],
+      )
+    ).rows[0]!.id;
+    const dmId = (
+      await db.query<{ id: string }>(
+        `INSERT INTO ork_claim_chat_threads (claim_id, kind, dm_human_user_id, dm_agent_code, created_by_user_id)
+         VALUES ($1::uuid, 'dm', $2::uuid, 'coordinator', $2::uuid) RETURNING id::text`,
+        [claimId, executorId],
+      )
+    ).rows[0]!.id;
+    const hidden = await db.query<{ id: string }>(
+      `INSERT INTO ork_claim_chat_messages (claim_id, thread_id, stage, author_kind, author_name, text, message_kind)
+       VALUES ($1::uuid, $2, 'P1', 'human', 'ЛС', 'удалим', 'user') RETURNING id::text`,
+      [claimId, dmId],
+    );
+    const visible = await db.query<{ id: string }>(
+      `INSERT INTO ork_claim_chat_messages (
+         claim_id, thread_id, stage, author_kind, author_name, text, message_kind, reply_to_id
+       ) VALUES ($1::uuid, $2, 'P1', 'agent', 'Агент', 'ответ', 'user', $3) RETURNING id::text`,
+      [claimId, commonId, hidden.rows[0]!.id],
+    );
+    assert.ok(visible.rows[0]?.id);
+    const dir = resolveMigrationsDir();
+    const down = fs.readFileSync(path.join(dir, "117_ork_claim_chat_threads.down.sql"), "utf8");
+    await db.query(down);
+    resetClaimChatSchemaCacheForTests();
+    await db.query(down);
+    resetClaimChatSchemaCacheForTests();
+    const left = await db.query<{ n: string; text: string; reply_to: string | null }>(
+      `SELECT COUNT(*)::text AS n,
+              (SELECT text FROM ork_claim_chat_messages WHERE claim_id = $1::uuid ORDER BY id LIMIT 1) AS text,
+              (SELECT reply_to_id::text FROM ork_claim_chat_messages WHERE claim_id = $1::uuid ORDER BY id LIMIT 1) AS reply_to
+       FROM ork_claim_chat_messages WHERE claim_id = $1::uuid`,
+      [claimId],
+    );
+    assert.equal(left.rows[0]?.n, "1");
+    assert.equal(left.rows[0]?.text, "ответ");
+    assert.equal(left.rows[0]?.reply_to, null);
+    const reg = await db.query<{ reg: string | null }>(
+      `SELECT to_regclass('public.ork_claim_chat_threads')::text AS reg`,
+    );
+    assert.equal(reg.rows[0]?.reg, null);
+    await db.query(`DELETE FROM ork_claims WHERE id = $1::uuid`, [claimId]);
+    const up = fs.readFileSync(path.join(dir, "117_ork_claim_chat_threads.sql"), "utf8");
+    await db.query(up);
+    resetClaimChatSchemaCacheForTests();
+  });
+
+  it("schema 116: block-1 chat routes work without migration 117", async () => {
+    await db.end();
+    dbClosedForSuite = true;
+    await prepareDatabaseThroughMigration("116_ork_claim_intake_chat.sql");
+    db = new Pool({ connectionString: databaseUrl, max: 4 });
+    await db.query(`UPDATE ork_settings SET executor = 'agents' WHERE id = 1`);
+    resetBitrixHandlers();
+    const admin = await createTestUser({
+      databaseUrl,
+      email: "ork-s116-admin@test.local",
+      password: PASSWORD,
+      fullName: "Админ 116",
+      role: "admin",
+    });
+    const exec = await createTestUser({
+      databaseUrl,
+      email: "ork-s116-exec@test.local",
+      password: PASSWORD,
+      fullName: "Исполнитель 116",
+      role: "manager",
+    });
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, active) VALUES ($1::uuid, 'ork_head', TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET ork_role = EXCLUDED.ork_role, active = TRUE`,
+      [exec.id],
+    );
+    await db.query(
+      `INSERT INTO ork_agents (code, section, title, responsibility, sort_order, active)
+       VALUES ('coordinator', 'ork', 'Координатор', 'Вести претензию', 1, TRUE)
+       ON CONFLICT (code) DO UPDATE SET active = TRUE, section = 'ork'`,
+    );
+    await resetPoolForTests();
+    const { createApp } = await import("../../src/server");
+    app = createApp();
+    const loginRes = await request(app).post("/api/auth/login").set({ Origin: ORIGIN, "Content-Type": "application/json" }).send({
+      email: "ork-s116-exec@test.local",
+      password: PASSWORD,
+    });
+    const execCookie = loginRes.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
+    const taskId = 995116;
+    await request(app)
+      .put(`/api/ork/v1/claims/${taskId}`)
+      .set("Content-Type", "application/json")
+      .set("Authorization", `Bearer ${AGENT_KEY}`)
+      .send(claimBody(taskId));
+    const claimId = (await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId])).rows[0]!
+      .id;
+    const post = await request(app)
+      .post(`/api/ork/claims/${claimId}/chat`)
+      .set({ Origin: ORIGIN, "Content-Type": "application/json", Cookie: execCookie })
+      .send({ text: "116 схема" });
+    assert.ok(post.status === 200 || post.status === 201, JSON.stringify(post.body));
+    const list = await request(app)
+      .get(`/api/ork/claims/${claimId}/chat`)
+      .set({ Origin: ORIGIN, Cookie: execCookie });
+    assert.equal(list.status, 200);
+    assert.equal(list.body.messages?.length, 1);
+    const threads = await db.query<{ reg: string | null }>(`SELECT to_regclass('public.ork_claim_chat_threads')::text AS reg`);
+    assert.equal(threads.rows[0]?.reg, null);
+    void admin;
   });
 });
