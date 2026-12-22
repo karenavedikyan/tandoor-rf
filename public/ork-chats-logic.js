@@ -53,6 +53,32 @@
     );
   }
 
+  function formatFeedTime(iso) {
+    if (!iso) return "";
+    var d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    var now = new Date();
+    var sameDay =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    if (sameDay) {
+      return d.toLocaleString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+    }
+    return d.toLocaleString("ru-RU", {
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+
+  function messagesFingerprint(messages) {
+    if (!messages || !messages.length) return "0";
+    var last = messages[messages.length - 1];
+    return String(messages.length) + ":" + String(last.id) + ":" + String(last.text || "");
+  }
+
   function previewLine(author, text) {
     var a = (author || "").trim();
     var t = (text || "").trim();
@@ -68,5 +94,7 @@
     copyFeedbackAfterClick: copyFeedbackAfterClick,
     messageCopyButtonHtml: messageCopyButtonHtml,
     previewLine: previewLine,
+    formatFeedTime: formatFeedTime,
+    messagesFingerprint: messagesFingerprint,
   };
 })(typeof window !== "undefined" ? window : globalThis);

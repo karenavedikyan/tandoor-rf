@@ -906,10 +906,11 @@ body.ork-chats-page #lk-tan-dock .lk-tan-fab {
 .oc-picker {
   position: fixed;
   inset: 0;
-  z-index: 40;
+  z-index: 300;
   display: grid;
   place-items: stretch;
   background: color-mix(in srgb, var(--text) 28%, transparent);
+  overflow-y: auto;
 }
 .oc-picker-win {
   display: grid;
@@ -920,6 +921,19 @@ body.ork-chats-page #lk-tan-dock .lk-tan-fab {
   border: 1px solid var(--line);
   background: var(--surface);
   overflow: hidden;
+}
+@media (min-width: 761px) {
+  .oc-picker {
+    place-items: center;
+    padding: 16px;
+    background: rgba(18, 26, 20, 0.45);
+  }
+  .oc-picker-win {
+    width: min(440px, 100%);
+    max-height: min(82dvh, 640px);
+    margin: 0;
+    border-radius: 16px;
+  }
 }
 .oc-picker-head {
   display: flex;

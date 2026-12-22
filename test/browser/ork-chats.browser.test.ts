@@ -104,9 +104,19 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
   }
 
   it("menu, picker, send, persistence, poll, copy, readonly, layout", async () => {
-    const claimA = await seedClaim(pool, fx, 8800101);
+    const claimA = await seedClaim(pool, fx, 8800101, {
+      client: { name: "Клиент А", phone: "+79990001121" },
+    });
     const claimB = await seedClaim(pool, fx, 8800102, {
       client: { name: "Второй клиент", phone: "+79990001123" },
+    });
+    const claimC = await seedClaim(pool, fx, 8800103, {
+      client: { name: "Клиент C", phone: "+79990001124" },
+    });
+    await fetch(`${fx.baseUrl}/api/ork/v1/claims/8800101/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${AGENT_KEY}` },
+      body: JSON.stringify({ text: "Маркер рекламации A", agent_code: "coordinator" }),
     });
     await seedClaim(pool, fx, 8800199, { client: { name: "Закрытая", phone: "+79990001199" } });
     const closedId = (await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = 8800199`)).rows[0]!.id;
@@ -134,9 +144,15 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
         colorScheme: theme,
         extraHTTPHeaders: { Cookie: cookie },
       });
-      await page.goto(`${fx.baseUrl}/ork/chats`, { waitUntil: "networkidle" });
+      await page.goto(`${fx.baseUrl}/ork/chats`, { waitUntil: "domcontentloaded" });
       await page.waitForSelector('[data-testid="oc-root"]:not(.clients-hidden)', { timeout: 25_000 });
       await page.waitForSelector("text=Чаты", { timeout: 10_000 });
+      await page.waitForSelector("#workspace-sidebar .legacy-nav-link.is-active[href='/ork/chats']", {
+        timeout: 15_000,
+      });
+      await page.waitForSelector("#workspace-topbar a[aria-label='Tandoor — личный кабинет']", { timeout: 10_000 });
+      const iconBox = await page.locator("#workspace-sidebar .legacy-nav-link.is-active[href='/ork/chats'] svg").boundingBox();
+      assert.ok(iconBox && iconBox.width > 0);
       if (w >= 1000) await shot(page, `ork-chats-${tag}-overview`);
       if (w < 1000) await shot(page, `ork-chats-${tag}-list`);
       await page.locator("[data-oc-open-picker]").click();
@@ -157,7 +173,50 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
       viewport: { width: 1366, height: 800 },
       extraHTTPHeaders: { Cookie: cookie },
     });
-    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimB)}`, { waitUntil: "networkidle" });
+    await page.addInitScript(
+      ({ delayedId }) => {
+        window.__orkChatsTestHooks = { chatDelayMs: 4000, chatDelayFor: delayedId };
+      },
+      { delayedId: claimA },
+    );
+
+    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimB)}`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#oc-in:not([disabled])", { timeout: 20_000 });
+
+    await page.locator("#oc-in").click();
+    await page.locator("#oc-in").pressSequentially("abc", { delay: 5 });
+    assert.equal(await page.locator("#oc-in").inputValue(), "abc");
+    await page.waitForTimeout(13_000);
+    await page.locator("#oc-in").click();
+    await page.locator("#oc-in").pressSequentially("def", { delay: 5 });
+    assert.equal(await page.locator("#oc-in").inputValue(), "abcdef");
+
+    await page.locator("[data-oc-open-picker]").click();
+    await page.locator(`[data-oc-pick="${claimA}"]`).click();
+    await page.waitForSelector("[data-oc-picker-shade]", { state: "detached", timeout: 10_000 });
+    await page.locator("[data-oc-open-picker]").click();
+    await page.locator(`[data-oc-pick="${claimB}"]`).click();
+    await page.waitForTimeout(4500);
+    assert.match(await page.locator(".oc-sub").innerText(), /Второй клиент/);
+    assert.ok(!(await page.locator("#oc-log").innerText()).includes("Маркер рекламации A"));
+
+    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimA)}`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector(".oc-sub", { timeout: 15_000 });
+    await page.locator("[data-oc-open-picker]").click();
+    await page.locator(`[data-oc-pick="${claimB}"]`).click();
+    await page.waitForSelector("[data-oc-picker-shade]", { state: "detached", timeout: 10_000 });
+    await page.locator("[data-oc-open-picker]").click();
+    await page.locator(`[data-oc-pick="${claimC}"]`).click();
+    await page.waitForSelector("[data-oc-picker-shade]", { state: "detached", timeout: 10_000 });
+    assert.equal(new URL(page.url()).searchParams.get("claim"), claimC);
+    await page.goBack({ waitUntil: "domcontentloaded" });
+    assert.equal(new URL(page.url()).searchParams.get("claim"), claimB);
+    assert.match(await page.locator(".oc-sub").innerText(), /Второй клиент/);
+    await page.goBack({ waitUntil: "domcontentloaded" });
+    assert.equal(new URL(page.url()).searchParams.get("claim"), claimA);
+    assert.match(await page.locator(".oc-sub").innerText(), /Клиент А/);
+
+    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimB)}`, { waitUntil: "domcontentloaded" });
     await page.waitForSelector("#oc-in:not([disabled])", { timeout: 20_000 });
     const msg = "Сообщение из браузерного теста чатов";
     const postWait = page.waitForResponse(
@@ -177,11 +236,14 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
     await page.locator("[data-oc-do-send]").click();
     const postRes = await postWait;
     assert.equal(postRes.status(), 200, await postRes.text().catch(() => ""));
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === "oc-in", undefined, {
+      timeout: 5000,
+    });
     await page.waitForSelector(`text=${msg}`, { timeout: 15_000 });
     const bubble = page.locator('[data-testid="oc-msg"]').last();
     assert.ok(await bubble.evaluate((el) => el.classList.contains("is-me")));
 
-    await page.reload({ waitUntil: "networkidle" });
+    await page.reload({ waitUntil: "domcontentloaded" });
     await page.waitForSelector(`text=${msg}`, { timeout: 15_000 });
     const url = new URL(page.url());
     assert.equal(url.searchParams.get("claim"), claimB);
@@ -208,11 +270,11 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
     const inputBox = await page.locator("#oc-in").boundingBox();
     assert.ok(inputBox && inputBox.y >= 0 && inputBox.y + inputBox.height <= 800);
 
-    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(closedId)}`, { waitUntil: "networkidle" });
+    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(closedId)}`, { waitUntil: "domcontentloaded" });
     await page.waitForSelector('[data-testid="oc-readonly"]', { timeout: 15_000 });
     assert.match(await page.locator('[data-testid="oc-readonly"]').innerText(), /закрыта/i);
 
-    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(manualId)}`, { waitUntil: "networkidle" });
+    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(manualId)}`, { waitUntil: "domcontentloaded" });
     await page.waitForSelector('[data-testid="oc-readonly"]', { timeout: 15_000 });
     assert.match(await page.locator('[data-testid="oc-readonly"]').innerText(), /вручную/i);
 
@@ -220,7 +282,7 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
       viewport: { width: 1366, height: 800 },
       extraHTTPHeaders: { Cookie: expertCookie },
     });
-    await noRightPage.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(noRightId)}`, { waitUntil: "networkidle" });
+    await noRightPage.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(noRightId)}`, { waitUntil: "domcontentloaded" });
     await noRightPage.waitForSelector('[data-testid="oc-readonly"]', { timeout: 15_000 });
     assert.match(await noRightPage.locator('[data-testid="oc-readonly"]').innerText(), /Писать могут/i);
     await noRightPage.close();

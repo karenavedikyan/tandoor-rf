@@ -11,6 +11,7 @@
   var esc = shell.escapeHtml;
   var ORIGIN = window.location.origin;
   var pollTimer = null;
+  var copyFeedbackClearTimer = null;
 
   var st = {
     claimId: "",
@@ -28,6 +29,9 @@
     copyFeedback: null,
     scrollPinned: true,
     logScrollTop: 0,
+    chatLoadSeq: 0,
+    renderedMsgFp: "",
+    footMode: "",
   };
 
   function jsonHeaders() {
@@ -43,15 +47,11 @@
   }
 
   function formatTime(iso) {
-    if (!iso) return "";
-    var d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return "";
-    return d.toLocaleString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+    return logic.formatFeedTime(iso);
   }
 
   function parseUrl() {
-    var u = new URL(window.location.href);
-    return u.searchParams.get("claim") || "";
+    return new URL(window.location.href).searchParams.get("claim") || "";
   }
 
   function pushUrl(replace) {
@@ -59,8 +59,8 @@
     if (st.claimId) u.searchParams.set("claim", st.claimId);
     else u.searchParams.delete("claim");
     var path = u.pathname + (u.search ? u.search : "");
-    if (replace) window.history.replaceState({}, "", path);
-    else window.history.pushState({}, "", path);
+    if (replace) window.history.replaceState({ ocClaim: st.claimId }, "", path);
+    else window.history.pushState({ ocClaim: st.claimId }, "", path);
   }
 
   function syncLayout() {
@@ -81,20 +81,14 @@
 
   function claimPickLabel() {
     if (!st.claim) return "Рекламация";
-    var stage = st.claim.stage_title || st.claim.stage || "";
-    var base = "Рекламация · №" + st.claim.claim_no + " · " + (st.claim.client_name || "клиент");
-    if (stage) base += " · " + stage;
-    return base;
+    return "Рекламация · №" + st.claim.claim_no + " · " + (st.claim.client_name || "клиент");
   }
 
   function lastPreviewFromChat() {
     var msgs = (st.chat && st.chat.messages) || [];
     for (var i = msgs.length - 1; i >= 0; i -= 1) {
       var m = msgs[i];
-      return {
-        text: logic.previewLine(m.author_name, m.text),
-        at: m.created_at,
-      };
+      return { text: logic.previewLine(m.author_name, m.text), at: m.created_at };
     }
     if (st.claim && st.claim.last_message_text) {
       return {
@@ -125,10 +119,8 @@
   }
 
   function navHtml() {
-  if (!st.claim && !st.loading) {
-      return (
-        '<aside class="oc-nav"><div class="oc-scroll"><p class="oc-none">Рекламаций пока нет</p></div></aside>'
-      );
+    if (!st.claim && !st.loading) {
+      return '<aside class="oc-nav"><div class="oc-scroll"><p class="oc-none">Рекламаций пока нет</p></div></aside>';
     }
     var prev = lastPreviewFromChat();
     return (
@@ -163,6 +155,28 @@
         "Файлы в задаче Битрикс24</button>";
     }
     return '<div class="oc-menu" role="menu">' + items + "</div>";
+  }
+
+  function chatTopHtml() {
+    return (
+      '<header class="oc-top">' +
+      '<button type="button" class="oc-ib oc-back" data-oc-back="1" aria-label="Назад">' +
+      ico("arrow-left") +
+      "</button>" +
+      '<span class="oc-ava">' +
+      ico("users") +
+      "</span>" +
+      '<div class="oc-tt"><strong>Общая группа</strong><span class="oc-sub">' +
+      esc(headerSub()) +
+      "</span></div>" +
+      '<div class="oc-mw"><button type="button" class="oc-ib" data-oc-menu="1" aria-label="Меню" aria-expanded="' +
+      (st.menu ? "true" : "false") +
+      '">' +
+      ico("ellipsis") +
+      "</button>" +
+      menuHtml() +
+      "</div></header>"
+    );
   }
 
   function msgHtml(m) {
@@ -211,14 +225,45 @@
 
   function inputHint() {
     var agent = (st.chat && st.chat.responder && st.chat.responder.title) || "агент этапа";
+    return "Сообщение увидят все участники. Отвечает " + agent + ". Файлы прикладывайте в задачу Битрикс24.";
+  }
+
+  function footModeNow() {
+    if (!st.claim) return "empty";
+    if (st.chat && !st.chat.can_write) return "ro:" + (st.chat.cannot_write_reason || "");
+    return "write";
+  }
+
+  function footHtml() {
+    if (!st.claim) return "";
+    var mode = footModeNow();
+    if (mode.indexOf("ro:") === 0) {
+      return (
+        '<div class="oc-foot-wrap">' +
+        (st.err ? '<p class="oc-err" role="alert">' + esc(st.err) + "</p>" : "") +
+        '<div class="oc-readonly" data-testid="oc-readonly">' +
+        esc(logic.readOnlyBanner(st.chat && st.chat.cannot_write_reason)) +
+        "</div></div>"
+      );
+    }
     return (
-      "Сообщение увидят все участники. Отвечает " +
-      agent +
-      ". Файлы прикладывайте в задачу Битрикс24."
+      '<div class="oc-foot-wrap">' +
+      (st.err ? '<p class="oc-err" role="alert">' + esc(st.err) + "</p>" : "") +
+      '<p class="oc-hint">' +
+      esc(inputHint()) +
+      '</p><form class="oc-form" data-oc-send="1"><textarea id="oc-in" rows="1" maxlength="4000" placeholder="Сообщение…"' +
+      (st.sending ? " disabled" : "") +
+      ">" +
+      esc(st.draft) +
+      '</textarea><button type="button" class="oc-send" data-oc-do-send="1" aria-label="Отправить"' +
+      (st.sending || !st.draft.trim() ? " disabled" : "") +
+      ">" +
+      ico("arrow-up") +
+      "</button></form></div>"
     );
   }
 
-  function chatHtml() {
+  function chatSectionHtml() {
     if (!st.claim) {
       return (
         '<section class="oc-chat"><div class="oc-log"><div class="oc-blank">' +
@@ -226,80 +271,42 @@
         "<strong>Рекламаций пока нет</strong></div></div></section>"
       );
     }
-    var ro = st.chat && !st.chat.can_write;
-    var roReason = st.chat && st.chat.cannot_write_reason;
-    var foot = "";
-    if (ro) {
-      foot =
-        '<motiondiv></motiondiv><div class="oc-readonly" data-testid="oc-readonly">' +
-        esc(logic.readOnlyBanner(roReason)) +
-        "</div>";
-    } else {
-      foot =
-        '<p class="oc-hint">' +
-        esc(inputHint()) +
-        '</p><form class="oc-form" data-oc-send="1"><textarea id="oc-in" rows="1" maxlength="4000" placeholder="Сообщение…"' +
-        (st.sending ? " disabled" : "") +
-        ">" +
-        esc(st.draft) +
-        '</textarea><button type="button" class="oc-send" data-oc-do-send="1" aria-label="Отправить"' +
-        (st.sending || !st.draft.trim() ? " disabled" : "") +
-        ">" +
-        ico("arrow-up") +
-        "</button></form>";
-    }
-    foot = foot.replace("<motiondiv></motiondiv>", "");
-    if (st.err) foot = '<p class="oc-err" role="alert">' + esc(st.err) + "</p>" + foot;
     return (
       '<section class="oc-chat">' +
-      '<header class="oc-top">' +
-      '<button type="button" class="oc-ib oc-back" data-oc-back="1" aria-label="Назад">' +
-      ico("arrow-left") +
-      "</button>" +
-      '<span class="oc-ava">' +
-      ico("users") +
-      "</span>" +
-      '<div class="oc-tt"><strong>Общая группа</strong><span class="oc-sub">' +
-      esc(headerSub()) +
-      "</span></div>" +
-      '<div class="oc-mw"><button type="button" class="oc-ib" data-oc-menu="1" aria-label="Меню" aria-expanded="' +
-      (st.menu ? "true" : "false") +
-      '">' +
-      ico("ellipsis") +
-      "</button>" +
-      menuHtml() +
-      "</div></header>" +
+      chatTopHtml() +
       '<div class="oc-log" id="oc-log">' +
       chatLogHtml() +
       "</div>" +
-      foot +
+      footHtml() +
       "</section>"
     );
   }
 
+  function pickerBodyHtml() {
+    var items = st.pickerItems || [];
+    if (!items.length) return '<p class="oc-none">Ничего не найдено</p>';
+    return items
+      .map(function (it) {
+        var prev = logic.previewLine(it.last_message_author, it.last_message_text);
+        var meta = formatTime(it.last_message_at || it.created_at);
+        return (
+          '<button type="button" class="oc-pick-row" data-oc-pick="' +
+          esc(it.id) +
+          '"><strong>№' +
+          esc(it.claim_no) +
+          " · " +
+          esc(it.client_name) +
+          '</strong><span class="oc-pick-meta">' +
+          esc(meta) +
+          (prev ? " · " + esc(prev) : "") +
+          "</span></button>"
+        );
+      })
+      .join("");
+  }
+
   function pickerHtml() {
     if (!st.pickerOpen) return "";
-    var items = st.pickerItems || [];
-    var body = items.length
-      ? items
-          .map(function (it) {
-            var prev = logic.previewLine(it.last_message_author, it.last_message_text);
-            var meta = formatTime(it.last_message_at || it.created_at);
-            return (
-              '<button type="button" class="oc-pick-row" data-oc-pick="' +
-              esc(it.id) +
-              '"><strong>№' +
-              esc(it.claim_no) +
-              " · " +
-              esc(it.client_name) +
-              '</strong><span class="oc-pick-meta">' +
-              esc(meta) +
-              (prev ? " · " + esc(prev) : "") +
-              "</span></button>"
-            );
-          })
-          .join("")
-      : '<p class="oc-none">Ничего не найдено</p>';
     return (
       '<div class="oc-picker" data-oc-picker-shade="1"><div class="oc-picker-win" role="dialog" aria-modal="true">' +
       '<header class="oc-picker-head"><button type="button" class="oc-ib" data-oc-picker-close="1" aria-label="Назад">' +
@@ -307,30 +314,39 @@
       '</button><h2>Рекламация</h2></header><div class="oc-picker-search"><input type="search" id="oc-picker-q" placeholder="Номер или клиент" value="' +
       esc(st.pickerQ) +
       '" autocomplete="off" /></div><div class="oc-picker-list">' +
-      body +
+      pickerBodyHtml() +
       "</div></div></div>"
     );
   }
 
-  function paint() {
-    rootEl.innerHTML =
-      '<div class="oc-shell is-' +
-      st.pane +
-      '" id="oc-shell">' +
-      navHtml() +
-      chatHtml() +
-      "</div>" +
-      pickerHtml();
-    document.body.classList.add("oc-screen");
-    syncLayout();
-    if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: rootEl });
-    fit();
+  function syncCopyButtons(root) {
+    var scope = root || rootEl;
+    scope.querySelectorAll("[data-oc-msgcopy]").forEach(function (btn) {
+      var id = btn.getAttribute("data-oc-msgcopy");
+      if (!id) return;
+      var wrap = document.createElement("div");
+      wrap.innerHTML = logic.messageCopyButtonHtml(id, st.copyFeedback, Date.now(), ico);
+      var next = wrap.firstElementChild;
+      if (next) btn.replaceWith(next);
+    });
+    if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: scope });
+  }
+
+  function scheduleCopyFeedbackClear(until) {
+    if (copyFeedbackClearTimer) clearTimeout(copyFeedbackClearTimer);
+    copyFeedbackClearTimer = setTimeout(function () {
+      copyFeedbackClearTimer = null;
+      if (!st.copyFeedback || Date.now() < Number(st.copyFeedback.until)) return;
+      st.copyFeedback = null;
+      syncCopyButtons();
+    }, Math.max(0, until - Date.now()) + 20);
+  }
+
+  function captureScroll() {
     var lg = document.getElementById("oc-log");
-    if (lg) {
-      if (st.scrollPinned) lg.scrollTop = lg.scrollHeight;
-      else lg.scrollTop = st.logScrollTop;
-    }
-    grow();
+    if (!lg) return;
+    st.logScrollTop = lg.scrollTop;
+    st.scrollPinned = lg.scrollHeight - lg.scrollTop - lg.clientHeight < 48;
   }
 
   function grow() {
@@ -340,11 +356,122 @@
     ta.style.height = Math.min(140, ta.scrollHeight) + "px";
   }
 
-  function captureScroll() {
+  function syncSendDisabled() {
+    var btn = rootEl.querySelector(".oc-send");
+    if (btn instanceof HTMLButtonElement) btn.disabled = st.sending || !st.draft.trim();
+    var ta = document.getElementById("oc-in");
+    if (ta instanceof HTMLTextAreaElement) ta.disabled = Boolean(st.sending);
+  }
+
+  function paintPicker() {
+    var host = document.getElementById("oc-picker-host");
+    if (!host) {
+      host = document.createElement("div");
+      host.id = "oc-picker-host";
+      rootEl.appendChild(host);
+    }
+    host.innerHTML = pickerHtml();
+    if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: host });
+    if (st.pickerOpen) {
+      var inp = document.getElementById("oc-picker-q");
+      if (inp instanceof HTMLInputElement) inp.focus();
+    }
+  }
+
+  function paint(full) {
+    rootEl.innerHTML =
+      '<div class="oc-shell is-' +
+      st.pane +
+      '" id="oc-shell">' +
+      navHtml() +
+      chatSectionHtml() +
+      '</div><div id="oc-picker-host"></div>';
+    st.footMode = footModeNow();
+    st.renderedMsgFp = logic.messagesFingerprint(st.chat && st.chat.messages);
+    document.body.classList.add("oc-screen");
+    syncLayout();
+    paintPicker();
+    if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: rootEl });
+    fit();
     var lg = document.getElementById("oc-log");
-    if (!lg) return;
-    st.logScrollTop = lg.scrollTop;
-    st.scrollPinned = lg.scrollHeight - lg.scrollTop - lg.clientHeight < 48;
+    if (lg) {
+      if (st.scrollPinned || full) lg.scrollTop = lg.scrollHeight;
+      else lg.scrollTop = st.logScrollTop;
+    }
+    grow();
+  }
+
+  function paintBackground() {
+    var shellEl = document.getElementById("oc-shell");
+    if (!shellEl) {
+      paint(true);
+      return;
+    }
+    syncLayout();
+    shellEl.className = "oc-shell is-" + st.pane;
+
+    var navWrap = document.createElement("div");
+    navWrap.innerHTML = navHtml();
+    var nextNav = navWrap.firstElementChild;
+    var curNav = shellEl.querySelector("aside.oc-nav");
+    if (nextNav && curNav) curNav.replaceWith(nextNav);
+
+    var chat = shellEl.querySelector("section.oc-chat");
+    if (!chat || !st.claim) {
+      if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: shellEl });
+      fit();
+      return;
+    }
+
+    var topWrap = document.createElement("div");
+    topWrap.innerHTML = chatTopHtml();
+    var nextTop = topWrap.firstElementChild;
+    var curTop = chat.querySelector("header.oc-top");
+    if (nextTop && curTop) curTop.replaceWith(nextTop);
+
+    var fp = logic.messagesFingerprint(st.chat && st.chat.messages);
+    var lg = document.getElementById("oc-log");
+    if (lg && fp !== st.renderedMsgFp) {
+      captureScroll();
+      var atBottom = st.scrollPinned;
+      var prevTop = st.logScrollTop;
+      lg.innerHTML = chatLogHtml();
+      st.renderedMsgFp = fp;
+      if (atBottom) lg.scrollTop = lg.scrollHeight;
+      else lg.scrollTop = prevTop;
+    } else if (lg && st.copyFeedback) {
+      syncCopyButtons(lg);
+    }
+
+    var nextFootMode = footModeNow();
+    if (nextFootMode !== st.footMode) {
+      var footWrap = chat.querySelector(".oc-foot-wrap");
+      var tmp = document.createElement("div");
+      tmp.innerHTML = footHtml();
+      var nextFoot = tmp.firstElementChild;
+      if (footWrap && nextFoot) footWrap.replaceWith(nextFoot);
+      else if (!footWrap && nextFoot) chat.appendChild(nextFoot);
+      st.footMode = nextFootMode;
+      grow();
+    } else {
+      var errEl = chat.querySelector(".oc-err");
+      if (st.err) {
+        if (!errEl) {
+          var fw = chat.querySelector(".oc-foot-wrap");
+          if (fw) {
+            var e = document.createElement("p");
+            e.className = "oc-err";
+            e.setAttribute("role", "alert");
+            e.textContent = st.err;
+            fw.insertBefore(e, fw.firstChild);
+          }
+        } else errEl.textContent = st.err;
+      } else if (errEl) errEl.remove();
+      syncSendDisabled();
+    }
+
+    if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: shellEl });
+    fit();
   }
 
   function loadPicker(q) {
@@ -355,20 +482,35 @@
     });
   }
 
-  function loadChat(afterId) {
-    if (!st.claimId) return Promise.resolve();
+  function delayIfTest(claimId) {
+    var hooks = window.__orkChatsTestHooks;
+    if (!hooks || !hooks.chatDelayMs) return Promise.resolve();
+    if (hooks.chatDelayFor && hooks.chatDelayFor !== claimId) return Promise.resolve();
+    return new Promise(function (resolve) {
+      setTimeout(resolve, Number(hooks.chatDelayMs));
+    });
+  }
+
+  function loadChat(afterId, forClaimId) {
+    var claimId = forClaimId || st.claimId;
+    if (!claimId) return Promise.resolve();
+    var seq = st.chatLoadSeq;
     var path =
       "/api/ork/claims/" +
-      encodeURIComponent(st.claimId) +
+      encodeURIComponent(claimId) +
       "/chat?after_id=" +
       (afterId != null ? String(afterId) : "0");
-    return api.apiRequest(path).then(function (r) {
+    return delayIfTest(claimId).then(function () {
+      return api.apiRequest(path);
+    }).then(function (r) {
+      if (seq !== st.chatLoadSeq || claimId !== st.claimId) return;
       if (!r.response.ok) {
         st.err = (r.data && r.data.message) || "Не удалось загрузить переписку.";
+        paintBackground();
         return;
       }
       st.err = "";
-      var prev = (st.chat && st.chat.messages) || [];
+      var prev = claimId === st.claimId && st.chat && st.chat.messages ? st.chat.messages : [];
       var data = r.data || {};
       if (afterId > 0 && prev.length) {
         var merged = prev.slice();
@@ -380,19 +522,21 @@
         });
         data.messages = merged;
       }
+      if (seq !== st.chatLoadSeq || claimId !== st.claimId) return;
       st.chat = data;
     });
   }
 
   function bootstrap() {
     st.loading = true;
-    paint();
+    paint(true);
     return loadPicker("").then(function () {
       var fromUrl = parseUrl();
       var pick =
-        (fromUrl && st.pickerItems.find(function (it) {
-          return it.id === fromUrl;
-        })) ||
+        (fromUrl &&
+          st.pickerItems.find(function (it) {
+            return it.id === fromUrl;
+          })) ||
         st.pickerItems[0];
       if (pick) {
         st.claimId = pick.id;
@@ -400,54 +544,65 @@
         st.pane = wide() ? "chat" : "list";
         pushUrl(true);
       }
-      return loadChat(0).then(function () {
+      st.chatLoadSeq += 1;
+      var seq = st.chatLoadSeq;
+      return loadChat(0, st.claimId).then(function () {
+        if (seq !== st.chatLoadSeq) return;
         st.loading = false;
         st.scrollPinned = true;
-        paint();
+        paint(true);
       });
     });
   }
 
-  function selectClaim(id) {
+  function selectClaim(id, opts) {
+    opts = opts || {};
     var it = st.pickerItems.find(function (row) {
       return row.id === id;
     });
     if (!it) return;
+    st.pickerOpen = false;
+    paintPicker();
+    st.chatLoadSeq += 1;
     st.claimId = id;
     st.claim = it;
     st.chat = null;
-    st.draft = "";
+    st.renderedMsgFp = "";
+    if (!opts.keepDraft) st.draft = "";
     st.err = "";
     st.menu = false;
-    st.pickerOpen = false;
     st.pane = "chat";
     st.scrollPinned = true;
-    pushUrl(false);
-    loadChat(0).then(function () {
-      paint();
+    if (!opts.skipUrl) {
+      if (opts.replaceUrl) pushUrl(true);
+      else if (!opts.fromHistory) pushUrl(false);
+    }
+    paintBackground();
+    var seq = st.chatLoadSeq;
+    return loadChat(0, id).then(function () {
+      if (seq !== st.chatLoadSeq) return;
+      paintBackground();
     });
   }
 
   function poll() {
     if (document.hidden || st.sending || !st.claimId || st.pickerOpen) return;
-    captureScroll();
+    var seq = st.chatLoadSeq;
+    var claimId = st.claimId;
     var msgs = (st.chat && st.chat.messages) || [];
     var after = msgs.length ? msgs[msgs.length - 1].id : 0;
-    loadChat(after).then(function () {
-      paint();
+    var prevFp = logic.messagesFingerprint(msgs);
+    loadChat(after, claimId).then(function () {
+      if (seq !== st.chatLoadSeq || claimId !== st.claimId) return;
+      var nextFp = logic.messagesFingerprint(st.chat && st.chat.messages);
+      if (nextFp === prevFp && !st.copyFeedback) return;
+      paintBackground();
     });
   }
 
   function copyMessageText(text, done) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard
-        .writeText(text)
-        .then(function () {
-          done(true);
-        })
-        .catch(function () {
-          done(false);
-        });
+      navigator.clipboard.writeText(text).then(function () { done(true); }).catch(function () { done(false); });
       return;
     }
     done(false);
@@ -460,14 +615,10 @@
     });
     if (!m) return;
     copyMessageText(m.text, function (ok) {
-      if (ok) {
-        st.copyFeedback = logic.copyFeedbackAfterClick(id, Date.now());
-        paint();
-        setTimeout(function () {
-          st.copyFeedback = null;
-          paint();
-        }, 2000);
-      }
+      if (!ok) return;
+      st.copyFeedback = logic.copyFeedbackAfterClick(id, Date.now());
+      scheduleCopyFeedbackClear(st.copyFeedback.until);
+      syncCopyButtons();
     });
   }
 
@@ -475,31 +626,45 @@
     if (st.sending || !st.claimId) return;
     var text = st.draft.trim();
     if (!text || !(st.chat && st.chat.can_write)) return;
+    var claimId = st.claimId;
+    var seq = st.chatLoadSeq;
     st.sending = true;
     st.err = "";
-    paint();
+    syncSendDisabled();
     api
-      .apiRequest("/api/ork/claims/" + encodeURIComponent(st.claimId) + "/chat", {
+      .apiRequest("/api/ork/claims/" + encodeURIComponent(claimId) + "/chat", {
         method: "POST",
         body: { text: text },
       })
       .then(function (r) {
         st.sending = false;
+        if (claimId !== st.claimId || seq !== st.chatLoadSeq) return;
         if (!r.response.ok) {
           st.err = (r.data && r.data.message) || "Не удалось отправить сообщение.";
-          paint();
+          paintBackground();
           return;
         }
         st.draft = "";
         st.scrollPinned = true;
-        return loadChat(0).then(function () {
-          paint();
+        var ta = document.getElementById("oc-in");
+        if (ta instanceof HTMLTextAreaElement) {
+          ta.value = "";
+          grow();
+          ta.focus();
+        }
+        syncSendDisabled();
+        return loadChat(0, claimId).then(function () {
+          if (claimId !== st.claimId || seq !== st.chatLoadSeq) return;
+          paintBackground();
+          var taAfter = document.getElementById("oc-in");
+          if (taAfter instanceof HTMLTextAreaElement) taAfter.focus();
         });
       })
       .catch(function () {
         st.sending = false;
+        if (claimId !== st.claimId) return;
         st.err = "Не удалось отправить сообщение.";
-        paint();
+        paintBackground();
       });
   }
 
@@ -508,13 +673,13 @@
     if (!(t instanceof Element)) return;
     if (t.closest("[data-oc-picker-shade]") && t.closest("[data-oc-picker-shade]") === t) {
       st.pickerOpen = false;
-      paint();
+      paintPicker();
       return;
     }
     var pickClose = t.closest("[data-oc-picker-close]");
     if (pickClose) {
       st.pickerOpen = false;
-      paint();
+      paintPicker();
       return;
     }
     var openPicker = t.closest("[data-oc-open-picker]");
@@ -522,9 +687,7 @@
       st.pickerQ = "";
       loadPicker("").then(function () {
         st.pickerOpen = true;
-        paint();
-        var inp = document.getElementById("oc-picker-q");
-        if (inp) inp.focus();
+        paintPicker();
       });
       return;
     }
@@ -537,12 +700,12 @@
       st.pane = "list";
       st.menu = false;
       syncLayout();
-      paint();
+      paintBackground();
       return;
     }
     if (t.closest("[data-oc-menu]")) {
       st.menu = !st.menu;
-      paint();
+      paintBackground();
       return;
     }
     if (t.closest("[data-oc-open-claim]") && st.claim) {
@@ -552,7 +715,7 @@
     if (t.closest("[data-oc-b24]") && st.claim && st.claim.b24_url) {
       window.open(st.claim.b24_url, "_blank", "noopener,noreferrer");
       st.menu = false;
-      paint();
+      paintBackground();
       return;
     }
     if (t.closest("[data-oc-do-send]")) {
@@ -565,7 +728,7 @@
     if (t.closest("[data-oc-thread]") && !wide()) {
       st.pane = "chat";
       syncLayout();
-      paint();
+      paintBackground();
     }
   });
 
@@ -581,36 +744,13 @@
     if (t instanceof HTMLTextAreaElement && t.id === "oc-in") {
       st.draft = t.value;
       grow();
-      var btn = rootEl.querySelector(".oc-send");
-      if (btn instanceof HTMLButtonElement) btn.disabled = st.sending || !st.draft.trim();
+      syncSendDisabled();
     }
     if (t instanceof HTMLInputElement && t.id === "oc-picker-q") {
       st.pickerQ = t.value;
       loadPicker(st.pickerQ).then(function () {
-        var list = rootEl.querySelector(".oc-picker-list");
-        if (list) {
-          var html = st.pickerItems.length
-            ? st.pickerItems
-                .map(function (it) {
-                  var prev = logic.previewLine(it.last_message_author, it.last_message_text);
-                  var meta = formatTime(it.last_message_at || it.created_at);
-                  return (
-                    '<button type="button" class="oc-pick-row" data-oc-pick="' +
-                    esc(it.id) +
-                    '"><strong>№' +
-                    esc(it.claim_no) +
-                    " · " +
-                    esc(it.client_name) +
-                    '</strong><span class="oc-pick-meta">' +
-                    esc(meta) +
-                    (prev ? " · " + esc(prev) : "") +
-                    "</span></button>"
-                  );
-                })
-                .join("")
-            : '<p class="oc-none">Ничего не найдено</p>';
-          list.innerHTML = html;
-        }
+        var list = document.querySelector(".oc-picker-list");
+        if (list) list.innerHTML = pickerBodyHtml();
       });
     }
   });
@@ -618,7 +758,7 @@
   rootEl.addEventListener("keydown", function (ev) {
     if (ev.key === "Escape" && st.pickerOpen) {
       st.pickerOpen = false;
-      paint();
+      paintPicker();
     }
     var t = ev.target;
     if (t instanceof HTMLTextAreaElement && t.id === "oc-in") {
@@ -636,18 +776,39 @@
 
   window.addEventListener("popstate", function () {
     var id = parseUrl();
-    if (id && id !== st.claimId) selectClaim(id);
+    if (id === st.claimId) return;
+    if (!id) return;
+    selectClaim(id, { fromHistory: true, skipUrl: true });
   });
 
-  api.apiRequest("/api/ork/me").then(function (r) {
-    if (!r.response.ok || !r.data || !r.data.menu || !r.data.menu.claims) {
-      accessEl.textContent = "Раздел недоступен для вашей роли.";
+  if (/\bocTestHooks=1\b/.test(window.location.search)) {
+    window.__orkChatsTestHooks = window.__orkChatsTestHooks || {};
+  }
+
+  shell.ensureAuthenticated(function (user, reason) {
+    if (reason === "forbidden" || !user) {
+      accessEl.textContent = "Раздел недоступен. Войдите в личный кабинет.";
       accessEl.classList.remove("clients-hidden");
       return;
     }
-    rootEl.classList.remove("clients-hidden");
-    bootstrap().then(function () {
-      if (!pollTimer) pollTimer = setInterval(poll, 12000);
+  if (reason === "service") {
+      accessEl.textContent = "Сервис временно недоступен.";
+      accessEl.classList.remove("clients-hidden");
+      return;
+    }
+    shell.mountAuthenticatedChrome("ork-chats", {
+      showClients: Boolean(user && shell.canReadClients(user)),
+    });
+    api.apiRequest("/api/ork/me").then(function (r) {
+      if (!r.response.ok || !r.data || !r.data.menu || !r.data.menu.claims) {
+        accessEl.textContent = "Раздел недоступен для вашей роли.";
+        accessEl.classList.remove("clients-hidden");
+        return;
+      }
+      rootEl.classList.remove("clients-hidden");
+      bootstrap().then(function () {
+        if (!pollTimer) pollTimer = setInterval(poll, 12000);
+      });
     });
   });
 })();
