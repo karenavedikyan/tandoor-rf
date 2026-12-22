@@ -234,7 +234,7 @@
     var mine = q.can_answer && !(st.screen && st.screen.manual_mode);
     var opts = (q.options || [])
       .map(function (o) {
-        if (q.kind === "client_text" && o.key === "own_text") return "";
+        if (q.kind === "client_text" && (o.key === "own_text" || o.key === "o1" || o.key === "o2")) return "";
         if (!mine) return "";
         return (
           '<button type="button" class="clients-btn clients-btn--secondary oc-aq-opt" data-oc-aq-opt="1" data-oc-aq-key="' +
