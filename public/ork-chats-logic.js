@@ -108,6 +108,38 @@
     return messagesFingerprint(messages) + "|" + questionsFingerprint(questions);
   }
 
+  function qUiFingerprint(qUi) {
+    if (!qUi || typeof qUi !== "object") return "";
+    return Object.keys(qUi)
+      .sort()
+      .map(function (id) {
+        var u = qUi[id] || {};
+        return (
+          id +
+          ":" +
+          String(u.choice || "") +
+          ":" +
+          String(Boolean(u.busy)) +
+          ":" +
+          String(u.err || "") +
+          ":" +
+          String(u.ownText || "").length
+        );
+      })
+      .join("|");
+  }
+
+  function draftAfterSuccessfulSend(draftAtSend, sentText, currentDraft) {
+    var cur = String(currentDraft || "");
+    var at = String(draftAtSend || "");
+    var sent = String(sentText || "").trim();
+    if (!cur) return "";
+    if (at && cur === at) return "";
+    if (at && cur.indexOf(at) === 0) return cur.slice(at.length);
+    if (sent && cur.indexOf(sent) === 0) return cur.slice(sent.length);
+    return cur;
+  }
+
   function feedTimeMs(iso) {
     var d = new Date(iso);
     return Number.isNaN(d.getTime()) ? 0 : d.getTime();
@@ -152,6 +184,8 @@
     chatMetaFingerprint: chatMetaFingerprint,
     questionsFingerprint: questionsFingerprint,
     feedFingerprint: feedFingerprint,
+    qUiFingerprint: qUiFingerprint,
+    draftAfterSuccessfulSend: draftAfterSuccessfulSend,
     mergeFeedItems: mergeFeedItems,
     chatLogEmpty: chatLogEmpty,
   };

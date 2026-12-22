@@ -29,6 +29,7 @@
     sending: false,
     qUi: {},
     renderedFeedFp: "",
+    renderedQUiFp: "",
     copyFeedback: null,
     scrollPinned: true,
     logScrollTop: 0,
@@ -487,6 +488,119 @@
     st.scrollPinned = lg.scrollHeight - lg.scrollTop - lg.clientHeight < 48;
   }
 
+  function scrollLogToBottom() {
+    var lg = document.getElementById("oc-log");
+    if (!lg) return;
+    lg.scrollTop = lg.scrollHeight;
+    st.scrollPinned = true;
+  }
+
+  function captureQuestionInputState() {
+    var snap = { areas: [], focusChoice: null };
+    var lg = document.getElementById("oc-log");
+    if (!lg) return snap;
+    lg.querySelectorAll("[data-oc-q-own]").forEach(function (ta) {
+      if (!(ta instanceof HTMLTextAreaElement)) return;
+      var qid = ta.getAttribute("data-oc-q-own");
+      if (!qid) return;
+      qUiFor(qid).ownText = ta.value;
+      if (document.activeElement === ta) {
+        snap.areas.push({
+          qid: qid,
+          start: ta.selectionStart,
+          end: ta.selectionEnd,
+          scrollTop: ta.scrollTop,
+        });
+      }
+    });
+    var active = document.activeElement;
+    if (active instanceof HTMLInputElement && active.matches("[data-oc-q-choice]")) {
+      var card = active.closest("[data-oc-qcard]");
+      if (card) {
+        snap.focusChoice = {
+          qid: card.getAttribute("data-oc-qcard"),
+          choice: active.getAttribute("data-oc-q-choice"),
+        };
+      }
+    }
+    return snap;
+  }
+
+  function restoreQuestionInputState(snap) {
+    if (!snap) return;
+    var lg = document.getElementById("oc-log");
+    if (!lg) return;
+    (snap.areas || []).forEach(function (row) {
+      var ta = lg.querySelector('[data-oc-q-own="' + row.qid + '"]');
+      if (!(ta instanceof HTMLTextAreaElement)) return;
+      var ui = qUiFor(row.qid);
+      ta.value = ui.ownText || "";
+      ta.focus();
+      var len = ta.value.length;
+      var start = typeof row.start === "number" ? Math.min(row.start, len) : len;
+      var end = typeof row.end === "number" ? Math.min(row.end, len) : len;
+      try {
+        ta.setSelectionRange(start, end);
+      } catch (_e) {
+        /* ignore */
+      }
+      ta.scrollTop = typeof row.scrollTop === "number" ? row.scrollTop : ta.scrollHeight;
+    });
+    if (snap.focusChoice && snap.focusChoice.qid && snap.focusChoice.choice) {
+      var sel = lg.querySelector(
+        '[data-oc-qcard="' +
+          snap.focusChoice.qid +
+          '"] [data-oc-q-choice="' +
+          snap.focusChoice.choice +
+          '"]',
+      );
+      if (sel instanceof HTMLInputElement) sel.focus();
+    }
+  }
+
+  function syncQuestionForms(lg) {
+    if (!lg) lg = document.getElementById("oc-log");
+    if (!lg) return;
+    lg.querySelectorAll("[data-oc-qcard]").forEach(function (card) {
+      var qid = card.getAttribute("data-oc-qcard");
+      if (!qid) return;
+      var ui = qUiFor(qid);
+      var form = card.querySelector(".oc-q-form");
+      var errHost = form || card;
+      var errInCard = errHost.querySelector(".oc-q-err");
+      if (ui.err) {
+        if (!errInCard) {
+          errInCard = document.createElement("p");
+          errInCard.className = "ork-aq__error oc-q-err";
+          errInCard.setAttribute("role", "alert");
+          var submitAnchor = form && form.querySelector(".oc-q-submit");
+          if (submitAnchor) form.insertBefore(errInCard, submitAnchor);
+          else errHost.appendChild(errInCard);
+        }
+        errInCard.textContent = ui.err;
+      } else if (errInCard) errInCard.remove();
+      if (!form) return;
+      form.querySelectorAll("[data-oc-q-choice]").forEach(function (inp) {
+        if (!(inp instanceof HTMLInputElement)) return;
+        var key = inp.getAttribute("data-oc-q-choice") || "";
+        inp.checked = key === ui.choice;
+        var lab = inp.closest(".ork-aq__opt");
+        if (lab) lab.classList.toggle("ork-aq__opt--on", key === ui.choice);
+      });
+      var ownWrap = form.querySelector(".ork-aq__own");
+      if (ownWrap) ownWrap.classList.toggle("clients-hidden", ui.choice !== "own");
+      var ta = form.querySelector("[data-oc-q-own]");
+      if (ta instanceof HTMLTextAreaElement && document.activeElement !== ta) {
+        ta.value = ui.ownText || "";
+      }
+      var rem = form.querySelector("[data-oc-q-remember]");
+      if (rem instanceof HTMLInputElement) rem.checked = Boolean(ui.remember);
+      var submitBtn = form.querySelector(".oc-q-submit");
+      if (submitBtn instanceof HTMLButtonElement) submitBtn.disabled = Boolean(ui.busy);
+    });
+    st.renderedQUiFp = logic.qUiFingerprint(st.qUi);
+  }
+
   function grow() {
     var ta = document.getElementById("oc-in");
     if (!ta) return;
@@ -580,9 +694,10 @@
     fit();
     var lg = document.getElementById("oc-log");
     if (lg) {
-      if (st.scrollPinned || full) lg.scrollTop = lg.scrollHeight;
+      if (st.scrollPinned || full) scrollLogToBottom();
       else lg.scrollTop = st.logScrollTop;
     }
+    syncQuestionForms(lg);
     grow();
   }
 
@@ -616,24 +731,24 @@
 
     var fp = logic.feedFingerprint(st.chat && st.chat.messages, chatQuestions());
     var lg = document.getElementById("oc-log");
-    if (lg && fp !== st.renderedFeedFp) {
+    var qSnap = captureQuestionInputState();
+    var qUiFp = logic.qUiFingerprint(st.qUi);
+    var feedChanged = Boolean(lg && fp !== st.renderedFeedFp);
+    var qUiChanged = qUiFp !== st.renderedQUiFp;
+    if (lg && feedChanged) {
       captureScroll();
       var atBottom = st.scrollPinned;
       var prevTop = st.logScrollTop;
-      var active = document.activeElement;
-      var focusQ = active && active.getAttribute && active.getAttribute("data-oc-q-own");
       lg.innerHTML = chatLogHtml();
       st.renderedFeedFp = fp;
       st.renderedMsgFp = logic.messagesFingerprint(st.chat && st.chat.messages);
-      if (focusQ) {
-        var again = lg.querySelector('[data-oc-q-own="' + focusQ + '"]');
-        if (again instanceof HTMLTextAreaElement) again.focus();
-      }
-      if (atBottom) lg.scrollTop = lg.scrollHeight;
+      restoreQuestionInputState(qSnap);
+      if (atBottom) scrollLogToBottom();
       else lg.scrollTop = prevTop;
     } else if (lg && st.copyFeedback) {
       syncCopyButtons(lg);
     }
+    if (lg && (feedChanged || qUiChanged)) syncQuestionForms(lg);
 
     if (footNeedsRebuild()) replaceFoot(chat);
     else syncFootExtras(chat);
@@ -802,6 +917,7 @@
     var claimId = st.claimId;
     var seq = st.chatLoadSeq;
     var draftAtSend = st.draft;
+    var sentText = text;
     st.sending = true;
     syncSendDisabled();
     api
@@ -821,11 +937,10 @@
           return;
         }
         st.sendErr = "";
-        if (st.draft === draftAtSend) {
-          st.draft = "";
-        }
-        st.scrollPinned = true;
         var ta = document.getElementById("oc-in");
+        var currentDraft = ta instanceof HTMLTextAreaElement ? ta.value : st.draft;
+        st.draft = logic.draftAfterSuccessfulSend(draftAtSend, sentText, currentDraft);
+        st.scrollPinned = true;
         if (ta instanceof HTMLTextAreaElement) {
           ta.value = st.draft;
           grow();
@@ -860,7 +975,7 @@
     var choice = ui.choice;
     if (!choice) {
       ui.err = "Выберите вариант или напишите свой ответ.";
-      paintBackground();
+      syncQuestionForms();
       return;
     }
     var body = { remember: Boolean(ui.remember) };
@@ -868,7 +983,7 @@
       var txt = String(ui.ownText || "").trim();
       if (!txt) {
         ui.err = "Напишите ответ.";
-        paintBackground();
+        syncQuestionForms();
         return;
       }
       body.own_text = ui.ownText;
@@ -879,15 +994,18 @@
     var seq = st.chatLoadSeq;
     ui.busy = true;
     ui.err = "";
-    paintBackground();
+    syncQuestionForms();
     api
       .apiRequest("/api/ork/agent-questions/" + encodeURIComponent(qid) + "/answer", {
         method: "POST",
         body: body,
       })
       .then(function (r) {
+        if (claimId !== st.claimId || seq !== st.chatLoadSeq) {
+          ui.busy = false;
+          return;
+        }
         ui.busy = false;
-        if (claimId !== st.claimId || seq !== st.chatLoadSeq) return;
         if (!r.response.ok) {
           ui.err =
             api.extractErrorMessage(r.data, "") ||
@@ -899,7 +1017,7 @@
               paintBackground();
             });
           }
-          paintBackground();
+          syncQuestionForms();
           return;
         }
         delete st.qUi[qid];
@@ -912,7 +1030,7 @@
         ui.busy = false;
         if (claimId !== st.claimId) return;
         ui.err = "Не удалось ответить.";
-        paintBackground();
+        syncQuestionForms();
       });
   }
 
@@ -981,8 +1099,10 @@
     }
     if (t.closest("[data-oc-thread]") && !wide()) {
       st.pane = "chat";
+      st.scrollPinned = true;
       syncLayout();
       paintBackground();
+      scrollLogToBottom();
     }
   });
 
@@ -1001,8 +1121,7 @@
       if (qid) {
         qUiFor(qid).choice = t.getAttribute("data-oc-q-choice") || "";
         qUiFor(qid).err = "";
-        st.renderedFeedFp = "";
-        paintBackground();
+        syncQuestionForms();
       }
     }
     if (t instanceof HTMLInputElement && t.matches("[data-oc-q-remember]")) {

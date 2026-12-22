@@ -356,6 +356,101 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
     await page.close();
   });
 
+  it("question card UX: errors, busy, cursor, draft tail, mobile scroll", async () => {
+    const claimId = await seedClaim(pool, fx, 8800310, {
+      client: { name: "UX регресс", phone: "+79990003100" },
+    });
+    const execUserId = (
+      await pool.query<{ id: string }>(`SELECT id::text FROM users WHERE email = 'ork-chats-browser@test.local'`)
+    ).rows[0]!.id;
+    await pool.query(
+      `INSERT INTO ork_agent_questions
+         (id, claim_id, stage, agent_code, kind, question, options, addressee_user_id, addressee_source, status, test_mode)
+       VALUES ('aq_browser10', $1::uuid, 'P1', 'coordinator', 'decision', 'Проверка ошибок UX',
+         '[{"key":"o1","label":"Да","text":null,"kb_entry_id":null},{"key":"o2","label":"Нет","text":null,"kb_entry_id":null}]'::jsonb,
+         $2::uuid, 'stage_role', 'open', true)`,
+      [claimId, execUserId],
+    );
+    await fetch(`${fx.baseUrl}/api/ork/v1/claims/8800310/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${AGENT_KEY}` },
+      body: JSON.stringify({ text: "Старое сообщение сверху", agent_code: "coordinator" }),
+    });
+
+    const page = await fx.browser.newPage({
+      viewport: { width: 1366, height: 800 },
+      extraHTTPHeaders: { Cookie: cookie },
+    });
+    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector('[data-oc-qcard="aq_browser10"]', { timeout: 20_000 });
+
+    await page.locator('[data-oc-qcard="aq_browser10"] [data-oc-q-submit]').click();
+    await page.waitForSelector('[data-oc-qcard="aq_browser10"] .oc-q-err', { timeout: 5000 });
+    assert.match(await page.locator('[data-oc-qcard="aq_browser10"] .oc-q-err').innerText(), /Выберите вариант/i);
+
+    await page.locator('[data-oc-qcard="aq_browser10"] [data-oc-q-choice="own"]').check();
+    await page.locator('[data-oc-qcard="aq_browser10"] [data-oc-q-submit]').click();
+    await page.waitForSelector('[data-oc-qcard="aq_browser10"] .oc-q-err', { timeout: 5000 });
+    assert.match(await page.locator('[data-oc-qcard="aq_browser10"] .oc-q-err').innerText(), /Напишите ответ/i);
+
+    let failAnswer = true;
+    await page.route("**/api/ork/agent-questions/aq_browser10/answer", async (route) => {
+      if (failAnswer) {
+        failAnswer = false;
+        await new Promise((r) => setTimeout(r, 500));
+        await route.fulfill({
+          status: 500,
+          contentType: "application/json",
+          body: JSON.stringify({ error: { code: "SERVER", message: "Сервер недоступен" } }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    await page.locator('[data-oc-qcard="aq_browser10"] [data-oc-q-choice="o1"]').check();
+    const disabledWait = page.waitForFunction(() => {
+      const btn = document.querySelector('[data-oc-qcard="aq_browser10"] .oc-q-submit');
+      return btn instanceof HTMLButtonElement && btn.disabled;
+    });
+    await page.locator('[data-oc-qcard="aq_browser10"] [data-oc-q-submit]').click();
+    await disabledWait;
+    await page.waitForSelector("text=Сервер недоступен", { timeout: 10_000 });
+
+    await page.locator('[data-oc-qcard="aq_browser10"] [data-oc-q-choice="own"]').check();
+    await page.locator('[data-oc-q-own="aq_browser10"]').click();
+    await page.locator('[data-oc-q-own="aq_browser10"]').fill("abcdef");
+    await page.evaluate(() => {
+      const ta = document.querySelector('[data-oc-q-own="aq_browser10"]');
+      if (!(ta instanceof HTMLTextAreaElement)) throw new Error("no textarea");
+      ta.focus();
+      ta.setSelectionRange(6, 6);
+    });
+    await fetch(`${fx.baseUrl}/api/ork/v1/claims/8800310/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${AGENT_KEY}` },
+      body: JSON.stringify({ text: "Новое в ленте", agent_code: "coordinator" }),
+    });
+    await page.waitForSelector("text=Новое в ленте", { timeout: 25_000 });
+    await page.keyboard.type("XYZ", { delay: 15 });
+    assert.equal(await page.locator('[data-oc-q-own="aq_browser10"]').inputValue(), "abcdefXYZ");
+
+    const mobile = await fx.browser.newPage({
+      viewport: { width: 375, height: 812 },
+      extraHTTPHeaders: { Cookie: cookie },
+    });
+    await mobile.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}`, { waitUntil: "domcontentloaded" });
+    await mobile.waitForSelector("[data-oc-thread]", { timeout: 15_000 });
+    await mobile.locator("[data-oc-thread]").click();
+    await mobile.waitForSelector(".oc-shell.is-chat", { timeout: 10_000 });
+    await mobile.waitForFunction(() => {
+      const lg = document.getElementById("oc-log");
+      if (!lg) return false;
+      return lg.scrollHeight - lg.scrollTop - lg.clientHeight < 64;
+    });
+    await mobile.close();
+    await page.close();
+  });
+
   it("agent questions in chat feed: answer, poll, errors, layout shots", async () => {
     const claimId = await seedClaim(pool, fx, 8800301, {
       client: { name: "Вопросы чат", phone: "+79990003001" },
@@ -502,16 +597,26 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
     await page.waitForTimeout(13_000);
     await page.waitForSelector("text=Сбой отправки", { timeout: 5000 });
 
-    await page.locator("#oc-in").fill("отправка2");
-    await page.locator("#oc-in").pressSequentially("+доп", { delay: 10 });
+    let slowPost = true;
+    await page.unroute(`**/api/ork/claims/${claimId}/chat`);
+    await page.route(`**/api/ork/claims/${claimId}/chat`, async (route) => {
+      if (route.request().method() === "POST" && slowPost) {
+        slowPost = false;
+        await new Promise((r) => setTimeout(r, 600));
+        await route.continue();
+        return;
+      }
+      await route.continue();
+    });
+    await page.locator("#oc-in").fill("Первое сообщение");
     const postOk = page.waitForResponse((r) => r.request().method() === "POST" && r.url().includes("/chat"));
     await page.locator("[data-oc-do-send]").click();
-    await page.locator("#oc-in").pressSequentially(" во время отправки", { delay: 5 });
+    await page.locator("#oc-in").pressSequentially(" и второе", { delay: 8 });
     const okRes = await postOk;
     assert.equal(okRes.status(), 200);
     await page.waitForFunction(() => {
       const ta = document.querySelector("#oc-in");
-      return ta && ta.value.includes("во время отправки");
+      return ta && ta.value === " и второе";
     });
 
     const readOnlyClaim = await seedClaim(pool, fx, 8800303);
