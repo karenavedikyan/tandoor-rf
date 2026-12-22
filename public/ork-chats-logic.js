@@ -79,6 +79,12 @@
     return String(messages.length) + ":" + String(last.id) + ":" + String(last.text || "");
   }
 
+  function chatMetaFingerprint(chat) {
+    if (!chat) return "none";
+    var title = (chat.responder && chat.responder.title) || "";
+    return String(Boolean(chat.can_write)) + ":" + String(chat.cannot_write_reason || "") + ":" + title;
+  }
+
   function previewLine(author, text) {
     var a = (author || "").trim();
     var t = (text || "").trim();
@@ -96,5 +102,6 @@
     previewLine: previewLine,
     formatFeedTime: formatFeedTime,
     messagesFingerprint: messagesFingerprint,
+    chatMetaFingerprint: chatMetaFingerprint,
   };
 })(typeof window !== "undefined" ? window : globalThis);

@@ -32,6 +32,9 @@
     chatLoadSeq: 0,
     renderedMsgFp: "",
     footMode: "",
+    renderedFootClaimId: "",
+    renderedChatMetaFp: "",
+    renderedErr: "",
   };
 
   function jsonHeaders() {
@@ -251,9 +254,7 @@
       (st.err ? '<p class="oc-err" role="alert">' + esc(st.err) + "</p>" : "") +
       '<p class="oc-hint">' +
       esc(inputHint()) +
-      '</p><form class="oc-form" data-oc-send="1"><textarea id="oc-in" rows="1" maxlength="4000" placeholder="Сообщение…"' +
-      (st.sending ? " disabled" : "") +
-      ">" +
+      '</p><form class="oc-form" data-oc-send="1"><textarea id="oc-in" rows="1" maxlength="4000" placeholder="Сообщение…">' +
       esc(st.draft) +
       '</textarea><button type="button" class="oc-send" data-oc-do-send="1" aria-label="Отправить"' +
       (st.sending || !st.draft.trim() ? " disabled" : "") +
@@ -359,8 +360,47 @@
   function syncSendDisabled() {
     var btn = rootEl.querySelector(".oc-send");
     if (btn instanceof HTMLButtonElement) btn.disabled = st.sending || !st.draft.trim();
-    var ta = document.getElementById("oc-in");
-    if (ta instanceof HTMLTextAreaElement) ta.disabled = Boolean(st.sending);
+  }
+
+  function footNeedsRebuild() {
+    if (!st.claim) return false;
+    if (st.claimId !== st.renderedFootClaimId) return true;
+    if (footModeNow() !== st.footMode) return true;
+    var metaFp = logic.chatMetaFingerprint(st.chat);
+    if (metaFp !== st.renderedChatMetaFp) return true;
+    return false;
+  }
+
+  function replaceFoot(chatSection) {
+    var footWrap = chatSection.querySelector(".oc-foot-wrap");
+    var tmp = document.createElement("div");
+    tmp.innerHTML = footHtml();
+    var nextFoot = tmp.firstElementChild;
+    if (footWrap && nextFoot) footWrap.replaceWith(nextFoot);
+    else if (!footWrap && nextFoot) chatSection.appendChild(nextFoot);
+    st.footMode = footModeNow();
+    st.renderedFootClaimId = st.claimId;
+    st.renderedChatMetaFp = logic.chatMetaFingerprint(st.chat);
+    st.renderedErr = st.err;
+    grow();
+  }
+
+  function syncFootExtras(chatSection) {
+    var errEl = chatSection.querySelector(".oc-err");
+    if (st.err) {
+      if (!errEl) {
+        var fw = chatSection.querySelector(".oc-foot-wrap");
+        if (fw) {
+          var e = document.createElement("p");
+          e.className = "oc-err";
+          e.setAttribute("role", "alert");
+          e.textContent = st.err;
+          fw.insertBefore(e, fw.firstChild);
+        }
+      } else errEl.textContent = st.err;
+    } else if (errEl) errEl.remove();
+    st.renderedErr = st.err;
+    syncSendDisabled();
   }
 
   function paintPicker() {
@@ -387,6 +427,9 @@
       chatSectionHtml() +
       '</div><div id="oc-picker-host"></div>';
     st.footMode = footModeNow();
+    st.renderedFootClaimId = st.claimId;
+    st.renderedChatMetaFp = logic.chatMetaFingerprint(st.chat);
+    st.renderedErr = st.err;
     st.renderedMsgFp = logic.messagesFingerprint(st.chat && st.chat.messages);
     document.body.classList.add("oc-screen");
     syncLayout();
@@ -443,32 +486,8 @@
       syncCopyButtons(lg);
     }
 
-    var nextFootMode = footModeNow();
-    if (nextFootMode !== st.footMode) {
-      var footWrap = chat.querySelector(".oc-foot-wrap");
-      var tmp = document.createElement("div");
-      tmp.innerHTML = footHtml();
-      var nextFoot = tmp.firstElementChild;
-      if (footWrap && nextFoot) footWrap.replaceWith(nextFoot);
-      else if (!footWrap && nextFoot) chat.appendChild(nextFoot);
-      st.footMode = nextFootMode;
-      grow();
-    } else {
-      var errEl = chat.querySelector(".oc-err");
-      if (st.err) {
-        if (!errEl) {
-          var fw = chat.querySelector(".oc-foot-wrap");
-          if (fw) {
-            var e = document.createElement("p");
-            e.className = "oc-err";
-            e.setAttribute("role", "alert");
-            e.textContent = st.err;
-            fw.insertBefore(e, fw.firstChild);
-          }
-        } else errEl.textContent = st.err;
-      } else if (errEl) errEl.remove();
-      syncSendDisabled();
-    }
+    if (footNeedsRebuild()) replaceFoot(chat);
+    else syncFootExtras(chat);
 
     if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: shellEl });
     fit();
@@ -482,15 +501,6 @@
     });
   }
 
-  function delayIfTest(claimId) {
-    var hooks = window.__orkChatsTestHooks;
-    if (!hooks || !hooks.chatDelayMs) return Promise.resolve();
-    if (hooks.chatDelayFor && hooks.chatDelayFor !== claimId) return Promise.resolve();
-    return new Promise(function (resolve) {
-      setTimeout(resolve, Number(hooks.chatDelayMs));
-    });
-  }
-
   function loadChat(afterId, forClaimId) {
     var claimId = forClaimId || st.claimId;
     if (!claimId) return Promise.resolve();
@@ -500,9 +510,7 @@
       encodeURIComponent(claimId) +
       "/chat?after_id=" +
       (afterId != null ? String(afterId) : "0");
-    return delayIfTest(claimId).then(function () {
-      return api.apiRequest(path);
-    }).then(function (r) {
+    return api.apiRequest(path).then(function (r) {
       if (seq !== st.chatLoadSeq || claimId !== st.claimId) return;
       if (!r.response.ok) {
         st.err = (r.data && r.data.message) || "Не удалось загрузить переписку.";
@@ -568,8 +576,11 @@
     st.claim = it;
     st.chat = null;
     st.renderedMsgFp = "";
+    st.renderedFootClaimId = "";
+    st.renderedChatMetaFp = "";
     if (!opts.keepDraft) st.draft = "";
     st.err = "";
+    st.sending = false;
     st.menu = false;
     st.pane = "chat";
     st.scrollPinned = true;
@@ -595,7 +606,11 @@
     loadChat(after, claimId).then(function () {
       if (seq !== st.chatLoadSeq || claimId !== st.claimId) return;
       var nextFp = logic.messagesFingerprint(st.chat && st.chat.messages);
-      if (nextFp === prevFp && !st.copyFeedback) return;
+      var msgChanged = nextFp !== prevFp;
+      var metaFp = logic.chatMetaFingerprint(st.chat);
+      var metaChanged = metaFp !== st.renderedChatMetaFp;
+      var errChanged = st.err !== st.renderedErr;
+      if (!msgChanged && !metaChanged && !errChanged && !st.copyFeedback) return;
       paintBackground();
     });
   }
@@ -665,6 +680,8 @@
         if (claimId !== st.claimId) return;
         st.err = "Не удалось отправить сообщение.";
         paintBackground();
+        var taErr = document.getElementById("oc-in");
+        if (taErr instanceof HTMLTextAreaElement) taErr.focus();
       });
   }
 
@@ -780,10 +797,6 @@
     if (!id) return;
     selectClaim(id, { fromHistory: true, skipUrl: true });
   });
-
-  if (/\bocTestHooks=1\b/.test(window.location.search)) {
-    window.__orkChatsTestHooks = window.__orkChatsTestHooks || {};
-  }
 
   shell.ensureAuthenticated(function (user, reason) {
     if (reason === "forbidden" || !user) {
