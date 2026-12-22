@@ -450,6 +450,72 @@ describe("ORK block1 intake chat integration", { concurrency: false }, () => {
     assert.equal(after.rows[0]?.manager_name, before.rows[0]?.manager_name);
     assert.equal(after.rows[0]?.client_inn, "7701234567");
     assert.equal(after.rows[0]?.manager_b24_id, "1");
+    const flagsOnly = await agent("put", `/claims/${taskId}`).send({
+      b24_task_id: taskId,
+      claim_no: String(taskId).slice(-6),
+      intake_flags: { photo: { note: "ещё флаг" } },
+    });
+    assert.ok(flagsOnly.status === 200 || flagsOnly.status === 201, JSON.stringify(flagsOnly.body));
+    const afterFlagsOnly = await db.query<{ client_name: string; manager_name: string }>(
+      `SELECT client_name, manager_name FROM ork_claims WHERE b24_task_id = $1`,
+      [taskId],
+    );
+    assert.equal(afterFlagsOnly.rows[0]?.client_name, before.rows[0]?.client_name);
+    assert.equal(afterFlagsOnly.rows[0]?.manager_name, before.rows[0]?.manager_name);
+    const emptyNames = await agent("put", `/claims/${taskId}`).send({
+      b24_task_id: taskId,
+      claim_no: String(taskId).slice(-6),
+      client: { name: "", phone: "" },
+      manager: { name: "", b24_id: null },
+    });
+    assert.ok(emptyNames.status === 200 || emptyNames.status === 201, JSON.stringify(emptyNames.body));
+    const afterEmptyNames = await db.query<{ client_name: string; manager_name: string }>(
+      `SELECT client_name, manager_name FROM ork_claims WHERE b24_task_id = $1`,
+      [taskId],
+    );
+    assert.equal(afterEmptyNames.rows[0]?.client_name, before.rows[0]?.client_name);
+    assert.equal(afterEmptyNames.rows[0]?.manager_name, before.rows[0]?.manager_name);
+  });
+
+  it("photo no_data after agent re-flags intake allows P1 to P2", async () => {
+    const taskId = 892013;
+    const fullFields = {
+      product: "Дверь",
+      qty: 1,
+      realization_no: "Р-1",
+      defect_reason: "скол",
+      client_requirement: "замена",
+      client_contact: "office@test.local",
+      media: [{ name: "p.jpg", url: "https://example.com/p.jpg" }],
+    };
+    await agent("put", `/claims/${taskId}`).send(
+      claimBody(taskId, {
+        fields: fullFields,
+        intake_flags: { photo: { note: "нет фото этикетки" } },
+      }),
+    );
+    const claimId = (await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId])).rows[0]!
+      .id;
+    const nodata = await lk("patch", `/claims/${claimId}/intake`, "exec").send({
+      key: "photo",
+      no_data: true,
+      reason: "этикетки на снимке нет",
+    });
+    assert.equal(nodata.status, 200, JSON.stringify(nodata.body));
+    await agent("put", `/claims/${taskId}`).send({
+      b24_task_id: taskId,
+      claim_no: String(taskId).slice(-6),
+      intake_flags: { photo: { note: "нет фото этикетки" } },
+    });
+    const card = await lk("get", `/claims/${claimId}`, "exec");
+    assert.equal(card.status, 200);
+    const photo = (card.body.intake?.items || []).find((i: { key: string }) => i.key === "photo");
+    assert.equal(photo?.state, "no_data");
+    assert.equal(photo?.no_data?.reason, "этикетки на снимке нет");
+    const agentP2 = await agent("put", `/claims/${taskId}`).send(claimBody(taskId, { fields: fullFields, stage: "P2" }));
+    assert.ok(agentP2.status === 200 || agentP2.status === 201, JSON.stringify(agentP2.body));
+    const p2 = await lk("patch", `/claims/${claimId}`, "exec").send({ stage: "P2" });
+    assert.equal(p2.status, 200, JSON.stringify(p2.body));
   });
 
   it("attachments: insert without duplicate b24 file id", async () => {

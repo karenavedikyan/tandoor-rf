@@ -2734,6 +2734,45 @@
     return snap;
   }
 
+  function syncClaimUiDraftFromDom(root) {
+    if (!root) return;
+    var cin = root.querySelector("#ork-chat-input");
+    if (cin && "value" in cin) claimUiDraftState.chatDraft = cin.value;
+    var edits = [];
+    root.querySelectorAll(".ork-intake-edit").forEach(function (ed) {
+      var row = ed.closest(".ork-intake-row");
+      var key = row ? row.getAttribute("data-intake-row") : "";
+      var valEl = ed.querySelector(".ork-intake-value");
+      var reasonEl = ed.querySelector(".ork-intake-reason");
+      if (key) {
+        edits.push({
+          key: key,
+          value: reasonEl ? reasonEl.value : valEl ? valEl.value : "",
+          kind: reasonEl ? "nodata" : "fill",
+        });
+      }
+    });
+    if (edits.length) claimUiDraftState.intakeEdits = edits;
+  }
+
+  function bindClaimUiDraftInputs(root) {
+    if (!root) return;
+    var cin = root.querySelector("#ork-chat-input");
+    if (cin && cin.dataset.draftBound !== "1") {
+      cin.dataset.draftBound = "1";
+      cin.addEventListener("input", function () {
+        claimUiDraftState.chatDraft = cin.value;
+      });
+    }
+    root.querySelectorAll(".ork-intake-value, .ork-intake-reason").forEach(function (el) {
+      if (el.dataset.draftBound === "1") return;
+      el.dataset.draftBound = "1";
+      el.addEventListener("input", function () {
+        syncClaimUiDraftFromDom(root);
+      });
+    });
+  }
+
   function applyClaimUiDraftState(root) {
     if (!root) return;
     var cin = root.querySelector("#ork-chat-input");
@@ -2773,6 +2812,7 @@
         if (statusEl) {
           statusEl.textContent = claimUploadFeedback.message;
           statusEl.classList.toggle("ork-inline-error", claimUploadFeedback.isError);
+          statusEl.classList.toggle("ork-muted", !claimUploadFeedback.isError);
         }
       }
     }
@@ -4962,10 +5002,12 @@
     function paintChatPanel() {
       var panel = root.querySelector("#ork-section-chat");
       if (!panel || !window.OrkClaimChatUi) return;
+      syncClaimUiDraftFromDom(root);
       panel.innerHTML = window.OrkClaimChatUi.renderChatSection(data, esc);
       var inp = root.querySelector("#ork-chat-input");
       if (inp && claimUiDraftState.chatDraft) inp.value = claimUiDraftState.chatDraft;
       bindChatSendButton();
+      bindClaimUiDraftInputs(root);
       scrollChatToBottom();
     }
     function pollChatAppend() {
@@ -4990,7 +5032,6 @@
           });
           persistChatCache();
           paintChatPanel();
-          applyClaimUiDraftState(root);
         })
         .catch(function (err) {
           claimChatLoadedFor = null;
@@ -5077,21 +5118,27 @@
           });
         })
         .then(function (res) {
+          var intakeKey = claimUploadFeedback.intakeKey || "";
           var msg = (res && res.message) || "Файл загружен.";
-          claimUploadFeedback = {
-            attach: c.id,
-            intakeKey: claimUploadFeedback.intakeKey || "",
-            message: msg,
-            isError: false,
-          };
+          if (intakeKey === "photo") {
+            showClaimToast(msg);
+            claimUploadFeedback = { attach: c.id, intakeKey: "", message: "", isError: false };
+          } else if (intakeKey) {
+            claimUploadFeedback = { attach: c.id, intakeKey: intakeKey, message: msg, isError: false };
+          } else {
+            claimUploadFeedback = { attach: c.id, intakeKey: "", message: msg, isError: false };
+          }
           return loadClaim();
         })
         .catch(function (err) {
           var msg = (err && err.message) || "Не удалось загрузить файл.";
-          claimUploadFeedback = { attach: c.id, intakeKey: "", message: msg, isError: true };
+          var intakeKey = claimUploadFeedback.intakeKey || "";
+          claimUploadFeedback = { attach: c.id, intakeKey: intakeKey, message: msg, isError: true };
           if (statusEl) {
             statusEl.textContent = msg;
-            statusEl.setAttribute("role", "alert");
+            statusEl.className = (statusEl.className || "").replace(/\s*ork-inline-error\s*/g, " ").trim();
+            statusEl.classList.add("ork-muted");
+            statusEl.setAttribute("role", "status");
           }
         });
     }
@@ -5175,6 +5222,7 @@
             '">Сохранить</button><button type="button" class="workspace-button workspace-button--secondary ork-intake-cancel">Отмена</button></div><span class="ork-status ork-intake-status"></span></div>',
         );
         row.querySelector(".ork-intake-cancel").addEventListener("click", closeIntakeEditors);
+        bindClaimUiDraftInputs(root);
         row.querySelector(".ork-intake-save").addEventListener("click", function () {
           var saveBtn = row.querySelector(".ork-intake-save");
           var valEl = row.querySelector(".ork-intake-value");
@@ -5218,6 +5266,7 @@
             '">Сохранить</button><button type="button" class="workspace-button workspace-button--secondary ork-intake-cancel">Отмена</button></div><span class="ork-status ork-intake-status"></span></div>',
         );
         row.querySelector(".ork-intake-cancel").addEventListener("click", closeIntakeEditors);
+        bindClaimUiDraftInputs(root);
         row.querySelector(".ork-intake-save-nodata").addEventListener("click", function () {
           var saveBtn = row.querySelector(".ork-intake-save-nodata");
           var valEl = row.querySelector(".ork-intake-reason");
@@ -6691,6 +6740,7 @@
       agentWorkBelowNow + scaleShell + detailsBlock + body + lcModal;
     bindClaimInteractions(root, data, mine);
     applyClaimUiDraftState(root);
+    bindClaimUiDraftInputs(root);
     restoreClaimUiState(root, uiSnap);
     if (claimPaneFromUrl() === "chat") {
       var chatSec = root.querySelector('[data-claim-section="chat"]');

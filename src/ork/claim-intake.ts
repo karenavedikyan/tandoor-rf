@@ -127,7 +127,7 @@ export function computeClaimIntake(src: ClaimIntakeSource): ClaimIntakeResult {
     let state: IntakeFieldState;
     if (physicallyFilled && !flag) {
       state = "filled";
-    } else if (noData && !physicallyFilled) {
+    } else if (noData && (!physicallyFilled || flag)) {
       state = "no_data";
     } else if (flag) {
       state = closed ? "filled" : "missing";

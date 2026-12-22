@@ -29,13 +29,17 @@
   function chatEmptyHint(input) {
     input = input || {};
     var chat = input.chat || {};
+    var messages = input.chat_messages || [];
     var manual = input.manual_lead && input.manual_lead.active;
     var closed = Boolean(input.claim && input.claim.closed_at);
     var lifecycle = input.lifecycle_mode;
     var canWrite = Boolean(chat.can_write);
-    if (manual) return "Сообщений пока нет. Рекламацию ведут вручную.";
+    if (manual) {
+      return messages.length ? "Сообщений в чате: " + messages.length + "." : "Сообщений пока нет.";
+    }
     if (lifecycle !== "active" || closed) {
-      return chat.count ? "Переписка сохранена." : "Переписки с агентом не было.";
+      if (!messages.length) return "Сообщений пока нет.";
+      return "Переписка сохранена.";
     }
     if (canWrite) {
       return "Сообщений пока нет. Напишите агенту, если нужно что-то уточнить, поправить или подтолкнуть.";
