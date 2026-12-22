@@ -259,6 +259,36 @@
     };
   }
 
+  var COPY_KEY_MSG = "msg:";
+  var COPY_KEY_FEED_WORK = "feed-work:";
+
+  function copyKeyForMessage(id) {
+    return COPY_KEY_MSG + String(id);
+  }
+
+  function copyKeyForFeedWork(id) {
+    return COPY_KEY_FEED_WORK + String(id);
+  }
+
+  function resolveChatCopyText(messages, feed, copyKey) {
+    var key = String(copyKey || "");
+    if (key.indexOf(COPY_KEY_MSG) === 0) {
+      var mid = key.slice(COPY_KEY_MSG.length);
+      var m = (messages || []).find(function (row) {
+        return String(row.id) === mid;
+      });
+      return m ? String(m.text || "") : "";
+    }
+    if (key.indexOf(COPY_KEY_FEED_WORK) === 0) {
+      var fid = key.slice(COPY_KEY_FEED_WORK.length);
+      var w = (feed || []).find(function (row) {
+        return String(row.id) === fid && row.type === "work";
+      });
+      return w ? String(w.text || "") : "";
+    }
+    return "";
+  }
+
   function previewLine(author, text) {
     var a = (author || "").trim();
     var t = (text || "").trim();
@@ -287,5 +317,8 @@
     chatLogEmpty: chatLogEmpty,
     chatLogEmptyHint: chatLogEmptyHint,
     collapseStageDividers: collapseStageDividers,
+    copyKeyForMessage: copyKeyForMessage,
+    copyKeyForFeedWork: copyKeyForFeedWork,
+    resolveChatCopyText: resolveChatCopyText,
   };
 })(typeof window !== "undefined" ? window : globalThis);

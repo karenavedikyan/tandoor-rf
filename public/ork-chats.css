@@ -254,6 +254,9 @@
   grid-template-columns: minmax(0, 1fr);
   background: color-mix(in srgb, var(--bg) 55%, var(--surface));
 }
+.oc-chat.has-feed-filter {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
 .oc-top {
   display: flex;
   align-items: center;

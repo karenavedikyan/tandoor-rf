@@ -93,7 +93,10 @@ export function buildClaimChatStagesFromHistory(
 ): ClaimChatStageItem[] {
   return history.map((h, index) => ({
     stage: h.stage,
-    title: index === 0 ? "Принята из Битрикс24" : orkStageTitle(h.stage),
+    title:
+      index === 0
+        ? `Принята из Битрикс24 · ${orkStageTitle(h.stage)}`
+        : orkStageTitle(h.stage),
     agent_title: h.agent_title,
     reached_at: h.reached_at,
   }));

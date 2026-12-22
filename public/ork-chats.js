@@ -341,7 +341,11 @@
     );
   }
 
-  function chatTopHtml() {
+  function chatHasFeedFilter() {
+    return Boolean(st.chat && st.chat.show_work_feed);
+  }
+
+  function chatHeaderHtml() {
     return (
       '<header class="oc-top">' +
       '<button type="button" class="oc-ib oc-back" data-oc-back="1" aria-label="Назад">' +
@@ -359,9 +363,34 @@
       ico("ellipsis") +
       "</button>" +
       menuHtml() +
-      "</div></header>" +
-      feedFilterHtml()
+      "</div></header>"
     );
+  }
+
+  function syncChatChrome(chat) {
+    if (!chat) return;
+    chat.classList.toggle("has-feed-filter", chatHasFeedFilter());
+    var headWrap = document.createElement("div");
+    headWrap.innerHTML = chatHeaderHtml();
+    var nextHead = headWrap.firstElementChild;
+    var curHead = chat.querySelector("header.oc-top");
+    if (nextHead && curHead) curHead.replaceWith(nextHead);
+    var barHtml = feedFilterHtml();
+    var curBar = chat.querySelector(".oc-feed-bar");
+    if (barHtml) {
+      var barWrap = document.createElement("div");
+      barWrap.innerHTML = barHtml;
+      var nextBar = barWrap.firstElementChild;
+      if (curBar && nextBar) curBar.replaceWith(nextBar);
+      else if (!curBar && nextBar) {
+        var logEl = chat.querySelector(".oc-log");
+        if (logEl) chat.insertBefore(nextBar, logEl);
+        else {
+          var head = chat.querySelector("header.oc-top");
+          if (head) head.insertAdjacentElement("afterend", nextBar);
+        }
+      }
+    } else if (curBar) curBar.remove();
   }
 
   function stageDividerHtml(stageRow) {
@@ -390,7 +419,7 @@
       '</div></div><div class="oc-foot"><span class="oc-time">' +
       esc(formatTime(row.created_at)) +
       "</span>" +
-      logic.messageCopyButtonHtml(row.id, st.copyFeedback, Date.now(), ico) +
+      logic.messageCopyButtonHtml(logic.copyKeyForFeedWork(row.id), st.copyFeedback, Date.now(), ico) +
       "</div></div></div>"
     );
   }
@@ -439,7 +468,7 @@
       '</div></div><div class="oc-foot"><span class="oc-time">' +
       esc(formatTime(m.created_at)) +
       "</span>" +
-      logic.messageCopyButtonHtml(m.id, st.copyFeedback, Date.now(), ico) +
+      logic.messageCopyButtonHtml(logic.copyKeyForMessage(m.id), st.copyFeedback, Date.now(), ico) +
       "</div></div></div>"
     );
   }
@@ -521,8 +550,11 @@
       );
     }
     return (
-      '<section class="oc-chat">' +
-      chatTopHtml() +
+      '<section class="oc-chat' +
+      (chatHasFeedFilter() ? " has-feed-filter" : "") +
+      '">' +
+      chatHeaderHtml() +
+      feedFilterHtml() +
       '<div class="oc-log" id="oc-log">' +
       chatLogHtml() +
       "</div>" +
@@ -833,11 +865,7 @@
       return;
     }
 
-    var topWrap = document.createElement("div");
-    topWrap.innerHTML = chatTopHtml();
-    var nextTop = topWrap.firstElementChild;
-    var curTop = chat.querySelector("header.oc-top");
-    if (nextTop && curTop) curTop.replaceWith(nextTop);
+    syncChatChrome(chat);
 
     var fp = feedFpFromChat();
     var lg = document.getElementById("oc-log");
@@ -1010,22 +1038,16 @@
     done(false);
   }
 
-  function onCopy(id) {
-    var msgs = (st.chat && st.chat.messages) || [];
-    var m = msgs.find(function (row) {
-      return String(row.id) === String(id);
-    });
-    var text = m ? m.text : "";
-    if (!m) {
-      var wf = chatWorkFeed().find(function (row) {
-        return String(row.id) === String(id);
-      });
-      if (wf) text = wf.text;
-    }
+  function onCopy(copyKey) {
+    var text = logic.resolveChatCopyText(
+      (st.chat && st.chat.messages) || [],
+      chatWorkFeed(),
+      copyKey,
+    );
     if (!text) return;
     copyMessageText(text, function (ok) {
       if (!ok) return;
-      st.copyFeedback = logic.copyFeedbackAfterClick(id, Date.now());
+      st.copyFeedback = logic.copyFeedbackAfterClick(copyKey, Date.now());
       scheduleCopyFeedbackClear(st.copyFeedback.until);
       syncCopyButtons();
     });

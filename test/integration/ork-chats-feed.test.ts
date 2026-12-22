@@ -123,7 +123,8 @@ describe("ork chats work feed API", { concurrency: false }, () => {
     assert.ok(execChat.body.feed.some((r: { type: string; text: string }) => r.type === "system" && r.text === "Согласовано"));
     assert.ok(!execChat.body.feed.some((r: { text: string }) => r.text === "Не в ленте"));
     assert.equal(execChat.body.stages.length, 2);
-    assert.equal(execChat.body.stages[0].title, "Принята из Битрикс24");
+    assert.match(execChat.body.stages[0].title, /^Принята из Битрикс24 · /);
+    assert.match(execChat.body.stages[0].title, /Приём претензии/);
     assert.equal(execChat.body.stages[0].stage, "P1");
     assert.equal(execChat.body.feed[0].agent_title, "Агент ОРК");
 
@@ -142,20 +143,23 @@ describe("ork chats work feed API", { concurrency: false }, () => {
       [maskedClaim, executorId],
     );
     await db.query(
-      `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, created_at)
-       VALUES ($1::uuid, 'claim_stage_human', 'Поле «Контакт клиента»: заполнено: +79991112233', 'Менеджер', NOW())`,
+      `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, payload, created_at)
+       VALUES ($1::uuid, 'claim_stage_human', 'Этап вручную', 'Менеджер', '{}'::jsonb, NOW()),
+              ($1::uuid, 'claim_intake_human', 'Поле «Контакт клиента»: заполнено: +79991112233', 'Менеджер', '{}'::jsonb, NOW())`,
       [maskedClaim],
     );
     const execMask = await request(app)
       .get(`/api/ork/claims/${maskedClaim}/chat`)
       .set({ Origin: ORIGIN, Cookie: cookies.exec! });
     assert.equal(execMask.body.feed.length, 1);
-    assert.ok(execMask.body.feed[0].text.includes("+7999"));
-    const expertMask = await request(app)
-      .get(`/api/ork/claims/${maskedClaim}/chat`)
+    assert.equal(execMask.body.feed[0].text, "Этап вручную");
+    const expertClaim = await request(app)
+      .get(`/api/ork/claims/${maskedClaim}`)
       .set({ Origin: ORIGIN, Cookie: cookies.expert! });
-    assert.equal(expertMask.body.feed.length, 1);
-    assert.match(expertMask.body.feed[0].text, /заполнено\./);
-    assert.ok(!expertMask.body.feed[0].text.includes("+7999"));
+    assert.equal(expertClaim.status, 200);
+    const intakeEv = expertClaim.body.events.find((e: { kind: string }) => e.kind === "claim_intake_human");
+    assert.ok(intakeEv);
+    assert.match(intakeEv.text, /заполнено\./);
+    assert.ok(!intakeEv.text.includes("+7999"));
   });
 });

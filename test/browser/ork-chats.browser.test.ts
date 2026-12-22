@@ -8,6 +8,18 @@ import { startBrowserHttpFixture, stopBrowserHttpFixture, type BrowserHttpFixtur
 const ARTIFACTS = "/opt/cursor/artifacts";
 const AGENT_KEY = "test-agent-key-0123456789abcdef-XYZ";
 
+async function assertLogTopBelowFeedBar(page: import("@playwright/test").Page) {
+  const ok = await page.evaluate(() => {
+    const bar = document.querySelector(".oc-feed-bar");
+    const log = document.getElementById("oc-log");
+    if (!bar || !log) return true;
+    const br = bar.getBoundingClientRect();
+    const lr = log.getBoundingClientRect();
+    return lr.top >= br.bottom - 1;
+  });
+  assert.ok(ok, "oc-log must not overlap oc-feed-bar");
+}
+
 async function seedClaim(pool: Pool, fixture: BrowserHttpFixture, taskId: number, extra: Record<string, unknown> = {}) {
   const put = await fetch(`${fixture.baseUrl}/api/ork/v1/claims/${taskId}`, {
     method: "PUT",
@@ -720,15 +732,32 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
     });
     await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}`, { waitUntil: "domcontentloaded" });
     await page.waitForSelector("[data-testid=oc-feed-filter]", { timeout: 15_000 });
+    await assertLogTopBelowFeedBar(page);
     assert.equal(await page.locator('[data-testid="oc-work-log"]').count(), 0);
     assert.ok(await page.locator('[data-testid="oc-system-log"]').count());
     const impBtn = page.locator('[data-oc-feed-mode="important"] .oc-feed-n');
-  assert.equal(await impBtn.innerText(), "1");
+    assert.equal(await impBtn.innerText(), "1");
     const allBtn = page.locator('[data-oc-feed-mode="all"] .oc-feed-n');
     assert.equal(await allBtn.innerText(), "2");
-    await page.locator('[data-oc-feed-mode="all"]').click({ force: true });
+    await page.locator('[data-oc-feed-mode="all"]').click();
     await page.waitForSelector('[data-testid="oc-work-log"]', { timeout: 5000 });
+    assert.equal(await page.locator('[data-oc-feed-mode="all"]').getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator('[data-oc-feed-mode="important"]').getAttribute("aria-pressed"), "false");
+    await assertLogTopBelowFeedBar(page);
     assert.ok((await page.locator('text=Скрытая работа агента').count()) > 0);
+
+    await pool.query(
+      `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, agent_code, payload, created_at)
+       VALUES ($1::uuid, 'agent_log', 'Ещё работа для опроса', 'ИИ-агент ОРК', 'coordinator', '{}'::jsonb, NOW())`,
+      [claimId],
+    );
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-oc-feed-mode="all"] .oc-feed-n');
+        return el && el.textContent === "3";
+      },
+      { timeout: 25_000 },
+    );
 
     await page.waitForSelector("#oc-in:not([disabled])", { timeout: 10_000 });
     await page.locator("#oc-in").fill("Черновик ");
@@ -758,6 +787,7 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
         await p.waitForSelector(".oc-shell.is-chat", { timeout: 10_000 });
       }
       await p.waitForSelector("[data-testid=oc-feed-filter]", { timeout: 15_000 });
+      await assertLogTopBelowFeedBar(p);
       const feedBtn = p.locator("[data-oc-feed-mode]").first();
       const box = await feedBtn.boundingBox();
       assert.ok(!box || box.height >= 44);
@@ -788,8 +818,10 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
         await p.waitForSelector(".oc-shell.is-chat", { timeout: 10_000 });
       }
       await p.waitForSelector("[data-testid=oc-feed-filter]", { timeout: 15_000 });
-      await p.locator('[data-oc-feed-mode="all"]').click({ force: true });
+      await assertLogTopBelowFeedBar(p);
+      await p.locator('[data-oc-feed-mode="all"]').click();
       await p.waitForSelector('[data-testid="oc-work-log"]', { timeout: 15_000 });
+      await assertLogTopBelowFeedBar(p);
       const overflow = await p.evaluate(() => ({
         sw: document.documentElement.scrollWidth,
         cw: document.documentElement.clientWidth,
