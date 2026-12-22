@@ -85,6 +85,53 @@
     return String(Boolean(chat.can_write)) + ":" + String(chat.cannot_write_reason || "") + ":" + title;
   }
 
+  function questionsFingerprint(questions) {
+    if (!questions || !questions.length) return "0";
+    return questions
+      .map(function (q) {
+        return (
+          String(q.id) +
+          ":" +
+          String(q.status) +
+          ":" +
+          String(q.answer_text || "") +
+          ":" +
+          String(q.can_answer) +
+          ":" +
+          String(q.answered_at || "")
+        );
+      })
+      .join(";");
+  }
+
+  function feedFingerprint(messages, questions) {
+    return messagesFingerprint(messages) + "|" + questionsFingerprint(questions);
+  }
+
+  function feedTimeMs(iso) {
+    var d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? 0 : d.getTime();
+  }
+
+  function mergeFeedItems(messages, questions) {
+    var items = [];
+    (messages || []).forEach(function (m) {
+      items.push({ kind: "message", sortMs: feedTimeMs(m.created_at), tie: 2, data: m });
+    });
+    (questions || []).forEach(function (q) {
+      items.push({ kind: "question", sortMs: feedTimeMs(q.created_at), tie: 1, data: q });
+    });
+    items.sort(function (a, b) {
+      if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs;
+      return a.tie - b.tie;
+    });
+    return items;
+  }
+
+  function chatLogEmpty(messages, questions) {
+    return (!messages || !messages.length) && (!questions || !questions.length);
+  }
+
   function previewLine(author, text) {
     var a = (author || "").trim();
     var t = (text || "").trim();
@@ -103,5 +150,9 @@
     formatFeedTime: formatFeedTime,
     messagesFingerprint: messagesFingerprint,
     chatMetaFingerprint: chatMetaFingerprint,
+    questionsFingerprint: questionsFingerprint,
+    feedFingerprint: feedFingerprint,
+    mergeFeedItems: mergeFeedItems,
+    chatLogEmpty: chatLogEmpty,
   };
 })(typeof window !== "undefined" ? window : globalThis);

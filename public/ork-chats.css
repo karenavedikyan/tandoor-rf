@@ -985,3 +985,76 @@ body.ork-chats-page #lk-tan-dock .lk-tan-fab {
   font-size: 13px;
   line-height: 1.35;
 }
+
+.oc-qcard {
+  display: grid;
+  gap: 8px;
+  max-width: min(92%, 520px);
+  margin: 8px 0 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--oc-soft);
+}
+.oc-q-head {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+.oc-q-titles {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.oc-q-titles strong {
+  font-size: 15px;
+  line-height: 1.3;
+}
+.oc-q-sub {
+  color: var(--green);
+  font-size: 13px;
+  font-weight: 600;
+}
+.oc-q-text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 15px;
+  line-height: 1.4;
+}
+.oc-q-to,
+.oc-q-wait,
+.oc-q-ans-label,
+.oc-q-ans-meta,
+.oc-q-time {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+.oc-q-ans-label {
+  color: var(--text);
+  font-size: 14px;
+}
+.oc-q-form {
+  margin-top: 4px;
+}
+.oc-qcard .workspace-button,
+.oc-q-form .workspace-button {
+  min-height: 44px;
+  min-width: 44px;
+  width: 100%;
+  margin-top: 8px;
+  box-sizing: border-box;
+}
+.oc-q-form .ork-aq__textarea {
+  font-size: 16px;
+}
+.oc-q-actions .oc-q-pick {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  width: 100%;
+  text-decoration: none;
+}

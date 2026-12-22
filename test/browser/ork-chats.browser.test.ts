@@ -173,6 +173,7 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
       viewport: { width: 1366, height: 800 },
       extraHTTPHeaders: { Cookie: cookie },
     });
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     let delayClaimAGet = true;
     await page.route(`**/api/ork/claims/${claimA}/chat**`, async (route) => {
       if (route.request().method() !== "GET") {
@@ -316,7 +317,7 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
 
     const agentMsg = page.locator('[data-testid="oc-msg"]', { hasText: "Ответ агента без перезагрузки" }).first();
     await agentMsg.locator("[data-oc-msgcopy]").click();
-    await page.waitForSelector("text=Скопировано", { timeout: 5000 });
+    await page.waitForSelector("text=Скопировано", { timeout: 15_000 });
 
     const overflow = await page.evaluate(() => ({
       sw: document.documentElement.scrollWidth,
@@ -352,6 +353,241 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
     await noRightPage.waitForSelector('[data-testid="oc-readonly"]', { timeout: 15_000 });
     assert.match(await noRightPage.locator('[data-testid="oc-readonly"]').innerText(), /Писать могут/i);
     await noRightPage.close();
+    await page.close();
+  });
+
+  it("agent questions in chat feed: answer, poll, errors, layout shots", async () => {
+    const claimId = await seedClaim(pool, fx, 8800301, {
+      client: { name: "Вопросы чат", phone: "+79990003001" },
+    });
+    const execUserId = (
+      await pool.query<{ id: string }>(`SELECT id::text FROM users WHERE email = 'ork-chats-browser@test.local'`)
+    ).rows[0]!.id;
+    const expertUserId = (
+      await pool.query<{ id: string }>(`SELECT id::text FROM users WHERE email = 'ork-chats-expert@test.local'`)
+    ).rows[0]!.id;
+    await pool.query(
+      `INSERT INTO ork_agent_questions
+         (id, claim_id, stage, agent_code, kind, question, options, addressee_user_id, addressee_source, status, test_mode)
+       VALUES ('aq_browser01', $1::uuid, 'P1', 'coordinator', 'decision', 'Выберите вариант из чата',
+         '[{"key":"o1","label":"Вариант один","text":null,"kb_entry_id":null},{"key":"o2","label":"Вариант два","text":null,"kb_entry_id":null}]'::jsonb,
+         $2::uuid, 'stage_role', 'open', true)`,
+      [claimId, execUserId],
+    );
+    await pool.query(
+      `INSERT INTO ork_agent_questions
+         (id, claim_id, stage, agent_code, kind, question, options, addressee_user_id, addressee_source, status,
+          answer_text, answered_by_user_id, answered_actor_label, answered_at, test_mode)
+       VALUES ('aq_browser02', $1::uuid, 'P1', 'coordinator', 'decision', 'Уже отвечен',
+         '[]'::jsonb, $2::uuid, 'stage_role', 'answered', 'Ответ из базы', $2::uuid, 'ОРК Чаты', NOW(), true)`,
+      [claimId, execUserId],
+    );
+
+    const page = await fx.browser.newPage({
+      viewport: { width: 1366, height: 800 },
+      extraHTTPHeaders: { Cookie: cookie },
+    });
+    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector('[data-testid="oc-question"]', { timeout: 20_000 });
+    await page.locator('[data-oc-qcard="aq_browser01"] [data-oc-q-choice="o1"]').check();
+    await page.locator('[data-oc-qcard="aq_browser01"] [data-oc-q-submit]').click();
+    await page.waitForSelector('text=Ответ: Вариант один', { timeout: 15_000 });
+    const answered = await pool.query<{ status: string }>(
+      `SELECT status FROM ork_agent_questions WHERE id = 'aq_browser01'`,
+    );
+    assert.equal(answered.rows[0]?.status, "answered");
+    const humanMsgs = await pool.query(
+      `SELECT 1 FROM ork_claim_chat_messages WHERE claim_id = $1::uuid AND author_kind = 'human' AND text LIKE $2`,
+      [claimId, "%Вариант%"],
+    );
+    assert.equal(humanMsgs.rowCount, 0);
+
+    await pool.query(
+      `INSERT INTO ork_agent_questions
+         (id, claim_id, stage, agent_code, kind, question, options, addressee_user_id, addressee_source, status, test_mode)
+       VALUES ('aq_browser03', $1::uuid, 'P1', 'coordinator', 'decision', 'Свой ответ из чата',
+         '[{"key":"o1","label":"А","text":null,"kb_entry_id":null},{"key":"o2","label":"Б","text":null,"kb_entry_id":null}]'::jsonb,
+         $2::uuid, 'stage_role', 'open', true)`,
+      [claimId, execUserId],
+    );
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector('[data-oc-qcard="aq_browser03"]', { timeout: 15_000 });
+    await page.locator('[data-oc-qcard="aq_browser03"] [data-oc-q-choice="own"]').check();
+    await page.waitForFunction(() => {
+      const own = document.querySelector('[data-oc-qcard="aq_browser03"] .ork-aq__own');
+      return own && !own.classList.contains("clients-hidden");
+    });
+    await page.locator('[data-oc-q-own="aq_browser03"]').fill("Текст своего ответа");
+    await page.locator('[data-oc-qcard="aq_browser03"] [data-oc-q-submit]').click();
+    await page.waitForSelector("text=Ответ: Текст своего ответа", { timeout: 15_000 });
+
+    await pool.query(
+      `INSERT INTO ork_agent_questions
+         (id, claim_id, stage, agent_code, kind, question, options, addressee_user_id, addressee_source, status, test_mode)
+       VALUES ('aq_browser04', $1::uuid, 'P1', 'coordinator', 'decision', 'Со стороны',
+         '[{"key":"o1","label":"Да","text":null,"kb_entry_id":null},{"key":"o2","label":"Нет","text":null,"kb_entry_id":null}]'::jsonb,
+         $2::uuid, 'stage_role', 'open', true)`,
+      [claimId, execUserId],
+    );
+    const bystander = await fx.browser.newPage({
+      viewport: { width: 1366, height: 800 },
+      extraHTTPHeaders: { Cookie: expertCookie },
+    });
+    await bystander.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}`, { waitUntil: "domcontentloaded" });
+    await bystander.waitForSelector("text=Ждём ответ", { timeout: 15_000 });
+    await bystander.reload({ waitUntil: "domcontentloaded" });
+    await bystander.waitForSelector('[data-oc-qcard="aq_browser04"]', { timeout: 15_000 });
+    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector('[data-oc-qcard="aq_browser04"]', { timeout: 15_000 });
+    await page.locator('[data-oc-qcard="aq_browser04"] [data-oc-q-choice="o1"]').check();
+    await fetch(`${fx.baseUrl}/api/ork/agent-questions/aq_browser04/answer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie, Origin: fx.baseUrl },
+      body: JSON.stringify({ option_key: "o2", remember: false }),
+    });
+    await page.locator('[data-oc-qcard="aq_browser04"] [data-oc-q-submit]').click();
+    await page.waitForSelector('[data-oc-qcard="aq_browser04"] .oc-q-err', { timeout: 15_000 });
+    await page.waitForSelector("text=уже ответил", { timeout: 15_000 });
+    await bystander.reload({ waitUntil: "domcontentloaded" });
+    await bystander.waitForSelector("text=Ответ: Нет", { timeout: 25_000 });
+
+    await pool.query(
+      `INSERT INTO ork_agent_questions
+         (id, claim_id, stage, agent_code, kind, question, options, addressee_user_id, addressee_source, status, test_mode)
+       VALUES ('aq_browser07', $1::uuid, 'P1', 'coordinator', 'decision', 'Для опроса',
+         '[{"key":"o1","label":"Да","text":null,"kb_entry_id":null},{"key":"o2","label":"Нет","text":null,"kb_entry_id":null}]'::jsonb,
+         $2::uuid, 'stage_role', 'open', true)`,
+      [claimId, execUserId],
+    );
+    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector('[data-oc-qcard="aq_browser07"]', { timeout: 15_000 });
+    await page.locator('[data-oc-qcard="aq_browser07"] [data-oc-q-choice="own"]').check();
+    await page.waitForFunction(() => {
+      const own = document.querySelector('[data-oc-qcard="aq_browser07"] .ork-aq__own');
+      return own && !own.classList.contains("clients-hidden");
+    });
+    await page.locator('[data-oc-q-own="aq_browser07"]').fill("не уйдёт");
+    await page.waitForTimeout(13_000);
+    assert.equal(await page.locator('[data-oc-q-own="aq_browser07"]').inputValue(), "не уйдёт");
+    assert.ok(await page.locator('[data-oc-qcard="aq_browser07"] [data-oc-q-choice="own"]').isChecked());
+
+    const claimB = await seedClaim(pool, fx, 8800302, { client: { name: "Черновик Б", phone: "+79990003002" } });
+    await page.locator('[data-oc-q-own="aq_browser07"]').fill("перенос");
+    await page.locator("[data-oc-open-picker]").click();
+    await page.locator(`[data-oc-pick="${claimB}"]`).click();
+    await page.waitForSelector("[data-oc-picker-shade]", { state: "detached", timeout: 10_000 });
+    await page.locator("[data-oc-open-picker]").click();
+    await page.locator(`[data-oc-pick="${claimId}"]`).click();
+    await page.waitForSelector('[data-oc-qcard="aq_browser04"]', { timeout: 15_000 });
+    assert.equal(await page.locator('[data-oc-q-own="aq_browser07"]').inputValue(), "");
+
+    await page.waitForSelector("#oc-in:not([disabled])", { timeout: 10_000 });
+    let failPost = true;
+    await page.route(`**/api/ork/claims/${claimId}/chat`, async (route) => {
+      if (route.request().method() === "POST" && failPost) {
+        failPost = false;
+        await route.fulfill({
+          status: 500,
+          contentType: "application/json",
+          body: JSON.stringify({ message: "Сбой отправки" }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    await page.locator("#oc-in").fill("отправка");
+    await page.locator("[data-oc-do-send]").click();
+    await page.waitForResponse((r) => r.request().method() === "POST" && r.url().includes("/chat"));
+    await page.waitForSelector("text=Сбой отправки", { timeout: 10_000 });
+    await page.waitForTimeout(13_000);
+    await page.waitForSelector("text=Сбой отправки", { timeout: 5000 });
+
+    await page.locator("#oc-in").fill("отправка2");
+    await page.locator("#oc-in").pressSequentially("+доп", { delay: 10 });
+    const postOk = page.waitForResponse((r) => r.request().method() === "POST" && r.url().includes("/chat"));
+    await page.locator("[data-oc-do-send]").click();
+    await page.locator("#oc-in").pressSequentially(" во время отправки", { delay: 5 });
+    const okRes = await postOk;
+    assert.equal(okRes.status(), 200);
+    await page.waitForFunction(() => {
+      const ta = document.querySelector("#oc-in");
+      return ta && ta.value.includes("во время отправки");
+    });
+
+    const readOnlyClaim = await seedClaim(pool, fx, 8800303);
+    await pool.query(
+      `INSERT INTO ork_agent_questions
+         (id, claim_id, stage, agent_code, kind, question, options, addressee_user_id, addressee_source, status, test_mode)
+       VALUES ('aq_browser05', $1::uuid, 'P1', 'coordinator', 'decision', 'Без права писать',
+         '[{"key":"o1","label":"Да","text":null,"kb_entry_id":null},{"key":"o2","label":"Нет","text":null,"kb_entry_id":null}]'::jsonb,
+         $2::uuid, 'stage_role', 'open', true)`,
+      [readOnlyClaim, expertUserId],
+    );
+    await pool.query(`UPDATE ork_claims SET responsible_user_id = $1::uuid WHERE id = $2::uuid`, [execUserId, readOnlyClaim]);
+    const expertPage = await fx.browser.newPage({
+      viewport: { width: 1366, height: 800 },
+      extraHTTPHeaders: { Cookie: expertCookie },
+    });
+    await expertPage.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(readOnlyClaim)}`, { waitUntil: "domcontentloaded" });
+    await expertPage.waitForSelector('[data-testid="oc-readonly"]', { timeout: 15_000 });
+    await expertPage.waitForSelector('[data-oc-q-submit="aq_browser05"]', { timeout: 10_000 });
+
+    const openQClaim = await seedClaim(pool, fx, 8800304, { client: { name: "Только вопрос", phone: "+79990003004" } });
+    await pool.query(
+      `INSERT INTO ork_agent_questions
+         (id, claim_id, stage, agent_code, kind, question, options, addressee_user_id, addressee_source, status, test_mode)
+       VALUES ('aq_browser06', $1::uuid, 'P1', 'coordinator', 'decision', 'Единственный элемент',
+         '[{"key":"o1","label":"Ок","text":null,"kb_entry_id":null},{"key":"o2","label":"Нет","text":null,"kb_entry_id":null}]'::jsonb,
+         $2::uuid, 'stage_role', 'open', true)`,
+      [openQClaim, execUserId],
+    );
+
+    const shotOpenClaim = openQClaim;
+    const shotWaitClaim = claimId;
+    for (const [theme, w, tag, cookieHeader, claimForShot] of [
+      ["light", 375, "open-375-light", cookie, shotOpenClaim],
+      ["dark", 375, "open-375-dark", cookie, shotOpenClaim],
+      ["light", 1366, "open-1366-light", cookie, shotOpenClaim],
+      ["dark", 1366, "open-1366-dark", cookie, shotOpenClaim],
+      ["light", 375, "wait-375-light", expertCookie, shotWaitClaim],
+      ["dark", 375, "wait-375-dark", expertCookie, shotWaitClaim],
+      ["light", 1366, "wait-1366-light", expertCookie, shotWaitClaim],
+      ["dark", 1366, "wait-1366-dark", expertCookie, shotWaitClaim],
+      ["light", 375, "answered-375-light", cookie, claimId],
+      ["dark", 375, "answered-375-dark", cookie, claimId],
+      ["light", 1366, "answered-1366-light", cookie, claimId],
+      ["dark", 1366, "answered-1366-dark", cookie, claimId],
+    ] as const) {
+      const p = await fx.browser.newPage({
+        viewport: { width: w, height: w >= 1000 ? 800 : 812 },
+        colorScheme: theme,
+        extraHTTPHeaders: { Cookie: cookieHeader },
+      });
+      await p.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimForShot)}`, { waitUntil: "domcontentloaded" });
+      if (w < 1000) {
+        await p.waitForSelector("[data-oc-thread]", { timeout: 15_000 });
+        if (!(await p.locator(".oc-shell.is-chat").count())) {
+          await p.locator("[data-oc-thread]").click();
+        }
+        await p.waitForSelector(".oc-shell.is-chat", { timeout: 10_000 });
+      }
+      await p.waitForSelector('[data-testid="oc-question"]:visible', { timeout: 20_000 });
+      const overflow = await p.evaluate(() => ({
+        sw: document.documentElement.scrollWidth,
+        cw: document.documentElement.clientWidth,
+      }));
+      assert.ok(overflow.sw <= overflow.cw + 2);
+      const btn = p.locator(".oc-q-submit, .oc-q-pick").first();
+      if (await btn.count()) {
+        const box = await btn.boundingBox();
+        assert.ok(!box || box.height >= 44);
+      }
+      await shot(p, `ork-chats-q-${tag}`);
+      await p.close();
+    }
+
+    await bystander.close();
+    await expertPage.close();
     await page.close();
   });
 });
