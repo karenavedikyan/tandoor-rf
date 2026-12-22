@@ -44,7 +44,7 @@ import { assertB24FileLinkedToTask, streamB24FileToResponse } from "./b24-events
 import { loadClaimAgentIntakeBundle } from "./claim-agent-intake-api";
 import { listClaimAttachments, streamClaimAttachment } from "./claim-attachments";
 import { listClaimChatMessages, markClaimChatReadByAgent, postClaimChatByAgent } from "./claim-chat";
-import { ensureCommonThread } from "./claim-chat-threads";
+import { resolveAgentChatThreadForClaim } from "./claim-chat-threads";
 import { touchBuiltinAgentLastSeen } from "../agent-chat/last-seen";
 
 type Handler = (pool: Pool, req: Request) => Promise<{ status: number; body: unknown }>;
@@ -382,15 +382,12 @@ export function createOrkAgentApiRouter(): express.Router {
     const afterRaw = typeof req.query.after_id === "string" ? Number(req.query.after_id) : 0;
     const afterId = Number.isFinite(afterRaw) && afterRaw > 0 ? afterRaw : 0;
     const threadRaw = typeof req.query.thread_id === "string" ? Number(req.query.thread_id) : 0;
-    const threadId = Number.isFinite(threadRaw) && threadRaw > 0 ? threadRaw : await ensureCommonThread(pool, row.rows[0].id);
+    const threadQuery = Number.isFinite(threadRaw) && threadRaw > 0 ? threadRaw : null;
     const code = typeof req.query.agent_code === "string" ? req.query.agent_code.trim() : "";
-    const messages = await listClaimChatMessages(
-      pool,
-      row.rows[0].id,
-      afterId,
-      threadId,
-      code ? { agent_code: code } : null,
-    );
+    const threadId = await resolveAgentChatThreadForClaim(pool, row.rows[0].id, threadQuery, code);
+    const messages = await listClaimChatMessages(pool, row.rows[0].id, afterId, threadId, {
+      agent_code: code,
+    });
     return { status: 200, body: { messages, thread_id: threadId } };
   }));
 

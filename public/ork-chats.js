@@ -39,6 +39,9 @@
     pollBusy: false,
     threadScroll: 0,
     openThreadFromUrl: false,
+    sendIdemKey: null,
+    lockDraft: false,
+    feedLoading: false,
   };
 
   function jsonHeaders() {
@@ -69,13 +72,15 @@
     return { claim: claim, thread: thread > 0 ? thread : 0 };
   }
 
-  function pushUrl() {
+  function pushUrl(replace) {
     var u = new URL(window.location.href);
     if (st.claimId) u.searchParams.set("claim", st.claimId);
     else u.searchParams.delete("claim");
     if (st.threadId > 0) u.searchParams.set("thread", String(st.threadId));
     else u.searchParams.delete("thread");
-    window.history.replaceState({}, "", u.pathname + "?" + u.searchParams.toString());
+    var path = u.pathname + (u.searchParams.toString() ? "?" + u.searchParams.toString() : "");
+    if (replace) window.history.replaceState({}, "", path);
+    else window.history.pushState({}, "", path);
   }
 
   function formatTime(iso) {
@@ -208,13 +213,31 @@
 
   function agentQuestionHtml(q) {
     if (!q) return "";
-    var mine = q.can_answer;
+    if (q.status === "answered") {
+      var ans =
+        q.answer_text ||
+        (q.options || []).find(function (o) {
+          return o.key === q.answer_option_key;
+        })?.label ||
+        q.answer_option_key ||
+        "";
+      return (
+        '<div class="oc-aq oc-aq--done"><p class="oc-aq__q">' +
+        esc(q.question) +
+        '</p><p class="ork-muted">' +
+        esc(q.answered_actor_label || "Ответ") +
+        ": " +
+        esc(String(ans)) +
+        "</p></div>"
+      );
+    }
+    var mine = q.can_answer && !(st.screen && st.screen.manual_mode);
     var opts = (q.options || [])
       .map(function (o) {
         if (q.kind === "client_text" && o.key === "own_text") return "";
         if (!mine) return "";
         return (
-          '<button type="button" class="clients-btn clients-btn--secondary oc-aq-opt" data-oc-aq-key="' +
+          '<button type="button" class="clients-btn clients-btn--secondary oc-aq-opt" data-oc-aq-opt="1" data-oc-aq-key="' +
           esc(o.key) +
           '">' +
           esc(o.label || o.key) +
@@ -228,7 +251,7 @@
         : "";
     var clientPick =
       mine && q.kind === "client_text"
-        ? '<button type="button" class="clients-btn clients-btn--primary oc-aq-opt" data-oc-aq-client="1">Выбрать текст</button>'
+        ? '<button type="button" class="clients-btn clients-btn--primary oc-aq-opt" data-oc-aq-opt="1" data-oc-aq-client="1">Выбрать текст</button>'
         : "";
     return (
       '<div class="oc-aq" data-oc-aq="' +
@@ -545,12 +568,26 @@
     );
   }
 
+  function errBannerHtml() {
+    if (!st.err) return "";
+    return (
+      '<div class="oc-err" role="alert">' +
+      esc(st.err) +
+      ' <button type="button" class="clients-btn clients-btn--secondary" data-oc-retry="1">Повторить</button></div>'
+    );
+  }
+
   function shellHtml() {
     return (
+      errBannerHtml() +
       '<div id="oc-shell" class="oc-shell"><aside class="oc-list">' +
       listHtml() +
       '</aside><section class="oc-main">' +
-      (st.threadId ? chatHtml() : '<p class="ork-muted oc-empty">Выберите переписку</p>') +
+      (st.feedLoading
+        ? '<p class="ork-muted oc-empty">Загрузка…</p>'
+        : st.threadId
+          ? chatHtml()
+          : '<p class="ork-muted oc-empty">Выберите переписку</p>') +
       "</section></div>" +
       pickerHtml() +
       modalHtml()
@@ -597,18 +634,24 @@
 
   function loadFeed() {
     if (!st.claimId || !st.threadId) return Promise.resolve();
+    var tid = st.threadId;
     var q = "?view=" + encodeURIComponent(st.feedView);
     return api
       .apiRequest(
         "/api/ork/claim-chats/claims/" +
           encodeURIComponent(st.claimId) +
           "/threads/" +
-          st.threadId +
+          tid +
           "/messages" +
           q,
       )
       .then(function (r) {
+        if (r.response.status === 503) {
+          throw new Error((r.data && r.data.message) || UPGRADE_MSG);
+        }
         if (!r.response.ok) throw new Error((r.data && r.data.message) || "Ошибка");
+        if (tid !== st.threadId) return;
+        st.err = "";
         st.feed = r.data;
       });
   }
@@ -618,25 +661,54 @@
   function bootstrap() {
     st.loading = true;
     paint();
-    return api.apiRequest("/api/ork/me").then(function (me) {
-      return loadPicker().then(function () {
-        return me;
+    return new Promise(function (resolve, reject) {
+      shell.ensureAuthenticated(function (user, reason) {
+        if (reason === "forbidden" || !user) {
+          accessEl.hidden = false;
+          accessEl.textContent = "Раздел недоступен.";
+          rootEl.classList.add("clients-hidden");
+          resolve();
+          return;
+        }
+        shell.mountAuthenticatedChrome("ork-chats", {
+          showClients: Boolean(shell.canReadClients && shell.canReadClients(user)),
+        });
+        api
+          .apiRequest("/api/ork/me")
+          .then(function (me) {
+            return loadPicker().then(function () {
+              return me;
+            });
+          })
+          .then(function (me) {
+            if (!me.response.ok || !me.data || !me.data.menu || !me.data.menu.chats) {
+              accessEl.hidden = false;
+              accessEl.textContent = "Раздел недоступен.";
+              rootEl.classList.add("clients-hidden");
+              return;
+            }
+            rootEl.classList.remove("clients-hidden");
+            return runBootstrapAfterAuth();
+          })
+          .then(resolve, reject);
       });
-    }).then(function (me) {
-      if (!me.response.ok || !me.data || !me.data.menu || !me.data.menu.chats) {
-        accessEl.hidden = false;
-        accessEl.textContent = "Раздел недоступен.";
-        rootEl.classList.add("clients-hidden");
-        return;
-      }
-      rootEl.classList.remove("clients-hidden");
+    });
+  }
+
+  function runBootstrapAfterAuth() {
       var fromUrl = parseUrl();
       if (fromUrl.claim) {
         st.claimId = fromUrl.claim;
         st.threadId = fromUrl.thread || 0;
         st.openThreadFromUrl = Boolean(fromUrl.thread);
+        if (fromUrl.thread) st.pane = "chat";
         return loadPicker().then(function () {
-          return loadScreen().then(loadFeed).then(pushUrl).then(paint);
+          return loadScreen()
+            .then(loadFeed)
+            .then(function () {
+              pushUrl(true);
+            })
+            .then(paint);
         });
       }
       return api.apiRequest("/api/ork/claim-chats/claims").then(function (p) {
@@ -651,28 +723,46 @@
         st.openThreadFromUrl = false;
         return loadScreen().then(function () {
           st.threadId = logic.defaultThreadId(st.screen);
-          pushUrl();
+          pushUrl(true);
           return loadFeed().then(paint);
         });
       });
-    });
   }
 
   function sendMessage() {
     var text = (document.getElementById("oc-draft") && document.getElementById("oc-draft").value) || st.draft;
     text = String(text).trim();
-    if (!text) return;
-    var key = "oc-send-" + Date.now();
+    if (!text || !st.threadId) return;
+    var tid = st.threadId;
+  if (!st.sendIdemKey) {
+      st.sendIdemKey =
+        "oc-" +
+        st.claimId +
+        "-" +
+        tid +
+        "-" +
+        (window.crypto && crypto.randomUUID ? crypto.randomUUID() : String(Date.now()));
+    }
+    var key = st.sendIdemKey;
     api
       .apiRequest(
-        "/api/ork/claim-chats/claims/" + encodeURIComponent(st.claimId) + "/threads/" + st.threadId + "/messages",
+        "/api/ork/claim-chats/claims/" + encodeURIComponent(st.claimId) + "/threads/" + tid + "/messages",
         { method: "POST", body: { text: text }, headers: { "Idempotency-Key": key } },
       )
       .then(function (r) {
         if (!r.response.ok) throw new Error((r.data && r.data.message) || "Не отправлено");
+        st.sendIdemKey = null;
         st.draft = "";
+        st.lockDraft = true;
         return loadFeed().then(function () {
-          loadScreen().then(paint);
+          return loadScreen().then(function () {
+            paint();
+            st.lockDraft = false;
+            var inp = document.getElementById("oc-draft");
+            if (inp) inp.focus();
+            var th = document.getElementById("oc-thread");
+            if (th) th.scrollTop = th.scrollHeight;
+          });
         });
       })
       .catch(function (e) {
@@ -950,8 +1040,36 @@
           st.threadId = Number(key);
         }
         st.pane = "chat";
-        pushUrl();
-        loadFeed().then(paint);
+        st.feed = null;
+        st.err = "";
+        st.feedLoading = true;
+        paint();
+        pushUrl(false);
+        loadFeed()
+          .catch(function (e) {
+            st.err = (e && e.message) || "Не удалось загрузить переписку";
+          })
+          .finally(function () {
+            st.feedLoading = false;
+            paint();
+            var th = document.getElementById("oc-thread");
+            if (th) th.scrollTop = th.scrollHeight;
+          });
+        return;
+      }
+      if (ev.target.closest && ev.target.closest("[data-oc-retry]")) {
+        st.err = "";
+        st.feedLoading = true;
+        paint();
+        loadScreen()
+          .then(loadFeed)
+          .catch(function (e) {
+            st.err = (e && e.message) || "Ошибка";
+          })
+          .finally(function () {
+            st.feedLoading = false;
+            paint();
+          });
         return;
       }
       if (ev.target.closest && ev.target.closest("[data-oc-back]")) {

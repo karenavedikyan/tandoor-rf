@@ -4,22 +4,34 @@ import { OrkError } from "./errors";
 type Db = Pool | PoolClient;
 
 let threadsTable: boolean | null = null;
+let threadsTableCheckedAt = 0;
 let threadIdColumn: boolean | null = null;
+let threadIdColumnCheckedAt = 0;
+
+const RECHECK_MS = 3_000;
 
 export const CLAIM_CHAT_UPGRADING_MESSAGE =
   "Чат обновляется, попробуйте через несколько минут.";
 
-export async function claimChatThreadsTableExists(db: Db): Promise<boolean> {
-  if (threadsTable !== null) return threadsTable;
+async function probeThreadsTable(db: Db): Promise<boolean> {
   const r = await db.query<{ reg: string | null }>(
     `SELECT to_regclass('public.ork_claim_chat_threads')::text AS reg`,
   );
-  threadsTable = Boolean(r.rows[0]?.reg);
+  return Boolean(r.rows[0]?.reg);
+}
+
+export async function claimChatThreadsTableExists(db: Db): Promise<boolean> {
+  const now = Date.now();
+  if (threadsTable === true && now - threadsTableCheckedAt < RECHECK_MS) return true;
+  if (threadsTable === false && now - threadsTableCheckedAt < RECHECK_MS) return false;
+  threadsTable = await probeThreadsTable(db);
+  threadsTableCheckedAt = now;
   return threadsTable;
 }
 
 export async function claimChatThreadIdColumnExists(db: Db): Promise<boolean> {
-  if (threadIdColumn !== null) return threadIdColumn;
+  const now = Date.now();
+  if (threadIdColumn !== null && now - threadIdColumnCheckedAt < RECHECK_MS) return threadIdColumn;
   const r = await db.query<{ ok: boolean }>(
     `SELECT EXISTS (
        SELECT 1 FROM information_schema.columns
@@ -27,10 +39,10 @@ export async function claimChatThreadIdColumnExists(db: Db): Promise<boolean> {
      ) AS ok`,
   );
   threadIdColumn = Boolean(r.rows[0]?.ok);
+  threadIdColumnCheckedAt = now;
   return threadIdColumn;
 }
 
-/** New claim-chats routes need migration 117 threads table. */
 export async function assertClaimChatsFeatureReady(db: Db): Promise<void> {
   if (!(await claimChatThreadsTableExists(db))) {
     throw new OrkError(503, "SERVICE_UNAVAILABLE", CLAIM_CHAT_UPGRADING_MESSAGE);
@@ -39,5 +51,7 @@ export async function assertClaimChatsFeatureReady(db: Db): Promise<void> {
 
 export function resetClaimChatSchemaCacheForTests(): void {
   threadsTable = null;
+  threadsTableCheckedAt = 0;
   threadIdColumn = null;
+  threadIdColumnCheckedAt = 0;
 }

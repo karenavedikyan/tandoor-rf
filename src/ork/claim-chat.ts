@@ -24,7 +24,7 @@ import { notifyClaimLkBellOnlyToUser } from "./claim-lk-notify";
 import { ORK_CLAIM_CHAT_AGENT_EVENT, ORK_CLAIM_CHAT_THREAD_EVENT, orkClaimLkBody } from "./claim-lk-event-types";
 import { loadOrkAgentTitleCatalog } from "./agents-catalog";
 import { resolveOrkAgentTitle } from "./stage-catalog";
-import { claimChatThreadsTableExists } from "./claim-chat-schema";
+import { claimChatThreadIdColumnExists, claimChatThreadsTableExists } from "./claim-chat-schema";
 import { assertClaimChatB24Link } from "./claim-chat-b24-link";
 import { markAgentMessagesDelivered } from "./claim-chat-thread-ops";
 
@@ -92,10 +92,13 @@ export async function listClaimChatMessages(
     created_at: string;
   }>
 > {
-  if (!(await claimChatThreadsTableExists(db))) {
+  const threadsReady = await claimChatThreadsTableExists(db);
+  const threadColReady = threadsReady ? await claimChatThreadIdColumnExists(db) : false;
+  if (!threadsReady || !threadColReady) {
     const params: unknown[] = [claimId];
     let sql = `SELECT id, stage, author_kind, author_name, author_role_label, agent_code, text, created_at
-                 FROM ork_claim_chat_messages WHERE claim_id = $1::uuid`;
+                 FROM ork_claim_chat_messages WHERE claim_id = $1::uuid
+                   AND COALESCE(message_kind, 'user') <> 'system'`;
     if (afterId > 0) {
       params.push(afterId);
       sql += ` AND id > $${params.length}`;
@@ -115,7 +118,9 @@ export async function listClaimChatMessages(
     }));
   }
   const tid = threadId ?? (await ensureCommonThread(db, claimId));
-  const rows = await listMessagesForThread(db, tid, { afterId, limit: 500 });
+  const rows = (await listMessagesForThread(db, tid, { afterId, limit: 500 })).filter(
+    (row) => row.message_kind !== "system",
+  );
   const mapped = rows.map((row) => ({
     id: Number(row.id),
     stage: String(row.stage),

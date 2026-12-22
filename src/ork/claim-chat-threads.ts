@@ -27,6 +27,7 @@ import {
 import { loadClaimAgentQuestionForCard } from "./agent-questions-lk";
 import { loadOrkClaimsList } from "./claims-list";
 import { buildClaimWaitingOn } from "./claim-stage-scale";
+import { claimChatThreadIdColumnExists, claimChatThreadsTableExists } from "./claim-chat-schema";
 
 type Db = Pool | PoolClient;
 
@@ -40,16 +41,20 @@ function humanRoleLabel(actor: OrkActor): string {
 }
 
 export async function ensureCommonThread(db: Db, claimId: string): Promise<number> {
+  const inserted = await db.query<{ id: string }>(
+    `INSERT INTO ork_claim_chat_threads (claim_id, kind)
+     VALUES ($1::uuid, 'common')
+     ON CONFLICT (claim_id) WHERE (kind = 'common') DO NOTHING
+     RETURNING id::text`,
+    [claimId],
+  );
+  if (inserted.rows[0]) return Number(inserted.rows[0].id);
   const existing = await db.query<{ id: string }>(
     `SELECT id::text FROM ork_claim_chat_threads WHERE claim_id = $1::uuid AND kind = 'common' LIMIT 1`,
     [claimId],
   );
-  if (existing.rows[0]) return Number(existing.rows[0].id);
-  const ins = await db.query<{ id: string }>(
-    `INSERT INTO ork_claim_chat_threads (claim_id, kind) VALUES ($1::uuid, 'common') RETURNING id::text`,
-    [claimId],
-  );
-  return Number(ins.rows[0]!.id);
+  if (!existing.rows[0]) throw new OrkError(500, "INTERNAL", "Не удалось открыть общую переписку.");
+  return Number(existing.rows[0].id);
 }
 
 export async function ensureDmThread(
@@ -102,7 +107,7 @@ export async function listMessagesForThread(
   threadId: number,
   opts: { afterId?: number; beforeId?: number; limit?: number },
 ): Promise<Array<Record<string, unknown>>> {
-  const limit = Math.min(Math.max(opts.limit ?? 50, 1), 50);
+  const limit = Math.min(Math.max(opts.limit ?? 50, 1), 500);
   const params: unknown[] = [threadId];
   let sql = `SELECT id, claim_id::text, thread_id, stage, author_kind, author_user_id::text, author_name,
                     author_role_label, agent_code, reply_to_id, text, message_kind, b24_link, created_at
@@ -429,6 +434,28 @@ async function notifyHumansAboutMessage(
   }
 }
 
+export async function resolveAgentChatThreadForClaim(
+  db: Db,
+  claimId: string,
+  threadId: number | null,
+  agentCode: string,
+): Promise<number> {
+  const code = agentCode.trim();
+  if (!code) throw new OrkError(422, "VALIDATION_ERROR", "agent_code обязателен.");
+  const threadsReady = await claimChatThreadsTableExists(db);
+  const colReady = threadsReady ? await claimChatThreadIdColumnExists(db) : false;
+  if (!threadsReady || !colReady) {
+    throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
+  }
+  let tid = threadId && threadId > 0 ? threadId : await ensureCommonThread(db, claimId);
+  const thread = await loadThreadOr404(db, tid, claimId);
+  if (thread.deleted_at) throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
+  if (!(await agentMayWriteInThread(db, thread, claimId, code))) {
+    throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
+  }
+  return tid;
+}
+
 export async function agentMayWriteInThread(
   db: Db,
   thread: ClaimChatThreadRow,
@@ -450,7 +477,12 @@ export async function agentMayWriteInThread(
 export async function computeCommonAgentsForClaim(
   db: Db,
   claimId: string,
-  claim: { current_agent_code: string | null; agent_blocks: unknown },
+  claim: {
+    current_agent_code: string | null;
+    agent_blocks: unknown;
+    stage?: string | null;
+    category?: string | null;
+  },
 ) {
   const blocks: string[] = [];
   if (Array.isArray(claim.agent_blocks)) {
@@ -461,10 +493,15 @@ export async function computeCommonAgentsForClaim(
     }
   }
   const chatted = await db.query<{ agent_code: string }>(
-    `SELECT DISTINCT agent_code FROM ork_claim_chat_messages
-      WHERE claim_id = $1::uuid AND author_kind = 'agent' AND agent_code IS NOT NULL`,
+    `SELECT DISTINCT m.agent_code FROM ork_claim_chat_messages m
+      JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind = 'common' AND t.deleted_at IS NULL
+     WHERE m.claim_id = $1::uuid AND m.author_kind = 'agent' AND m.agent_code IS NOT NULL`,
     [claimId],
   );
+  const effectiveCurrent =
+    (claim.current_agent_code && String(claim.current_agent_code).trim()) ||
+    defaultAgentCodeForStage(claim.stage ?? null, claim.category ?? null) ||
+    "coordinator";
   const threadId = await ensureCommonThread(db, claimId);
   const manual = await db.query<{ agent_code: string }>(
     `SELECT agent_code FROM ork_claim_chat_thread_members
@@ -472,7 +509,7 @@ export async function computeCommonAgentsForClaim(
     [threadId],
   );
   return mergeCommonAgents({
-    current_agent_code: claim.current_agent_code,
+    current_agent_code: effectiveCurrent,
     block_agents: blocks,
     chat_agents: chatted.rows.map((r) => r.agent_code),
     manual_agents: manual.rows.map((r) => r.agent_code),
@@ -747,36 +784,62 @@ export async function getThreadFeedForLk(
       oldest_id: oldestId,
     };
   }
-  const events = await pool.query(
-    `SELECT id::text, kind, created_at, payload, agent_code, actor_name AS title
-       FROM ork_claim_events WHERE claim_id = $1::uuid ORDER BY created_at ASC LIMIT 500`,
-    [claimId],
-  );
-  const openQuestion = await loadClaimAgentQuestionForCard(pool, claimId, claim.stage, actor);
+  const incremental = Boolean(opts.afterId && opts.afterId > 0);
+  const events = incremental
+    ? { rows: [] as Array<Record<string, unknown>> }
+    : await pool.query(
+        `SELECT id::text, kind, created_at, payload, agent_code, actor_label AS title, text
+           FROM ork_claim_events WHERE claim_id = $1::uuid ORDER BY created_at ASC LIMIT 500`,
+        [claimId],
+      );
+  const openQuestion = incremental ? null : await loadClaimAgentQuestionForCard(pool, claimId, claim.stage, actor);
   const catalog = await loadOrkAgentTitleCatalog(pool);
   const feed = buildCommonFeed({
     messages: enriched,
     events: events.rows.map((e) => ({
-      id: e.id,
-      kind: e.kind,
+      id: String(e.id),
+      kind: String(e.kind),
       created_at: e.created_at instanceof Date ? e.created_at.toISOString() : String(e.created_at),
       payload: e.payload,
-      agent_code: e.agent_code,
-      title: e.title,
+      agent_code: e.agent_code ? String(e.agent_code) : null,
+      title: e.title ? String(e.title) : undefined,
+      text: typeof e.text === "string" ? e.text : undefined,
     })),
     agentBlocks: (Array.isArray(claim.agent_blocks) ? claim.agent_blocks : []) as never[],
     stageTitle: orkStageTitle,
     agentTitle: (code: string | null | undefined) => resolveOrkAgentTitle(code ?? "", catalog) ?? "",
     openQuestion,
+    includeMeta: !incremental,
   });
   const view = opts.view ?? "important";
   const items = filterCommonFeedView(feed.items, view);
-  const waitingOn = buildClaimWaitingOn({
+  const qSnap =
+    openQuestion && openQuestion.status === "open"
+      ? {
+          addressee_name: String((openQuestion.addressee as { name?: string })?.name ?? ""),
+          escalate_at:
+            typeof openQuestion.escalate_at === "string" ? openQuestion.escalate_at : null,
+        }
+      : null;
+  let waitingOn = buildClaimWaitingOn({
     closedAt: claim.closed_at,
     agentTitle: resolveOrkAgentTitle(claim.current_agent_code, catalog),
     slaDueAt: null,
+    agentQuestion: qSnap,
     approvals: [],
   });
+  if (waitingOn.kind === "agent_question" && openQuestion) {
+    const addrId = String((openQuestion.addressee as { user_id?: string })?.user_id ?? "");
+    const label =
+      addrId === actor.userId
+        ? "за вами"
+        : waitingOn.label
+          ? `за ${waitingOn.label}`
+          : "за адресатом";
+    waitingOn = { ...waitingOn, label };
+  } else if (waitingOn.kind === "agent" && qSnap) {
+    waitingOn = { kind: "agent_question", label: "за вами", due_at: waitingOn.due_at };
+  }
   const memberCount = await pool.query<{ n: string }>(
     `SELECT COUNT(*)::text AS n FROM ork_claim_chat_thread_members WHERE thread_id = $1 AND removed_at IS NULL`,
     [threadId],

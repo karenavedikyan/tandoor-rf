@@ -84,6 +84,42 @@ describe("ork claim chats integration", { concurrency: false }, () => {
     await db.end();
   });
 
+  it("common group feed loads important and all views", async () => {
+    const claimId = "00000000-0000-4000-8000-000000000207";
+    await db.query(
+      `INSERT INTO ork_claims (id, claim_no, client_name, b24_task_id, stage, test_mode, current_agent_code, responsible_user_id)
+       VALUES ($1::uuid, '207', 'Клиент', 900207, 'P1', true, 'coordinator', $2::uuid)`,
+      [claimId, executorId],
+    );
+    const commonId = await ensureCommonThread(db, claimId);
+    await db.query(
+      `INSERT INTO ork_claim_chat_messages (claim_id, thread_id, stage, author_kind, author_name, author_role_label, text, message_kind)
+       VALUES ($1::uuid, $2, 'P1', 'human', 'Исполнитель', 'исполнитель ОРК', 'вопрос человека', 'user')`,
+      [claimId, commonId],
+    );
+    await db.query(
+      `INSERT INTO ork_claim_chat_messages (claim_id, thread_id, stage, author_kind, author_name, author_role_label, agent_code, text, message_kind)
+       VALUES ($1::uuid, $2, 'P1', 'agent', 'Координатор', 'агент', 'coordinator', 'ответ агента', 'user')`,
+      [claimId, commonId],
+    );
+    await db.query(
+      `INSERT INTO ork_claim_events (claim_id, kind, actor_label, text, payload)
+       VALUES ($1::uuid, 'comment', 'Система', 'Строка журнала', '{}'::jsonb)`,
+      [claimId],
+    );
+    for (const view of ["important", "all"] as const) {
+      const r = await lk("get", `/claim-chats/claims/${claimId}/threads/${commonId}/messages?view=${view}`, "exec");
+      assert.equal(r.status, 200, `view=${view}`);
+      assert.ok(Array.isArray(r.body.items), `view=${view}`);
+      const texts = (r.body.items as Array<{ kind: string; message?: { text?: string }; journal?: { text?: string } }>)
+        .map((i) => (i.kind === "journal" ? i.journal?.text : i.message?.text))
+        .filter(Boolean);
+      assert.ok(texts.includes("ответ агента"), `agent reply visible view=${view}`);
+      assert.ok(texts.includes("вопрос человека"), `human msg view=${view}`);
+      if (view === "all") assert.ok(texts.includes("Строка журнала") || r.body.items.some((i) => i.kind === "journal"));
+    }
+  });
+
   it("legacy chat route uses common thread", async () => {
     const claimId = "00000000-0000-4000-8000-000000000201";
     await db.query(

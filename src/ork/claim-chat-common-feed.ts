@@ -22,19 +22,41 @@ const JOURNAL_KINDS = new Set([
   "approval_requested_human",
   "agent_question_created",
   "agent_question_answered",
-  "claim_upsert",
+  "expert_requested",
+  "expert_answered",
+  "draft_handed_off",
+  "draft_handoff_returned",
 ]);
 
 function journalImportant(kind: string): boolean {
   return kind !== "agent_log";
 }
 
-function stageFromPayload(payload: unknown): { stage?: string; agent?: string } {
+function stageFromPayload(payload: unknown): { stage?: string; agent?: string; from?: string } {
   if (!payload || typeof payload !== "object") return {};
   const p = payload as Record<string, unknown>;
-  const stage = typeof p.stage === "string" ? p.stage : typeof p.to_stage === "string" ? p.to_stage : undefined;
+  const stage =
+    typeof p.stage === "string"
+      ? p.stage
+      : typeof p.to_stage === "string"
+        ? p.to_stage
+        : undefined;
+  const from =
+    typeof p.from_stage === "string"
+      ? p.from_stage
+      : typeof p.previous_stage === "string"
+        ? p.previous_stage
+        : undefined;
   const agent = typeof p.agent_code === "string" ? p.agent_code : typeof p.agent === "string" ? p.agent : undefined;
-  return { stage, agent };
+  return { stage, agent, from };
+}
+
+function eventText(e: { text?: string; payload: unknown }): string {
+  if (typeof e.text === "string" && e.text.trim()) return e.text.trim();
+  const p = e.payload && typeof e.payload === "object" ? (e.payload as Record<string, unknown>) : {};
+  if (typeof p.text === "string" && p.text.trim()) return p.text.trim();
+  if (typeof p.body === "string" && p.body.trim()) return p.body.trim();
+  return "";
 }
 
 export function buildCommonFeed(input: {
@@ -46,12 +68,15 @@ export function buildCommonFeed(input: {
     payload: unknown;
     agent_code: string | null;
     title?: string;
+    text?: string;
   }>;
   agentBlocks: Array<{ agent?: string; text?: string; updated_at?: string; title?: string }>;
   stageTitle: (stage: string | null | undefined) => string;
   agentTitle: (code: string | null | undefined) => string;
   openQuestion: Record<string, unknown> | null;
+  includeMeta?: boolean;
 }): { items: CommonFeedItem[]; counts: { all: number; important: number } } {
+  const includeMeta = input.includeMeta !== false;
   const items: CommonFeedItem[] = [];
   let sortSeq = 0;
   const push = (item: Omit<CommonFeedItem, "sort_id">) => {
@@ -59,75 +84,76 @@ export function buildCommonFeed(input: {
   };
 
   for (const m of input.messages) {
-    const id = Number(m.id);
+    if (m.message_kind === "system") continue;
     push({
       kind: "message",
       at: String(m.created_at ?? ""),
-      important: m.message_kind === "system" || m.author_kind === "human",
+      important:
+        m.author_kind === "human" || m.author_kind === "agent" || m.message_kind === "user",
       message: m,
     });
-    if (Number.isFinite(id)) {
-      /* tie-breaker uses message id */
-    }
   }
 
-  for (const e of input.events) {
-    if (!JOURNAL_KINDS.has(e.kind)) continue;
-    if (e.kind === "claim_upsert" || e.kind === "claim_stage_human") {
-      const { stage, agent } = stageFromPayload(e.payload);
+  if (includeMeta) {
+    let lastDividerStage: string | null = null;
+    for (const e of input.events) {
+      if (e.kind === "claim_upsert" || e.kind === "claim_stage_human") {
+        const { stage, agent, from } = stageFromPayload(e.payload);
+        const next = stage ?? "";
+        if (e.kind === "claim_upsert" && (!next || next === (from ?? lastDividerStage))) continue;
+        if (next === lastDividerStage && e.kind === "claim_upsert") continue;
+        lastDividerStage = next || lastDividerStage;
+        push({
+          kind: "stage_divider",
+          at: e.created_at,
+          important: true,
+          divider: {
+            stage: next,
+            stage_title: input.stageTitle(next),
+            agent_title: agent ? input.agentTitle(agent) : e.agent_code ? input.agentTitle(e.agent_code) : null,
+          },
+        });
+        continue;
+      }
+      if (!JOURNAL_KINDS.has(e.kind)) continue;
+      const text = eventText(e);
+      if (!text && e.kind !== "agent_question_answered") continue;
       push({
-        kind: "stage_divider",
+        kind: "journal",
         at: e.created_at,
-        important: true,
-        divider: {
-          stage: stage ?? "",
-          stage_title: input.stageTitle(stage),
-          agent_title: agent ? input.agentTitle(agent) : e.agent_code ? input.agentTitle(e.agent_code) : null,
+        important: journalImportant(e.kind),
+        journal: {
+          event_kind: e.kind,
+          title: e.title ?? e.kind,
+          text,
+          event_id: e.id,
         },
       });
-      continue;
     }
-    const text =
-      typeof (e.payload as { text?: string })?.text === "string"
-        ? String((e.payload as { text: string }).text)
-        : typeof (e.payload as { body?: string })?.body === "string"
-          ? String((e.payload as { body: string }).body)
-          : "";
-    push({
-      kind: "journal",
-      at: e.created_at,
-      important: journalImportant(e.kind),
-      journal: {
-        event_kind: e.kind,
-        title: e.title ?? e.kind,
-        text,
-        event_id: e.id,
-      },
-    });
-  }
 
-  for (const b of input.agentBlocks) {
-    if (!b.text?.trim()) continue;
-    push({
-      kind: "journal",
-      at: b.updated_at ?? "",
-      important: false,
-      journal: {
-        event_kind: "agent_block",
-        title: b.title?.trim() || input.agentTitle(b.agent ?? null),
-        text: String(b.text).trim(),
-        event_id: `block:${b.agent ?? "?"}`,
-      },
-    });
-  }
+    for (const b of input.agentBlocks) {
+      if (!b.text?.trim()) continue;
+      push({
+        kind: "journal",
+        at: b.updated_at ?? "",
+        important: false,
+        journal: {
+          event_kind: "agent_block",
+          title: b.title?.trim() || input.agentTitle(b.agent ?? null),
+          text: String(b.text).trim(),
+          event_id: `block:${b.agent ?? "?"}`,
+        },
+      });
+    }
 
-  if (input.openQuestion) {
-    push({
-      kind: "agent_question",
-      at: String(input.openQuestion.created_at ?? ""),
-      important: true,
-      agent_question: input.openQuestion,
-    });
+    if (input.openQuestion) {
+      push({
+        kind: "agent_question",
+        at: String(input.openQuestion.created_at ?? ""),
+        important: true,
+        agent_question: input.openQuestion,
+      });
+    }
   }
 
   items.sort((a, b) => {

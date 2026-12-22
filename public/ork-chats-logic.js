@@ -82,6 +82,7 @@
   }
 
   function preserveDraftBeforePaint(st) {
+    if (st.lockDraft) return st.draft || "";
     var el = document.getElementById("oc-draft");
     if (el) st.draft = el.value;
     return st.draft;

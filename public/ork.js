@@ -5111,14 +5111,6 @@
           });
       });
     }
-    if (claimSectionOpen.chat) {
-      if (!data.chat_messages || claimChatLoadedFor !== c.id) loadChatInitial();
-      else paintChatPanel();
-      claimChatPollTimer = setInterval(function () {
-        if (document.visibilityState !== "visible" || !claimSectionOpen.chat) return;
-        pollChatAppend();
-      }, 12000);
-    }
     function uploadAttachment(file, statusEl) {
       if (statusEl) statusEl.textContent = "Загрузка…";
       return fetch(window.location.origin + "/api/ork/claims/" + encodeURIComponent(c.id) + "/attachments", {
@@ -6771,7 +6763,7 @@
     } else {
       body = '<div class="ork-claim-layout ork-claim-layout--manager">' + managerViewCard(mv, data) + "</div>";
     }
-    var agentWorkBelowNow = renderAgentWorkBlock(data);
+    var agentWorkBelowNow = showFull ? "" : renderAgentWorkBlock(data);
     var lcModal = claimLifecycleModal && window.OrkClaimLifecycleUi
       ? window.OrkClaimLifecycleUi.renderModalHtml(esc, claimLifecycleModal, meCache)
       : "";

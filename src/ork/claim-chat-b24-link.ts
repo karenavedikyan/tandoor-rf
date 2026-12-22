@@ -13,7 +13,10 @@ function portalHost(): string | null {
   }
 }
 
-export function assertClaimChatB24Link(link: string | null | undefined): string | null {
+export function assertClaimChatB24Link(
+  link: string | null | undefined,
+  opts?: { b24TaskId?: number | null },
+): string | null {
   if (link === undefined || link === null) return null;
   const trimmed = String(link).trim();
   if (!trimmed) return null;
@@ -23,9 +26,19 @@ export function assertClaimChatB24Link(link: string | null | undefined): string 
   } catch {
     throw new OrkError(422, "VALIDATION_ERROR", "Некорректная ссылка b24_link.");
   }
+  if (url.protocol !== "https:") {
+    throw new OrkError(422, "VALIDATION_ERROR", "Ссылка b24_link должна быть https.");
+  }
   const host = portalHost();
-  if (host && url.host.toLowerCase() !== host) {
+  if (!host || url.host.toLowerCase() !== host) {
     throw new OrkError(422, "VALIDATION_ERROR", "Ссылка должна вести на портал задачи Битрикс24.");
+  }
+  if (opts?.b24TaskId != null && opts.b24TaskId > 0) {
+    const task = String(opts.b24TaskId);
+    const path = `${url.pathname}${url.search}`;
+    if (!path.includes(task)) {
+      throw new OrkError(422, "VALIDATION_ERROR", "Ссылка должна открывать задачу этой рекламации в Битрикс24.");
+    }
   }
   return trimmed;
 }
