@@ -211,6 +211,30 @@ describe("admin tasks messenger buttons", { concurrency: false }, () => {
     assert.equal(maxCalls.filter((c) => c.kind === "answer").at(-1)?.text, "Дело уже закрыто");
   });
 
+  it("edits messenger message after LK action", async () => {
+    const db = getPool()!;
+    maxCalls.length = 0;
+    const questionId = randomUUID();
+    await db.query(
+      `INSERT INTO kb_questions (id, kind, title, variant_a, state)
+       VALUES ($1::uuid, 'conflict', 'Из ЛК', $2::jsonb, 'open')`,
+      [questionId, JSON.stringify({ who: "а", text: "Текст" })],
+    );
+    const taskId = await openAdminTask(db, "kb_question", questionId, "Из ЛК", "Шаг", "/kb/review", "kb");
+    assert.ok(taskId);
+    await flushAdminMaxOutbox();
+    const sent = maxCalls.filter((c) => c.kind === "send").at(-1)!;
+    const res = await request(app)
+      .post(`/api/admin/tasks/${taskId}/actions/reject`)
+      .set(headers(adminCookie))
+      .send({});
+    assert.equal(res.status, 200);
+    assert.equal(res.body.result_text, "Отклонено");
+    const edit = maxCalls.find((c) => c.kind === "edit" && c.messageId === sent.messageId);
+    assert.ok(edit);
+    assert.match(edit!.text, /Решено: Отклонено/);
+  });
+
   it("closed ork_review messenger button returns Дело уже закрыто", async () => {
     const db = getPool()!;
     const b24TaskId = 905399;

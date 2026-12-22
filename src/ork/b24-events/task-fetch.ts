@@ -1,5 +1,5 @@
 import { buildTaskPortalUrl } from "../../bitrix24/tasks/portal-url";
-import { loadedBitrixConfig, orkB24CallWithRetries, notifyB24ReadFailure } from "./b24-read";
+import { loadedBitrixConfig, orkB24Call, orkB24CallWithRetries, notifyB24ReadFailure } from "./b24-read";
 
 function readField(record: Record<string, unknown>, keys: string[]): unknown {
   for (const key of keys) {
@@ -69,10 +69,11 @@ export async function fetchB24Task(
   db: Db,
   taskId: number,
   claimId?: string | null,
-  opts?: { failureMode?: FetchB24TaskFailureMode },
+  opts?: { failureMode?: FetchB24TaskFailureMode; singleAttempt?: boolean },
 ): Promise<FetchedB24Task | null> {
   const failureMode = opts?.failureMode ?? "notify";
-  const res = await orkB24CallWithRetries("tasks.task.get", {
+  const b24Call = opts?.singleAttempt ? orkB24Call : orkB24CallWithRetries;
+  const res = await b24Call("tasks.task.get", {
     taskId,
     select: ["ID", "TITLE", "RESPONSIBLE_ID", "CREATED_DATE", "DESCRIPTION", "CREATED_BY", "UF_CRM_TASK", "UF_TASK_WEBDAV_FILES"],
   });
