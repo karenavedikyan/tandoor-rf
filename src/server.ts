@@ -48,6 +48,7 @@ import { createMcpRouter } from "./mcp/router";
 import { createOrkAgentApiRouter } from "./ork/agent-api-router";
 import { createOrkB24EventsRouter } from "./ork/b24-events/router";
 import { createOrkLkRouter } from "./ork/lk-router";
+import { orkClaimAttachmentUploadHandler } from "./ork/claim-attachments";
 import { createNotificationsRouter } from "./notifications/router";
 import { createKbAgentApiRouter } from "./kb/agent-api-router";
 import { createKbLkRouter, kbFileUploadHandler } from "./kb/lk-router";
@@ -228,6 +229,19 @@ export function createApp(options: { recoveryDelivery?: RecoveryDelivery } = {})
   app.use("/api/ork/agent", orkAgentApiRouter);
   app.use("/api/kb/agent", createKbAgentApiRouter());
   app.use("/api/mcp", createMcpRouter());
+
+  app.post(
+    "/api/ork/claims/:id/attachments",
+    express.raw({ type: "*/*", limit: "21mb" }),
+    requireDatabaseReady,
+    requireAuth,
+    attachAccessContext,
+    blockPreviewWrites,
+    csrfOriginProtection,
+    (req, res, next) => {
+      void orkClaimAttachmentUploadHandler(req, res).catch(next);
+    },
+  );
 
   app.use(express.json({ limit: JSON_BODY_LIMIT }));
 

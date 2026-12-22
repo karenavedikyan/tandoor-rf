@@ -54,6 +54,35 @@ export async function notifyClaimLkFeedEventToUser(
   });
 }
 
+/** Колокольчик ЛК без доставки в Telegram/MAX (чат с агентом и др.). */
+export async function notifyClaimLkBellOnlyToUser(
+  client: PoolClient,
+  input: {
+    recipientUserId: string;
+    claimId: string;
+    title: string;
+    actorUserId: string | null;
+    idempotencyKey: string;
+    eventType: string;
+    body?: string;
+  },
+): Promise<void> {
+  if (input.actorUserId && input.recipientUserId === input.actorUserId) return;
+  await client.query(
+    `INSERT INTO tt_lk_notifications (user_id, transfer_id, claim_id, event_type, title, body, idempotency_key)
+     VALUES ($1::uuid, NULL, $2::uuid, $3, $4, $5, $6)
+     ON CONFLICT (idempotency_key) DO NOTHING`,
+    [
+      input.recipientUserId,
+      input.claimId,
+      input.eventType,
+      input.title,
+      input.body ?? "",
+      input.idempotencyKey,
+    ],
+  );
+}
+
 export async function notifyApprovalDecidedForRequester(
   client: PoolClient,
   input: {

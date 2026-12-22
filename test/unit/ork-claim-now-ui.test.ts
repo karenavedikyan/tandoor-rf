@@ -205,6 +205,23 @@ describe("ork claim now ui", () => {
     assert.equal(ui.formatClaimPageTitle("1058097", "   "), "№1058097");
   });
 
+  it("waiting client headline on P1", () => {
+    const pres = ui.resolveNowPresentation({
+      lifecycleMode: "active",
+      claim: { stage: "P1" },
+      stageScale: [
+        { code: "P1", kind: "main", state: "current", title: "Приём" },
+        { code: "P2", kind: "main", state: "upcoming", title: "Классификация" },
+      ],
+      waitingOn: { kind: "client", label: "клиент", note: "ждём документы" },
+      formatDayShort: () => "11.12",
+      formatTimeShort: () => "12:00",
+      draftLabelForKind: () => "",
+    });
+    assert.equal(pres.headline, "Ждём: клиент");
+    assert.equal(pres.state, "wait_client");
+  });
+
   it("expertTurnForViewer", () => {
     assert.equal(
       ui.expertTurnForViewer({

@@ -20,6 +20,7 @@ import { withTx, loadOrkSettings, secondApproverReasons } from "./service";
 import { EFFECTIVE_USER_B24_SQL } from "../shared/b24-user-id";
 import type { OrkActor } from "./access";
 import { assertClaimHumanMutationAllowed } from "./claim-lifecycle";
+import { assertIntakeCompleteForStageLeave } from "./claim-intake-guard";
 
 export { syncDraftDecisionsAfterAgentDrafts } from "./claim-draft-state";
 
@@ -213,6 +214,9 @@ export async function patchClaimStageByHuman(
     if (stage !== null && row.stage === stage && !otherChanges.length) {
       return { message: "Этап не изменился", outboxId: null, unchangedStage: true };
     }
+    if (stage !== null && row.stage !== stage) {
+      await assertIntakeCompleteForStageLeave(db, claimId, row.stage, stage);
+    }
     const setParts: string[] = [];
     const values: unknown[] = [claimId];
     let n = 2;
@@ -220,6 +224,7 @@ export async function patchClaimStageByHuman(
     if (stage !== null && row.stage !== stage) {
       setParts.push(
         `stage=$${n}`,
+        `waiting_client = NULL`,
         `closed_at = CASE WHEN $${n} = 'P7' THEN COALESCE(closed_at, NOW()) WHEN closed_at IS NOT NULL AND $${n} <> 'P7' THEN NULL ELSE closed_at END`,
       );
       values.push(stage);

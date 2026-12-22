@@ -172,6 +172,7 @@ async function kbDraftContext(pool: Db, row: AdminTaskRow): Promise<AdminTaskCon
 
 function orkReviewCauseFromEligibility(eligibility: B24AutoClaimEligibility): string {
   if (eligibility.eligible) {
+    if (eligibility.mode === "coordinator") return "Ответственный — координатор (приём претензий)";
     return "Задача похожа на претензию, исполнитель из штата ОРК";
   }
   if (eligibility.reason === "executor_not_staff") {

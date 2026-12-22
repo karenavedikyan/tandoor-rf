@@ -7,6 +7,8 @@ import {
 import { textContainsOrkPublicationTag } from "../bitrix24/claims/ork-parser";
 import { ORK_EXPERT_CATEGORY_CODES, ORK_ROLES, type OrkRole } from "./format";
 import { isKnownOrkAgentCode, isKnownOrkClaimStage } from "./stage-catalog";
+import { isIntakeFieldKey, type WaitingClient } from "./claim-intake";
+import { OrkError } from "./errors";
 
 export class OrkValidationError extends Error {
   constructor(message: string) {
@@ -120,6 +122,8 @@ export type ClaimInput = {
     defect_reason: string;
     organization: string;
     client_requirement: string;
+    client_contact: string;
+    defect: string;
     media: Array<{ name: string; url: string }>;
   };
   category: string | null;
@@ -154,6 +158,13 @@ export type ClaimInput = {
   clientExtPatch: ClaimClientExtPatch;
   /** Keys present in body.fields (partial merge on update). */
   fieldsTouched: Set<string>;
+  intakeFlagsReplace: boolean;
+  intakeFlags: Record<string, { note: string }>;
+  waitingClientSet: boolean;
+  waitingClient: WaitingClient | null;
+  clientBodyPresent: boolean;
+  managerBodyPresent: boolean;
+  categoryBodyPresent: boolean;
 };
 
 const AGENT_KEYS = /^[a-z_]{2,32}$/;
@@ -166,8 +177,10 @@ export function parseClaimInput(pathTaskId: string, body: unknown): ClaimInput {
   if (body.b24_task_id !== undefined && parseB24Id(body.b24_task_id, "b24_task_id") !== b24TaskId) {
     throw new OrkValidationError("b24_task_id в теле не совпадает с адресом.");
   }
-  const client = isObj(body.client) ? body.client : {};
-  const manager = isObj(body.manager) ? body.manager : {};
+  const clientBodyPresent = isObj(body.client);
+  const managerBodyPresent = isObj(body.manager);
+  const client: Record<string, unknown> = clientBodyPresent ? (body.client as Record<string, unknown>) : {};
+  const manager: Record<string, unknown> = managerBodyPresent ? (body.manager as Record<string, unknown>) : {};
   const fields = isObj(body.fields) ? body.fields : {};
   const fieldsTouched = new Set(Object.keys(fields));
   let agentMetaPatch: ClaimAgentMetaPatch = {};
@@ -278,6 +291,33 @@ export function parseClaimInput(pathTaskId: string, body: unknown): ClaimInput {
   if (type && !["defect", "mechanical", "unclear", "shortage"].includes(type)) {
     throw new OrkValidationError("type: defect | mechanical | unclear | shortage.");
   }
+  let intakeFlagsReplace = false;
+  let intakeFlags: Record<string, { note: string }> = {};
+  if (body.intake_flags !== undefined) {
+    intakeFlagsReplace = true;
+    if (!isObj(body.intake_flags)) throw new OrkValidationError("intake_flags: объект.");
+    for (const [key, val] of Object.entries(body.intake_flags)) {
+      if (!isIntakeFieldKey(key)) throw new OrkError(400, "VALIDATION_ERROR", `intake_flags: неизвестный ключ ${key}.`);
+      if (!isObj(val)) throw new OrkValidationError(`intake_flags.${key}: объект.`);
+      intakeFlags[key] = { note: str(val.note, `intake_flags.${key}.note`, 200) };
+    }
+  }
+  let waitingClientSet = false;
+  let waitingClient: WaitingClient | null = null;
+  if (body.waiting_client !== undefined) {
+    waitingClientSet = true;
+    if (body.waiting_client === null) {
+      waitingClient = null;
+    } else if (isObj(body.waiting_client)) {
+      waitingClient = {
+        since_at: dateTime(body.waiting_client.since_at, "waiting_client.since_at") ?? new Date().toISOString(),
+        note: str(body.waiting_client.note, "waiting_client.note", 300, { required: false }),
+      };
+    } else {
+      throw new OrkValidationError("waiting_client: объект или null.");
+    }
+  }
+
   return {
     b24TaskId,
     claimNo: str(body.claim_no, "claim_no", 64, { required: true }),
@@ -301,8 +341,10 @@ export function parseClaimInput(pathTaskId: string, body: unknown): ClaimInput {
       product: str(fields.product, "fields.product", 500),
       qty,
       defect_reason: str(fields.defect_reason, "fields.defect_reason", 5000),
+      defect: str(fields.defect, "fields.defect", 5000),
       organization: str(fields.organization, "fields.organization", 300),
       client_requirement: str(fields.client_requirement, "fields.client_requirement", 2000),
+      client_contact: str(fields.client_contact, "fields.client_contact", 300),
       media,
     },
     category,
@@ -325,6 +367,13 @@ export function parseClaimInput(pathTaskId: string, body: unknown): ClaimInput {
     agentMetaPatch,
     clientExtPatch,
     fieldsTouched,
+    intakeFlagsReplace,
+    intakeFlags,
+    waitingClientSet,
+    waitingClient,
+    clientBodyPresent,
+    managerBodyPresent,
+    categoryBodyPresent: body.category !== undefined,
   };
 }
 

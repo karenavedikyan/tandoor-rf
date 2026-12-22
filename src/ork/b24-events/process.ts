@@ -8,9 +8,13 @@ import type { ParsedB24Webhook } from "./parse";
 import { buildDedupKey, titleHasPretensionMarker } from "./parse";
 import { fetchB24Task } from "./task-fetch";
 import { fetchB24TaskComment } from "./comments";
-import { isOrkStaffB24Responsible, type OrkStaffB24Member } from "./staff";
+import { isOrkStaffB24Responsible } from "./staff";
 import type { FetchedB24Task } from "./task-fetch";
-import { loadAgentB24UserId } from "./settings";
+import { loadIntakeCoordinatorB24UserId, isOrkAgentB24User } from "../agents-b24-catalog";
+import type { B24AutoClaimEligibility } from "./review-eligibility";
+import { computeClaimIntake } from "../claim-intake";
+import { loadClaimIntakeSource } from "../claim-intake-load";
+import { insertB24ClaimAttachments, backfillTaskAttachmentsIfNeeded } from "../claim-attachments";
 
 export async function tryClaimInboundDedup(pool: Pool, parsed: ParsedB24Webhook): Promise<boolean> {
   const key = buildDedupKey(parsed);
@@ -68,6 +72,22 @@ export async function processB24TaskAdded(pool: Pool, taskId: number): Promise<v
   const existing = await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
   if (existing.rows[0]) return;
 
+  const coordId = await loadIntakeCoordinatorB24UserId(pool);
+  if (coordId && task.responsibleId === coordId) {
+    const result = await createAutoClaimFromB24Task(pool, taskId, task, { eligible: true, mode: "coordinator" });
+    if (result?.outboxId) deliverSoon(pool, result.outboxId);
+    if (result) {
+      await onOrkB24ReviewResolved(pool, taskId);
+      await writeOrkAudit(pool, {
+        channel: "lk",
+        action: "b24.claim_draft_created",
+        target: String(taskId),
+        details: { claim_id: result.claimId, via: "coordinator_responsible" },
+      });
+    }
+    return;
+  }
+
   const staff = task.responsibleId ? await isOrkStaffB24Responsible(pool, task.responsibleId) : null;
   const hasPret = titleHasPretensionMarker(task.title);
   const inStaff = Boolean(staff);
@@ -90,7 +110,7 @@ export async function processB24TaskAdded(pool: Pool, taskId: number): Promise<v
     return;
   }
 
-  const result = await createAutoClaimFromB24Task(pool, taskId, task, staff!);
+  const result = await createAutoClaimFromB24Task(pool, taskId, task, { eligible: true, mode: "staff", staff: staff! });
   if (result?.outboxId) deliverSoon(pool, result.outboxId);
   if (result) {
     await onOrkB24ReviewResolved(pool, taskId);
@@ -105,15 +125,24 @@ export async function processB24TaskAdded(pool: Pool, taskId: number): Promise<v
 
 export type AutoClaimFromB24Result = { claimId: string; outboxId: number | null };
 
+function trimDescription(description: string): { text: string; truncated: boolean } {
+  const max = 20000;
+  if (description.length <= max) return { text: description, truncated: false };
+  return { text: description.slice(0, max), truncated: true };
+}
+
 export async function createAutoClaimFromB24Task(
   pool: Pool,
   taskId: number,
   task: FetchedB24Task,
-  staff: OrkStaffB24Member,
+  eligibility: Extract<B24AutoClaimEligibility, { eligible: true }>,
 ): Promise<AutoClaimFromB24Result | null> {
   const settings = await loadOrkSettings(pool);
   const testMode = settings.globalTestMode;
   const claimNo = String(taskId);
+  const coordinatorMode = eligibility.mode === "coordinator";
+  const staff = eligibility.mode === "staff" ? eligibility.staff : null;
+  const desc = trimDescription(task.description ?? "");
 
   const result = await withTx(pool, async (db) => {
     const dup = await db.query(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
@@ -122,10 +151,10 @@ export async function createAutoClaimFromB24Task(
     const ins = await db.query<{ id: string }>(
       `INSERT INTO ork_claims (
          b24_task_id, claim_no, b24_url, appeal_created_at, client_name, fields, stage,
-         test_mode, lk_source, current_agent_code, responsible_user_id, manager_name, manager_b24_id
+         test_mode, lk_source, current_agent_code, responsible_user_id, manager_name, manager_b24_id, b24_task_title
        ) VALUES (
          $1, $2, $3, COALESCE($4::timestamptz, NOW()), '', '{}'::jsonb, 'P1',
-         $5, 'b24', 'coordinator', $6::uuid, $7, $8
+         $5, 'b24', 'coordinator', $6::uuid, $7, $8, $9
        )
        RETURNING id::text`,
       [
@@ -134,17 +163,34 @@ export async function createAutoClaimFromB24Task(
         task.b24Url,
         task.createdAt,
         testMode,
-        staff.userId,
-        staff.fullName,
-        task.responsibleId,
+        coordinatorMode ? null : staff!.userId,
+        coordinatorMode ? "" : staff!.fullName,
+        coordinatorMode ? null : task.responsibleId,
+        task.title.slice(0, 500),
       ],
     );
     const claimId = ins.rows[0]!.id;
+    if (task.attachments?.length) {
+      await insertB24ClaimAttachments(db, claimId, "b24_task", task.attachments);
+    }
+  const createdByPayload = task.createdById
+      ? { b24_id: task.createdById, name: task.createdByName || "" }
+      : null;
     await db.query(
       `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, payload)
        VALUES ($1::uuid, 'b24_task_added', $2, 'Битрикс24', $3::jsonb)`,
-      [claimId, `Задача Б24 №${taskId}: ${task.title.slice(0, 200)}`, JSON.stringify({ b24_task_id: taskId, title: task.title })],
+      [
+        claimId,
+        `Задача Б24 №${taskId}: ${task.title.slice(0, 200)}`,
+        JSON.stringify({
+          b24_task_id: taskId,
+          title: task.title,
+          description: desc.text.slice(0, 500),
+          created_by: createdByPayload,
+        }),
+      ],
     );
+    const intake = computeClaimIntake(await loadClaimIntakeSource(db, claimId));
     const outboxId = await enqueueAgentEvent(db, buildDeliveryId("b24-task", taskId, "created"), "claim.created", {
       event: "claim.created",
       claim_b24_task_id: taskId,
@@ -154,6 +200,13 @@ export async function createAutoClaimFromB24Task(
       test_mode: testMode,
       source: "b24",
       created_at: toMskIso(new Date()),
+      title: task.title,
+      description: desc.text,
+      description_truncated: desc.truncated,
+      created_by: createdByPayload,
+      crm: task.crm ?? null,
+      attachments: task.attachments ?? [],
+      intake,
     });
     return { claimId, outboxId };
   });
@@ -192,7 +245,7 @@ export async function processB24CommentAdded(pool: Pool, parsed: ParsedB24Webhoo
   const row = claim.rows[0];
   if (!row) return;
 
-  const agentB24 = await loadAgentB24UserId(pool);
+  await backfillTaskAttachmentsIfNeeded(pool, row.id, taskId);
   const { comment, failureCode } = await fetchB24TaskComment(
     pool,
     {
@@ -210,7 +263,7 @@ export async function processB24CommentAdded(pool: Pool, parsed: ParsedB24Webhoo
     return;
   }
   if (comment.isSystem) return;
-  if (agentB24 && comment.authorB24Id === agentB24) return;
+  if (comment.authorB24Id && (await isOrkAgentB24User(pool, comment.authorB24Id))) return;
 
   const dedup = await tryClaimInboundDedup(pool, parsed);
   if (!dedup) return;
@@ -239,7 +292,11 @@ export async function processB24CommentAdded(pool: Pool, parsed: ParsedB24Webhoo
   const timeline = `${comment.authorName || "Б24"}: ${comment.text.slice(0, textLimit)}${attachmentNote}`;
   const attachmentFileIds = comment.attachments.map((a) => a.file_id);
 
+  const source = parsed.viaTaskChat ? "b24_task_chat" : "b24_comment";
   const outboxId = await withTx(pool, async (db) => {
+    if (comment.attachments.length) {
+      await insertB24ClaimAttachments(db, row.id, source, comment.attachments);
+    }
     await db.query(
       `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, payload)
        VALUES ($1::uuid, 'b24_comment', $2, $3, $4::jsonb)`,

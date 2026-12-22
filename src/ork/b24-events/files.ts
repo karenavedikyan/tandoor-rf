@@ -108,7 +108,12 @@ export async function assertB24FileLinkedToTask(
   const claim = await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
   if (!claim.rows[0]) return { ok: false, status: 404 };
   const ids = await listClaimStoredB24AttachmentFileIds(pool, claim.rows[0].id);
-  if (!ids.has(fileId)) return { ok: false, status: 404 };
+  if (ids.has(fileId)) return { ok: true, claimId: claim.rows[0].id };
+  const stored = await pool.query(
+    `SELECT 1 FROM ork_claim_attachments WHERE claim_id = $1::uuid AND b24_file_id = $2::bigint LIMIT 1`,
+    [claim.rows[0].id, fileId],
+  );
+  if (!stored.rows[0]) return { ok: false, status: 404 };
   return { ok: true, claimId: claim.rows[0].id };
 }
 

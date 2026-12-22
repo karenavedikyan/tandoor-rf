@@ -293,16 +293,38 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
       closed_at: Date | null;
       claim_no: string;
       client_name: string;
+      client_phone: string;
+      client_inn: string;
+      manager_name: string;
+      manager_b24_id: number | null;
+      category: string | null;
       test_mode: boolean;
       id: string;
+      intake_flags: unknown;
+      intake_no_data: unknown;
     }>(
-      `SELECT id::text, drafts, draft_decisions, fields, stage, closed_at, claim_no, client_name, test_mode
-         FROM ork_claims WHERE b24_task_id = $1`,
+      `SELECT id::text, drafts, draft_decisions, fields, stage, closed_at, claim_no, client_name, client_inn, client_phone,
+              manager_name, manager_b24_id, category, test_mode, intake_flags, intake_no_data
+         FROM ork_claims WHERE b24_task_id = $1 FOR UPDATE`,
       [input.b24TaskId],
     );
     const priorRow = existing.rows[0];
     const priorStage = priorRow?.stage ?? null;
+    const nextStage = input.stage ?? priorStage;
+    if (priorRow && priorStage === "P1" && nextStage && nextStage !== "P1") {
+      const { assertIntakeCompleteForUpsert } = await import("./claim-upsert-intake");
+      await assertIntakeCompleteForUpsert(db, priorRow.id, input, priorRow);
+    }
     const priorFields = (existing.rows[0]?.fields ?? {}) as Record<string, unknown>;
+    const clientName = input.client.name || priorRow?.client_name || "";
+    const clientInn = input.client.inn || priorRow?.client_inn || "";
+    const clientPhone = input.client.phone || priorRow?.client_phone || "";
+    const managerName = input.manager.name || priorRow?.manager_name || "";
+    const managerB24Id =
+      input.manager.b24Id !== null && input.manager.b24Id !== undefined
+        ? input.manager.b24Id
+        : (priorRow?.manager_b24_id ?? null);
+    const categoryVal = input.category || priorRow?.category || null;
     const mergedInputFields: Record<string, unknown> = { ...priorFields };
     const incoming = input.fields as Record<string, unknown>;
     for (const key of input.fieldsTouched) {
@@ -326,7 +348,7 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
           client_name=EXCLUDED.client_name, client_inn=EXCLUDED.client_inn, client_phone=EXCLUDED.client_phone,
           client_is_top=EXCLUDED.client_is_top, client_is_key=EXCLUDED.client_is_key, manager_name=EXCLUDED.manager_name,
           manager_b24_id=EXCLUDED.manager_b24_id, fields=EXCLUDED.fields, category=EXCLUDED.category,
-          claim_type=EXCLUDED.claim_type, stage=EXCLUDED.stage, sla=EXCLUDED.sla, amount_estimate=EXCLUDED.amount_estimate,
+          claim_type=EXCLUDED.claim_type, stage=COALESCE(EXCLUDED.stage, ork_claims.stage), sla=EXCLUDED.sla, amount_estimate=EXCLUDED.amount_estimate,
           repeat_of=EXCLUDED.repeat_of, agent_blocks=EXCLUDED.agent_blocks, drafts=EXCLUDED.drafts,
           test_mode=EXCLUDED.test_mode,
           current_agent_code = COALESCE(EXCLUDED.current_agent_code, ork_claims.current_agent_code),
@@ -336,14 +358,29 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
           updated_at=NOW()
        RETURNING id::text, (xmax = 0) AS inserted`,
       [
-        input.b24TaskId, input.claimNo, input.b24Url, input.appealCreatedAt, input.client.name, input.client.inn,
-        input.client.phone, input.client.isTop, input.client.isKey, input.manager.name, input.manager.b24Id,
-        JSON.stringify(fieldsJson), input.category, input.type, input.stage, JSON.stringify(input.sla),
+        input.b24TaskId, input.claimNo, input.b24Url, input.appealCreatedAt, clientName, clientInn,
+        clientPhone, input.client.isTop, input.client.isKey, managerName, managerB24Id,
+        JSON.stringify(fieldsJson), categoryVal, input.type, input.stage, JSON.stringify(input.sla),
         input.amountEstimate, input.repeatOf, JSON.stringify(input.agentBlocks), JSON.stringify(input.drafts), testMode,
         agentCode, agentStatus, agentStatusLabel,
       ],
     );
     const row = r.rows[0]!;
+    if (input.intakeFlagsReplace) {
+      await db.query(`UPDATE ork_claims SET intake_flags = $2::jsonb, updated_at = NOW() WHERE id = $1::uuid`, [
+        row.id,
+        JSON.stringify(input.intakeFlags),
+      ]);
+    }
+    if (input.waitingClientSet) {
+      await db.query(`UPDATE ork_claims SET waiting_client = $2::jsonb, updated_at = NOW() WHERE id = $1::uuid`, [
+        row.id,
+        input.waitingClient ? JSON.stringify(input.waitingClient) : null,
+      ]);
+    }
+    if (priorRow && priorStage && input.stage && priorStage !== input.stage) {
+      await db.query(`UPDATE ork_claims SET waiting_client = NULL, updated_at = NOW() WHERE id = $1::uuid`, [row.id]);
+    }
     if (JSON.stringify(priorDrafts) !== JSON.stringify(input.drafts)) {
       await db.query(`UPDATE ork_claims SET draft_decisions = $2::jsonb, updated_at = NOW() WHERE id = $1::uuid`, [
         row.id,
