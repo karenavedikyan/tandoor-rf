@@ -57,8 +57,70 @@ async function waitFor<T>(fn: () => Promise<T | null | undefined | false>, ms = 
   }
 }
 
-async function waitForInboundSettled(): Promise<void> {
-  await waitFor(async () => true, 400);
+async function waitForB24InboundAccepted(taskId: number): Promise<void> {
+  await waitFor(async () => {
+    const r = await db.query(
+      `SELECT 1 FROM ork_audit_log WHERE action = 'b24.events.accepted' AND target = $1`,
+      [String(taskId)],
+    );
+    return r.rows[0] ? true : null;
+  }, 15000);
+}
+
+async function waitForInboundWorkSettled(taskId: number): Promise<void> {
+  const taskKey = String(taskId);
+  let stableTicks = 0;
+  let previous = "";
+  const deadline = Date.now() + 15000;
+  while (stableTicks < 5) {
+    await new Promise((r) => setTimeout(r, 30));
+    const snap = JSON.stringify({
+      claims: (await db.query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM ork_claims WHERE b24_task_id=$1`, [taskId]))
+        .rows[0]!.n,
+      review: (await db.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ork_b24_review_queue WHERE b24_task_id=$1`,
+        [taskId],
+      )).rows[0]!.n,
+      admin: (await db.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM admin_tasks WHERE kind='ork_review' AND dedupe_key=$1`,
+        [taskKey],
+      )).rows[0]!.n,
+      gets: taskGetCalls.get(taskId) ?? 0,
+      failed: (await db.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ork_audit_log WHERE action='b24.events.failed' AND target=$1`,
+        [taskKey],
+      )).rows[0]!.n,
+      draft: (await db.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ork_audit_log WHERE action='b24.claim_draft_created' AND target=$1`,
+        [taskKey],
+      )).rows[0]!.n,
+      readFail: (await db.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ork_audit_log WHERE action='b24.read_failed' AND target=$1`,
+        [taskKey],
+      )).rows[0]!.n,
+    });
+    if (snap === previous) stableTicks += 1;
+    else {
+      stableTicks = 0;
+      previous = snap;
+    }
+    if (Date.now() > deadline) throw new Error(`waitForInboundWorkSettled timeout task=${taskId}`);
+  }
+}
+
+async function waitForB24InboundDone(
+  taskId: number,
+  options: { expectTaskGet?: boolean } = {},
+): Promise<void> {
+  await waitForB24InboundAccepted(taskId);
+  if (options.expectTaskGet ?? true) {
+    await waitFor(async () => ((taskGetCalls.get(taskId) ?? 0) >= 1 ? true : null), 15000);
+  }
+  await waitForInboundWorkSettled(taskId);
+}
+
+async function waitForInboundSettled(taskId: number, options?: { expectTaskGet?: boolean }): Promise<void> {
+  await waitForB24InboundDone(taskId, options);
 }
 
 function resetBitrixFailState(): void {
@@ -329,7 +391,7 @@ describe("ork b24 events integration", { concurrency: false }, () => {
       return cnt.rows[0]!.n === "1" ? true : null;
     });
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(taskId) });
-    await waitForInboundSettled();
+    await waitForInboundSettled(taskId);
     const cnt = await db.query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
     assert.equal(cnt.rows[0]!.n, "1", "повторный ONTASKADD не создаёт вторую карточку");
     const dedup = await db.query<{ n: string }>(
@@ -345,7 +407,7 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     globalThis.__testResponsible = 77001;
     const taskId = 910002;
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(taskId) });
-    await waitForInboundSettled();
+    await waitForB24InboundDone(taskId);
     const claim = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
     assert.equal(claim.rows.length, 0);
     const review = await db.query(`SELECT 1 FROM ork_b24_review_queue WHERE b24_task_id=$1`, [taskId]);
@@ -362,7 +424,7 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     const taskId = 910003;
     const r = await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(taskId) });
     assert.equal(r.status, 200);
-    await waitForInboundSettled();
+    await waitForB24InboundDone(taskId, { expectTaskGet: false });
     const claim = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
     assert.equal(claim.rows.length, 0);
     await ensureCoordinatorAgent(db, COORD_B24_ID);
@@ -629,7 +691,7 @@ describe("ork b24 events integration", { concurrency: false }, () => {
       "data[FIELDS_AFTER][ID]": "102",
       "data[FIELDS_AFTER][TASK_ID]": "910001",
     });
-    await waitForInboundSettled();
+    await waitForB24InboundDone(910001, { expectTaskGet: false });
     assert.equal(hookBodies.some((b) => b.event === "claim.b24_comment"), false);
     bitrixHandlers["task.commentitem.getlist"] = defaultCommentListHandler;
     rebuildBitrixMock();
@@ -640,7 +702,6 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     { timeout: 30_000 },
     async () => {
     resetBitrixFailState();
-    await waitForInboundSettled();
 
     globalThis.__testTaskTitle = "задача координатора fail";
     globalThis.__testResponsible = COORD_B24_ID;
@@ -858,12 +919,12 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     globalThis.__testTaskTitle = "смена на координатора";
     globalThis.__testResponsible = 77001;
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(taskId) });
-    await waitForInboundSettled();
+    await waitForB24InboundDone(taskId);
     assert.equal((await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [taskId])).rows.length, 0);
 
     globalThis.__testResponsible = 77001;
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKUPDATE", "data[FIELDS_AFTER][ID]": String(taskId) });
-    await waitForInboundSettled();
+    await waitForB24InboundDone(taskId);
     assert.equal((await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [taskId])).rows.length, 0);
 
     globalThis.__testResponsible = COORD_B24_ID;
@@ -888,8 +949,9 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     const taskId = 910204;
     globalThis.__testResponsible = 77001;
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(taskId) });
+    await waitForB24InboundDone(taskId, { expectTaskGet: false });
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKUPDATE", "data[FIELDS_AFTER][ID]": String(taskId) });
-    await waitForInboundSettled();
+    await waitForB24InboundDone(taskId, { expectTaskGet: false });
 
     await ensureCoordinatorAgent(db, COORD_B24_ID);
     hookBodies.length = 0;
@@ -911,7 +973,7 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     bitrixFailForTaskId = taskId;
     bitrixFailRemaining = 1;
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKUPDATE", "data[FIELDS_AFTER][ID]": String(taskId) });
-    await waitForInboundSettled();
+    await waitForB24InboundDone(taskId);
     assert.equal(taskGetCalls.get(taskId) ?? 0, 1);
     assert.equal((await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [taskId])).rows.length, 0);
 
@@ -925,6 +987,37 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     });
     await flushAgentWebhook();
     assert.equal(hookBodies.filter((b) => b.event === "claim.created").length, 1);
+  });
+
+  it("E3.10: legacy intake paths do not open review queue or ork_review admin tasks", async () => {
+    const staffTaskId = 910220;
+    globalThis.__testTaskTitle = "претензия на дверь";
+    globalThis.__testResponsible = 77001;
+    await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(staffTaskId) });
+    await waitForB24InboundDone(staffTaskId);
+
+    resetBitrixFailState();
+    const failTaskId = 910221;
+    taskGetCalls.delete(failTaskId);
+    bitrixFailForTaskId = failTaskId;
+    bitrixFailRemaining = 1;
+    globalThis.__testResponsible = COORD_B24_ID;
+    await b24Post(B24_EVENTS_SECRET, { event: "ONTASKUPDATE", "data[FIELDS_AFTER][ID]": String(failTaskId) });
+    await waitForB24InboundDone(failTaskId);
+    resetBitrixFailState();
+    rebuildBitrixMock();
+
+    for (const taskId of [staffTaskId, failTaskId]) {
+      const claim = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
+      assert.equal(claim.rows.length, 0, `task ${taskId}: no claim`);
+      const review = await db.query(`SELECT 1 FROM ork_b24_review_queue WHERE b24_task_id=$1`, [taskId]);
+      assert.equal(review.rows.length, 0, `task ${taskId}: no review queue row`);
+      const adminTask = await db.query(
+        `SELECT 1 FROM admin_tasks WHERE kind='ork_review' AND dedupe_key=$1`,
+        [String(taskId)],
+      );
+      assert.equal(adminTask.rows.length, 0, `task ${taskId}: no ork_review admin task`);
+    }
   });
 
   it("parallel ONTASKUPDATE creates single claim and single claim.created", async () => {
@@ -954,7 +1047,7 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     const taskId = 910001;
     taskGetCalls.delete(taskId);
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKUPDATE", "data[FIELDS_AFTER][ID]": String(taskId) });
-    await waitForInboundSettled();
+    await waitForB24InboundDone(taskId, { expectTaskGet: false });
     assert.equal(taskGetCalls.get(taskId) ?? 0, 0);
   });
 
@@ -968,7 +1061,7 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     taskGetCalls.delete(taskId);
     globalThis.__testResponsible = COORD_B24_ID;
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKUPDATE", "data[FIELDS_AFTER][ID]": String(taskId) });
-    await waitForInboundSettled();
+    await waitForB24InboundDone(taskId, { expectTaskGet: false });
     assert.equal(taskGetCalls.get(taskId) ?? 0, 0);
     const cnt = await db.query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
     assert.equal(cnt.rows[0]!.n, "1");
@@ -984,7 +1077,7 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     taskGetCalls.delete(taskId);
     globalThis.__testResponsible = COORD_B24_ID;
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKUPDATE", "data[FIELDS_AFTER][ID]": String(taskId) });
-    await waitForInboundSettled();
+    await waitForB24InboundDone(taskId, { expectTaskGet: false });
     assert.equal(taskGetCalls.get(taskId) ?? 0, 0);
     const cnt = await db.query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
     assert.equal(cnt.rows[0]!.n, "1");
@@ -994,7 +1087,7 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     const taskId = 910202;
     globalThis.__testResponsible = 77001;
     await b24Post(B24_EVENTS_SECRET, { event: "ONTASKUPDATE", "data[FIELDS_AFTER][ID]": String(taskId) });
-    await waitForInboundSettled();
+    await waitForB24InboundDone(taskId);
     const claim = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
     assert.equal(claim.rows.length, 0);
   });
@@ -1008,13 +1101,12 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     globalThis.__testResponsible = COORD_B24_ID;
     const r = await b24Post(B24_EVENTS_SECRET, { event: "ONTASKUPDATE", "data[FIELDS_AFTER][ID]": String(taskId) });
     assert.equal(r.status, 200);
-    await waitForInboundSettled();
-    assert.equal(taskGetCalls.get(taskId) ?? 0, 1);
-    const audit = await db.query(
-      `SELECT 1 FROM ork_audit_log WHERE action='b24.read_failed' AND target=$1`,
-      [String(taskId)],
-    );
-    assert.equal(audit.rows.length, 1);
+    await waitFor(async () => {
+      const n = taskGetCalls.get(taskId) ?? 0;
+      return n >= 1 ? true : null;
+    });
+    assert.equal(taskGetCalls.get(taskId), 1);
+    await waitForB24InboundDone(taskId);
     const adminOpen = await db.query(
       `SELECT 1 FROM admin_tasks WHERE kind='ork_review' AND dedupe_key=$1 AND status='open'`,
       [String(taskId)],

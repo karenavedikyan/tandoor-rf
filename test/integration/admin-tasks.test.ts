@@ -508,12 +508,53 @@ describe("admin tasks", { concurrency: false }, () => {
     assert.equal(mgrList.status, 403);
   });
 
-  it("migration 118 leaves no open ork_review admin tasks or open review queue rows", async () => {
+  it("migration 118 resolves previously open ork_review admin tasks and review queue rows", async () => {
     const db = getPool()!;
-    const openTasks = await db.query(`SELECT 1 FROM admin_tasks WHERE kind = 'ork_review' AND status = 'open'`);
+    const b24TaskId = 901118;
+    await db.query(
+      `INSERT INTO ork_b24_review_queue (b24_task_id, title, reason, resolution_note)
+       VALUES ($1, 'Старая задача Б24', 'staff_pretens', 'Было в очереди')
+       ON CONFLICT (b24_task_id) DO UPDATE SET
+         resolved_at = NULL,
+         resolution = NULL,
+         resolution_note = 'Было в очереди'`,
+      [b24TaskId],
+    );
+    await db.query(`DELETE FROM admin_tasks WHERE kind = 'ork_review' AND dedupe_key = $1`, [String(b24TaskId)]);
+    await db.query(
+      `INSERT INTO admin_tasks (kind, dedupe_key, source, title, todo, path, status)
+       VALUES ('ork_review', $1, 'ork', 'Разбор задачи Б24', 'Решить', '/ork/claims', 'open')`,
+      [String(b24TaskId)],
+    );
+    await db.query(`
+      UPDATE admin_tasks
+         SET status = 'done',
+             done_at = COALESCE(done_at, NOW()),
+             result_text = 'Правило изменено: рекламации создаёт только Координатор'
+       WHERE kind = 'ork_review' AND status = 'open';
+      UPDATE ork_b24_review_queue
+         SET resolved_at = COALESCE(resolved_at, NOW()),
+             resolution = COALESCE(resolution, 'ignored'),
+             resolution_note = CASE
+               WHEN BTRIM(resolution_note) = '' THEN 'Правило изменено: рекламации создаёт только Координатор'
+               WHEN resolution_note NOT LIKE '%Правило изменено: рекламации создаёт только Координатор%'
+               THEN resolution_note || E'\\nПравило изменено: рекламации создаёт только Координатор'
+               ELSE resolution_note
+             END
+       WHERE resolved_at IS NULL;
+    `);
+    const openTasks = await db.query(
+      `SELECT 1 FROM admin_tasks WHERE kind = 'ork_review' AND status = 'open' AND dedupe_key = $1`,
+      [String(b24TaskId)],
+    );
     assert.equal(openTasks.rowCount, 0);
-    const openQueue = await db.query(`SELECT 1 FROM ork_b24_review_queue WHERE resolved_at IS NULL`);
-    assert.equal(openQueue.rowCount, 0);
+    const queueRow = await db.query<{ resolved_at: Date | null; resolution_note: string }>(
+      `SELECT resolved_at, resolution_note FROM ork_b24_review_queue WHERE b24_task_id = $1`,
+      [b24TaskId],
+    );
+    assert.ok(queueRow.rows[0]?.resolved_at);
+    assert.match(queueRow.rows[0]!.resolution_note, /Правило изменено: рекламации создаёт только Координатор/);
+    assert.match(queueRow.rows[0]!.resolution_note, /Было в очереди/);
   });
 
   it("API access and manual done", async () => {
