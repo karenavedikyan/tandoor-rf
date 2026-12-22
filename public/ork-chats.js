@@ -42,6 +42,7 @@
     sendIdemKey: null,
     lockDraft: false,
     feedLoading: false,
+    sending: false,
   };
 
   function jsonHeaders() {
@@ -354,7 +355,7 @@
         : "";
     var waiting =
       kind === "common" && feed.waiting_on && feed.waiting_on.label
-        ? '<p class="oc-waiting">Ход: ' + esc(feed.waiting_on.label) + "</p>"
+        ? '<p class="oc-waiting oc-waiting-slot">Ход: ' + esc(feed.waiting_on.label) + "</p>"
         : "";
     var partN = feed.participants_count;
     var partLine =
@@ -610,10 +611,22 @@
       .then(function (r) {
         if (r.response.status === 503) {
           st.err = (r.data && r.data.message) || UPGRADE_MSG;
+          st.feedLoading = false;
           paint();
           return;
         }
-        if (!r.response.ok) throw new Error((r.data && r.data.message) || "Ошибка");
+        if (r.response.status === 404) {
+          st.err = (r.data && r.data.message) || "Рекламация не найдена или недоступна.";
+          st.screen = null;
+          st.feed = null;
+          st.feedLoading = false;
+          paint();
+          return;
+        }
+        if (!r.response.ok) {
+          st.screen = null;
+          throw new Error((r.data && r.data.message) || "Ошибка загрузки рекламации");
+        }
         st.screen = r.data;
         if (!st.openThreadFromUrl && !st.threadId) {
           st.threadId = logic.defaultThreadId(st.screen);
@@ -632,11 +645,56 @@
     });
   }
 
-  function loadFeed() {
+  function feedItemKey(it) {
+    if (it.kind === "message" && it.message) return "m:" + it.message.id;
+    if (it.kind === "journal" && it.journal) return "j:" + it.journal.event_id;
+    if (it.kind === "agent_question" && it.agent_question) return "q:" + it.agent_question.id;
+    if (it.kind === "stage_divider" && it.divider) return "d:" + it.divider.stage + ":" + it.at;
+    return "x:" + it.at;
+  }
+
+  function mergeFeedItems(prev, next) {
+    var map = new Map();
+    (prev || []).forEach(function (it) {
+      map.set(feedItemKey(it), it);
+    });
+    (next || []).forEach(function (it) {
+      map.set(feedItemKey(it), it);
+    });
+    return Array.from(map.values()).sort(function (a, b) {
+      return String(a.at || "").localeCompare(String(b.at || ""));
+    });
+  }
+
+  function lastFeedMessageId() {
+    var items = (st.feed && st.feed.items) || [];
+    var max = 0;
+    items.forEach(function (it) {
+      if (it.kind === "message" && it.message && Number(it.message.id) > max) max = Number(it.message.id);
+    });
+    return max;
+  }
+
+  function refreshFeedDom() {
+    var th = document.getElementById("oc-thread");
+    if (!th) return paint();
+    var atBottom = th.scrollHeight - th.scrollTop - th.clientHeight < 48;
+    th.innerHTML = ((st.feed && st.feed.items) || []).map(feedItemHtml).join("");
+    var w = document.querySelector(".oc-waiting");
+    if (w && st.feed && st.feed.waiting_on && st.feed.waiting_on.label) {
+      w.textContent = "Ход: " + st.feed.waiting_on.label;
+    }
+    if (atBottom) th.scrollTop = th.scrollHeight;
+    if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: th });
+  }
+
+  function loadFeed(opts) {
+    opts = opts || {};
     if (!st.claimId || !st.threadId) return Promise.resolve();
     var tid = st.threadId;
+    var after = opts.incremental ? lastFeedMessageId() : 0;
     var q = "?view=" + encodeURIComponent(st.feedView);
-    return api
+    if (after > 0) q += "&after_id=" + encodeURIComponent(String(after));
       .apiRequest(
         "/api/ork/claim-chats/claims/" +
           encodeURIComponent(st.claimId) +
@@ -652,7 +710,14 @@
         if (!r.response.ok) throw new Error((r.data && r.data.message) || "Ошибка");
         if (tid !== st.threadId) return;
         st.err = "";
-        st.feed = r.data;
+        if (after > 0 && st.feed && st.feed.items) {
+          st.feed = Object.assign({}, r.data, {
+            items: mergeFeedItems(st.feed.items, r.data.items || []),
+            counts: r.data.counts || st.feed.counts,
+          });
+        } else {
+          st.feed = r.data;
+        }
       });
   }
 
@@ -665,6 +730,7 @@
       shell.ensureAuthenticated(function (user, reason) {
         if (reason === "forbidden" || !user) {
           accessEl.hidden = false;
+          accessEl.classList.remove("clients-hidden");
           accessEl.textContent = "Раздел недоступен.";
           rootEl.classList.add("clients-hidden");
           resolve();
@@ -683,6 +749,7 @@
           .then(function (me) {
             if (!me.response.ok || !me.data || !me.data.menu || !me.data.menu.chats) {
               accessEl.hidden = false;
+              accessEl.classList.remove("clients-hidden");
               accessEl.textContent = "Раздел недоступен.";
               rootEl.classList.add("clients-hidden");
               return;
@@ -729,11 +796,50 @@
       });
   }
 
+  function openAgentQuestion() {
+    var items = (st.feed && st.feed.items) || [];
+    for (var i = 0; i < items.length; i++) {
+      var aq = items[i].agent_question;
+      if (items[i].kind === "agent_question" && aq && aq.status === "open" && aq.can_answer) return aq;
+    }
+    return null;
+  }
+
   function sendMessage() {
+    if (st.sending) return;
     var text = (document.getElementById("oc-draft") && document.getElementById("oc-draft").value) || st.draft;
     text = String(text).trim();
     if (!text || !st.threadId) return;
     var tid = st.threadId;
+    var q = openAgentQuestion();
+    if (q && !(st.screen && st.screen.manual_mode)) {
+      st.sending = true;
+      var body = q.kind === "client_text" ? { option_key: "own_text", text: text } : { text: text };
+      api
+        .apiRequest("/api/ork/agent-questions/" + encodeURIComponent(String(q.id)) + "/answer", {
+          method: "POST",
+          body: body,
+        })
+        .then(function (r) {
+          if (!r.response.ok) throw new Error((r.data && r.data.message) || "Не удалось ответить на вопрос");
+          st.draft = "";
+          st.lockDraft = true;
+          return loadFeed().then(function () {
+            paint();
+            st.lockDraft = false;
+            st.sending = false;
+            var inp = document.getElementById("oc-draft");
+            if (inp) inp.focus();
+          });
+        })
+        .catch(function (e) {
+          st.sending = false;
+          st.err = e.message || "Ошибка";
+          paint();
+        });
+      return;
+    }
+    st.sending = true;
   if (!st.sendIdemKey) {
       st.sendIdemKey =
         "oc-" +
@@ -767,7 +873,11 @@
       })
       .catch(function (e) {
         st.err = e.message || "Ошибка";
+        st.sending = false;
         paint();
+      })
+      .then(function () {
+        st.sending = false;
       });
   }
 
@@ -1092,9 +1202,11 @@
       }
       if (ev.target.closest && ev.target.closest("[data-oc-copy]")) {
         var id = ev.target.closest("[data-oc-copy]").getAttribute("data-oc-copy");
-        var node = rootEl.querySelector('.oc-msg [data-oc-copy="' + id + '"]');
-        var textEl = node && node.closest(".oc-msg") && node.closest(".oc-msg").querySelector(".oc-msg__text");
-        var txt = textEl ? textEl.textContent : "";
+        var mid = id && String(id).replace(/^m/, "");
+        var txt = "";
+        ((st.feed && st.feed.items) || []).forEach(function (it) {
+          if (it.kind === "message" && it.message && String(it.message.id) === mid) txt = it.message.text || "";
+        });
         if (acLogic && acLogic.copyFeedbackAfterClick) {
           acLogic.copyFeedbackAfterClick(txt, function () {
             st.copyFeedback = "m" + id;
@@ -1109,7 +1221,14 @@
     window.addEventListener("popstate", function () {
       var u = parseUrl();
       st.claimId = u.claim;
-      st.threadId = u.thread;
+      st.threadId = u.thread || 0;
+      if (!u.thread) {
+        st.pane = "list";
+        syncLayout();
+        paint();
+        return;
+      }
+      st.pane = "chat";
       loadScreen().then(loadFeed).then(paint);
     });
     document.addEventListener("keydown", function (ev) {
@@ -1147,11 +1266,9 @@
       if (document.visibilityState !== "visible" || !st.claimId || !st.threadId || st.pollBusy) return;
       if (!st.feed || (st.feed.items && st.feed.items.length)) {
         st.pollBusy = true;
-        logic.preserveDraftBeforePaint(st);
-        loadFeed()
+        loadFeed({ incremental: true })
           .then(function () {
-            captureScroll();
-            paint();
+            refreshFeedDom();
           })
           .finally(function () {
             st.pollBusy = false;

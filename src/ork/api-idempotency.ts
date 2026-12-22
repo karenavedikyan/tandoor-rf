@@ -37,6 +37,7 @@ export async function loadIdempotencyReplay(
   const row = prior.rows[0];
   if (!row) return null;
   if (row.request_hash !== requestHash) return "conflict";
+  if (row.response_status < 200) return null;
   return { status: row.response_status, body: row.response_body };
 }
 
@@ -51,9 +52,36 @@ export async function storeIdempotency(
   if (status >= 500) return;
   await db.query(
     `INSERT INTO ork_api_idempotency (idempotency_key, route, request_hash, response_status, response_body)
-     VALUES ($1,$2,$3,$4,$5::jsonb) ON CONFLICT DO NOTHING`,
+     VALUES ($1,$2,$3,$4,$5::jsonb)
+     ON CONFLICT (idempotency_key, route) DO UPDATE SET
+       response_status = EXCLUDED.response_status,
+       response_body = EXCLUDED.response_body,
+       request_hash = EXCLUDED.request_hash
+     WHERE ork_api_idempotency.response_status < 200`,
     [key, route, requestHash, status, JSON.stringify(body)],
   );
+}
+
+/** Reserve key before side effects; returns stored response if request already finished. */
+export async function beginIdempotentRequest(
+  db: Db,
+  key: string,
+  route: string,
+  requestHash: string,
+): Promise<IdempotencyStored | "conflict" | null> {
+  await db.query(`SELECT pg_advisory_xact_lock(hashtext($1::text))`, [`${route}\0${key}`]);
+  const prior = await loadIdempotencyReplay(db, key, route, requestHash);
+  if (prior === "conflict") return "conflict";
+  if (prior) return prior;
+  await db.query(
+    `INSERT INTO ork_api_idempotency (idempotency_key, route, request_hash, response_status, response_body)
+     VALUES ($1,$2,$3,102,'null'::jsonb)
+     ON CONFLICT (idempotency_key, route) DO NOTHING`,
+    [key, route, requestHash],
+  );
+  const again = await loadIdempotencyReplay(db, key, route, requestHash);
+  if (again && again !== "conflict") return again;
+  return null;
 }
 
 export function stripIdempotencyKey<T extends Record<string, unknown>>(args: T): Omit<T, "idempotency_key"> {

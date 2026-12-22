@@ -24,7 +24,11 @@ import { notifyClaimLkBellOnlyToUser } from "./claim-lk-notify";
 import { ORK_CLAIM_CHAT_AGENT_EVENT, ORK_CLAIM_CHAT_THREAD_EVENT, orkClaimLkBody } from "./claim-lk-event-types";
 import { loadOrkAgentTitleCatalog } from "./agents-catalog";
 import { resolveOrkAgentTitle } from "./stage-catalog";
-import { claimChatThreadIdColumnExists, claimChatThreadsTableExists } from "./claim-chat-schema";
+import {
+  claimChatMessageKindColumnExists,
+  claimChatThreadIdColumnExists,
+  claimChatThreadsTableExists,
+} from "./claim-chat-schema";
 import { assertClaimChatB24Link } from "./claim-chat-b24-link";
 import { markAgentMessagesDelivered } from "./claim-chat-thread-ops";
 
@@ -95,10 +99,18 @@ export async function listClaimChatMessages(
   const threadsReady = await claimChatThreadsTableExists(db);
   const threadColReady = threadsReady ? await claimChatThreadIdColumnExists(db) : false;
   if (!threadsReady || !threadColReady) {
+    const hasKind = await claimChatMessageKindColumnExists(db);
     const params: unknown[] = [claimId];
     let sql = `SELECT id, stage, author_kind, author_name, author_role_label, agent_code, text, created_at
-                 FROM ork_claim_chat_messages WHERE claim_id = $1::uuid
-                   AND COALESCE(message_kind, 'user') <> 'system'`;
+                 FROM ork_claim_chat_messages WHERE claim_id = $1::uuid`;
+    if (hasKind) sql += ` AND COALESCE(message_kind, 'user') <> 'system'`;
+    if (await claimChatThreadIdColumnExists(db)) {
+      sql += ` AND (
+        thread_id IS NULL OR thread_id IN (
+          SELECT id FROM ork_claim_chat_threads WHERE claim_id = $1::uuid AND kind = 'common' AND deleted_at IS NULL
+        )
+      )`;
+    }
     if (afterId > 0) {
       params.push(afterId);
       sql += ` AND id > $${params.length}`;
@@ -357,7 +369,7 @@ export async function postClaimChatByAgent(
     const catalog = await loadOrkAgentTitleCatalog(db);
     const agentName = resolveOrkAgentTitle(input.agent_code, catalog);
     const stage = row.stage ?? "P1";
-    const b24Link = assertClaimChatB24Link(input.b24_link);
+    const b24Link = assertClaimChatB24Link(input.b24_link, { b24TaskId: Number(row.b24_task_id) });
     const ins = await db.query<{ id: string; author_user_id: string | null }>(
       `INSERT INTO ork_claim_chat_messages (
          claim_id, thread_id, stage, author_kind, author_name, author_role_label, agent_code, reply_to_id, text, b24_link
@@ -411,6 +423,9 @@ export async function markClaimChatReadByAgent(
   taskId: number,
   input: { thread_id: number; up_to_id: number; agent_code: string },
 ): Promise<void> {
+  const threadsReady = await claimChatThreadsTableExists(pool);
+  const colReady = threadsReady ? await claimChatThreadIdColumnExists(pool) : false;
+  if (!threadsReady || !colReady) return;
   const claim = await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
   const row = claim.rows[0];
   if (!row) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");

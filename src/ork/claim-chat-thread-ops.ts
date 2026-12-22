@@ -155,13 +155,19 @@ export async function addCommonThreadMembers(
   await withTx(pool, async (db) => {
     await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
     const claim = await loadClaimLifecycle(db, claimId);
-    if (threadWriteBlockedReason(claim)) throw new OrkError(409, "CLAIM_CLOSED", "Рекламация закрыта.");
+    const blocked = threadWriteBlockedReason(claim);
+    if (blocked === "manual") throw new OrkError(409, "CLAIM_MANUAL", "Рекламация ведётся вручную.");
+    if (blocked) throw new OrkError(409, "CLAIM_CLOSED", "Рекламация закрыта.");
     if (!canWriteClaimChat(actor, claim)) throw new OrkError(403, "FORBIDDEN", "Недостаточно прав.");
+    const agent_codes = [...new Set(input.agent_codes.map((c) => c.trim()).filter(Boolean))];
+    const user_ids = [...new Set(input.user_ids.filter(Boolean))];
+    const { validateChatMemberInputs } = await import("./claim-chat-member-validation");
+    await validateChatMemberInputs(db, claimId, agent_codes, user_ids);
     const threadId = await ensureCommonThread(db, claimId);
     const thread = await loadThreadOr404(db, threadId, claimId);
     const catalog = await loadOrkAgentTitleCatalog(db);
     const added: string[] = [];
-    for (const code of [...new Set(input.agent_codes.map((c) => c.trim()).filter(Boolean))]) {
+    for (const code of agent_codes) {
       const ins = await db.query(
         `INSERT INTO ork_claim_chat_thread_members (thread_id, member_kind, agent_code, manual_common, added_by_user_id)
          SELECT $1, 'agent', $2, TRUE, $3::uuid
@@ -178,7 +184,7 @@ export async function addCommonThreadMembers(
         if (oid) deliverSoon(pool, oid);
       }
     }
-    for (const uid of [...new Set(input.user_ids.filter(Boolean))]) {
+    for (const uid of user_ids) {
       const ins = await db.query(
         `INSERT INTO ork_claim_chat_thread_members (thread_id, member_kind, user_id, manual_common, added_by_user_id)
          SELECT $1, 'human', $2::uuid, TRUE, $3::uuid
@@ -257,12 +263,19 @@ export async function patchClaimChatGroup(
     throw new OrkError(422, "VALIDATION_ERROR", "Отметьте хотя бы одного агента или сотрудника.");
   }
   await withTx(pool, async (db) => {
+    await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
     const claim = await loadClaimLifecycle(db, claimId);
+    const blocked = threadWriteBlockedReason(claim);
+    if (blocked === "manual") throw new OrkError(409, "CLAIM_MANUAL", "Рекламация ведётся вручную.");
+    if (blocked) throw new OrkError(409, "CLAIM_CLOSED", "Рекламация закрыта.");
     const thread = await loadThreadOr404(db, threadId, claimId);
     if (thread.kind !== "group") throw new OrkError(409, "INVALID", "Не группа.");
     const mayView = await canViewClaim(db, actor, claim);
     const access = await assertMayViewThread(db, thread, actor, claim, mayView);
     if (access !== "write") throw new OrkError(403, "FORBIDDEN", "Недостаточно прав.");
+    if (thread.created_by_user_id && !users.includes(thread.created_by_user_id)) users.push(thread.created_by_user_id);
+    const { validateChatMemberInputs } = await import("./claim-chat-member-validation");
+    await validateChatMemberInputs(db, claimId, agents, users);
     if (input.title !== undefined) {
       const title = input.title.trim().slice(0, 40);
       if (title) await db.query(`UPDATE ork_claim_chat_threads SET title = $2 WHERE id = $1`, [threadId, title]);
@@ -280,6 +293,9 @@ export async function patchClaimChatGroup(
     const removedA = [...prevAgents].filter((c) => !nextAgents.has(c));
     const addedU = users.filter((u) => !prevHumans.has(u));
     const removedU = [...prevHumans].filter((u) => !nextHumans.has(u));
+    if (thread.created_by_user_id && removedU.includes(thread.created_by_user_id)) {
+      throw new OrkError(422, "VALIDATION_ERROR", "Создателя группы нельзя убрать из состава.");
+    }
     for (const c of removedA) {
       await db.query(
         `UPDATE ork_claim_chat_thread_members SET removed_at = NOW()
@@ -348,7 +364,9 @@ export async function loadClaimChatsPickerSorted(pool: Pool, actor: OrkActor, q:
       WHERE message_kind = 'user' GROUP BY claim_id`,
   );
   const lastMap = new Map(lastByClaim.rows.map((r) => [r.claim_id, r.last_at.toISOString()]));
-  let items = (list.items as Array<Record<string, unknown>>).filter((row) => !row.archived && !row.deleted);
+  let items = (list.items as Array<Record<string, unknown>>).filter(
+    (row) => !row.archived && !row.deleted && !row.closed,
+  );
   const query = q.trim().toLowerCase();
   if (query) {
     items = items.filter((row) => {

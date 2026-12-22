@@ -28,6 +28,7 @@ import { loadClaimAgentQuestionForCard } from "./agent-questions-lk";
 import { loadOrkClaimsList } from "./claims-list";
 import { buildClaimWaitingOn } from "./claim-stage-scale";
 import { claimChatThreadIdColumnExists, claimChatThreadsTableExists } from "./claim-chat-schema";
+import { validateChatMemberInputs } from "./claim-chat-member-validation";
 
 type Db = Pool | PoolClient;
 
@@ -64,19 +65,28 @@ export async function ensureDmThread(
   agentCode: string,
   createdBy: string,
 ): Promise<number> {
+  const ins = await db.query<{ id: string }>(
+    `INSERT INTO ork_claim_chat_threads (claim_id, kind, dm_human_user_id, dm_agent_code, created_by_user_id)
+     VALUES ($1::uuid, 'dm', $2::uuid, $3, $4::uuid)
+     ON CONFLICT (claim_id, dm_human_user_id, dm_agent_code)
+       WHERE (kind = 'dm' AND deleted_at IS NULL)
+     DO NOTHING
+     RETURNING id::text`,
+    [claimId, humanUserId, agentCode, createdBy],
+  );
+  if (ins.rows[0]) {
+    const threadId = Number(ins.rows[0].id);
+    await ensureDmMembers(db, threadId, humanUserId, agentCode, createdBy);
+    return threadId;
+  }
   const found = await db.query<{ id: string }>(
     `SELECT id::text FROM ork_claim_chat_threads
       WHERE claim_id = $1::uuid AND kind = 'dm' AND dm_human_user_id = $2::uuid AND dm_agent_code = $3
         AND deleted_at IS NULL`,
     [claimId, humanUserId, agentCode],
   );
-  if (found.rows[0]) return Number(found.rows[0].id);
-  const ins = await db.query<{ id: string }>(
-    `INSERT INTO ork_claim_chat_threads (claim_id, kind, dm_human_user_id, dm_agent_code, created_by_user_id)
-     VALUES ($1::uuid, 'dm', $2::uuid, $3, $4::uuid) RETURNING id::text`,
-    [claimId, humanUserId, agentCode, createdBy],
-  );
-  const threadId = Number(ins.rows[0]!.id);
+  if (!found.rows[0]) throw new OrkError(500, "INTERNAL", "Не удалось открыть личную переписку.");
+  const threadId = Number(found.rows[0].id);
   await ensureDmMembers(db, threadId, humanUserId, agentCode, createdBy);
   return threadId;
 }
@@ -112,16 +122,19 @@ export async function listMessagesForThread(
   let sql = `SELECT id, claim_id::text, thread_id, stage, author_kind, author_user_id::text, author_name,
                     author_role_label, agent_code, reply_to_id, text, message_kind, b24_link, created_at
                FROM ork_claim_chat_messages WHERE thread_id = $1`;
+  let ascending = false;
   if (opts.beforeId && opts.beforeId > 0) {
     params.push(opts.beforeId);
     sql += ` AND id < $${params.length}`;
   } else if (opts.afterId && opts.afterId > 0) {
     params.push(opts.afterId);
     sql += ` AND id > $${params.length}`;
+    ascending = true;
   }
-  sql += ` ORDER BY id DESC LIMIT ${limit}`;
+  sql += ascending ? ` ORDER BY id ASC LIMIT ${limit}` : ` ORDER BY id DESC LIMIT ${limit}`;
   const r = await db.query(sql, params);
-  return r.rows.reverse().map((row) => ({
+  const rows = ascending ? r.rows : r.rows.slice().reverse();
+  return rows.map((row) => ({
     ...row,
     id: Number(row.id),
     created_at: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
@@ -289,7 +302,7 @@ async function threadMeta(db: Db, thread: ClaimChatThreadRow) {
 }
 
 export async function postThreadChatByHuman(
-  pool: Pool,
+  pool: Pool | PoolClient,
   claimId: string,
   threadId: number,
   actor: OrkActor,
@@ -299,7 +312,8 @@ export async function postThreadChatByHuman(
   if (text.length < 1 || text.length > 4000) {
     throw new OrkError(422, "VALIDATION_ERROR", "Сообщение: от 1 до 4000 символов.");
   }
-  const result = await withTx(pool, async (db) => {
+  const poolRef = pool as Pool;
+  const result = await withTx(poolRef, async (db) => {
     await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
     const claim = await loadClaimLifecycle(db, claimId);
     const blocked = threadWriteBlockedReason(claim);
@@ -362,8 +376,9 @@ export async function postThreadChatByHuman(
     await notifyHumansAboutMessage(db, thread, claim, messageId, actor.userId, text);
     return { id: messageId, outboxIds };
   });
-  for (const oid of result.outboxIds) deliverSoon(pool, oid);
-  return { id: result.id, outboxIds: result.outboxIds };
+  const typed = result as { id: number; outboxIds: number[] };
+  for (const oid of typed.outboxIds) deliverSoon(poolRef, oid);
+  return { id: typed.id, outboxIds: typed.outboxIds };
 }
 
 async function humanMessageRecipients(
@@ -434,26 +449,21 @@ async function notifyHumansAboutMessage(
   }
 }
 
-export async function resolveAgentChatThreadForClaim(
+/** Block-1 list: after_id only; optional thread_id must belong to claim (common default when threaded). */
+export async function resolveAgentChatListThread(
   db: Db,
   claimId: string,
   threadId: number | null,
-  agentCode: string,
-): Promise<number> {
-  const code = agentCode.trim();
-  if (!code) throw new OrkError(422, "VALIDATION_ERROR", "agent_code обязателен.");
+): Promise<number | null> {
   const threadsReady = await claimChatThreadsTableExists(db);
   const colReady = threadsReady ? await claimChatThreadIdColumnExists(db) : false;
-  if (!threadsReady || !colReady) {
-    throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
+  if (!threadsReady || !colReady) return null;
+  if (threadId && threadId > 0) {
+    const thread = await loadThreadOr404(db, threadId, claimId);
+    if (thread.deleted_at) throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
+    return threadId;
   }
-  let tid = threadId && threadId > 0 ? threadId : await ensureCommonThread(db, claimId);
-  const thread = await loadThreadOr404(db, tid, claimId);
-  if (thread.deleted_at) throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
-  if (!(await agentMayWriteInThread(db, thread, claimId, code))) {
-    throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
-  }
-  return tid;
+  return ensureCommonThread(db, claimId);
 }
 
 export async function agentMayWriteInThread(
@@ -622,7 +632,13 @@ export async function getClaimChatsScreen(pool: Pool, claimId: string, actor: Or
     `SELECT author_kind FROM ork_claim_chat_messages WHERE thread_id = $1 ORDER BY id DESC LIMIT 1`,
     [commonThreadId],
   );
-  const commonNeedsReply = lastKind.rows[0]?.author_kind === "agent";
+  const openQ = await pool.query<{ addressee_user_id: string }>(
+    `SELECT addressee_user_id::text FROM ork_agent_questions WHERE claim_id = $1::uuid AND status = 'open' LIMIT 1`,
+    [claimId],
+  );
+  const commonNeedsReply = openQ.rows[0]
+    ? openQ.rows[0].addressee_user_id === actor.userId
+    : lastKind.rows[0]?.author_kind === "agent";
   const adminDms =
     actor.isAdmin
       ? await listAdminDmThreads(pool, claimId, catalog)
@@ -651,6 +667,9 @@ export async function getClaimChatsScreen(pool: Pool, claimId: string, actor: Or
     admin_direct_messages: adminDms,
     can_write: !blocked && canWriteClaimChat(actor, claim),
     cannot_write_reason: blocked,
+    manual_mode: Boolean(claim.manual_by),
+    archived: Boolean(claim.archived_at),
+    closed: Boolean(claim.closed_at || claim.deleted_at),
     self_id: actor.userId,
   };
 }
@@ -726,7 +745,8 @@ async function listAdminDmThreads(db: Db, claimId: string, catalog: Awaited<Retu
     `SELECT t.id::text AS thread_id, t.dm_agent_code, t.dm_human_user_id::text, u.full_name AS human_name
        FROM ork_claim_chat_threads t
        JOIN users u ON u.id = t.dm_human_user_id
-      WHERE t.claim_id = $1::uuid AND t.kind = 'dm' AND t.deleted_at IS NULL`,
+      WHERE t.claim_id = $1::uuid AND t.kind = 'dm' AND t.deleted_at IS NULL
+        AND EXISTS (SELECT 1 FROM ork_claim_chat_messages m WHERE m.thread_id = t.id AND m.message_kind = 'user')`,
     [claimId],
   );
   return r.rows.map((row) => ({
@@ -784,15 +804,35 @@ export async function getThreadFeedForLk(
       oldest_id: oldestId,
     };
   }
+  const pagingOlder = Boolean(opts.beforeId && opts.beforeId > 0);
   const incremental = Boolean(opts.afterId && opts.afterId > 0);
-  const events = incremental
-    ? { rows: [] as Array<Record<string, unknown>> }
-    : await pool.query(
-        `SELECT id::text, kind, created_at, payload, agent_code, actor_label AS title, text
-           FROM ork_claim_events WHERE claim_id = $1::uuid ORDER BY created_at ASC LIMIT 500`,
-        [claimId],
-      );
-  const openQuestion = incremental ? null : await loadClaimAgentQuestionForCard(pool, claimId, claim.stage, actor);
+  let metaSince: Date | null = null;
+  if (incremental && opts.afterId) {
+    const anchor = await pool.query<{ created_at: Date }>(
+      `SELECT created_at FROM ork_claim_chat_messages WHERE id = $1 AND thread_id = $2`,
+      [opts.afterId, threadId],
+    );
+    metaSince = anchor.rows[0]?.created_at ?? null;
+  }
+  const events =
+    pagingOlder
+      ? { rows: [] as Array<Record<string, unknown>> }
+      : incremental && metaSince
+        ? await pool.query(
+            `SELECT id::text, kind, created_at, payload, agent_code, actor_label AS title, text
+               FROM ork_claim_events
+              WHERE claim_id = $1::uuid AND created_at > $2
+              ORDER BY created_at ASC LIMIT 200`,
+            [claimId, metaSince],
+          )
+        : incremental
+          ? { rows: [] as Array<Record<string, unknown>> }
+          : await pool.query(
+              `SELECT id::text, kind, created_at, payload, agent_code, actor_label AS title, text
+                 FROM ork_claim_events WHERE claim_id = $1::uuid ORDER BY created_at ASC LIMIT 500`,
+              [claimId],
+            );
+  const openQuestion = await loadClaimAgentQuestionForCard(pool, claimId, claim.stage, actor);
   const catalog = await loadOrkAgentTitleCatalog(pool);
   const feed = buildCommonFeed({
     messages: enriched,
@@ -808,8 +848,8 @@ export async function getThreadFeedForLk(
     agentBlocks: (Array.isArray(claim.agent_blocks) ? claim.agent_blocks : []) as never[],
     stageTitle: orkStageTitle,
     agentTitle: (code: string | null | undefined) => resolveOrkAgentTitle(code ?? "", catalog) ?? "",
-    openQuestion,
-    includeMeta: !incremental,
+    openQuestion: pagingOlder ? null : openQuestion,
+    includeMeta: !pagingOlder && (!incremental || events.rows.length > 0 || openQuestion?.status === "open"),
   });
   const view = opts.view ?? "important";
   const items = filterCommonFeedView(feed.items, view);
@@ -910,14 +950,18 @@ export async function createClaimChatGroup(
 ): Promise<{ thread_id: number }> {
   const agents = [...new Set(input.agent_codes.map((c) => c.trim()).filter(Boolean))];
   const users = [...new Set(input.user_ids.filter(Boolean))];
+  if (!users.includes(actor.userId)) users.push(actor.userId);
   if (!agents.length && !users.length) {
     throw new OrkError(422, "VALIDATION_ERROR", "Отметьте хотя бы одного агента или сотрудника.");
   }
   return withTx(pool, async (db) => {
     await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
     const claim = await loadClaimLifecycle(db, claimId);
-    if (threadWriteBlockedReason(claim)) throw new OrkError(409, "CLAIM_CLOSED", "Рекламация закрыта.");
+    const blocked = threadWriteBlockedReason(claim);
+    if (blocked === "manual") throw new OrkError(409, "CLAIM_MANUAL", "Рекламация ведётся вручную.");
+    if (blocked) throw new OrkError(409, "CLAIM_CLOSED", "Рекламация закрыта.");
     if (!canWriteClaimChat(actor, claim)) throw new OrkError(403, "FORBIDDEN", "Недостаточно прав.");
+    await validateChatMemberInputs(db, claimId, agents, users.filter((u) => u !== actor.userId));
     let title = (input.title ?? "").trim().slice(0, 40);
     if (!title) {
       const catalog = await loadOrkAgentTitleCatalog(db);
@@ -1008,11 +1052,16 @@ async function addGroupMembersTx(
 
 export async function deleteClaimChatGroup(pool: Pool, claimId: string, threadId: number, actor: OrkActor): Promise<void> {
   await withTx(pool, async (db) => {
+    await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
     const claim = await loadClaimLifecycle(db, claimId);
+    const blocked = threadWriteBlockedReason(claim);
+    if (blocked === "manual") throw new OrkError(409, "CLAIM_MANUAL", "Рекламация ведётся вручную.");
+    if (blocked) throw new OrkError(409, "CLAIM_CLOSED", "Рекламация закрыта.");
     const thread = await loadThreadOr404(db, threadId, claimId);
     if (thread.kind !== "group") throw new OrkError(409, "INVALID", "Нельзя удалить эту переписку.");
     const mayView = await canViewClaim(db, actor, claim);
     await assertMayViewThread(db, thread, actor, claim, mayView);
+    if (!canWriteClaimChat(actor, claim)) throw new OrkError(403, "FORBIDDEN", "Недостаточно прав.");
     if (!actor.isAdmin && thread.created_by_user_id !== actor.userId) {
       throw new OrkError(403, "FORBIDDEN", "Удалить группу может только создатель или администратор.");
     }
@@ -1033,13 +1082,25 @@ export async function promoteDmToGroup(
     throw new OrkError(422, "VALIDATION_ERROR", "Отметьте, кого добавить.");
   }
   return withTx(pool, async (db) => {
+    await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
     const claim = await loadClaimLifecycle(db, claimId);
+    const blocked = threadWriteBlockedReason(claim);
+    if (blocked === "manual") throw new OrkError(409, "CLAIM_MANUAL", "Рекламация ведётся вручную.");
+    if (blocked) throw new OrkError(409, "CLAIM_CLOSED", "Рекламация закрыта.");
+    if (!canWriteClaimChat(actor, claim)) throw new OrkError(403, "FORBIDDEN", "Недостаточно прав.");
     const thread = await loadThreadOr404(db, threadId, claimId);
     if (thread.kind !== "dm") throw new OrkError(409, "INVALID", "Переписка уже группа.");
-    if (thread.dm_human_user_id !== actor.userId && !actor.isAdmin) {
-      throw new OrkError(403, "FORBIDDEN", "Недостаточно прав.");
+    if (thread.dm_human_user_id !== actor.userId) {
+      throw new OrkError(403, "FORBIDDEN", "Превратить в группу может только автор переписки.");
     }
-  const title = defaultGroupTitle([thread.dm_agent_code ?? "агент"]);
+    await db.query(`SELECT pg_advisory_xact_lock($1::bigint)`, [BigInt(threadId)]);
+    const recheck = await loadThreadOr404(db, threadId, claimId);
+    if (recheck.kind !== "dm") throw new OrkError(409, "INVALID", "Переписка уже группа.");
+    await validateChatMemberInputs(db, claimId, extraAgents, extraUsers);
+    const catalog = await loadOrkAgentTitleCatalog(db);
+    const title = defaultGroupTitle([
+      resolveOrkAgentTitle(thread.dm_agent_code ?? "", catalog) ?? thread.dm_agent_code ?? "агент",
+    ]);
     await db.query(
       `UPDATE ork_claim_chat_threads SET kind = 'group', title = $2, dm_human_user_id = NULL, dm_agent_code = NULL,
               created_by_user_id = COALESCE(created_by_user_id, $3::uuid)

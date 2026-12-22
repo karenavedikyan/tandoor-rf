@@ -120,6 +120,28 @@ describe("ork claim chats integration", { concurrency: false }, () => {
     }
   });
 
+  it("agent GET chat works without agent_code (block 1)", async () => {
+    const claimId = "00000000-0000-4000-8000-000000000208";
+    await db.query(
+      `INSERT INTO ork_claims (id, claim_no, client_name, b24_task_id, stage, test_mode, responsible_user_id)
+       VALUES ($1::uuid, '208', 'Клиент', 900208, 'P1', true, $2::uuid)`,
+      [claimId, executorId],
+    );
+    const commonId = await ensureCommonThread(db, claimId);
+    await db.query(
+      `INSERT INTO ork_claim_chat_messages (claim_id, thread_id, stage, author_kind, author_name, text, message_kind)
+       VALUES ($1::uuid, $2, 'P1', 'human', 'Тест', 'привет', 'user')`,
+      [claimId, commonId],
+    );
+    const res = await request(app)
+      .get("/api/ork/v1/claims/900208/chat")
+      .set({ Authorization: `Bearer ${AGENT_KEY}` });
+    assert.equal(res.status, 200);
+    assert.ok(Array.isArray(res.body.messages));
+    assert.equal(res.body.messages.length, 1);
+    assert.equal(res.body.messages[0].text, "привет");
+  });
+
   it("legacy chat route uses common thread", async () => {
     const claimId = "00000000-0000-4000-8000-000000000201";
     await db.query(

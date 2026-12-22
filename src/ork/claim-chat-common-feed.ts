@@ -116,6 +116,7 @@ export function buildCommonFeed(input: {
         continue;
       }
       if (!JOURNAL_KINDS.has(e.kind)) continue;
+      if (e.kind === "agent_question_created" && input.openQuestion && input.openQuestion.status === "open") continue;
       const text = eventText(e);
       if (!text && e.kind !== "agent_question_answered") continue;
       push({

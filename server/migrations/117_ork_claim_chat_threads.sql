@@ -108,10 +108,8 @@ RETURNS TRIGGER AS $$
 BEGIN
   IF NEW.thread_id IS NULL THEN
     INSERT INTO ork_claim_chat_threads (claim_id, kind)
-    SELECT NEW.claim_id, 'common'
-     WHERE NOT EXISTS (
-       SELECT 1 FROM ork_claim_chat_threads t WHERE t.claim_id = NEW.claim_id AND t.kind = 'common'
-     );
+    VALUES (NEW.claim_id, 'common')
+    ON CONFLICT (claim_id) WHERE (kind = 'common') DO NOTHING;
     SELECT t.id INTO NEW.thread_id
       FROM ork_claim_chat_threads t
      WHERE t.claim_id = NEW.claim_id AND t.kind = 'common'

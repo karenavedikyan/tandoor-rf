@@ -7,6 +7,8 @@ let threadsTable: boolean | null = null;
 let threadsTableCheckedAt = 0;
 let threadIdColumn: boolean | null = null;
 let threadIdColumnCheckedAt = 0;
+let messageKindColumn: boolean | null = null;
+let messageKindColumnCheckedAt = 0;
 
 const RECHECK_MS = 3_000;
 
@@ -43,6 +45,20 @@ export async function claimChatThreadIdColumnExists(db: Db): Promise<boolean> {
   return threadIdColumn;
 }
 
+export async function claimChatMessageKindColumnExists(db: Db): Promise<boolean> {
+  const now = Date.now();
+  if (messageKindColumn !== null && now - messageKindColumnCheckedAt < RECHECK_MS) return messageKindColumn;
+  const r = await db.query<{ ok: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'ork_claim_chat_messages' AND column_name = 'message_kind'
+     ) AS ok`,
+  );
+  messageKindColumn = Boolean(r.rows[0]?.ok);
+  messageKindColumnCheckedAt = now;
+  return messageKindColumn;
+}
+
 export async function assertClaimChatsFeatureReady(db: Db): Promise<void> {
   if (!(await claimChatThreadsTableExists(db))) {
     throw new OrkError(503, "SERVICE_UNAVAILABLE", CLAIM_CHAT_UPGRADING_MESSAGE);
@@ -54,4 +70,6 @@ export function resetClaimChatSchemaCacheForTests(): void {
   threadsTableCheckedAt = 0;
   threadIdColumn = null;
   threadIdColumnCheckedAt = 0;
+  messageKindColumn = null;
+  messageKindColumnCheckedAt = 0;
 }

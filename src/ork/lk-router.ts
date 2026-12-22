@@ -149,7 +149,13 @@ import {
   removeCommonThreadMember,
 } from "./claim-chat-thread-ops";
 import { assertClaimChatsFeatureReady } from "./claim-chat-schema";
-import { parseIdempotencyKey, loadIdempotencyReplay, storeIdempotency, idempotencyRequestHash } from "./api-idempotency";
+import {
+  beginIdempotentRequest,
+  idempotencyRequestHash,
+  loadIdempotencyReplay,
+  parseIdempotencyKey,
+  storeIdempotency,
+} from "./api-idempotency";
 import {
   createManualOrkClaim,
   markClaimCompensationReceived,
@@ -2092,15 +2098,19 @@ export function createOrkLkRouter(): express.Router {
     const scopedRoute = `${req.method} ${req.originalUrl.split("?")[0]}`;
     const key = parseIdempotencyKey(req.header("idempotency-key")?.trim() ?? "");
     const hash = idempotencyRequestHash(scopedRoute, req.body);
-    if (key) {
-      const prior = await loadIdempotencyReplay(pool, key, scopedRoute, hash);
-      if (prior === "conflict") throw new OrkError(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key уже использован с другим телом запроса.");
-      if (prior) return prior.body;
-    }
     const text = typeof (req.body as { text?: string })?.text === "string" ? (req.body as { text: string }).text : "";
-    const result = await postThreadChatByHuman(pool, id, threadId, actor, text);
-    if (key) await storeIdempotency(pool, key, scopedRoute, hash, 200, result);
-    return result;
+    return withTx(pool, async (db) => {
+      if (key) {
+        const begun = await beginIdempotentRequest(db, key, scopedRoute, hash);
+        if (begun === "conflict") {
+          throw new OrkError(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key уже использован с другим телом запроса.");
+        }
+        if (begun) return begun.body;
+      }
+      const result = await postThreadChatByHuman(db, id, threadId, actor, text);
+      if (key) await storeIdempotency(db, key, scopedRoute, hash, 200, result);
+      return result;
+    });
   }, { orkMemberOnly: false }));
 
   router.post("/claim-chats/claims/:id/groups", handle(async ({ pool, actor, req }) => {
