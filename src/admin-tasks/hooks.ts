@@ -38,23 +38,6 @@ export async function onKbDraftResolved(db: Db, entryId: string): Promise<void> 
   await resolveAdminTask(db, "kb_draft", entryId);
 }
 
-export async function onOrkB24ReviewQueued(db: Db, b24TaskId: number | string): Promise<void> {
-  const n = String(b24TaskId);
-  await openAdminTask(
-    db,
-    "ork_review",
-    n,
-    `Задача Б24 не привязана к рекламации, №${n}`,
-    "Разберите задачу и создайте рекламацию или отклоните",
-    "/ork/claims",
-    "ork",
-  );
-}
-
-export async function onOrkB24ReviewResolved(db: Db, b24TaskId: number | string): Promise<void> {
-  await resolveAdminTask(db, "ork_review", String(b24TaskId));
-}
-
 export async function onOrkAgentWebhookFailed(db: Db): Promise<void> {
   await openAdminTask(
     db,

@@ -1,20 +1,18 @@
-import type { Pool, PoolClient } from "pg";
-import { onOrkB24ReviewQueued, onOrkB24ReviewResolved } from "../../admin-tasks/hooks";
+import type { Pool } from "pg";
 import { buildDeliveryId, deliverSoon, enqueueAgentEvent } from "../agent-webhook";
 import { claimLkUrl, loadOrkSettings, withTx } from "../service";
 import { toMskIso } from "../format";
 import { writeOrkAudit } from "../audit";
 import type { ParsedB24Webhook } from "./parse";
-import { buildDedupKey, titleHasPretensionMarker } from "./parse";
+import { buildDedupKey } from "./parse";
 import { fetchB24Task } from "./task-fetch";
 import { fetchB24TaskComment } from "./comments";
-import { isOrkStaffB24Responsible } from "./staff";
 import type { FetchedB24Task } from "./task-fetch";
 import { loadIntakeCoordinatorB24UserId, isOrkAgentB24User } from "../agents-b24-catalog";
-import type { B24AutoClaimEligibility } from "./review-eligibility";
 import { computeClaimIntake } from "../claim-intake";
 import { loadClaimIntakeSource } from "../claim-intake-load";
 import { insertB24ClaimAttachments, backfillTaskAttachmentsIfNeeded } from "../claim-attachments";
+import { notifyB24ReadFailure } from "./b24-read";
 
 export async function tryClaimInboundDedup(pool: Pool, parsed: ParsedB24Webhook): Promise<boolean> {
   const key = buildDedupKey(parsed);
@@ -28,35 +26,41 @@ export async function tryClaimInboundDedup(pool: Pool, parsed: ParsedB24Webhook)
   return Boolean(ins.rows[0]);
 }
 
-async function enqueueReview(
-  db: PoolClient,
-  task: { taskId: number; title: string; responsibleId: number | null; responsibleName: string },
-  reason: string,
-): Promise<void> {
-  await db.query(
-    `INSERT INTO ork_b24_review_queue (b24_task_id, title, responsible_b24_id, responsible_name, reason)
-     VALUES ($1, $2, $3, $4, $5)
-     ON CONFLICT (b24_task_id) DO UPDATE SET
-       title = EXCLUDED.title,
-       responsible_b24_id = EXCLUDED.responsible_b24_id,
-       responsible_name = EXCLUDED.responsible_name,
-       reason = EXCLUDED.reason,
-       received_at = NOW()
-     WHERE ork_b24_review_queue.resolved_at IS NULL`,
-    [task.taskId, task.title.slice(0, 500), task.responsibleId, task.responsibleName.slice(0, 200), reason.slice(0, 200)],
-  );
-  await onOrkB24ReviewQueued(db, task.taskId);
+async function claimExistsForB24Task(pool: Pool, taskId: number): Promise<boolean> {
+  const existing = await pool.query(`SELECT 1 FROM ork_claims WHERE b24_task_id = $1 LIMIT 1`, [taskId]);
+  return (existing.rowCount ?? 0) > 0;
 }
 
-function reviewReason(inStaff: boolean, hasPret: boolean): string {
-  if (inStaff && !hasPret) return "executor_ok_no_pretension";
-  if (!inStaff && hasPret) return "pretension_executor_not_staff";
-  return "review";
+
+async function tryCreateCoordinatorClaim(
+  pool: Pool,
+  taskId: number,
+  task: FetchedB24Task,
+  via: "coordinator_responsible",
+): Promise<AutoClaimFromB24Result | null> {
+  const result = await createAutoClaimFromB24Task(pool, taskId, task);
+  if (result?.outboxId) deliverSoon(pool, result.outboxId);
+  if (result) {
+    await writeOrkAudit(pool, {
+      channel: "lk",
+      action: "b24.claim_draft_created",
+      target: String(taskId),
+      details: { claim_id: result.claimId, via },
+    });
+  }
+  return result;
 }
 
 export async function processB24TaskAdded(pool: Pool, taskId: number): Promise<void> {
+  if (await claimExistsForB24Task(pool, taskId)) return;
+
+  const coordId = await loadIntakeCoordinatorB24UserId(pool);
+  if (!coordId) return;
+
   const task = await fetchB24Task(pool, taskId);
   if (!task) return;
+
+  if (task.responsibleId !== coordId) return;
 
   const dedupParsed: ParsedB24Webhook = {
     kind: "ONTASKADD",
@@ -69,58 +73,38 @@ export async function processB24TaskAdded(pool: Pool, taskId: number): Promise<v
   const first = await tryClaimInboundDedup(pool, dedupParsed);
   if (!first) return;
 
-  const existing = await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
-  if (existing.rows[0]) return;
+  if (await claimExistsForB24Task(pool, taskId)) return;
+
+  await tryCreateCoordinatorClaim(pool, taskId, task, "coordinator_responsible");
+}
+
+export async function processB24TaskUpdated(pool: Pool, taskId: number): Promise<void> {
+  if (await claimExistsForB24Task(pool, taskId)) return;
+
+  const dedupParsed: ParsedB24Webhook = {
+    kind: "ONTASKUPDATE",
+    taskId,
+    commentId: null,
+    commentItemId: null,
+    messageId: null,
+    viaTaskChat: false,
+  };
+  const first = await tryClaimInboundDedup(pool, dedupParsed);
+  if (!first) return;
+
+  if (await claimExistsForB24Task(pool, taskId)) return;
 
   const coordId = await loadIntakeCoordinatorB24UserId(pool);
-  if (coordId && task.responsibleId === coordId) {
-    const result = await createAutoClaimFromB24Task(pool, taskId, task, { eligible: true, mode: "coordinator" });
-    if (result?.outboxId) deliverSoon(pool, result.outboxId);
-    if (result) {
-      await onOrkB24ReviewResolved(pool, taskId);
-      await writeOrkAudit(pool, {
-        channel: "lk",
-        action: "b24.claim_draft_created",
-        target: String(taskId),
-        details: { claim_id: result.claimId, via: "coordinator_responsible" },
-      });
-    }
-    return;
-  }
+  if (!coordId) return;
 
-  const staff = task.responsibleId ? await isOrkStaffB24Responsible(pool, task.responsibleId) : null;
-  const hasPret = titleHasPretensionMarker(task.title);
-  const inStaff = Boolean(staff);
+  const task = await fetchB24Task(pool, taskId, null, { failureMode: "audit_only" });
+  if (!task) return;
 
-  if (!inStaff || !hasPret) {
-    if (inStaff || hasPret) {
-      await withTx(pool, async (db) => {
-        await enqueueReview(
-          db,
-          {
-            taskId,
-            title: task.title,
-            responsibleId: task.responsibleId,
-            responsibleName: staff?.fullName ?? "",
-          },
-          reviewReason(inStaff, hasPret),
-        );
-      });
-    }
-    return;
-  }
+  if (task.responsibleId !== coordId) return;
 
-  const result = await createAutoClaimFromB24Task(pool, taskId, task, { eligible: true, mode: "staff", staff: staff! });
-  if (result?.outboxId) deliverSoon(pool, result.outboxId);
-  if (result) {
-    await onOrkB24ReviewResolved(pool, taskId);
-    await writeOrkAudit(pool, {
-      channel: "lk",
-      action: "b24.claim_draft_created",
-      target: String(taskId),
-      details: { claim_id: result.claimId },
-    });
-  }
+  if (await claimExistsForB24Task(pool, taskId)) return;
+
+  await tryCreateCoordinatorClaim(pool, taskId, task, "coordinator_responsible");
 }
 
 export type AutoClaimFromB24Result = { claimId: string; outboxId: number | null };
@@ -135,13 +119,10 @@ export async function createAutoClaimFromB24Task(
   pool: Pool,
   taskId: number,
   task: FetchedB24Task,
-  eligibility: Extract<B24AutoClaimEligibility, { eligible: true }>,
 ): Promise<AutoClaimFromB24Result | null> {
   const settings = await loadOrkSettings(pool);
   const testMode = settings.globalTestMode;
   const claimNo = String(taskId);
-  const coordinatorMode = eligibility.mode === "coordinator";
-  const staff = eligibility.mode === "staff" ? eligibility.staff : null;
   const desc = trimDescription(task.description ?? "");
 
   const result = await withTx(pool, async (db) => {
@@ -154,26 +135,16 @@ export async function createAutoClaimFromB24Task(
          test_mode, lk_source, current_agent_code, responsible_user_id, manager_name, manager_b24_id, b24_task_title
        ) VALUES (
          $1, $2, $3, COALESCE($4::timestamptz, NOW()), '', '{}'::jsonb, 'P1',
-         $5, 'b24', 'coordinator', $6::uuid, $7, $8, $9
+         $5, 'b24', 'coordinator', NULL, '', NULL, $6
        )
        RETURNING id::text`,
-      [
-        taskId,
-        claimNo,
-        task.b24Url,
-        task.createdAt,
-        testMode,
-        coordinatorMode ? null : staff!.userId,
-        coordinatorMode ? "" : staff!.fullName,
-        coordinatorMode ? null : task.responsibleId,
-        task.title.slice(0, 500),
-      ],
+      [taskId, claimNo, task.b24Url, task.createdAt, testMode, task.title.slice(0, 500)],
     );
     const claimId = ins.rows[0]!.id;
     if (task.attachments?.length) {
       await insertB24ClaimAttachments(db, claimId, "b24_task", task.attachments);
     }
-  const createdByPayload = task.createdById
+    const createdByPayload = task.createdById
       ? { b24_id: task.createdById, name: task.createdByName || "" }
       : null;
     await db.query(
@@ -214,27 +185,6 @@ export async function createAutoClaimFromB24Task(
   return result;
 }
 
-async function enqueueCommentReadFailure(
-  pool: Pool,
-  taskId: number,
-  reason: string,
-): Promise<void> {
-  const task = await fetchB24Task(pool, taskId);
-  const staff = task?.responsibleId ? await isOrkStaffB24Responsible(pool, task.responsibleId) : null;
-  await withTx(pool, async (db) => {
-    await enqueueReview(
-      db,
-      {
-        taskId,
-        title: task?.title ?? `Задача Б24 №${taskId}`,
-        responsibleId: task?.responsibleId ?? null,
-        responsibleName: staff?.fullName ?? "",
-      },
-      reason.slice(0, 200),
-    );
-  });
-}
-
 export async function processB24CommentAdded(pool: Pool, parsed: ParsedB24Webhook): Promise<void> {
   const taskId = parsed.taskId;
   const commentId = parsed.commentId!;
@@ -259,7 +209,15 @@ export async function processB24CommentAdded(pool: Pool, parsed: ParsedB24Webhoo
   );
   if (!comment) {
     const code = failureCode ?? "comment_read_failed";
-    await enqueueCommentReadFailure(pool, taskId, `b24_comment_read_failed:${code}`);
+    const alreadyNotified =
+      code === "chat_id_missing" || code === "chat_message_missing" || code === "comment_item_missing";
+    if (!alreadyNotified) {
+      await notifyB24ReadFailure(
+        pool,
+        { action: "b24_comment", taskId, claimId: row.id, testMode: row.test_mode },
+        code,
+      );
+    }
     return;
   }
   if (comment.isSystem) return;
@@ -334,6 +292,10 @@ export async function processB24CommentAdded(pool: Pool, parsed: ParsedB24Webhoo
 export async function processB24Inbound(pool: Pool, parsed: ParsedB24Webhook): Promise<void> {
   if (parsed.kind === "ONTASKADD") {
     await processB24TaskAdded(pool, parsed.taskId);
+    return;
+  }
+  if (parsed.kind === "ONTASKUPDATE") {
+    await processB24TaskUpdated(pool, parsed.taskId);
     return;
   }
   await processB24CommentAdded(pool, parsed);

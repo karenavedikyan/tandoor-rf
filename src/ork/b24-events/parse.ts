@@ -1,4 +1,4 @@
-export type B24InboundEventKind = "ONTASKADD" | "ONTASKCOMMENTADD";
+export type B24InboundEventKind = "ONTASKADD" | "ONTASKUPDATE" | "ONTASKCOMMENTADD";
 
 export type B24WebhookRejectReason =
   | "unknown_event"
@@ -84,11 +84,13 @@ function normalizedEvent(body: Record<string, unknown>): string {
 
 export function b24WebhookRejectReason(body: Record<string, unknown>): B24WebhookRejectReason | null {
   const eventRaw = normalizedEvent(body);
-  if (eventRaw !== "ONTASKADD" && eventRaw !== "ONTASKCOMMENTADD") return "unknown_event";
+  if (eventRaw !== "ONTASKADD" && eventRaw !== "ONTASKUPDATE" && eventRaw !== "ONTASKCOMMENTADD") {
+    return "unknown_event";
+  }
 
   const fields = mergeFieldRecords(fieldsAfterRecord(body), parametersRecord(body));
 
-  if (eventRaw === "ONTASKADD") {
+  if (eventRaw === "ONTASKADD" || eventRaw === "ONTASKUPDATE") {
     const taskId = readTaskIdFromBody(body, fields, { allowIdAsTask: true });
     return taskId ? null : "no_task_id";
   }
@@ -106,7 +108,7 @@ export function b24WebhookRejectReason(body: Record<string, unknown>): B24Webhoo
 
 export function parseB24WebhookBody(body: Record<string, unknown>): ParsedB24Webhook | null {
   const eventRaw = normalizedEvent(body);
-  if (eventRaw !== "ONTASKADD" && eventRaw !== "ONTASKCOMMENTADD") return null;
+  if (eventRaw !== "ONTASKADD" && eventRaw !== "ONTASKUPDATE" && eventRaw !== "ONTASKCOMMENTADD") return null;
 
   const fields = mergeFieldRecords(fieldsAfterRecord(body), parametersRecord(body));
 
@@ -133,7 +135,7 @@ export function parseB24WebhookBody(body: Record<string, unknown>): ParsedB24Web
   const taskId = readTaskIdFromBody(body, fields, { allowIdAsTask: true });
   if (!taskId) return null;
   return {
-    kind: eventRaw,
+    kind: eventRaw as "ONTASKADD" | "ONTASKUPDATE",
     taskId,
     commentItemId: null,
     messageId: null,
@@ -142,14 +144,12 @@ export function parseB24WebhookBody(body: Record<string, unknown>): ParsedB24Web
   };
 }
 
-export function titleHasPretensionMarker(title: string): boolean {
-  return title.toLocaleLowerCase("ru").includes("претенз");
-}
-
 export function buildDedupKey(parsed: ParsedB24Webhook): string {
   if (parsed.kind === "ONTASKCOMMENTADD" && parsed.commentId) {
     if (parsed.viaTaskChat) return `chatmsg:${parsed.taskId}:${parsed.commentId}`;
     return `comment:${parsed.taskId}:${parsed.commentId}`;
   }
+  if (parsed.kind === "ONTASKUPDATE") return `task:update:${parsed.taskId}`;
+  if (parsed.kind === "ONTASKADD") return `task:add:${parsed.taskId}`;
   return `task:${parsed.taskId}`;
 }

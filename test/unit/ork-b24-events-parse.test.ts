@@ -4,7 +4,6 @@ import {
   b24WebhookRejectReason,
   buildDedupKey,
   parseB24WebhookBody,
-  titleHasPretensionMarker,
 } from "../../src/ork/b24-events/parse";
 
 describe("ork b24 events parse", () => {
@@ -16,7 +15,19 @@ describe("ork b24 events parse", () => {
     assert.ok(p);
     assert.equal(p!.kind, "ONTASKADD");
     assert.equal(p!.taskId, 90001);
-    assert.equal(buildDedupKey(p!), "task:90001");
+    assert.equal(buildDedupKey(p!), "task:add:90001");
+  });
+
+  it("parses ONTASKUPDATE", () => {
+    const p = parseB24WebhookBody({
+      event: "ONTASKUPDATE",
+      data: { FIELDS_AFTER: { ID: "90002", TITLE: "смена ответственного" } },
+    });
+    assert.ok(p);
+    assert.equal(p!.kind, "ONTASKUPDATE");
+    assert.equal(p!.taskId, 90002);
+    assert.equal(buildDedupKey(p!), "task:update:90002");
+    assert.equal(b24WebhookRejectReason({ event: "ONTASKUPDATE", data: { FIELDS_AFTER: { ID: "1" } } }), null);
   });
 
   it("parses ONTASKCOMMENTADD", () => {
@@ -55,10 +66,5 @@ describe("ork b24 events parse", () => {
     const body = { event: "ONTASKCOMMENTADD", data: { FIELDS_AFTER: { ID: "0", TASK_ID: "1" } } };
     assert.equal(parseB24WebhookBody(body), null);
     assert.equal(b24WebhookRejectReason(body), "no_comment_id");
-  });
-
-  it("detects претенз marker case-insensitively", () => {
-    assert.equal(titleHasPretensionMarker("ПРЕТЕНЗ по двери"), true);
-    assert.equal(titleHasPretensionMarker("заявка"), false);
   });
 });

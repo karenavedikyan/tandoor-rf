@@ -12,8 +12,11 @@ function readField(record: Record<string, unknown>, keys: string[]): unknown {
   return undefined;
 }
 import type { Pool, PoolClient } from "pg";
+import { writeOrkAudit } from "../audit";
 
 type Db = Pool | PoolClient;
+
+export type FetchB24TaskFailureMode = "notify" | "audit_only";
 
 export type FetchedB24Task = {
   taskId: number;
@@ -43,18 +46,43 @@ function parseResponsible(record: Record<string, unknown>): number | null {
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
-export async function fetchB24Task(db: Db, taskId: number, claimId?: string | null): Promise<FetchedB24Task | null> {
+async function reportTaskGetFailure(
+  db: Db,
+  taskId: number,
+  claimId: string | null | undefined,
+  code: string,
+  failureMode: FetchB24TaskFailureMode,
+): Promise<void> {
+  if (failureMode === "audit_only") {
+    await writeOrkAudit(db, {
+      channel: "lk",
+      action: "b24.read_failed",
+      target: String(taskId),
+      details: { code, action: "tasks.task.get" },
+    });
+    return;
+  }
+  await notifyB24ReadFailure(db, { action: "tasks.task.get", taskId, claimId }, code);
+}
+
+export async function fetchB24Task(
+  db: Db,
+  taskId: number,
+  claimId?: string | null,
+  opts?: { failureMode?: FetchB24TaskFailureMode },
+): Promise<FetchedB24Task | null> {
+  const failureMode = opts?.failureMode ?? "notify";
   const res = await orkB24CallWithRetries("tasks.task.get", {
     taskId,
     select: ["ID", "TITLE", "RESPONSIBLE_ID", "CREATED_DATE", "DESCRIPTION", "CREATED_BY", "UF_CRM_TASK", "UF_TASK_WEBDAV_FILES"],
   });
   if (!res.ok) {
-    await notifyB24ReadFailure(db, { action: "tasks.task.get", taskId, claimId }, res.code);
+    await reportTaskGetFailure(db, taskId, claimId, res.code, failureMode);
     return null;
   }
   const record = taskRecord(res.result);
   if (!record) {
-    await notifyB24ReadFailure(db, { action: "tasks.task.get", taskId, claimId }, "INVALID_ENVELOPE");
+    await reportTaskGetFailure(db, taskId, claimId, "INVALID_ENVELOPE", failureMode);
     return null;
   }
   const titleRaw = readField(record, ["title", "TITLE"]);

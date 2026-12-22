@@ -3,7 +3,7 @@
 ## Что изменилось
 
 - **Подключение → Агенты в Битрикс24**: привязка `ork_agents.b24_user_id`; координатор с номером сотрудника принимает претензии без метки в названии.
-- **Автоподхват**: задача с ответственным = сотрудник агента `coordinator` → рекламация сразу; прежнее правило «претенз» + исполнитель ОРК и очередь разбора сохранены.
+- **Автоподхват**: рекламация из Битрикс24 создаётся только если ответственный по задаче — сотрудник агента `coordinator` (в т.ч. при `ONTASKADD` и при смене ответственного `ONTASKUPDATE`).
 - **Данные рекламации**: 10 обязательных полей, intake на сервере, PATCH человека, флаги и `waiting_client` от агента, запрет закрыть P1 при «Не хватает».
 - **Вложения**: `ork_claim_attachments` (задача/комментарий/чат Б24, ЛК), догон файлов задачи, раздел «Вложения».
 - **Чат с агентом**: `ork_claim_chat_messages`, опрос 12 с, событие `claim.chat_message`, ответ агента по API, колокольчик ЛК.
@@ -14,7 +14,7 @@
 - `server/migrations/116_ork_claim_intake_chat.sql`, `116_ork_claim_intake_chat.down.sql`
 - `src/ork/claim-intake.ts`, `claim-intake-load.ts`, `claim-intake-access.ts`, `claim-intake-human.ts`, `claim-intake-guard.ts`, `claim-upsert-intake.ts`, `claim-agent-intake-api.ts`
 - `src/ork/claim-attachments.ts`, `claim-chat.ts`, `claim-lk-notify.ts`, `claim-lk-event-types.ts`, `agents-b24-admin.ts`, `agents-b24-catalog.ts`
-- `src/ork/b24-events/process.ts`, `task-fetch.ts`, `task-attachments.ts`, `files.ts`, `review-eligibility.ts`, `review-admin.ts`
+- `src/ork/b24-events/process.ts`, `task-fetch.ts`, `task-attachments.ts`, `files.ts`
 - `src/ork/lk-router.ts`, `service.ts`, `validate.ts`, `claim-human-actions.ts`, `claims-list.ts`
 - `src/server.ts`, `src/notifications/sources/stored.ts`, `src/admin-tasks/context.ts`
 - `src/ork/agent-api-router.ts`
@@ -24,10 +24,10 @@
 
 ## Сценарии (часть А — агенты и автоподхват)
 
-1. Администратор: «Подключение» → «Агенты в Битрикс24» — привязать номер сотрудника координатора; журнал `b24.agent_linked`.
-2. Задача Б24 с ответственным = координатор → рекламация без очереди разбора, `stage=P1`, `current_agent_code=coordinator`, ответственный человек пустой.
-3. Задача «претенз» + исполнитель из сотрудников ОРК → как раньше, с ответственным-человеком.
-4. Очередь разбора: «Обработать» после переназначения на координатора → создаёт рекламация.
+1. Администратор: «Подключение» → «Агенты в Битрикс24» — привязать номер сотрудника координатора; журнал `b24.agent_linked`. Без привязки входящие задачи Б24 не создают рекламацию (без ошибки приёмника).
+2. `ONTASKADD`: ответственный = координатор → рекламация, `stage=P1`, `current_agent_code=coordinator`, ответственный-человек пустой, событие `claim.created` агенту; иначе — ничего.
+3. `ONTASKUPDATE`: если по задаче уже есть рекламация (включая архив/удаление) — без чтения Б24; иначе одно чтение задачи — при ответственном = координатор создаётся рекламация тем же путём, что при `ONTASKADD`; повтор события не дублирует карточку.
+4. Задача с «претенз» в названии и ответственным сотрудником ОРК, но не координатором — не рекламация, без дела администратору.
 5. Комментарии от номеров любых агентов из `ork_agents` не уходят агенту.
 6. `claim.created`: title, description, created_by, crm, attachments, intake.
 

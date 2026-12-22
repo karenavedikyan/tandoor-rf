@@ -12,10 +12,6 @@ export async function enrichAdminTasksWithSubjects(pool: Db, rows: AdminTaskRow[
   const kbQuestionKeys = rows.filter((r) => r.kind === "kb_question" && isUuidDedupeKey(r.dedupe_key)).map((r) => r.dedupe_key);
   const kbDraftKeys = rows.filter((r) => r.kind === "kb_draft" && isUuidDedupeKey(r.dedupe_key)).map((r) => r.dedupe_key);
   const accessKeys = rows.filter((r) => r.kind === "access_invite" && isUuidDedupeKey(r.dedupe_key)).map((r) => r.dedupe_key);
-  const reviewTaskIds = rows
-    .filter((r) => r.kind === "ork_review")
-    .map((r) => Number(r.dedupe_key))
-    .filter((n) => Number.isFinite(n));
   const overdueIds = rows.filter((r) => r.kind === "ork_overdue").map((r) => r.dedupe_key);
   const orkQuestionIds = rows.filter((r) => r.kind === "ork_question").map((r) => r.dedupe_key);
 
@@ -35,15 +31,6 @@ export async function enrichAdminTasksWithSubjects(pool: Db, rows: AdminTaskRow[
       [kbDraftKeys],
     );
     for (const row of r.rows) draftTitles.set(row.id, row.title?.trim() || "");
-  }
-
-  const reviewTitles = new Map<string, string>();
-  if (reviewTaskIds.length) {
-    const r = await pool.query<{ b24_task_id: string; title: string }>(
-      `SELECT b24_task_id::text, title FROM ork_b24_review_queue WHERE b24_task_id = ANY($1::bigint[])`,
-      [reviewTaskIds],
-    );
-    for (const row of r.rows) reviewTitles.set(row.b24_task_id, row.title?.trim() || "");
   }
 
   const claimNos = new Map<string, string>();
@@ -89,7 +76,7 @@ export async function enrichAdminTasksWithSubjects(pool: Db, rows: AdminTaskRow[
         out.set(row.id, draftTitles.get(row.dedupe_key) || row.title);
         break;
       case "ork_review":
-        out.set(row.id, reviewTitles.get(row.dedupe_key) || row.title);
+        out.set(row.id, row.title);
         break;
       case "ork_delivery":
         out.set(row.id, deliverySubject || row.title);
