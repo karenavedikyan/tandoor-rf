@@ -1,3 +1,19 @@
+-- Revert claim chat threads: keep only common-group user messages for block-1 chat.
+
+DELETE FROM ork_claim_chat_message_receipts r
+ USING ork_claim_chat_messages m
+  LEFT JOIN ork_claim_chat_threads t ON t.id = m.thread_id
+ WHERE r.message_id = m.id
+   AND (t.id IS NULL OR t.kind <> 'common' OR m.message_kind <> 'user');
+
+DELETE FROM ork_claim_chat_messages m
+ USING ork_claim_chat_threads t
+ WHERE m.thread_id = t.id
+   AND (t.kind <> 'common' OR m.message_kind <> 'user');
+
+DELETE FROM ork_claim_chat_messages
+ WHERE thread_id IS NULL;
+
 DROP TABLE IF EXISTS ork_claim_chat_thread_reads;
 DROP TABLE IF EXISTS ork_claim_chat_message_receipts;
 

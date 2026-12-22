@@ -169,3 +169,12 @@ export function humanMessageStatus(input: {
   const anyDel = input.receipts.some((r) => r.delivered_at);
   return anyDel ? "delivered" : "queued";
 }
+
+export function humanMessageStatusFromAllRecipients(
+  receipts: Array<{ delivered_at: string | null; read_at: string | null }>,
+): "queued" | "delivered" | "read" {
+  if (!receipts.length) return "queued";
+  if (receipts.some((r) => r.read_at)) return "read";
+  if (receipts.some((r) => r.delivered_at)) return "delivered";
+  return "queued";
+}

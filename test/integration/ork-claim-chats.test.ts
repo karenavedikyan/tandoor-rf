@@ -111,6 +111,20 @@ describe("ork claim chats integration", { concurrency: false }, () => {
     assert.equal(denied.status, 404);
   });
 
+  it("ensureCommonThread on claim without prior messages", async () => {
+    const claimId = "00000000-0000-4000-8000-000000000204";
+    await db.query(
+      `INSERT INTO ork_claims (id, claim_no, client_name, b24_task_id, stage, test_mode, responsible_user_id)
+       VALUES ($1::uuid, '204', 'Клиент', 900204, 'P1', true, $2::uuid)`,
+      [claimId, executorId],
+    );
+    const tid = await ensureCommonThread(db, claimId);
+    assert.ok(tid > 0);
+    const screen = await lk("get", `/claim-chats/claims/${claimId}`, "exec");
+    assert.equal(screen.status, 200);
+    assert.equal(screen.body.common_thread_id, tid);
+  });
+
   it("post common chat sends claim.chat_message with thread", async () => {
     hookBodies.length = 0;
     const claimId = "00000000-0000-4000-8000-000000000203";

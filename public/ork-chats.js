@@ -19,16 +19,26 @@
     screen: null,
     picker: null,
     feed: null,
+    participants: null,
     pane: "list",
     pickerOpen: false,
     pickerQ: "",
+    waitingYouCount: 0,
     draft: "",
     feedView: "important",
     menu: false,
     modal: null,
+    modalPickA: [],
+    modalPickU: [],
+    modalTitle: "",
+    modalErr: "",
     loading: false,
     err: "",
     copyFeedback: null,
+    focusBack: null,
+    pollBusy: false,
+    threadScroll: 0,
+    openThreadFromUrl: false,
   };
 
   function jsonHeaders() {
@@ -75,6 +85,45 @@
     return d.toLocaleString("ru-RU", { hour: "2-digit", minute: "2-digit" });
   }
 
+  function captureScroll() {
+    var el = document.getElementById("oc-thread");
+    if (el) st.threadScroll = el.scrollTop;
+  }
+
+  function restoreScroll() {
+    var el = document.getElementById("oc-thread");
+    if (el && st.threadScroll) el.scrollTop = st.threadScroll;
+  }
+
+  function closeModal() {
+    st.modal = null;
+    st.modalErr = "";
+    st.modalPickA = [];
+    st.modalPickU = [];
+    st.modalTitle = "";
+    var back = st.focusBack;
+    st.focusBack = null;
+    paint();
+    if (back && document.contains(back)) back.focus();
+  }
+
+  function loadParticipants() {
+    if (!st.claimId) return Promise.resolve();
+    return api
+      .apiRequest("/api/ork/claim-chats/claims/" + encodeURIComponent(st.claimId) + "/participants")
+      .then(function (r) {
+        if (r.response.ok) st.participants = r.data;
+      });
+  }
+
+  function claimPickLabel() {
+    var sc = st.screen;
+    if (!sc || !sc.claim) return "Рекламация";
+    var base = "Рекламация · №" + sc.claim.claim_no + " · " + (sc.claim.client_name || "клиент");
+    if (st.waitingYouCount > 0) base += " · ждут вас: " + st.waitingYouCount;
+    return base;
+  }
+
   function activeThreadRow() {
     if (!st.screen || !st.screen.groups) return null;
     if (st.threadId) {
@@ -89,6 +138,10 @@
     var active = String(st.threadId) === String(key) || (key.indexOf("dm:") === 0 && st.threadId === row.thread_id);
     var un = (row && row.unread) || 0;
     var prev = row && row.last_message_text ? row.last_message_text.slice(0, 77) : "Сообщений пока нет";
+    var tag =
+      row && row.needs_reply
+        ? '<span class="oc-tag">нужен ответ</span>'
+        : "";
     return (
       '<button type="button" class="oc-row' +
       (active ? " is-sel" : "") +
@@ -104,7 +157,9 @@
       '</strong><span class="oc-time">' +
       esc(formatTime(row && row.last_message_at)) +
       "</span></span>" +
-      '<span class="oc-rb"><span class="oc-prev">' +
+      '<span class="oc-rb">' +
+      tag +
+      '<span class="oc-prev">' +
       esc(prev) +
       "</span>" +
       (un ? '<b class="oc-un">' + un + "</b>" : "") +
@@ -134,7 +189,7 @@
     return (
       '<div class="oc-nav">' +
       '<button type="button" class="oc-claim-pick" data-oc-picker="1">' +
-      esc("Рекламация · №" + sc.claim.claim_no + " · " + (sc.claim.client_name || "клиент")) +
+      esc(claimPickLabel()) +
       "</button>" +
       '<div class="oc-sec"><div class="oc-sec-h"><span>Агенты ' +
       (sc.agents ? sc.agents.length : 0) +
@@ -151,7 +206,58 @@
     );
   }
 
+  function agentQuestionHtml(q) {
+    if (!q) return "";
+    var mine = q.can_answer;
+    var opts = (q.options || [])
+      .map(function (o) {
+        if (q.kind === "client_text" && o.key === "own_text") return "";
+        if (!mine) return "";
+        return (
+          '<button type="button" class="clients-btn clients-btn--secondary oc-aq-opt" data-oc-aq-key="' +
+          esc(o.key) +
+          '">' +
+          esc(o.label || o.key) +
+          "</button>"
+        );
+      })
+      .join("");
+    var wait =
+      !mine && q.status === "open"
+        ? '<p class="ork-muted">Ждём ответ: ' + esc(q.addressee && q.addressee.name ? q.addressee.name : "адресат") + "</p>"
+        : "";
+    var clientPick =
+      mine && q.kind === "client_text"
+        ? '<button type="button" class="clients-btn clients-btn--primary oc-aq-opt" data-oc-aq-client="1">Выбрать текст</button>'
+        : "";
+    return (
+      '<div class="oc-aq" data-oc-aq="' +
+      esc(String(q.id)) +
+      '"><p class="oc-aq__q">' +
+      esc(q.question) +
+      '</p><p class="ork-muted oc-aq__to">Кому: ' +
+      esc(q.addressee && q.addressee.name ? q.addressee.name : "") +
+      "</p>" +
+      wait +
+      clientPick +
+      opts +
+      "</div>"
+    );
+  }
+
   function feedItemHtml(it) {
+    if (it.kind === "agent_question" && it.agent_question) {
+      return agentQuestionHtml(it.agent_question);
+    }
+    if (it.kind === "journal" && it.journal) {
+      return (
+        '<div class="oc-journal"><strong>' +
+        esc(it.journal.title) +
+        "</strong><span>" +
+        esc(it.journal.text) +
+        "</span></div>"
+      );
+    }
     if (it.kind === "stage_divider" && it.divider) {
       return (
         '<div class="oc-stage-div">' +
@@ -163,19 +269,38 @@
     var m = it.message;
     var mine = m.author_user_id && st.screen && st.screen.self_id === m.author_user_id;
     var side = m.author_kind === "human" && mine ? "oc-msg--mine" : "oc-msg--other";
+    var icon = logic.authorIcon(m.author_kind, m.author_role_label);
+    var role =
+      m.author_kind === "human" && m.author_role_label
+        ? '<span class="oc-msg__role">' + esc(m.author_role_label) + "</span>"
+        : m.author_kind === "agent"
+          ? '<span class="oc-msg__role">агент</span>'
+          : "";
+    var b24 =
+      m.b24_link
+        ? '<p><a class="oc-link" href="' +
+          esc(m.b24_link) +
+          '" target="_blank" rel="noopener">Файлы в задаче Битрикс24</a></p>'
+        : "";
     var stLbl = logic.humanStatusLabel(m.status);
     var copyKey = "m" + m.id;
     var copied = logic.messageCopyShowsCopied(st.copyFeedback === copyKey ? Date.now() : 0);
     return (
       '<div class="oc-msg ' +
       side +
-      '"><div class="oc-msg__meta"><strong>' +
+      '"><div class="oc-msg__meta">' +
+      (side === "oc-msg--other" ? '<span class="oc-msg__ico">' + ico(icon) + "</span>" : "") +
+      "<strong>" +
       esc(m.author_name) +
-      '</strong><span class="oc-msg__time">' +
+      "</strong>" +
+      role +
+      '<span class="oc-msg__time">' +
       esc(formatTime(m.created_at)) +
       '</span></div><div class="oc-msg__text">' +
       esc(m.text) +
-      '</div><div class="oc-msg__foot">' +
+      "</div>" +
+      b24 +
+      '<div class="oc-msg__foot">' +
       (stLbl ? '<span class="oc-msg__status">' + esc(stLbl) + "</span>" : "") +
       '<button type="button" class="oc-link" data-oc-copy="' +
       esc(String(m.id)) +
@@ -187,34 +312,236 @@
 
   function chatHtml() {
     var row = activeThreadRow();
+    var kind = logic.threadKind(st.screen, st.threadId);
     var title = row && row.kind === "common" ? "Общая группа" : row && row.title ? row.title : "Переписка";
     var feed = st.feed || { items: [], can_write: false };
     var items = (feed.items || []).map(feedItemHtml).join("");
+    var cnt = feed.counts || { all: 0, important: 0 };
     var toggle =
-      row && row.kind === "common"
+      kind === "common"
         ? '<div class="oc-feed-toggle"><button type="button" class="oc-pill' +
           (st.feedView === "important" ? " on" : "") +
-          '" data-oc-view="important">Важное</button><button type="button" class="oc-pill' +
+          '" data-oc-view="important">Важное ' +
+          esc(String(cnt.important || 0)) +
+          '</button><button type="button" class="oc-pill' +
           (st.feedView === "all" ? " on" : "") +
-          '" data-oc-view="all">Всё</button></div>'
+          '" data-oc-view="all">Всё ' +
+          esc(String(cnt.all || 0)) +
+          "</button></div>"
         : "";
+    var waiting =
+      kind === "common" && feed.waiting_on && feed.waiting_on.label
+        ? '<p class="oc-waiting">Ход: ' + esc(feed.waiting_on.label) + "</p>"
+        : "";
+    var partN = feed.participants_count;
+    var partLine =
+      kind === "common" || kind === "group"
+        ? '<button type="button" class="oc-link" data-oc-members="1">Участники ' + esc(String(partN || "")) + "</button>"
+        : '<button type="button" class="oc-link" data-oc-dm-add="1">Добавить</button>';
+    var menu =
+      '<div class="oc-menu-wrap">' +
+      '<button type="button" class="oc-menu-btn" data-oc-menu="1" aria-expanded="' +
+      (st.menu ? "true" : "false") +
+      '">' +
+      ico("ellipsis") +
+      "</button>" +
+      (st.menu ? menuDropHtml(kind, feed) : "") +
+      "</div>";
+    var hint = logic.composeHint(kind, feed.can_write);
     return (
       '<div class="oc-chat"><header class="oc-chat-h">' +
       (wide() ? "" : '<button type="button" class="oc-back" data-oc-back="1">' + ico("arrow-left") + "</button>") +
-      "<h2>" +
+      '<div class="oc-chat-titles"><h2>' +
       esc(title) +
       "</h2>" +
-      '<button type="button" class="oc-link" data-oc-open-claim="1">Открыть рекламацию</button></header>" +
+      partLine +
+      "</div>" +
+      menu +
+      "</header>" +
+      waiting +
       toggle +
       '<div class="oc-thread" id="oc-thread">' +
       items +
       "</div>" +
       (feed.can_write
-        ? '<div class="oc-compose"><textarea id="oc-draft" rows="2" placeholder="Сообщение…">' +
+        ? '<div class="oc-compose"><textarea id="oc-draft" rows="3" placeholder="Сообщение…">' +
           esc(st.draft) +
-          '</textarea><button type="button" class="clients-btn clients-btn--primary" data-oc-send="1">Отправить</button></div>'
+          '</textarea><button type="button" class="clients-btn clients-btn--primary oc-send" data-oc-send="1">Отправить</button><p class="oc-hint">' +
+          esc(hint) +
+          "</p></div>"
         : '<p class="ork-muted oc-readonly">Только чтение</p>') +
       "</div>"
+    );
+  }
+
+  function menuDropHtml(kind, feed) {
+    var b24 =
+      feed.b24_task_id && st.screen && st.screen.b24_task_url
+        ? '<button type="button" data-oc-b24="1">Файлы в задаче Битрикс24</button>'
+        : "";
+    var del = kind === "group" ? '<button type="button" data-oc-del-group="1">Удалить группу</button>' : "";
+    return (
+      '<div class="oc-menu" role="menu">' +
+      (kind === "common" || kind === "group"
+        ? '<button type="button" data-oc-members="1">Изменить состав</button><button type="button" data-oc-add-participant="1">Добавить участника</button>'
+        : "") +
+      '<button type="button" data-oc-open-claim="1">Открыть рекламацию</button>' +
+      b24 +
+      del +
+      "</div>"
+    );
+  }
+
+  function pickerHtml() {
+    if (!st.pickerOpen) return "";
+    var p = st.picker || { waiting_you: [], other: [] };
+    var q = st.pickerQ;
+    function rows(list, title) {
+      if (!list.length) return "";
+      return (
+        '<div class="oc-pick-sec"><h3>' +
+        esc(title) +
+        "</h3>" +
+        list
+          .map(function (c) {
+            var id = c.claim_id || c.id;
+            return (
+              '<button type="button" class="oc-pick-row" data-oc-pick-claim="' +
+              esc(String(id)) +
+              '"><strong>№' +
+              esc(String(c.num || c.claim_no || "")) +
+              "</strong><span>" +
+              esc(String(c.client || c.client_name || "")) +
+              "</span></button>"
+            );
+          })
+          .join("") +
+        "</div>"
+      );
+    }
+    var body = rows(p.waiting_you || [], "Ждут вас") + rows(p.other || [], "Остальные");
+    if (!body) body = '<p class="ork-muted">Ничего не найдено</p>';
+    return (
+      '<div class="oc-overlay" data-oc-overlay="1"><div class="oc-picker">' +
+      '<header class="oc-picker-h"><button type="button" data-oc-picker-back="1">' +
+      ico("arrow-left") +
+      '</button><input type="search" id="oc-picker-q" placeholder="Номер или клиент" value="' +
+      esc(q) +
+      '"></header>' +
+      body +
+      "</div></div>"
+    );
+  }
+
+  function modalHtml() {
+    if (!st.modal) return "";
+    var err = st.modalErr ? '<p class="ork-muted oc-err">' + esc(st.modalErr) + "</p>" : "";
+    var title = "";
+    var body = "";
+    var m = st.modal;
+    var p = st.participants;
+    if (m.t === "common-add" || m.t === "group" || m.t === "create-group") {
+      title = m.t === "create-group" ? "Новая группа" : m.t === "group" ? "Состав группы" : "Добавить участников";
+      var agents = (p && p.agents) || [];
+      var staff = (p && p.staff) || [];
+      body =
+        (m.t !== "common-add"
+          ? '<label class="oc-fg"><span>Название</span><input id="oc-modal-title" type="text" maxlength="40" value="' +
+            esc(st.modalTitle) +
+            '"></label>'
+          : "") +
+        "<h4>Агенты</h4>" +
+        agents
+          .map(function (a) {
+            var on = st.modalPickA.indexOf(a.code) >= 0;
+            var lock = m.t === "dm-add" && a.code === m.lockAgent;
+            return (
+              '<label class="oc-ck"><input type="checkbox" data-oc-pick-a="' +
+              esc(a.code) +
+              '"' +
+              (on || lock ? " checked" : "") +
+              (lock ? " disabled" : "") +
+              "> " +
+              esc(a.name) +
+              (a.leads_stage ? " · ведёт этап" : a.in_claim ? " · в рекламации" : "") +
+              "</label>"
+            );
+          })
+          .join("") +
+        "<h4>Сотрудники</h4>" +
+        staff
+          .map(function (u) {
+            var on = st.modalPickU.indexOf(u.user_id) >= 0;
+            return (
+              '<label class="oc-ck"><input type="checkbox" data-oc-pick-u="' +
+              esc(u.user_id) +
+              '"' +
+              (on ? " checked" : "") +
+              "> " +
+              esc(u.full_name) +
+              " · " +
+              esc(u.role_hint || u.ork_role || "") +
+              "</label>"
+            );
+          })
+          .join("") +
+        err +
+        '<div class="oc-modal-acts"><button type="button" data-oc-close="1">Отмена</button><button type="button" class="clients-btn clients-btn--primary" data-oc-modal-save="1">Сохранить</button></div>';
+    }
+    if (m.t === "dm-add") {
+      title = "Добавить в переписку";
+      var agents2 = (p && p.agents) || [];
+      var staff2 = (p && p.staff) || [];
+      body =
+        "<h4>Агенты</h4>" +
+        agents2
+          .map(function (a) {
+            var on = a.code === m.lockAgent || st.modalPickA.indexOf(a.code) >= 0;
+            return (
+              '<label class="oc-ck"><input type="checkbox" data-oc-pick-a="' +
+              esc(a.code) +
+              '"' +
+              (on ? " checked" : "") +
+              (a.code === m.lockAgent ? " disabled" : "") +
+              "> " +
+              esc(a.name) +
+              "</label>"
+            );
+          })
+          .join("") +
+        "<h4>Сотрудники</h4>" +
+        staff2
+          .map(function (u) {
+            var on = st.modalPickU.indexOf(u.user_id) >= 0;
+            return (
+              '<label class="oc-ck"><input type="checkbox" data-oc-pick-u="' +
+              esc(u.user_id) +
+              '"' +
+              (on ? " checked" : "") +
+              "> " +
+              esc(u.full_name) +
+              "</label>"
+            );
+          })
+          .join("") +
+        err +
+        '<div class="oc-modal-acts"><button type="button" data-oc-close="1">Отмена</button><button type="button" class="clients-btn clients-btn--primary" data-oc-modal-save="1">Добавить</button></div>';
+    }
+    if (m.t === "confirm-del") {
+      title = "Удалить группу?";
+      body =
+        "<p>Группу нельзя восстановить. История останется в архиве рекламации.</p>" +
+        err +
+        '<div class="oc-modal-acts"><button type="button" data-oc-close="1">Отмена</button><button type="button" class="clients-btn clients-btn--danger" data-oc-del-ok="1">Удалить</button></div>';
+    }
+    return (
+      '<div class="oc-overlay" data-oc-overlay="1"><dialog open class="oc-modal"><h3>' +
+      esc(title) +
+      '</h3><button type="button" class="oc-x" data-oc-close="1">' +
+      ico("x") +
+      "</button>" +
+      body +
+      "</dialog></div>"
     );
   }
 
@@ -224,13 +551,18 @@
       listHtml() +
       '</aside><section class="oc-main">' +
       (st.threadId ? chatHtml() : '<p class="ork-muted oc-empty">Выберите переписку</p>') +
-      "</section></div>"
+      "</section></div>" +
+      pickerHtml() +
+      modalHtml()
     );
   }
 
   function paint() {
+    logic.preserveDraftBeforePaint(st);
+    captureScroll();
     rootEl.innerHTML = shellHtml();
     syncLayout();
+    restoreScroll();
     if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: rootEl });
   }
 
@@ -241,8 +573,21 @@
       .then(function (r) {
         if (!r.response.ok) throw new Error((r.data && r.data.message) || "Ошибка");
         st.screen = r.data;
-        if (!st.threadId && st.screen.common_thread_id) st.threadId = st.screen.common_thread_id;
+        if (!st.openThreadFromUrl && !st.threadId) {
+          st.threadId = logic.defaultThreadId(st.screen);
+        }
+        if (st.screen.waiting_you_count !== undefined) st.waitingYouCount = st.screen.waiting_you_count;
       });
+  }
+
+  function loadPicker() {
+    var q = st.pickerQ;
+    return api.apiRequest("/api/ork/claim-chats/claims?q=" + encodeURIComponent(q)).then(function (r) {
+      if (r.response.ok) {
+        st.picker = r.data;
+        st.waitingYouCount = (r.data && r.data.waiting_you_count) || 0;
+      }
+    });
   }
 
   function loadFeed() {
@@ -267,6 +612,10 @@
     st.loading = true;
     paint();
     return api.apiRequest("/api/ork/me").then(function (me) {
+      return loadPicker().then(function () {
+        return me;
+      });
+    }).then(function (me) {
       if (!me.response.ok || !me.data || !me.data.menu || !me.data.menu.chats) {
         accessEl.hidden = false;
         accessEl.textContent = "Раздел недоступен.";
@@ -278,7 +627,10 @@
       if (fromUrl.claim) {
         st.claimId = fromUrl.claim;
         st.threadId = fromUrl.thread || 0;
-        return loadScreen().then(loadFeed).then(paint);
+        st.openThreadFromUrl = Boolean(fromUrl.thread);
+        return loadPicker().then(function () {
+          return loadScreen().then(loadFeed).then(pushUrl).then(paint);
+        });
       }
       return api.apiRequest("/api/ork/claim-chats/claims").then(function (p) {
         if (!p.response.ok) throw new Error("Ошибка списка");
@@ -289,8 +641,9 @@
           return;
         }
         st.claimId = String(first.claim_id || first.id);
+        st.openThreadFromUrl = false;
         return loadScreen().then(function () {
-          st.threadId = st.screen.common_thread_id || st.threadId;
+          st.threadId = logic.defaultThreadId(st.screen);
           pushUrl();
           return loadFeed().then(paint);
         });
@@ -321,8 +674,262 @@
       });
   }
 
+  function openModal(kind, extra) {
+    extra = extra || {};
+    st.focusBack = document.activeElement;
+    st.modal = Object.assign({ t: kind }, extra);
+    st.modalErr = "";
+    if (!extra.keepTitle) st.modalTitle = extra.title || "";
+    if (extra.modalPickA) st.modalPickA = extra.modalPickA.slice();
+    else if (!extra.keepPicks) st.modalPickA = [];
+    if (extra.modalPickU) st.modalPickU = extra.modalPickU.slice();
+    else if (!extra.keepPicks) st.modalPickU = [];
+    if (kind === "dm-add" && extra.lockAgent) st.modalPickA = [extra.lockAgent];
+    loadParticipants().then(paint);
+  }
+
+  function saveModal() {
+    var m = st.modal;
+    if (!m) return;
+    var agents = st.modalPickA.slice();
+    var users = st.modalPickU.slice();
+    if (m.t === "common-add") {
+      api
+        .apiRequest("/api/ork/claim-chats/claims/" + encodeURIComponent(st.claimId) + "/common-members", {
+          method: "POST",
+          body: { agent_codes: agents, user_ids: users },
+        })
+        .then(function (r) {
+          if (!r.response.ok) throw new Error((r.data && r.data.message) || "Ошибка");
+          closeModal();
+          return loadScreen().then(loadFeed).then(paint);
+        })
+        .catch(function (e) {
+          st.modalErr = e.message || "Ошибка";
+          paint();
+        });
+      return;
+    }
+    if (m.t === "create-group") {
+      var titleEl = document.getElementById("oc-modal-title");
+      if (!agents.length && !users.length) {
+        st.modalErr = "Отметьте хотя бы одного агента или сотрудника.";
+        paint();
+        return;
+      }
+      api
+        .apiRequest("/api/ork/claim-chats/claims/" + encodeURIComponent(st.claimId) + "/groups", {
+          method: "POST",
+          body: { title: titleEl ? titleEl.value : "", agent_codes: agents, user_ids: users },
+        })
+        .then(function (r) {
+          if (!r.response.ok) throw new Error((r.data && r.data.message) || "Ошибка");
+          st.threadId = r.data && r.data.thread_id ? Number(r.data.thread_id) : st.threadId;
+          closeModal();
+          pushUrl();
+          return loadScreen().then(loadFeed).then(paint);
+        })
+        .catch(function (e) {
+          st.modalErr = e.message || "Ошибка";
+          paint();
+        });
+      return;
+    }
+    if (m.t === "group") {
+      if (!agents.length && !users.length) {
+        st.modalErr = "Отметьте хотя бы одного агента или сотрудника.";
+        paint();
+        return;
+      }
+      api
+        .apiRequest(
+          "/api/ork/claim-chats/claims/" + encodeURIComponent(st.claimId) + "/threads/" + st.threadId,
+          { method: "PATCH", body: { title: document.getElementById("oc-modal-title")?.value, agent_codes: agents, user_ids: users } },
+        )
+        .then(function (r) {
+          if (!r.response.ok) throw new Error((r.data && r.data.message) || "Ошибка");
+          closeModal();
+          return loadScreen().then(loadFeed).then(paint);
+        })
+        .catch(function (e) {
+          st.modalErr = e.message || "Ошибка";
+          paint();
+        });
+      return;
+    }
+    if (m.t === "dm-add") {
+      if (!users.length && agents.filter(function (c) {
+        return c !== m.lockAgent;
+      }).length === 0) {
+        st.modalErr = "Отметьте, кого добавить.";
+        paint();
+        return;
+      }
+      api
+        .apiRequest(
+          "/api/ork/claim-chats/claims/" + encodeURIComponent(st.claimId) + "/threads/" + st.threadId + "/promote",
+          { method: "POST", body: { agent_codes: agents, user_ids: users } },
+        )
+        .then(function (r) {
+          if (!r.response.ok) throw new Error((r.data && r.data.message) || "Ошибка");
+          st.threadId = r.data && r.data.thread_id ? Number(r.data.thread_id) : st.threadId;
+          closeModal();
+          pushUrl();
+          return loadScreen().then(loadFeed).then(paint);
+        })
+        .catch(function (e) {
+          st.modalErr = e.message || "Ошибка";
+          paint();
+        });
+    }
+  }
+
   function bind() {
     document.body.addEventListener("click", function (ev) {
+      if (ev.target.closest && ev.target.closest("[data-oc-picker]")) {
+        st.pickerOpen = true;
+        st.focusBack = document.activeElement;
+        return loadPicker().then(paint);
+      }
+      if (ev.target.closest && ev.target.closest("[data-oc-picker-back]")) {
+        st.pickerOpen = false;
+        paint();
+        return;
+      }
+      if (ev.target.closest && ev.target.closest("[data-oc-pick-claim]")) {
+        var id = ev.target.closest("[data-oc-pick-claim]").getAttribute("data-oc-pick-claim");
+        st.claimId = id;
+        st.threadId = 0;
+        st.openThreadFromUrl = false;
+        st.pickerOpen = false;
+        return loadScreen()
+          .then(function () {
+            st.threadId = logic.defaultThreadId(st.screen);
+            pushUrl();
+            return loadFeed();
+          })
+          .then(paint);
+      }
+      if (ev.target.closest && ev.target.closest("[data-oc-add-common]")) {
+        openModal("common-add");
+        return;
+      }
+      if (ev.target.closest && ev.target.closest("[data-oc-create-group]")) {
+        openModal("create-group");
+        return;
+      }
+      if (ev.target.closest && ev.target.closest("[data-oc-members]")) {
+        st.menu = false;
+        var kindM = logic.threadKind(st.screen, st.threadId);
+        var rowM = activeThreadRow();
+        openModal(kindM === "common" ? "common-add" : "group", {
+          id: st.threadId,
+          keepPicks: kindM === "group",
+          keepTitle: kindM === "group",
+          title: rowM && rowM.title ? rowM.title : "",
+          modalPickA: kindM === "group" && rowM ? rowM.member_agent_codes : undefined,
+          modalPickU: kindM === "group" && rowM ? rowM.member_user_ids : undefined,
+        });
+        return;
+      }
+      if (ev.target.closest && ev.target.closest("[data-oc-dm-add]")) {
+        var dmAgent = (st.screen.agents || []).find(function (a) {
+          return Number(a.thread_id) === Number(st.threadId);
+        });
+        openModal("dm-add", { threadId: st.threadId, lockAgent: dmAgent && dmAgent.agent_code });
+        return;
+      }
+      if (ev.target.closest && ev.target.closest("[data-oc-menu]")) {
+        st.menu = !st.menu;
+        paint();
+        return;
+      }
+      if (ev.target.closest && ev.target.closest("[data-oc-close]")) {
+        closeModal();
+        return;
+      }
+      if (ev.target === ev.target.closest && ev.target.matches && ev.target.matches("[data-oc-overlay]")) {
+        if (st.modal) closeModal();
+        else if (st.pickerOpen) {
+          st.pickerOpen = false;
+          paint();
+        }
+        return;
+      }
+      if (ev.target.closest && ev.target.closest("[data-oc-modal-save]")) {
+        saveModal();
+        return;
+      }
+      if (ev.target.closest && ev.target.closest("[data-oc-add-participant]")) {
+        st.menu = false;
+        openModal("common-add");
+        return;
+      }
+      if (ev.target.closest && ev.target.closest("[data-oc-del-group]")) {
+        st.menu = false;
+        st.modal = { t: "confirm-del" };
+        paint();
+        return;
+      }
+      if (ev.target.closest && ev.target.closest("[data-oc-del-ok]")) {
+        api
+          .apiRequest(
+            "/api/ork/claim-chats/claims/" + encodeURIComponent(st.claimId) + "/threads/" + st.threadId,
+            { method: "DELETE" },
+          )
+          .then(function (r) {
+            if (!r.response.ok) throw new Error("Ошибка");
+            st.threadId = st.screen.common_thread_id || 0;
+            closeModal();
+            return loadScreen().then(loadFeed).then(pushUrl).then(paint);
+          })
+          .catch(function (e) {
+            st.modalErr = e.message || "Ошибка";
+            paint();
+          });
+        return;
+      }
+      if (ev.target.closest && ev.target.closest("[data-oc-b24]")) {
+        if (st.screen && st.screen.b24_task_url) window.open(st.screen.b24_task_url, "_blank", "noopener");
+        return;
+      }
+      if (ev.target.closest && ev.target.closest("[data-oc-aq-opt]")) {
+        var btn = ev.target.closest("[data-oc-aq-opt]");
+        var qid = btn.closest("[data-oc-aq]") && btn.closest("[data-oc-aq]").getAttribute("data-oc-aq");
+        var key = btn.getAttribute("data-oc-aq-key");
+        var body = key ? { option_key: key } : {};
+        if (btn.getAttribute("data-oc-aq-client")) body.option_key = "own_text";
+        api
+          .apiRequest("/api/ork/agent-questions/" + encodeURIComponent(qid) + "/answer", { method: "POST", body: body })
+          .then(function () {
+            return loadFeed().then(paint);
+          });
+        return;
+      }
+      if (ev.target.closest && ev.target.closest("[data-oc-pick-a]")) {
+        var inp = ev.target.closest("[data-oc-pick-a]");
+        var code = inp.getAttribute("data-oc-pick-a");
+        if (inp.checked) {
+          if (st.modalPickA.indexOf(code) < 0) st.modalPickA.push(code);
+        } else {
+          st.modalPickA = st.modalPickA.filter(function (c) {
+            return c !== code;
+          });
+        }
+        return;
+      }
+      if (ev.target.closest && ev.target.closest("[data-oc-pick-u]")) {
+        var inpU = ev.target.closest("[data-oc-pick-u]");
+        var uid = inpU.getAttribute("data-oc-pick-u");
+        if (inpU.checked) {
+          if (st.modalPickU.indexOf(uid) < 0) st.modalPickU.push(uid);
+        } else {
+          st.modalPickU = st.modalPickU.filter(function (u) {
+            return u !== uid;
+          });
+        }
+        return;
+      }
       var t = ev.target && ev.target.closest ? ev.target.closest("[data-oc-thread]") : null;
       if (t) {
         var key = t.getAttribute("data-oc-thread") || "";
@@ -380,16 +987,51 @@
       st.threadId = u.thread;
       loadScreen().then(loadFeed).then(paint);
     });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape") {
+        if (st.modal) {
+          closeModal();
+          ev.preventDefault();
+        } else if (st.pickerOpen) {
+          st.pickerOpen = false;
+          paint();
+          ev.preventDefault();
+        } else if (st.menu) {
+          st.menu = false;
+          paint();
+        }
+      }
+    });
+    document.body.addEventListener("input", function (ev) {
+      if (ev.target && ev.target.id === "oc-picker-q") {
+        st.pickerQ = ev.target.value;
+        clearTimeout(window._ocPickT);
+        window._ocPickT = setTimeout(function () {
+          loadPicker().then(paint);
+        }, 250);
+      }
+      if (ev.target && ev.target.id === "oc-draft") st.draft = ev.target.value;
+    });
+    document.body.addEventListener("keydown", function (ev) {
+      if (ev.target && ev.target.id === "oc-draft" && ev.key === "Enter" && !ev.shiftKey) {
+        ev.preventDefault();
+        sendMessage();
+      }
+    });
     pollTimer = window.setInterval(function () {
-      if (document.visibilityState !== "visible" || !st.claimId || !st.threadId) return;
-      var draft = document.getElementById("oc-draft");
-      if (draft) st.draft = draft.value;
-      loadFeed().then(function () {
-        if (!st.feed || !st.feed.items || !st.feed.items.length) return;
-        paint();
-        var th = document.getElementById("oc-draft");
-        if (th) th.value = st.draft;
-      });
+      if (document.visibilityState !== "visible" || !st.claimId || !st.threadId || st.pollBusy) return;
+      if (!st.feed || (st.feed.items && st.feed.items.length)) {
+        st.pollBusy = true;
+        logic.preserveDraftBeforePaint(st);
+        loadFeed()
+          .then(function () {
+            captureScroll();
+            paint();
+          })
+          .finally(function () {
+            st.pollBusy = false;
+          });
+      }
     }, 12000);
   }
 

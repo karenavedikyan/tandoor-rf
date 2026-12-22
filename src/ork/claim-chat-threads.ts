@@ -13,7 +13,7 @@ import { toMskIso } from "./format";
 import { orkStageTitle, resolveOrkAgentTitle, defaultAgentCodeForStage } from "./stage-catalog";
 import { notifyClaimLkBellOnlyToUser } from "./claim-lk-notify";
 import { ORK_CLAIM_CHAT_THREAD_EVENT, orkClaimLkBody } from "./claim-lk-event-types";
-import { buildCommonFeed, filterCommonFeedView, humanMessageStatus } from "./claim-chat-common-feed";
+import { buildCommonFeed, filterCommonFeedView, humanMessageStatusFromAllRecipients } from "./claim-chat-common-feed";
 import { mergeCommonAgents, mergeCommonHumans, type CommonGroupHumanSource } from "./claim-chat-common-members";
 import {
   assertMayViewThread,
@@ -25,6 +25,7 @@ import {
 } from "./claim-chat-thread-access";
 import { loadClaimAgentQuestionForCard } from "./agent-questions-lk";
 import { loadOrkClaimsList } from "./claims-list";
+import { buildClaimWaitingOn } from "./claim-stage-scale";
 
 type Db = Pool | PoolClient;
 
@@ -121,7 +122,7 @@ export async function listMessagesForThread(
   }));
 }
 
-async function loadClaimLifecycle(db: Db, claimId: string): Promise<ClaimLifecycleRow & {
+export async function loadClaimLifecycle(db: Db, claimId: string): Promise<ClaimLifecycleRow & {
   id: string;
   claim_no: string;
   client_name: string;
@@ -199,14 +200,15 @@ async function markAgentReceiptDelivered(db: Db, messageId: number, agentCode: s
 }
 
 export async function onAgentChatWebhookDelivered(pool: Pool, deliveryId: string): Promise<void> {
-  const m = /^chat:(\d+)$/.exec(deliveryId);
+  const m = /^chat:(\d+)(?::(.+))?$/.exec(deliveryId);
   if (!m) return;
   const messageId = Number(m[1]);
   if (!Number.isFinite(messageId)) return;
-  const r = await pool.query<{ agent_code: string | null }>(
-    `SELECT agent_code FROM ork_claim_chat_messages WHERE id = $1 AND author_kind = 'human'`,
-    [messageId],
-  );
+  const singleAgent = m[2] ? String(m[2]) : null;
+  if (singleAgent) {
+    await markAgentReceiptDelivered(pool, messageId, singleAgent);
+    return;
+  }
   const agents = await pool.query<{ agent_code: string }>(
     `SELECT DISTINCT recipient_agent_code AS agent_code FROM ork_claim_chat_message_receipts
       WHERE message_id = $1 AND recipient_kind = 'agent'`,
@@ -215,7 +217,6 @@ export async function onAgentChatWebhookDelivered(pool: Pool, deliveryId: string
   for (const row of agents.rows) {
     if (row.agent_code) await markAgentReceiptDelivered(pool, messageId, row.agent_code);
   }
-  void r;
 }
 
 async function threadWebhookTargets(
@@ -324,7 +325,7 @@ export async function postThreadChatByHuman(
     const targets = await threadWebhookTargets(db, thread, claim);
     const outboxIds: number[] = [];
     for (const agentCode of targets) {
-      const outboxId = await enqueueAgentEvent(db, buildDeliveryId("chat", String(messageId)), "claim.chat_message", {
+      const outboxId = await enqueueAgentEvent(db, buildDeliveryId("chat", `${messageId}:${agentCode}`), "claim.chat_message", {
         event: "claim.chat_message",
         claim_b24_task_id: Number(claim.b24_task_id),
         claim_no: claim.claim_no,
@@ -500,6 +501,17 @@ export async function computeCommonHumansForClaim(
   for (const q of questions.rows) {
     rows.push({ user_id: q.user_id, full_name: q.full_name, role_hint: "вопрос агента" });
   }
+  const expert = await db.query<{ user_id: string; full_name: string }>(
+    `SELECT r.expert_user_id::text AS user_id, u.full_name
+       FROM ork_claim_expert_requests r
+       JOIN users u ON u.id = r.expert_user_id
+      WHERE r.claim_id = $1::uuid AND r.closed_at IS NULL
+      ORDER BY r.created_at DESC LIMIT 1`,
+    [claimId],
+  );
+  for (const e of expert.rows) {
+    rows.push({ user_id: e.user_id, full_name: e.full_name, role_hint: "эксперт" });
+  }
   const chatted = await db.query<{ user_id: string; full_name: string }>(
     `SELECT DISTINCT m.author_user_id::text AS user_id, u.full_name
        FROM ork_claim_chat_messages m
@@ -534,16 +546,27 @@ export async function getClaimChatsScreen(pool: Pool, claimId: string, actor: Or
   for (const a of agents) {
     const dmId = await ensureDmThread(pool, claimId, actor.userId, a.agent_code, actor.userId);
     const preview = await threadPreview(pool, dmId, actor.userId);
+    const stageTitle = orkStageTitle(claim.stage);
+    const previewLine =
+      preview.last_message_text?.trim() ||
+      (a.leads_stage ? `Ведёт этап «${stageTitle}»` : "Работал по рекламации");
     agentRows.push({
       agent_code: a.agent_code,
       thread_id: dmId,
       name: resolveOrkAgentTitle(a.agent_code, catalog),
       leads_stage: Boolean(a.leads_stage),
+      preview_line: previewLine,
       ...preview,
+      last_message_text: preview.last_message_text ?? previewLine,
     });
   }
   const groups = await listGroupThreads(pool, claimId, actor);
   const commonPreview = await threadPreview(pool, commonThreadId, actor.userId);
+  const lastKind = await pool.query<{ author_kind: string }>(
+    `SELECT author_kind FROM ork_claim_chat_messages WHERE thread_id = $1 ORDER BY id DESC LIMIT 1`,
+    [commonThreadId],
+  );
+  const commonNeedsReply = lastKind.rows[0]?.author_kind === "agent";
   const adminDms =
     actor.isAdmin
       ? await listAdminDmThreads(pool, claimId, catalog)
@@ -559,7 +582,16 @@ export async function getClaimChatsScreen(pool: Pool, claimId: string, actor: Or
     },
     common_thread_id: commonThreadId,
     agents: agentRows,
-    groups: [{ id: commonThreadId, kind: "common", title: "Общая группа", ...commonPreview }, ...groups],
+    groups: [
+      {
+        id: commonThreadId,
+        kind: "common",
+        title: "Общая группа",
+        needs_reply: commonNeedsReply,
+        ...commonPreview,
+      },
+      ...groups,
+    ],
     admin_direct_messages: adminDms,
     can_write: !blocked && canWriteClaimChat(actor, claim),
     cannot_write_reason: blocked,
@@ -616,7 +648,19 @@ async function listGroupThreads(db: Db, claimId: string, actor: OrkActor) {
       continue;
     }
     const preview = await threadPreview(db, Number(t.id), actor.userId);
-    out.push({ id: Number(t.id), kind: "group", title: t.title || "Группа", ...preview });
+    const mem = await db.query<{ member_kind: string; user_id: string | null; agent_code: string | null }>(
+      `SELECT member_kind, user_id::text, agent_code FROM ork_claim_chat_thread_members
+        WHERE thread_id = $1 AND removed_at IS NULL`,
+      [t.id],
+    );
+    out.push({
+      id: Number(t.id),
+      kind: "group",
+      title: t.title || "Группа",
+      member_agent_codes: mem.rows.filter((r) => r.member_kind === "agent").map((r) => r.agent_code!),
+      member_user_ids: mem.rows.filter((r) => r.member_kind === "human").map((r) => r.user_id!),
+      ...preview,
+    });
   }
   return out;
 }
@@ -650,22 +694,20 @@ export async function getThreadFeedForLk(
   const thread = await loadThreadOr404(pool, threadId, claimId);
   const access = await assertMayViewThread(pool, thread, actor, claim, mayView);
   const messages = await listMessagesForThread(pool, threadId, opts);
+  const oldestId = messages.length ? Number(messages[0]!.id) : null;
+  const hasMore = !opts.afterId && messages.length >= 50;
   const lastId = messages.length ? Number(messages[messages.length - 1]!.id) : 0;
   if (lastId > 0 && access !== "read") await markThreadRead(pool, threadId, actor.userId, lastId);
-  const receipts = await loadReceiptsForMessages(
+  const receipts = await loadAllReceiptsForMessages(
     pool,
     messages.map((m) => Number(m.id)),
-    actor.userId,
   );
   const enriched = messages.map((m) => {
     const row = m as Record<string, unknown>;
+    const isMine = row.author_user_id === actor.userId && row.author_kind === "human";
     return {
       ...row,
-      status: humanMessageStatus({
-        author_user_id: (row.author_user_id as string) ?? null,
-        viewer_user_id: actor.userId,
-        receipts: receipts.get(Number(row.id)) ?? [],
-      }),
+      status: isMine ? humanMessageStatusFromAllRecipients(receipts.get(Number(row.id)) ?? []) : null,
     };
   });
   if (thread.kind !== "common") {
@@ -682,6 +724,8 @@ export async function getThreadFeedForLk(
       counts: { all: enriched.length, important: enriched.length },
       can_write: access === "write",
       cannot_write_reason: threadWriteBlockedReason(claim),
+      has_more: hasMore,
+      oldest_id: oldestId,
     };
   }
   const events = await pool.query(
@@ -708,21 +752,36 @@ export async function getThreadFeedForLk(
   });
   const view = opts.view ?? "important";
   const items = filterCommonFeedView(feed.items, view);
+  const waitingOn = buildClaimWaitingOn({
+    closedAt: claim.closed_at,
+    agentTitle: resolveOrkAgentTitle(claim.current_agent_code, catalog),
+    slaDueAt: null,
+    approvals: [],
+  });
+  const memberCount = await pool.query<{ n: string }>(
+    `SELECT COUNT(*)::text AS n FROM ork_claim_chat_thread_members WHERE thread_id = $1 AND removed_at IS NULL`,
+    [threadId],
+  );
   return {
     items,
     counts: feed.counts,
     can_write: access === "write",
     cannot_write_reason: threadWriteBlockedReason(claim),
+    has_more: hasMore,
+    oldest_id: oldestId,
+    waiting_on: waitingOn,
+    participants_count: Number(memberCount.rows[0]?.n ?? 0),
+    thread_kind: thread.kind,
+    b24_task_id: claim.b24_task_id,
   };
 }
 
-async function loadReceiptsForMessages(db: Db, messageIds: number[], viewerUserId: string) {
+export async function loadAllReceiptsForMessages(db: Db, messageIds: number[]) {
   const map = new Map<number, Array<{ delivered_at: string | null; read_at: string | null }>>();
   if (!messageIds.length) return map;
   const r = await db.query(
-    `SELECT message_id, delivered_at, read_at FROM ork_claim_chat_message_receipts
-      WHERE message_id = ANY($1::bigint[]) AND recipient_kind = 'human' AND recipient_user_id = $2::uuid`,
-    [messageIds, viewerUserId],
+    `SELECT message_id, delivered_at, read_at FROM ork_claim_chat_message_receipts WHERE message_id = ANY($1::bigint[])`,
+    [messageIds],
   );
   for (const row of r.rows) {
     const id = Number(row.message_id);
@@ -796,6 +855,13 @@ export async function createClaimChatGroup(
     const threadId = Number(ins.rows[0]!.id);
     await addGroupMembersTx(db, threadId, claimId, actor, agents, users, true);
     await insertSystemMessage(db, claimId, threadId, claim.stage ?? "P1", `Создана группа «${title}».`);
+    const thread = await loadThreadOr404(db, threadId, claimId);
+    const { enqueueChatJoinedForAgent } = await import("./claim-chat-thread-ops");
+    const { deliverSoon } = await import("./agent-webhook");
+    for (const code of agents) {
+      const oid = await enqueueChatJoinedForAgent(db, claim, thread, code, actor.fullName);
+      if (oid) deliverSoon(pool, oid);
+    }
     return { thread_id: threadId };
   });
 }

@@ -17,6 +17,8 @@ import { loadOrkAgentTitleCatalog } from "./agents-catalog";
 import { resolveOrkAgentTitle } from "./stage-catalog";
 import { withTx } from "./service";
 import { isThreadMemberAgent } from "./claim-chat-thread-access";
+import { assertClaimChatB24Link } from "./claim-chat-b24-link";
+import { markAgentMessagesDelivered } from "./claim-chat-thread-ops";
 
 type Db = Pool | PoolClient;
 
@@ -31,10 +33,12 @@ export async function loadClaimChatSummary(db: Db, claimId: string) {
     [threadId],
   );
   const count = Number(r.rows[0]?.n ?? 0);
+  const lastKind = r.rows[0]?.last_kind ?? null;
   return {
     count,
-    last_author_kind: r.rows[0]?.last_kind ?? null,
+    last_author_kind: lastKind,
     common_thread_id: threadId,
+    needs_your_reply: lastKind === "agent",
   };
 }
 
@@ -43,6 +47,7 @@ export async function listClaimChatMessages(
   claimId: string,
   afterId: number,
   threadId?: number,
+  agentPoll?: { agent_code: string } | null,
 ): Promise<
   Array<{
     id: number;
@@ -58,7 +63,7 @@ export async function listClaimChatMessages(
 > {
   const tid = threadId ?? (await ensureCommonThread(db, claimId));
   const rows = await listMessagesForThread(db, tid, { afterId, limit: 500 });
-  return rows.map((row) => ({
+  const mapped = rows.map((row) => ({
     id: Number(row.id),
     stage: String(row.stage),
     stage_title: orkStageTitle(String(row.stage)),
@@ -69,6 +74,15 @@ export async function listClaimChatMessages(
     text: String(row.text),
     created_at: String(row.created_at),
   }));
+  if (agentPoll?.agent_code && mapped.length) {
+    await markAgentMessagesDelivered(
+      db as Pool,
+      tid,
+      agentPoll.agent_code,
+      mapped.map((m) => m.id),
+    );
+  }
+  return mapped;
 }
 
 export async function getClaimChatForLk(
@@ -151,12 +165,13 @@ export async function postClaimChatByAgent(
     const catalog = await loadOrkAgentTitleCatalog(db);
     const agentName = resolveOrkAgentTitle(input.agent_code, catalog);
     const stage = row.stage ?? "P1";
+    const b24Link = assertClaimChatB24Link(input.b24_link);
     const ins = await db.query<{ id: string; author_user_id: string | null }>(
       `INSERT INTO ork_claim_chat_messages (
          claim_id, thread_id, stage, author_kind, author_name, author_role_label, agent_code, reply_to_id, text, b24_link
        ) VALUES ($1::uuid, $2, $3, 'agent', $4, 'агент', $5, $6, $7, $8)
        RETURNING id::text`,
-      [row.id, threadId, stage, agentName, input.agent_code, input.reply_to ?? null, text, input.b24_link ?? null],
+      [row.id, threadId, stage, agentName, input.agent_code, input.reply_to ?? null, text, b24Link],
     );
     const messageId = Number(ins.rows[0]!.id);
     let notifyUserId: string | null = null;
