@@ -5105,6 +5105,7 @@
         var file = attachInput.files && attachInput.files[0];
         attachInput.value = "";
         if (!file) return;
+        claimUploadFeedback.intakeKey = "";
         var statusHost = root.querySelector("#ork-attachments-card") || attachBtn.parentElement;
         var statusEl = statusHost ? statusHost.querySelector(".ork-attach-upload-status") : null;
         if (!statusEl && statusHost) {
