@@ -118,14 +118,15 @@ describe("ORK block1 intake chat browser", () => {
       colorScheme: "dark",
       extraHTTPHeaders: { Cookie: cookie },
     });
-    await page.goto(`${fixture.baseUrl}/ork/claims/${claimId}`, { waitUntil: "networkidle" });
-    await page.waitForSelector('[data-claim-section="chat"]', { timeout: 20_000 });
-    await page.locator('[data-claim-section-toggle="chat"]').click();
-    await page.waitForSelector("#ork-chat-input", { timeout: 15_000 });
+    const chatUrl = `${fixture.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}`;
+    await page.goto(chatUrl, { waitUntil: "networkidle" });
+    await page.waitForSelector("#oc-draft", { timeout: 20_000 });
     const draft = "черновик чата блок1";
-    await page.locator("#ork-chat-input").fill(draft);
-    assert.equal(await page.locator("#ork-chat-input").inputValue(), draft);
+    await page.locator("#oc-draft").fill(draft);
+    assert.equal(await page.locator("#oc-draft").inputValue(), draft);
 
+    await page.goto(`${fixture.baseUrl}/ork/claims/${claimId}`, { waitUntil: "networkidle" });
+    await page.waitForSelector('[data-claim-section="intake"]', { timeout: 15_000 });
     await page.locator('[data-claim-section-toggle="intake"]').click();
     await page.waitForSelector('.ork-intake-fill[data-intake-key="product"]', { timeout: 10_000 });
     await page.locator('.ork-intake-fill[data-intake-key="product"]').click();
@@ -137,27 +138,23 @@ describe("ORK block1 intake chat browser", () => {
       { timeout: 15_000 },
     );
 
-    await page.waitForSelector("#ork-chat-input", { timeout: 15_000 });
-    assert.equal(await page.locator("#ork-chat-input").inputValue(), draft);
+    await page.goto(chatUrl, { waitUntil: "networkidle" });
+    await page.waitForSelector("#oc-draft", { timeout: 20_000 });
+    assert.equal(await page.locator("#oc-draft").inputValue(), draft);
 
-    await page.locator("#ork-chat-send").click();
+    await page.locator("[data-oc-send]").click();
     await page.waitForFunction(
       () => {
-        const inp = document.querySelector("#ork-chat-input");
+        const inp = document.querySelector("#oc-draft");
         return inp && "value" in inp && !(inp as HTMLTextAreaElement).value;
       },
       undefined,
       { timeout: 15_000 },
     );
 
-    await page.locator('[data-claim-section-toggle="documents"]').click();
-    await page.waitForSelector("#ork-attach-upload", { timeout: 15_000 });
-    const chatInput = page.locator("#ork-chat-input");
-    if ((await chatInput.count()) === 0) {
-      await page.locator('[data-claim-section-toggle="chat"]').click();
-    }
-    await page.waitForSelector("#ork-chat-input", { timeout: 15_000 });
-    assert.equal(await chatInput.inputValue(), "");
+    await page.reload({ waitUntil: "networkidle" });
+    await page.waitForSelector("#oc-draft", { timeout: 20_000 });
+    assert.equal(await page.locator("#oc-draft").inputValue(), "");
     await page.close();
   });
 
@@ -183,14 +180,17 @@ describe("ORK block1 intake chat browser", () => {
       viewport: { width: 1366, height: 768 },
       extraHTTPHeaders: { Cookie: cookie },
     });
+    const chatUrl = `${fixture.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}`;
+    await page.goto(chatUrl, { waitUntil: "networkidle" });
+    await page.waitForSelector(".oc-readonly", { timeout: 20_000 });
+    assert.equal(await page.locator("#oc-draft").count(), 0);
     await page.goto(`${fixture.baseUrl}/ork/claims/${claimId}`, { waitUntil: "networkidle" });
-    await page.locator('[data-claim-section-toggle="chat"]').click();
-    await page.waitForSelector("#ork-section-chat", { timeout: 15_000 });
-    assert.equal(await page.locator("#ork-chat-input").count(), 0);
     await page.locator("#ork-more-menu-btn").click();
     await page.locator('[data-claim-release-manual]').click();
-    await page.waitForSelector("#ork-chat-input", { timeout: 20_000 });
-    const headBefore = await page.locator("#ork-section-chat .ork-muted").first().innerText();
+    await page.waitForSelector("#ork-more-menu-btn", { timeout: 20_000 });
+    await page.goto(chatUrl, { waitUntil: "networkidle" });
+    await page.waitForSelector("#oc-draft", { timeout: 20_000 });
+    const headBefore = await page.locator(".oc-hint, .oc-thread").first().innerText();
     assert.ok(headBefore.length > 0);
     const agentStage = await fetch(`${fixture.baseUrl}/api/ork/v1/claims/${taskId}`, {
       method: "PUT",
@@ -206,10 +206,9 @@ describe("ORK block1 intake chat browser", () => {
       }),
     });
     assert.ok(agentStage.status === 200 || agentStage.status === 201, await agentStage.text());
-    await page.reload({ waitUntil: "networkidle" });
-    await page.locator('[data-claim-section-toggle="chat"]').click();
-    await page.waitForSelector("#ork-section-chat .ork-muted", { timeout: 15_000 });
-    const headAfter = await page.locator("#ork-section-chat .ork-muted").first().innerText();
+    await page.goto(chatUrl, { waitUntil: "networkidle" });
+    await page.waitForSelector(".oc-thread", { timeout: 15_000 });
+    const headAfter = await page.locator(".oc-thread").innerText();
     assert.notEqual(headAfter, headBefore);
     await page.close();
   });

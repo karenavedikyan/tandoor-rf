@@ -18,6 +18,7 @@ import { mergeCommonAgents, mergeCommonHumans, type CommonGroupHumanSource } fro
 import {
   assertMayViewThread,
   canWriteClaimChat,
+  isThreadMemberAgent,
   loadThreadOr404,
   threadWriteBlockedReason,
   type ClaimChatThreadRow,
@@ -426,6 +427,24 @@ async function notifyHumansAboutMessage(
       eventType: ORK_CLAIM_CHAT_THREAD_EVENT,
     });
   }
+}
+
+export async function agentMayWriteInThread(
+  db: Db,
+  thread: ClaimChatThreadRow,
+  claimId: string,
+  agentCode: string,
+): Promise<boolean> {
+  const code = agentCode.trim();
+  if (!code) return false;
+  if (thread.kind === "dm") return thread.dm_agent_code === code;
+  if (thread.kind === "group") return isThreadMemberAgent(db, Number(thread.id), code);
+  if (thread.kind === "common") {
+    const claim = await loadClaimLifecycle(db, claimId);
+    const agents = await computeCommonAgentsForClaim(db, claimId, claim);
+    return agents.some((a) => a.agent_code === code);
+  }
+  return false;
 }
 
 export async function computeCommonAgentsForClaim(

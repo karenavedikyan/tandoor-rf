@@ -571,6 +571,11 @@
     return api
       .apiRequest("/api/ork/claim-chats/claims/" + encodeURIComponent(st.claimId))
       .then(function (r) {
+        if (r.response.status === 503) {
+          st.err = (r.data && r.data.message) || UPGRADE_MSG;
+          paint();
+          return;
+        }
         if (!r.response.ok) throw new Error((r.data && r.data.message) || "Ошибка");
         st.screen = r.data;
         if (!st.openThreadFromUrl && !st.threadId) {
@@ -607,6 +612,8 @@
         st.feed = r.data;
       });
   }
+
+  var UPGRADE_MSG = "Чат обновляется, попробуйте через несколько минут.";
 
   function bootstrap() {
     st.loading = true;

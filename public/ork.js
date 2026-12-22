@@ -6771,7 +6771,7 @@
     } else {
       body = '<div class="ork-claim-layout ork-claim-layout--manager">' + managerViewCard(mv, data) + "</div>";
     }
-    var agentWorkBelowNow = !showFull ? renderAgentWorkBlock(data) : "";
+    var agentWorkBelowNow = renderAgentWorkBlock(data);
     var lcModal = claimLifecycleModal && window.OrkClaimLifecycleUi
       ? window.OrkClaimLifecycleUi.renderModalHtml(esc, claimLifecycleModal, meCache)
       : "";

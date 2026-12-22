@@ -1,5 +1,8 @@
 -- Revert claim chat threads: keep only common-group user messages for block-1 chat.
 
+DROP TRIGGER IF EXISTS ork_claim_chat_messages_default_thread_tr ON ork_claim_chat_messages;
+DROP FUNCTION IF EXISTS ork_claim_chat_messages_default_thread();
+
 DELETE FROM ork_claim_chat_message_receipts r
  USING ork_claim_chat_messages m
   LEFT JOIN ork_claim_chat_threads t ON t.id = m.thread_id

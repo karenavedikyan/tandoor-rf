@@ -78,9 +78,6 @@ UPDATE ork_claim_chat_messages m
    AND t.kind = 'common'
    AND m.thread_id IS NULL;
 
-ALTER TABLE ork_claim_chat_messages
-  ALTER COLUMN thread_id SET NOT NULL;
-
 CREATE INDEX IF NOT EXISTS ork_claim_chat_messages_thread_idx
   ON ork_claim_chat_messages (thread_id, id);
 
@@ -105,6 +102,29 @@ CREATE UNIQUE INDEX IF NOT EXISTS ork_claim_chat_message_receipts_human_uq
 CREATE UNIQUE INDEX IF NOT EXISTS ork_claim_chat_message_receipts_agent_uq
   ON ork_claim_chat_message_receipts (message_id, recipient_agent_code)
   WHERE recipient_kind = 'agent';
+
+CREATE OR REPLACE FUNCTION ork_claim_chat_messages_default_thread()
+RETURNS TRIGGER AS $$
+BEGIN
+  IF NEW.thread_id IS NULL THEN
+    INSERT INTO ork_claim_chat_threads (claim_id, kind)
+    SELECT NEW.claim_id, 'common'
+     WHERE NOT EXISTS (
+       SELECT 1 FROM ork_claim_chat_threads t WHERE t.claim_id = NEW.claim_id AND t.kind = 'common'
+     );
+    SELECT t.id INTO NEW.thread_id
+      FROM ork_claim_chat_threads t
+     WHERE t.claim_id = NEW.claim_id AND t.kind = 'common'
+     LIMIT 1;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS ork_claim_chat_messages_default_thread_tr ON ork_claim_chat_messages;
+CREATE TRIGGER ork_claim_chat_messages_default_thread_tr
+BEFORE INSERT ON ork_claim_chat_messages
+FOR EACH ROW EXECUTE FUNCTION ork_claim_chat_messages_default_thread();
 
 CREATE TABLE IF NOT EXISTS ork_claim_chat_thread_reads (
   thread_id BIGINT NOT NULL REFERENCES ork_claim_chat_threads (id) ON DELETE CASCADE,

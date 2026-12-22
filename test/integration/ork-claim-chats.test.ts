@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { before, describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import request from "supertest";
 import { Pool } from "pg";
 import type express from "express";
@@ -80,6 +80,10 @@ describe("ork claim chats integration", { concurrency: false }, () => {
     }
   });
 
+  after(async () => {
+    await db.end();
+  });
+
   it("legacy chat route uses common thread", async () => {
     const claimId = "00000000-0000-4000-8000-000000000201";
     await db.query(
@@ -123,6 +127,47 @@ describe("ork claim chats integration", { concurrency: false }, () => {
     const screen = await lk("get", `/claim-chats/claims/${claimId}`, "exec");
     assert.equal(screen.status, 200);
     assert.equal(screen.body.common_thread_id, tid);
+  });
+
+  it("agent posts to common group without thread_members row", async () => {
+    await db.query(
+      `INSERT INTO ork_agents (code, section, title, active) VALUES ('coordinator', 'ork', 'Координатор', TRUE)
+       ON CONFLICT (code) DO UPDATE SET active = TRUE`,
+    );
+    const claimId = "00000000-0000-4000-8000-000000000205";
+    await db.query(
+      `INSERT INTO ork_claims (id, claim_no, client_name, b24_task_id, stage, test_mode, current_agent_code, responsible_user_id)
+       VALUES ($1::uuid, '205', 'Клиент', 900205, 'P1', true, 'coordinator', $2::uuid)`,
+      [claimId, executorId],
+    );
+    const res = await request(app)
+      .post("/api/ork/v1/claims/900205/chat")
+      .set({ Authorization: `Bearer ${AGENT_KEY}`, "Content-Type": "application/json" })
+      .send({ agent_code: "coordinator", text: "Ответ агента" });
+    assert.ok(res.status === 200 || res.status === 201, JSON.stringify(res.body));
+    const commonId = await ensureCommonThread(db, claimId);
+    const row = await db.query<{ thread_id: string; text: string }>(
+      `SELECT thread_id::text, text FROM ork_claim_chat_messages WHERE claim_id = $1::uuid ORDER BY id DESC LIMIT 1`,
+      [claimId],
+    );
+    assert.equal(row.rows[0]?.thread_id, String(commonId));
+    assert.equal(row.rows[0]?.text, "Ответ агента");
+  });
+
+  it("db trigger assigns common thread when thread_id omitted", async () => {
+    const claimId = "00000000-0000-4000-8000-000000000206";
+    await db.query(
+      `INSERT INTO ork_claims (id, claim_no, client_name, b24_task_id, stage, test_mode, responsible_user_id)
+       VALUES ($1::uuid, '206', 'Клиент', 900206, 'P1', true, $2::uuid)`,
+      [claimId, executorId],
+    );
+    const commonId = await ensureCommonThread(db, claimId);
+    const ins = await db.query<{ thread_id: string }>(
+      `INSERT INTO ork_claim_chat_messages (claim_id, stage, author_kind, author_name, text)
+       VALUES ($1::uuid, 'P1', 'human', 'Тест', 'без thread_id') RETURNING thread_id::text`,
+      [claimId],
+    );
+    assert.equal(ins.rows[0]?.thread_id, String(commonId));
   });
 
   it("post common chat sends claim.chat_message with thread", async () => {

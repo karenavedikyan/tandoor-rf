@@ -148,6 +148,7 @@ import {
   patchClaimChatGroup,
   removeCommonThreadMember,
 } from "./claim-chat-thread-ops";
+import { assertClaimChatsFeatureReady } from "./claim-chat-schema";
 import { parseIdempotencyKey, loadIdempotencyReplay, storeIdempotency, idempotencyRequestHash } from "./api-idempotency";
 import {
   createManualOrkClaim,
@@ -2004,11 +2005,13 @@ export function createOrkLkRouter(): express.Router {
   }, { orkMemberOnly: false }));
 
   router.get("/claim-chats/claims", handle(async ({ pool, actor, req }) => {
+    await assertClaimChatsFeatureReady(pool);
     const q = typeof req.query.q === "string" ? req.query.q : "";
     return loadClaimChatsPickerSorted(pool, actor, q);
   }, { orkMemberOnly: false }));
 
   router.get("/claim-chats/claims/:id", handle(async ({ pool, actor, req }) => {
+    await assertClaimChatsFeatureReady(pool);
     const id = parseClaimRouteId(String(req.params.id));
     await resolveClaimForSubroute(pool, actor, id);
     const base = await getClaimChatsScreen(pool, id, actor);
@@ -2017,12 +2020,14 @@ export function createOrkLkRouter(): express.Router {
   }, { orkMemberOnly: false }));
 
   router.get("/claim-chats/claims/:id/participants", handle(async ({ pool, actor, req }) => {
+    await assertClaimChatsFeatureReady(pool);
     const id = parseClaimRouteId(String(req.params.id));
     await resolveClaimForSubroute(pool, actor, id);
     return loadClaimChatParticipants(pool, id, actor);
   }, { orkMemberOnly: false }));
 
   router.post("/claim-chats/claims/:id/common-members", handle(async ({ pool, actor, req }) => {
+    await assertClaimChatsFeatureReady(pool);
     const id = parseClaimRouteId(String(req.params.id));
     await resolveClaimForSubroute(pool, actor, id);
     const body = (req.body ?? {}) as { agent_codes?: string[]; user_ids?: string[] };
@@ -2034,6 +2039,7 @@ export function createOrkLkRouter(): express.Router {
   }, { orkMemberOnly: false }));
 
   router.delete("/claim-chats/claims/:id/common-members", handle(async ({ pool, actor, req }) => {
+    await assertClaimChatsFeatureReady(pool);
     const id = parseClaimRouteId(String(req.params.id));
     await resolveClaimForSubroute(pool, actor, id);
     const body = (req.body ?? {}) as { kind?: string; user_id?: string; agent_code?: string };
@@ -2047,6 +2053,7 @@ export function createOrkLkRouter(): express.Router {
   }, { orkMemberOnly: false }));
 
   router.patch("/claim-chats/claims/:id/threads/:threadId", handle(async ({ pool, actor, req }) => {
+    await assertClaimChatsFeatureReady(pool);
     const id = parseClaimRouteId(String(req.params.id));
     const threadId = Number(req.params.threadId);
     if (!Number.isFinite(threadId) || threadId <= 0) throw new OrkError(422, "VALIDATION_ERROR", "Некорректная переписка.");
@@ -2061,6 +2068,7 @@ export function createOrkLkRouter(): express.Router {
   }, { orkMemberOnly: false }));
 
   router.get("/claim-chats/claims/:id/threads/:threadId/messages", handle(async ({ pool, actor, req }) => {
+    await assertClaimChatsFeatureReady(pool);
     const id = parseClaimRouteId(String(req.params.id));
     const threadId = Number(req.params.threadId);
     if (!Number.isFinite(threadId) || threadId <= 0) throw new OrkError(422, "VALIDATION_ERROR", "Некорректная переписка.");
@@ -2076,6 +2084,7 @@ export function createOrkLkRouter(): express.Router {
   }, { orkMemberOnly: false }));
 
   router.post("/claim-chats/claims/:id/threads/:threadId/messages", handle(async ({ pool, actor, req }) => {
+    await assertClaimChatsFeatureReady(pool);
     const id = parseClaimRouteId(String(req.params.id));
     const threadId = Number(req.params.threadId);
     if (!Number.isFinite(threadId) || threadId <= 0) throw new OrkError(422, "VALIDATION_ERROR", "Некорректная переписка.");
@@ -2095,6 +2104,7 @@ export function createOrkLkRouter(): express.Router {
   }, { orkMemberOnly: false }));
 
   router.post("/claim-chats/claims/:id/groups", handle(async ({ pool, actor, req }) => {
+    await assertClaimChatsFeatureReady(pool);
     const id = parseClaimRouteId(String(req.params.id));
     await resolveClaimForSubroute(pool, actor, id);
     const body = (req.body ?? {}) as { title?: string; agent_codes?: string[]; user_ids?: string[] };
@@ -2106,6 +2116,7 @@ export function createOrkLkRouter(): express.Router {
   }, { orkMemberOnly: false }));
 
   router.delete("/claim-chats/claims/:id/threads/:threadId", handle(async ({ pool, actor, req }) => {
+    await assertClaimChatsFeatureReady(pool);
     const id = parseClaimRouteId(String(req.params.id));
     const threadId = Number(req.params.threadId);
     if (!Number.isFinite(threadId) || threadId <= 0) throw new OrkError(422, "VALIDATION_ERROR", "Некорректная переписка.");
@@ -2115,6 +2126,7 @@ export function createOrkLkRouter(): express.Router {
   }, { orkMemberOnly: false }));
 
   router.post("/claim-chats/claims/:id/threads/:threadId/promote", handle(async ({ pool, actor, req }) => {
+    await assertClaimChatsFeatureReady(pool);
     const id = parseClaimRouteId(String(req.params.id));
     const threadId = Number(req.params.threadId);
     if (!Number.isFinite(threadId) || threadId <= 0) throw new OrkError(422, "VALIDATION_ERROR", "Некорректная переписка.");
