@@ -738,6 +738,7 @@
         }
         shell.mountAuthenticatedChrome("ork-chats", {
           showClients: Boolean(shell.canReadClients && shell.canReadClients(user)),
+          skipAnalystChat: true,
         });
         api
           .apiRequest("/api/ork/me")
@@ -1262,19 +1263,23 @@
         sendMessage();
       }
     });
-    pollTimer = window.setInterval(function () {
-      if (document.visibilityState !== "visible" || !st.claimId || !st.threadId || st.pollBusy) return;
-      if (!st.feed || (st.feed.items && st.feed.items.length)) {
-        st.pollBusy = true;
-        loadFeed({ incremental: true })
-          .then(function () {
-            refreshFeedDom();
-          })
-          .finally(function () {
-            st.pollBusy = false;
-          });
-      }
-    }, 12000);
+    function startPoll() {
+      if (pollTimer) return;
+      pollTimer = window.setInterval(function () {
+        if (document.visibilityState !== "visible" || !st.claimId || !st.threadId || st.pollBusy) return;
+        if (!st.feed || (st.feed.items && st.feed.items.length)) {
+          st.pollBusy = true;
+          loadFeed({ incremental: true })
+            .then(function () {
+              refreshFeedDom();
+            })
+            .finally(function () {
+              st.pollBusy = false;
+            });
+        }
+      }, 12000);
+    }
+    window.setTimeout(startPoll, 15000);
   }
 
   bootstrap().finally(function () {

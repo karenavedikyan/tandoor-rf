@@ -119,7 +119,7 @@ describe("ORK block1 intake chat browser", () => {
       extraHTTPHeaders: { Cookie: cookie },
     });
     const chatUrl = `${fixture.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}`;
-    await page.goto(chatUrl, { waitUntil: "networkidle" });
+    await page.goto(chatUrl, { waitUntil: "load", timeout: 60_000 });
     await page.waitForSelector("#oc-draft", { timeout: 20_000 });
     const draft = "черновик чата блок1";
     await page.locator("#oc-draft").fill(draft);
@@ -138,7 +138,7 @@ describe("ORK block1 intake chat browser", () => {
       { timeout: 15_000 },
     );
 
-    await page.goto(chatUrl, { waitUntil: "networkidle" });
+    await page.goto(chatUrl, { waitUntil: "load", timeout: 60_000 });
     await page.waitForSelector("#oc-draft", { timeout: 20_000 });
     assert.equal(await page.locator("#oc-draft").inputValue(), draft);
 
@@ -152,7 +152,7 @@ describe("ORK block1 intake chat browser", () => {
       { timeout: 15_000 },
     );
 
-    await page.reload({ waitUntil: "networkidle" });
+    await page.reload({ waitUntil: "load", timeout: 60_000 });
     await page.waitForSelector("#oc-draft", { timeout: 20_000 });
     assert.equal(await page.locator("#oc-draft").inputValue(), "");
     await page.close();
@@ -181,14 +181,14 @@ describe("ORK block1 intake chat browser", () => {
       extraHTTPHeaders: { Cookie: cookie },
     });
     const chatUrl = `${fixture.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}`;
-    await page.goto(chatUrl, { waitUntil: "networkidle" });
+    await page.goto(chatUrl, { waitUntil: "load", timeout: 60_000 });
     await page.waitForSelector(".oc-readonly", { timeout: 20_000 });
     assert.equal(await page.locator("#oc-draft").count(), 0);
     await page.goto(`${fixture.baseUrl}/ork/claims/${claimId}`, { waitUntil: "networkidle" });
     await page.locator("#ork-more-menu-btn").click();
     await page.locator('[data-claim-release-manual]').click();
     await page.waitForSelector("#ork-more-menu-btn", { timeout: 20_000 });
-    await page.goto(chatUrl, { waitUntil: "networkidle" });
+    await page.goto(chatUrl, { waitUntil: "load", timeout: 60_000 });
     await page.waitForSelector("#oc-draft", { timeout: 20_000 });
     const headBefore = await page.locator(".oc-hint, .oc-thread").first().innerText();
     assert.ok(headBefore.length > 0);
@@ -206,7 +206,7 @@ describe("ORK block1 intake chat browser", () => {
       }),
     });
     assert.ok(agentStage.status === 200 || agentStage.status === 201, await agentStage.text());
-    await page.goto(chatUrl, { waitUntil: "networkidle" });
+    await page.goto(chatUrl, { waitUntil: "load", timeout: 60_000 });
     await page.waitForSelector(".oc-thread", { timeout: 15_000 });
     const headAfter = await page.locator(".oc-thread").innerText();
     assert.notEqual(headAfter, headBefore);

@@ -445,10 +445,17 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
   it("draft mine line for coordinator with pending draft", async () => {
     const { page, assertClean } = await openPage(cookieOrk, 1366, "light");
     await page.goto(claimUrl, { waitUntil: "networkidle" });
-    const need = page.locator('.ork-agent-work-row[data-agent-code="coordinator"]');
-    assert.match(await need.innerText(), /Нужно от: вас/);
+    assert.equal(await page.locator("#ork-claim-agents").count(), 0);
     await assertClean();
     await page.close();
+
+    const mgr = await openPage(cookieMgr, 1366, "light");
+    await mgr.page.goto(claimUrl, { waitUntil: "networkidle" });
+    await mgr.page.waitForSelector("#ork-claim-agents", { timeout: 15_000 });
+    const need = mgr.page.locator('.ork-agent-work-row[data-agent-code="coordinator"]');
+    assert.match(await need.innerText(), /Нужно от: вас/);
+    await mgr.assertClean();
+    await mgr.page.close();
   });
 
   it("closed and archived claims keep agent work block", async () => {

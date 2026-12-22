@@ -1060,11 +1060,12 @@
   }
 
   function mountAuthenticatedChrome(active, options) {
-    mountShell(active, options || {});
+    var opts = options || {};
+    mountShell(active, opts);
     bindPreviewPicker();
     syncPreviewBanner();
     syncB24Banner();
-    injectLkAnalystChatAssets();
+    if (!opts.skipAnalystChat) injectLkAnalystChatAssets();
   }
 
   function ensureAuthenticated(onReady) {
