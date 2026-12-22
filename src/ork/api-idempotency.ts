@@ -69,7 +69,7 @@ export async function beginIdempotentRequest(
   route: string,
   requestHash: string,
 ): Promise<IdempotencyStored | "conflict" | null> {
-  await db.query(`SELECT pg_advisory_xact_lock(hashtext($1::text))`, [`${route}\0${key}`]);
+  await db.query(`SELECT pg_advisory_xact_lock(hashtext($1::text), hashtext($2::text))`, [route, key]);
   const prior = await loadIdempotencyReplay(db, key, route, requestHash);
   if (prior === "conflict") return "conflict";
   if (prior) return prior;

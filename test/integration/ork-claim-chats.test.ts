@@ -228,6 +228,54 @@ describe("ork claim chats integration", { concurrency: false }, () => {
     assert.equal(ins.rows[0]?.thread_id, String(commonId));
   });
 
+  it("human POST thread message without Idempotency-Key and with replay", async () => {
+    const claimId = "00000000-0000-4000-8000-000000000209";
+    await db.query(
+      `INSERT INTO ork_claims (id, claim_no, client_name, b24_task_id, stage, test_mode, current_agent_code, responsible_user_id)
+       VALUES ($1::uuid, '209', 'Клиент', 900209, 'P1', true, 'coordinator', $2::uuid)`,
+      [claimId, executorId],
+    );
+    const commonId = await ensureCommonThread(db, claimId);
+    const dmId = await ensureDmThread(db, claimId, executorId, "coordinator", executorId);
+    const paths = [
+      { label: "common", threadId: commonId, text: "в общую" },
+      { label: "dm", threadId: dmId, text: "в личку" },
+    ] as const;
+    for (const p of paths) {
+      const noKey = await lk(
+        "post",
+        `/claim-chats/claims/${claimId}/threads/${p.threadId}/messages`,
+        "exec",
+        { text: p.text },
+      );
+      assert.equal(noKey.status, 200, p.label);
+      assert.ok(noKey.body.id > 0, p.label);
+    }
+    const idem = "ork-thread-post-replay-209";
+    const withKey = await request(app)
+      .post(`/api/ork/claim-chats/claims/${claimId}/threads/${commonId}/messages`)
+      .set({
+        Origin: ORIGIN,
+        "Content-Type": "application/json",
+        Cookie: cookies.exec!,
+        "Idempotency-Key": idem,
+      })
+      .send({ text: "с ключом" });
+    assert.equal(withKey.status, 200);
+    const id1 = withKey.body.id as number;
+    const replay = await request(app)
+      .post(`/api/ork/claim-chats/claims/${claimId}/threads/${commonId}/messages`)
+      .set({
+        Origin: ORIGIN,
+        "Content-Type": "application/json",
+        Cookie: cookies.exec!,
+        "Idempotency-Key": idem,
+      })
+      .send({ text: "с ключом" });
+    assert.equal(replay.status, 200);
+    assert.equal(replay.body.id, id1);
+  });
+
   it("post common chat sends claim.chat_message with thread", async () => {
     hookBodies.length = 0;
     const claimId = "00000000-0000-4000-8000-000000000203";

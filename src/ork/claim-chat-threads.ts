@@ -8,6 +8,7 @@ import { computeClaimIntake } from "./claim-intake";
 import { loadClaimIntakeSource } from "./claim-intake-load";
 import { OrkError } from "./errors";
 import { assertClaimHumanMutationAllowed } from "./claim-lifecycle";
+import { getPool } from "../db/pool";
 import { claimLkUrl, withTx } from "./service";
 import { toMskIso } from "./format";
 import { orkStageTitle, resolveOrkAgentTitle, defaultAgentCodeForStage } from "./stage-catalog";
@@ -301,19 +302,17 @@ async function threadMeta(db: Db, thread: ClaimChatThreadRow) {
   return { id: Number(thread.id), kind: thread.kind, name };
 }
 
-export async function postThreadChatByHuman(
-  pool: Pool | PoolClient,
+function isPoolClient(db: Pool | PoolClient): db is PoolClient {
+  return typeof (db as PoolClient).release === "function";
+}
+
+async function postThreadChatByHumanInTx(
+  db: PoolClient,
   claimId: string,
   threadId: number,
   actor: OrkActor,
-  textRaw: string,
+  text: string,
 ): Promise<{ id: number; outboxIds: number[] }> {
-  const text = textRaw.trim();
-  if (text.length < 1 || text.length > 4000) {
-    throw new OrkError(422, "VALIDATION_ERROR", "Сообщение: от 1 до 4000 символов.");
-  }
-  const poolRef = pool as Pool;
-  const result = await withTx(poolRef, async (db) => {
     await assertClaimHumanMutationAllowed(db, claimId, { actor, lock: true });
     const claim = await loadClaimLifecycle(db, claimId);
     const blocked = threadWriteBlockedReason(claim);
@@ -375,10 +374,27 @@ export async function postThreadChatByHuman(
     }
     await notifyHumansAboutMessage(db, thread, claim, messageId, actor.userId, text);
     return { id: messageId, outboxIds };
-  });
-  const typed = result as { id: number; outboxIds: number[] };
-  for (const oid of typed.outboxIds) deliverSoon(poolRef, oid);
-  return { id: typed.id, outboxIds: typed.outboxIds };
+}
+
+export async function postThreadChatByHuman(
+  pool: Pool | PoolClient,
+  claimId: string,
+  threadId: number,
+  actor: OrkActor,
+  textRaw: string,
+): Promise<{ id: number; outboxIds: number[] }> {
+  const text = textRaw.trim();
+  if (text.length < 1 || text.length > 4000) {
+    throw new OrkError(422, "VALIDATION_ERROR", "Сообщение: от 1 до 4000 символов.");
+  }
+  const result = isPoolClient(pool)
+    ? await postThreadChatByHumanInTx(pool, claimId, threadId, actor, text)
+    : await withTx(pool, (db) => postThreadChatByHumanInTx(db, claimId, threadId, actor, text));
+  const poolForDeliver = isPoolClient(pool) ? getPool() : pool;
+  if (poolForDeliver) {
+    for (const oid of result.outboxIds) deliverSoon(poolForDeliver, oid);
+  }
+  return { id: result.id, outboxIds: result.outboxIds };
 }
 
 async function humanMessageRecipients(

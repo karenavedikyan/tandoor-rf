@@ -695,6 +695,7 @@
     var after = opts.incremental ? lastFeedMessageId() : 0;
     var q = "?view=" + encodeURIComponent(st.feedView);
     if (after > 0) q += "&after_id=" + encodeURIComponent(String(after));
+    return api
       .apiRequest(
         "/api/ork/claim-chats/claims/" +
           encodeURIComponent(st.claimId) +
