@@ -1,7 +1,7 @@
-/** Fixed ORK overdue reminder window: 09:00–19:00 Europe/Moscow (stage 2 TZ). */
+/** Fixed ORK overdue reminder window: 09:00–22:00 Europe/Moscow (owner decision 2026-12-23). */
 
 export const ORK_REMINDER_WORK_START = "09:00";
-export const ORK_REMINDER_WORK_END = "19:00";
+export const ORK_REMINDER_WORK_END = "22:00";
 export const ORK_OVERDUE_REMINDER_INTERVAL_MS = 2 * 60 * 60 * 1000;
 export const ORK_PRE_DUE_LEAD_MS = 60 * 60 * 1000;
 

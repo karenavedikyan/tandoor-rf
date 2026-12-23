@@ -6,7 +6,7 @@
   var state = null;
   var deputies = [];
   var times = [];
-  for (var h = 9; h <= 18; h++) {
+  for (var h = 9; h <= 22; h++) {
     ["00", "30"].forEach(function (m) {
       times.push(String(h).padStart(2, "0") + ":" + m);
     });

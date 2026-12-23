@@ -12,7 +12,7 @@ export type UserWorkSettings = {
 
 const DEFAULT: UserWorkSettings = {
   workStart: "09:00",
-  workEnd: "18:00",
+  workEnd: "22:00",
   deputyUserId: null,
   absent: false,
   urgentOutsideHours: true,
