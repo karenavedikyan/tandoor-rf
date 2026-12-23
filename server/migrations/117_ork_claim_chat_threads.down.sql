@@ -56,7 +56,7 @@ BEGIN
     )
     SELECT id, claim_id, kind, title, dm_human_user_id, dm_agent_code, created_by_user_id, created_at, deleted_at
       FROM ork_claim_chat_threads
-     WHERE kind = 'dm';
+     WHERE kind IN ('dm', 'group');
 
     INSERT INTO rollback_117_ork_claim_chat_thread_members (
       id, thread_id, member_kind, user_id, agent_code, manual_common, added_by_user_id, added_at, removed_at
@@ -64,7 +64,7 @@ BEGIN
     SELECT m.id, m.thread_id, m.member_kind, m.user_id, m.agent_code, m.manual_common, m.added_by_user_id, m.added_at, m.removed_at
       FROM ork_claim_chat_thread_members m
       JOIN ork_claim_chat_threads t ON t.id = m.thread_id
-     WHERE t.kind = 'dm';
+     WHERE t.kind IN ('dm', 'group');
 
     INSERT INTO rollback_117_ork_claim_chat_messages (
       id, claim_id, stage, author_kind, author_user_id, author_name, author_role_label, agent_code, reply_to_id, text,
@@ -74,7 +74,7 @@ BEGIN
            m.reply_to_id, m.text, m.created_at, m.thread_id, m.message_kind, m.b24_link
       FROM ork_claim_chat_messages m
       JOIN ork_claim_chat_threads t ON t.id = m.thread_id
-     WHERE t.kind = 'dm';
+     WHERE t.kind IN ('dm', 'group');
   END IF;
 END $$;
 

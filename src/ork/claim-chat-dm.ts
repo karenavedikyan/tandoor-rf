@@ -57,8 +57,14 @@ export async function loadClaimDmAgentCodes(
   }
 
   const fromChat = await db.query<{ code: string }>(
-    `SELECT DISTINCT agent_code AS code FROM ork_claim_chat_messages
-      WHERE claim_id = $1::uuid AND agent_code IS NOT NULL AND char_length(agent_code) > 0`,
+    `SELECT DISTINCT m.agent_code AS code
+       FROM ork_claim_chat_messages m
+       LEFT JOIN ork_claim_chat_threads t ON t.id = m.thread_id
+      WHERE m.claim_id = $1::uuid AND m.agent_code IS NOT NULL AND char_length(m.agent_code) > 0
+        AND (
+          m.thread_id IS NULL
+          OR (t.kind = 'common' AND t.deleted_at IS NULL)
+        )`,
     [claimId],
   );
   for (const row of fromChat.rows) {
@@ -91,13 +97,20 @@ export async function isAgentEligibleOnClaim(
   claimId: string,
   claim: { stage: string | null; current_agent_code: string | null; category?: string | null },
   agentCode: string,
+  forHumanUserId?: string | null,
 ): Promise<boolean> {
   const code = agentCode.trim();
   if (!code) return false;
   const active = await loadActiveOrkAgentCodeSet(db);
   if (!active.has(code)) return false;
   const { codes } = await loadClaimDmAgentCodes(db, claimId, claim);
-  return codes.includes(code);
+  if (codes.includes(code)) return true;
+  if (forHumanUserId) {
+    const { loadMyGroupAgentCodes } = await import("./claim-chat-groups");
+    const groupCodes = await loadMyGroupAgentCodes(db, claimId, forHumanUserId);
+    return groupCodes.includes(code);
+  }
+  return false;
 }
 
 export async function assertAgentEligibleOnClaim(
@@ -105,13 +118,11 @@ export async function assertAgentEligibleOnClaim(
   claimId: string,
   claim: { stage: string | null; current_agent_code: string | null; category?: string | null },
   agentCode: string,
+  forHumanUserId?: string | null,
 ): Promise<void> {
-  const code = agentCode.trim();
-  if (!code) throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
-  const active = await loadActiveOrkAgentCodeSet(db);
-  if (!active.has(code)) throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
-  const { codes } = await loadClaimDmAgentCodes(db, claimId, claim);
-  if (!codes.includes(code)) throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
+  if (!(await isAgentEligibleOnClaim(db, claimId, claim, agentCode, forHumanUserId))) {
+    throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
+  }
 }
 
 export async function findMyDmThreadRow(
@@ -274,15 +285,17 @@ export async function listClaimChatThreadsForLk(
   },
 ) {
   if (!(await claimChatStorageReady(pool))) {
-    return { agents: [], foreign_dms: undefined };
+    return { agents: [], foreign_dms: undefined, groups: [] };
   }
   const catalog = await loadOrkAgentTitleCatalog(pool);
   const { codes: claimCodes, leaderCode } = await loadClaimDmAgentCodes(pool, claimId, claim);
   const myDmCodes = await loadMyDmAgentCodes(pool, claimId, actor.userId);
+  const { loadMyGroupAgentCodes } = await import("./claim-chat-groups");
+  const myGroupAgentCodes = await loadMyGroupAgentCodes(pool, claimId, actor.userId);
   const writeFlags = computeClaimChatWriteFlags(actor, claim);
   const codeSet = writeFlags.can_write
-    ? new Set<string>([...claimCodes, ...myDmCodes])
-    : new Set<string>(myDmCodes);
+    ? new Set<string>([...claimCodes, ...myDmCodes, ...myGroupAgentCodes])
+    : new Set<string>([...myDmCodes, ...myGroupAgentCodes]);
   const codes = [...codeSet].sort((a, b) => {
     const ta = resolveOrkAgentTitle(a, catalog) ?? a;
     const tb = resolveOrkAgentTitle(b, catalog) ?? b;
@@ -340,7 +353,9 @@ export async function listClaimChatThreadsForLk(
     }
   }
 
-  return { agents, foreign_dms };
+  const { listGroupsForClaimThreads } = await import("./claim-chat-groups");
+  const groups = await listGroupsForClaimThreads(pool, claimId, actor);
+  return { agents, foreign_dms, groups };
 }
 
 export async function listDmChatMessages(
@@ -392,7 +407,7 @@ export async function resolveAgentDmThread(
   agentCode: string,
   threadIdRaw: number | null | undefined,
   replyToRaw: number | null | undefined,
-): Promise<{ threadId: number; kind: "dm" } | { threadId: number; kind: "common" }> {
+): Promise<{ threadId: number; kind: "dm" | "common" | "group" }> {
   const storageReady = await claimChatStorageReady(db);
   if (!storageReady) throw new OrkError(500, "INTERNAL", "Хранилище чата не готово.");
 
@@ -400,6 +415,31 @@ export async function resolveAgentDmThread(
     threadIdRaw != null && Number.isFinite(threadIdRaw) && threadIdRaw > 0 ? Math.floor(threadIdRaw) : null;
 
   if (threadId != null) {
+    const meta = await db.query<{ kind: string; dm_agent_code: string | null; deleted_at: Date | null }>(
+      `SELECT kind, dm_agent_code, deleted_at FROM ork_claim_chat_threads WHERE id = $1 AND claim_id = $2::uuid`,
+      [threadId, claimId],
+    );
+    const metaRow = meta.rows[0];
+    if (!metaRow || metaRow.deleted_at) {
+      throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
+    }
+    if (metaRow.kind === "group") {
+      const { isActiveGroupAgentMember } = await import("./claim-chat-groups");
+      if (!(await isActiveGroupAgentMember(db, threadId, agentCode))) {
+        throw new OrkError(403, "FORBIDDEN", "Агент не участник группы.");
+      }
+      if (replyToRaw != null && Number.isFinite(replyToRaw) && replyToRaw > 0) {
+        const replyId = Math.floor(replyToRaw);
+        const inThread = await db.query<{ ok: string }>(
+          `SELECT 1::text AS ok FROM ork_claim_chat_messages WHERE id = $1 AND thread_id = $2 LIMIT 1`,
+          [replyId, threadId],
+        );
+        if (!inThread.rows[0]) {
+          throw new OrkError(422, "VALIDATION_ERROR", "reply_to должно относиться к той же переписке.");
+        }
+      }
+      return { threadId, kind: "group" };
+    }
     const t = await findDmThreadById(db, claimId, threadId);
     if (!t) {
       throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
@@ -432,11 +472,14 @@ export async function resolveAgentDmThread(
       const { ensureCommonThread } = await import("./claim-chat-common-thread");
       return { threadId: await ensureCommonThread(db, claimId), kind: "common" };
     }
-    const kindRow = await db.query<{ kind: string; dm_agent_code: string | null }>(
-      `SELECT kind, dm_agent_code FROM ork_claim_chat_threads WHERE id = $1`,
+    const kindRow = await db.query<{ kind: string; dm_agent_code: string | null; deleted_at: Date | null; claim_id: string }>(
+      `SELECT kind, dm_agent_code, deleted_at, claim_id::text FROM ork_claim_chat_threads WHERE id = $1`,
       [row.thread_id],
     );
     const tk = kindRow.rows[0];
+    if (tk?.deleted_at || tk?.claim_id !== claimId) {
+      throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
+    }
     if (tk?.kind === "dm") {
       if (tk.dm_agent_code !== agentCode) {
         throw new OrkError(422, "VALIDATION_ERROR", "agent_code не совпадает с агентом личной переписки.");
@@ -450,15 +493,31 @@ export async function resolveAgentDmThread(
       }
       return { threadId: Number(row.thread_id), kind: "dm" };
     }
-    return { threadId: Number(row.thread_id), kind: "common" };
+    if (tk?.kind === "group") {
+      const { isActiveGroupAgentMember } = await import("./claim-chat-groups");
+      if (!(await isActiveGroupAgentMember(db, Number(row.thread_id), agentCode))) {
+        throw new OrkError(403, "FORBIDDEN", "Агент не участник группы.");
+      }
+      return { threadId: Number(row.thread_id), kind: "group" };
+    }
+    if (tk?.kind === "common") {
+      return { threadId: Number(row.thread_id), kind: "common" };
+    }
+    const { ensureCommonThread } = await import("./claim-chat-common-thread");
+    return { threadId: await ensureCommonThread(db, claimId), kind: "common" };
   }
 
   const { ensureCommonThread } = await import("./claim-chat-common-thread");
   return { threadId: await ensureCommonThread(db, claimId), kind: "common" };
 }
 
-export function chatEventThreadPayload(threadId: number | null, kind: "common" | "dm"): { id: number; kind: "common" | "dm" } | null {
+export function chatEventThreadPayload(
+  threadId: number | null,
+  kind: "common" | "dm" | "group",
+  title?: string | null,
+): { id: number; kind: "common" | "dm" | "group"; title?: string } | null {
   if (threadId == null) return null;
+  if (kind === "group" && title) return { id: threadId, kind, title };
   return { id: threadId, kind };
 }
 

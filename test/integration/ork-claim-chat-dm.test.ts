@@ -501,7 +501,7 @@ describe("ork claim chat dm (4a)", { concurrency: false }, () => {
   });
 
   it("migration 117 rollback and re-apply preserves interleaved dm across claims", async () => {
-    await db.query(`UPDATE ork_agents SET active = TRUE WHERE code = 'coordinator' AND section = 'ork'`);
+    await db.query(`UPDATE ork_agents SET active = TRUE WHERE code IN ('coordinator', 'intake_bot') AND section = 'ork'`);
     const taskIds = [8802101, 8802102, 8802103, 8802104, 8802105];
     const claimIds: string[] = [];
     for (const taskId of taskIds) {
@@ -536,6 +536,14 @@ describe("ork claim chat dm (4a)", { concurrency: false }, () => {
     });
     await lk("post", `/claims/${c5}/chat`, "other", "?agent=coordinator").send({ text: "c5 личное" });
     await lk("post", `/claims/${c5}/chat`, "owner").send({ text: "c5 общая" });
+    const grpRes = await lk("post", `/claims/${c1}/chat/groups`, "owner").send({
+      title: "Гр откат",
+      agent_codes: ["intake_bot"],
+      user_ids: [otherId],
+    });
+    assert.equal(grpRes.status, 201);
+    const groupThreadId = Number(grpRes.body.thread_id);
+    await lk("post", `/claims/${c1}/chat`, "owner", `?thread_id=${groupThreadId}`).send({ text: "в группе до отката" });
 
     await db.query(`ALTER TABLE ork_claim_chat_messages ADD COLUMN IF NOT EXISTS rollback_test_msg_extra TEXT`);
     await db.query(`ALTER TABLE ork_claim_chat_threads ADD COLUMN IF NOT EXISTS rollback_test_thr_extra TEXT`);
@@ -561,8 +569,21 @@ describe("ork claim chat dm (4a)", { concurrency: false }, () => {
          JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind = 'dm'
         ORDER BY m.id`,
     );
+    type SnapGroup = { id: string; claim_id: string; title: string; deleted_at: string | null };
+    type SnapGroupMsg = { id: string; text: string; thread_id: string; message_kind: string };
+    const snapGroups = await db.query<SnapGroup>(
+      `SELECT id::text, claim_id::text, title, deleted_at::text FROM ork_claim_chat_threads WHERE kind = 'group' ORDER BY id`,
+    );
+    const snapGroupMsgs = await db.query<SnapGroupMsg>(
+      `SELECT m.id::text, m.text, m.thread_id::text, m.message_kind
+         FROM ork_claim_chat_messages m
+         JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind = 'group'
+        ORDER BY m.id`,
+    );
     assert.ok(snapThreads.rows.length >= 5);
     assert.ok(snapMsgs.rows.length >= 6);
+    assert.equal(snapGroups.rows.length, 1);
+    assert.ok(snapGroupMsgs.rows.some((r) => r.text === "в группе до отката"));
 
     const dir = resolveMigrationsDir();
     const down = fs.readFileSync(path.join(dir, "117_ork_claim_chat_threads.down.sql"), "utf8");
@@ -578,6 +599,9 @@ describe("ork claim chat dm (4a)", { concurrency: false }, () => {
     assert.equal(
       (await lk("get", `/claims/${c1}/chat`, "owner", "?agent=coordinator")).body.messages?.length ?? 0,
       0,
+    );
+    assert.ok(
+      !(await lk("get", `/claims/${c1}/chat`, "owner")).body.messages.some((x: { text: string }) => x.text === "в группе до отката"),
     );
     await db.query(down);
     resetClaimChatSchemaCacheForTests();
@@ -603,6 +627,17 @@ describe("ork claim chat dm (4a)", { concurrency: false }, () => {
     );
     assert.deepEqual(afterThreads.rows, snapThreads.rows);
     assert.deepEqual(afterMsgs.rows, snapMsgs.rows);
+    const afterGroups = await db.query<SnapGroup>(
+      `SELECT id::text, claim_id::text, title, deleted_at::text FROM ork_claim_chat_threads WHERE kind = 'group' ORDER BY id`,
+    );
+    const afterGroupMsgs = await db.query<SnapGroupMsg>(
+      `SELECT m.id::text, m.text, m.thread_id::text, m.message_kind
+         FROM ork_claim_chat_messages m
+         JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind = 'group'
+        ORDER BY m.id`,
+    );
+    assert.deepEqual(afterGroups.rows, snapGroups.rows);
+    assert.deepEqual(afterGroupMsgs.rows, snapGroupMsgs.rows);
 
     const dmMsgIds = snapMsgs.rows.map((r) => Number(r.id));
     const badJoin = await db.query<{ n: string }>(
@@ -614,6 +649,9 @@ describe("ork claim chat dm (4a)", { concurrency: false }, () => {
     );
     assert.equal(badJoin.rows[0]?.n, "0");
 
+    const ownerGroup = await lk("get", `/claims/${c1}/chat`, "owner", `?thread_id=${groupThreadId}`);
+    assert.equal(ownerGroup.status, 200);
+    assert.ok(ownerGroup.body.messages.some((m: { text: string }) => m.text === "в группе до отката"));
     const ownerDm = await lk("get", `/claims/${c1}/chat`, "owner", "?agent=coordinator");
     assert.equal(ownerDm.body.messages?.find((m: { text: string }) => m.text === "личное от владельца")?.text, "личное от владельца");
     const otherDm = await lk("get", `/claims/${c2}/chat`, "other", "?agent=coordinator");
