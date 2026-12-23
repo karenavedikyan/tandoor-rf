@@ -37,6 +37,7 @@ import {
 } from "./claim-chat-dm";
 import { canSeeClientContacts, hasOrkClaimTeamView } from "./access";
 import { loadClaimChatWorkFeed } from "./claim-chat-work-feed";
+import { loadCommonMemberSystemFeedItems } from "./claim-chat-common-members";
 import {
   findThreadKindById,
   listGroupChatMessagesForLk,
@@ -402,7 +403,8 @@ export async function getClaimChatForLk(
       row.category,
       !canSeeClientContacts(actor),
     );
-    feed = work.feed;
+    const memberFeed = await loadCommonMemberSystemFeedItems(pool, claimId);
+    feed = [...work.feed, ...memberFeed].sort((a, b) => a.created_at.localeCompare(b.created_at));
     stages = work.stages;
   }
   return {

@@ -75,7 +75,7 @@ const LK_ROLE_LABELS: Record<string, string> = {
   assistant: "ассистент",
 };
 
-function userCandidateRoleLabel(row: {
+export function userCandidateRoleLabel(row: {
   role: string;
   ork_role: OrkRole | null;
   ork_roles: string[] | null;
@@ -266,7 +266,7 @@ export async function listGroupMembers(db: Db, threadId: number, createdBy: stri
   });
 }
 
-async function insertSystemMessage(
+export async function insertGroupSystemMessage(
   db: Db,
   input: {
     claimId: string;
@@ -315,7 +315,7 @@ function normalizeUserIds(raw: unknown): string[] {
   return out;
 }
 
-async function assertCanPickAgents(db: Db, codes: string[]): Promise<void> {
+export async function assertCanPickAgents(db: Db, codes: string[]): Promise<void> {
   const active = await loadActiveOrkAgentCodeSet(db);
   for (const code of codes) {
     if (!active.has(code)) {
@@ -324,7 +324,7 @@ async function assertCanPickAgents(db: Db, codes: string[]): Promise<void> {
   }
 }
 
-async function assertCanPickUsers(
+export async function assertCanPickUsers(
   db: Db,
   claim: ClaimRow,
   userIds: string[],
@@ -680,7 +680,7 @@ export async function createClaimChatGroup(
         for (const c of toAddAgents) await ensureAgentMember(db, threadId, c, actor.userId);
         for (const uid of userIds) if (uid !== actor.userId) await ensureHumanMember(db, threadId, uid, actor.userId);
         const addedText = await formatMemberListForSystem(db, toAddAgents, addedUsersForMsg);
-        await insertSystemMessage(db, {
+        await insertGroupSystemMessage(db, {
           claimId,
           threadId,
           stage,
@@ -703,7 +703,7 @@ export async function createClaimChatGroup(
         for (const c of toAddAgents) await ensureAgentMember(db, threadId, c, actor.userId);
         for (const uid of userIds) if (uid !== actor.userId) await ensureHumanMember(db, threadId, uid, actor.userId);
         const addedText = await formatMemberListForSystem(db, toAddAgents, addedUsersForMsg);
-        await insertSystemMessage(db, {
+        await insertGroupSystemMessage(db, {
           claimId,
           threadId,
           stage,
@@ -738,7 +738,7 @@ export async function createClaimChatGroup(
       agentCodes,
       userIds.filter((id) => id !== actor.userId),
     );
-    await insertSystemMessage(db, {
+    await insertGroupSystemMessage(db, {
       claimId,
       threadId,
       stage: claim.stage ?? "P1",
@@ -840,7 +840,7 @@ export async function patchClaimChatGroup(
 
     if (addedAgents.length || addedUsers.length) {
       const text = await formatMemberListForSystem(db, addedAgents, addedUsers);
-      await insertSystemMessage(db, {
+      await insertGroupSystemMessage(db, {
         claimId,
         threadId,
         stage,
@@ -850,7 +850,7 @@ export async function patchClaimChatGroup(
     }
     if (removedAgents.length || removedUsers.length) {
       const text = await formatMemberListForSystem(db, removedAgents, removedUsers);
-      await insertSystemMessage(db, {
+      await insertGroupSystemMessage(db, {
         claimId,
         threadId,
         stage,

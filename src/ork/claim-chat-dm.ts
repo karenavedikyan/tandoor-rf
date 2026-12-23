@@ -71,6 +71,13 @@ export async function loadClaimDmAgentCodes(
     if (active.has(row.code)) codes.add(row.code);
   }
 
+  if (await claimChatStorageReady(db)) {
+    const { loadManualCommonAgentCodes } = await import("./claim-chat-common-members");
+    for (const code of await loadManualCommonAgentCodes(db, claimId)) {
+      codes.add(code);
+    }
+  }
+
   const catalog = await loadOrkAgentTitleCatalog(db);
   const sorted = [...codes].sort((a, b) => {
     const ta = resolveOrkAgentTitle(a, catalog) ?? a;

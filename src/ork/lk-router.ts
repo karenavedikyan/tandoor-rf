@@ -142,6 +142,7 @@ import {
   listClaimChatGroupCandidates,
   patchClaimChatGroup,
 } from "./claim-chat-groups";
+import { listCommonChatMembersForLk, patchCommonChatMembers } from "./claim-chat-common-members";
 import { maskClaimEventsForActor } from "./claim-event-mask";
 import { loadOrkChatsList } from "./ork-chats-list";
 import {
@@ -1992,6 +1993,38 @@ export function createOrkLkRouter(): express.Router {
       return postClaimChatByHuman(pool, id, actor, text, null, null);
     }
     return postClaimChatByHuman(pool, id, actor, text, route.agent, route.thread_id);
+  }, { orkMemberOnly: false }));
+
+  router.get("/claims/:id/chat/members", handle(async ({ pool, actor, req }) => {
+    const id = parseClaimRouteId(String(req.params.id));
+    await resolveClaimForSubroute(pool, actor, id);
+    const claim = await pool.query<{
+      b24_task_id: string;
+      claim_no: string;
+      test_mode: boolean;
+      stage: string | null;
+      current_agent_code: string | null;
+      category: string | null;
+      manual_by: string | null;
+      closed_at: Date | null;
+      archived_at: Date | null;
+      deleted_at: Date | null;
+      responsible_user_id: string | null;
+    }>(
+      `SELECT b24_task_id::text, claim_no, test_mode, stage, current_agent_code, category, manual_by::text, closed_at,
+              archived_at, deleted_at, responsible_user_id::text
+         FROM ork_claims WHERE id = $1::uuid`,
+      [id],
+    );
+    const row = claim.rows[0];
+    if (!row) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    return listCommonChatMembersForLk(pool, id, actor, row);
+  }, { orkMemberOnly: false }));
+
+  router.patch("/claims/:id/chat/members", handle(async ({ pool, actor, req }) => {
+    const id = parseClaimRouteId(String(req.params.id));
+    await resolveClaimForSubroute(pool, actor, id);
+    return patchCommonChatMembers(pool, id, actor, (req.body ?? {}) as Record<string, unknown>);
   }, { orkMemberOnly: false }));
 
   router.get("/claims/:id/chat/candidates", handle(async ({ pool, actor, req }) => {

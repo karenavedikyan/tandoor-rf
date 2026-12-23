@@ -168,6 +168,102 @@ UPDATE ork_claim_chat_messages m
    AND t.kind = 'common'
    AND m.thread_id IS NULL;
 
+-- Restore manually added common-group members and system lines archived on down.
+DO $$
+DECLARE
+  expected_members BIGINT;
+  restored_members BIGINT;
+  expected_sys BIGINT;
+  restored_sys BIGINT;
+BEGIN
+  IF to_regclass('public.rollback_117_ork_common_manual_members') IS NULL THEN
+    RETURN;
+  END IF;
+
+  INSERT INTO ork_claim_chat_threads (claim_id, kind)
+  SELECT DISTINCT r.claim_id, 'common'
+    FROM rollback_117_ork_common_manual_members r
+    JOIN ork_claims c ON c.id = r.claim_id
+   WHERE NOT EXISTS (
+     SELECT 1 FROM ork_claim_chat_threads t WHERE t.claim_id = r.claim_id AND t.kind = 'common'
+   );
+
+  INSERT INTO ork_claim_chat_threads (claim_id, kind)
+  SELECT DISTINCT r.claim_id, 'common'
+    FROM rollback_117_ork_common_system_messages r
+    JOIN ork_claims c ON c.id = r.claim_id
+   WHERE NOT EXISTS (
+     SELECT 1 FROM ork_claim_chat_threads t WHERE t.claim_id = r.claim_id AND t.kind = 'common'
+   );
+
+  EXECUTE 'SELECT COUNT(*) FROM rollback_117_ork_common_manual_members r JOIN ork_claims c ON c.id = r.claim_id'
+    INTO expected_members;
+  IF expected_members > 0 THEN
+    INSERT INTO ork_claim_chat_thread_members (
+      thread_id, member_kind, user_id, agent_code, manual_common, added_by_user_id, added_at, removed_at
+    )
+    SELECT t.id, r.member_kind, r.user_id, r.agent_code, TRUE, r.added_by_user_id, r.added_at, r.removed_at
+      FROM rollback_117_ork_common_manual_members r
+      JOIN ork_claims c ON c.id = r.claim_id
+      JOIN ork_claim_chat_threads t ON t.claim_id = r.claim_id AND t.kind = 'common' AND t.deleted_at IS NULL;
+
+    SELECT COUNT(*)::bigint INTO restored_members
+      FROM rollback_117_ork_common_manual_members r
+      JOIN ork_claims c ON c.id = r.claim_id
+      JOIN ork_claim_chat_threads t ON t.claim_id = r.claim_id AND t.kind = 'common' AND t.deleted_at IS NULL
+      JOIN ork_claim_chat_thread_members m ON m.thread_id = t.id
+        AND m.member_kind = r.member_kind
+        AND m.manual_common = TRUE
+        AND m.user_id IS NOT DISTINCT FROM r.user_id
+        AND m.agent_code IS NOT DISTINCT FROM r.agent_code
+        AND m.added_by_user_id IS NOT DISTINCT FROM r.added_by_user_id
+        AND m.added_at = r.added_at
+        AND m.removed_at IS NOT DISTINCT FROM r.removed_at;
+
+    IF restored_members <> expected_members THEN
+      RAISE EXCEPTION 'rollback_117: восстановлено % участников общей группы из %', restored_members, expected_members;
+    END IF;
+  END IF;
+
+  EXECUTE 'SELECT COUNT(*) FROM rollback_117_ork_common_system_messages r JOIN ork_claims c ON c.id = r.claim_id'
+    INTO expected_sys;
+  IF expected_sys > 0 THEN
+    INSERT INTO ork_claim_chat_messages (
+      id, claim_id, thread_id, stage, author_kind, author_user_id, author_name, author_role_label, agent_code, text,
+      created_at, message_kind
+    )
+    SELECT r.id, r.claim_id, t.id, r.stage, r.author_kind, r.author_user_id, r.author_name, r.author_role_label,
+           r.agent_code, r.text, r.created_at, 'system'
+      FROM rollback_117_ork_common_system_messages r
+      JOIN ork_claims c ON c.id = r.claim_id
+      JOIN ork_claim_chat_threads t ON t.claim_id = r.claim_id AND t.kind = 'common' AND t.deleted_at IS NULL;
+
+    SELECT COUNT(*)::bigint INTO restored_sys
+      FROM ork_claim_chat_messages m
+     WHERE m.id IN (SELECT r.id FROM rollback_117_ork_common_system_messages r JOIN ork_claims c ON c.id = r.claim_id);
+
+    IF restored_sys <> expected_sys THEN
+      RAISE EXCEPTION 'rollback_117: восстановлено % служебных строк общей группы из %', restored_sys, expected_sys;
+    END IF;
+
+    PERFORM setval(
+      pg_get_serial_sequence('ork_claim_chat_messages', 'id'),
+      GREATEST(
+        (SELECT COALESCE(MAX(id), 1) FROM ork_claim_chat_messages),
+        (SELECT COALESCE(MAX(r.id), 1) FROM rollback_117_ork_common_system_messages r)
+      )
+    );
+  END IF;
+
+  PERFORM setval(
+    pg_get_serial_sequence('ork_claim_chat_thread_members', 'id'),
+    (SELECT COALESCE(MAX(id), 1) FROM ork_claim_chat_thread_members)
+  );
+
+  DROP TABLE IF EXISTS rollback_117_ork_common_system_messages;
+  DROP TABLE IF EXISTS rollback_117_ork_common_manual_members;
+END $$;
+
 CREATE INDEX IF NOT EXISTS ork_claim_chat_messages_thread_idx
   ON ork_claim_chat_messages (thread_id, id);
 
