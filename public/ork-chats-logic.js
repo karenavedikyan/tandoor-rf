@@ -393,17 +393,23 @@
     return Boolean(route && route.kind === "foreign" && route.thread_id != null);
   }
 
-  function groupRowPreview(row, viewerUserId) {
+  function groupRowPreview(row) {
     var lm = row && row.last_message;
     if (lm && String(lm.text || "").trim()) {
-      var who = lm.from_agent
-        ? String(lm.author_name || "Агент")
-        : lm.mine || (viewerUserId && lm.author_user_id === viewerUserId)
-          ? "Вы"
-          : String(lm.author_name || "Сотрудник");
+      var who = lm.from_agent ? String(lm.author_name || "Агент") : lm.mine ? "Вы" : String(lm.author_name || "Сотрудник");
       return previewLine(who, lm.text);
     }
     return "Сообщений пока нет";
+  }
+
+  function commonNavPreviewLine(lastMsg) {
+    if (!lastMsg || !String(lastMsg.text || "").trim()) return { text: "Сообщений пока нет", at: null };
+    var who = lastMsg.from_agent
+      ? String(lastMsg.author_name || "Агент")
+      : lastMsg.mine
+        ? "Вы"
+        : String(lastMsg.author_name || "Сотрудник");
+    return { text: previewLine(who, lastMsg.text), at: lastMsg.created_at || null };
   }
 
   function agentBadgeLabel(agent) {
@@ -581,6 +587,7 @@
     isDmChatView: isDmChatView,
     isThreadRoute: isThreadRoute,
     groupRowPreview: groupRowPreview,
+    commonNavPreviewLine: commonNavPreviewLine,
     agentBadgeLabel: agentBadgeLabel,
     userBadgeLabel: userBadgeLabel,
     groupMembersLine: groupMembersLine,

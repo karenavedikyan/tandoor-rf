@@ -520,19 +520,33 @@ export async function listClaimChatGroupCandidates(pool: Pool, claimId: string, 
 export async function loadGroupLastUserMessage(
   db: Db,
   threadId: number,
-): Promise<{ text: string; created_at: string; from_agent: boolean; author_name: string } | null> {
-  const r = await db.query<{ text: string; author_kind: string; author_name: string; created_at: Date }>(
-    `SELECT text, author_kind, author_name, created_at FROM ork_claim_chat_messages
+  viewerUserId: string | null = null,
+): Promise<{ text: string; created_at: string; from_agent: boolean; author_name: string; mine: boolean } | null> {
+  const r = await db.query<{
+    text: string;
+    author_kind: string;
+    author_name: string;
+    author_user_id: string | null;
+    created_at: Date;
+  }>(
+    `SELECT text, author_kind, author_name, author_user_id::text AS author_user_id, created_at
+       FROM ork_claim_chat_messages
       WHERE thread_id = $1 AND message_kind = 'user' ORDER BY id DESC LIMIT 1`,
     [threadId],
   );
   const row = r.rows[0];
   if (!row) return null;
+  const mine =
+    row.author_kind === "human" &&
+    viewerUserId != null &&
+    row.author_user_id != null &&
+    row.author_user_id === viewerUserId;
   return {
     text: row.text,
     created_at: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
     from_agent: row.author_kind === "agent",
     author_name: row.author_name,
+    mine,
   };
 }
 
@@ -578,7 +592,7 @@ export async function listGroupsForClaimThreads(
       title: row.title,
       members_count: row.members_count,
       is_member: isMember,
-      last_message: await loadGroupLastUserMessage(pool, threadId),
+      last_message: await loadGroupLastUserMessage(pool, threadId, actor.userId),
     });
   }
   return out;

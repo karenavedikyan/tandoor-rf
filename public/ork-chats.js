@@ -51,9 +51,19 @@
     routeErr: "",
     renderedNavFp: "",
     renderedRouteErr: "",
+    renderedOrphanDraft: "",
+    renderedRouteWarn: "",
     claimSwitching: false,
     viewerName: "",
     viewerId: "",
+    writeInClaim: null,
+    commonNavPreview: null,
+    membersPatchBusy: false,
+    membersPatchErr: "",
+    candidatesErr: "",
+    candidatesReady: false,
+    menuTriggerEl: null,
+    routeWarn: "",
     modal: null,
     modalFp: "",
     membersSheet: null,
@@ -68,7 +78,16 @@
   };
 
   function navFingerprint() {
-    return logic.threadsFingerprint(st.threads) + "|" + logic.chatRouteKey(st.route);
+    var prev = st.commonNavPreview ? st.commonNavPreview.text + "|" + String(st.commonNavPreview.at || "") : "";
+    return (
+      logic.threadsFingerprint(st.threads) +
+      "|" +
+      logic.chatRouteKey(st.route) +
+      "|" +
+      prev +
+      "|" +
+      String(canWriteInClaim())
+    );
   }
 
   function clearRouteErr() {
@@ -100,8 +119,74 @@
   }
 
   function claimCanWrite() {
-    if (st.chat && typeof st.chat.can_write === "boolean") return st.chat.can_write;
+    if (st.writeInClaim != null) return Boolean(st.writeInClaim);
+    if (st.chat && typeof st.chat.can_write === "boolean" && (!st.route || st.route.kind === "common")) {
+      return st.chat.can_write;
+    }
     return false;
+  }
+
+  function canWriteInClaim() {
+    return claimCanWrite();
+  }
+
+  function clearOrphanDraft() {
+    st.orphanDraft = "";
+    st.orphanDraftKey = "";
+    st.routeWarn = "";
+  }
+
+  function refreshClaimWriteFlag(claimId) {
+    if (!claimId) return Promise.resolve();
+    return api
+      .apiRequest("/api/ork/claims/" + encodeURIComponent(claimId) + "/chat?after_id=0")
+      .then(function (r) {
+        if (r.response.ok && r.data && typeof r.data.can_write === "boolean") {
+          st.writeInClaim = r.data.can_write;
+        }
+      });
+  }
+
+  function commonPreviewFromMessages(messages) {
+    var msgs = (messages || []).slice().reverse();
+    for (var i = 0; i < msgs.length; i += 1) {
+      var m = msgs[i];
+      if (m.message_kind === "system") continue;
+      return logic.commonNavPreviewLine({
+        text: m.text,
+        created_at: m.created_at,
+        from_agent: m.author_kind === "agent",
+        author_name: m.author_name,
+        mine: Boolean(m.mine),
+      });
+    }
+    return { text: "Сообщений пока нет", at: null };
+  }
+
+  function updateCommonNavPreviewFromChat() {
+    if (!st.chat) return;
+    st.commonNavPreview = commonPreviewFromMessages(st.chat.messages || []);
+  }
+
+  function refreshCommonNavPreview(claimId) {
+    if (!claimId) return Promise.resolve();
+    return api
+      .apiRequest("/api/ork/claims/" + encodeURIComponent(claimId) + "/chat?after_id=0")
+      .then(function (r) {
+        if (claimId !== st.claimId || !r.response.ok || !r.data) return;
+        st.commonNavPreview = commonPreviewFromMessages(r.data.messages || []);
+      });
+  }
+
+  function commonMembersCount() {
+    var cm = st.commonMembers;
+    if (!cm) return null;
+    return (cm.agents || []).length + (cm.users || []).length;
+  }
+
+  function ensureCommonMembersLoaded() {
+    if (st.commonMembers) return Promise.resolve();
+    return loadCommonMembers();
   }
 
   function ownsCurrentDm() {
@@ -293,7 +378,8 @@
   }
 
   function footErrHtml() {
-    var err = st.sendErr || st.routeErr || st.loadErr;
+    var err = st.sendErr || st.loadErr;
+    if (!st.orphanDraft) err = err || st.routeErr || st.routeWarn;
     return err ? '<p class="oc-err" role="alert">' + esc(err) + "</p>" : "";
   }
 
@@ -359,13 +445,7 @@
   }
 
   function lastPreviewFromChat() {
-    if (!isDmView()) {
-      var msgs = (st.chat && st.chat.messages) || [];
-      for (var i = msgs.length - 1; i >= 0; i -= 1) {
-        var m = msgs[i];
-        return { text: logic.previewLine(m.author_name, m.text), at: m.created_at };
-      }
-    }
+    if (st.commonNavPreview) return st.commonNavPreview;
     if (st.claim && st.claim.last_message_text) {
       return {
         text: logic.previewLine(st.claim.last_message_author, st.claim.last_message_text),
@@ -405,11 +485,7 @@
 
   function groupRowHtml(g) {
     var at = (g.last_message && g.last_message.created_at) || null;
-    var prev = logic.groupRowPreview(g, st.viewerId);
-    var lm = g.last_message;
-    if (lm && !lm.from_agent && st.viewerName && lm.author_name === st.viewerName) {
-      prev = logic.previewLine("Вы", lm.text);
-    }
+    var prev = logic.groupRowPreview(g);
     return rowHtml({
       title: g.title || "Группа",
       icon: "users",
@@ -438,8 +514,8 @@
     var staffGroups = groups.filter(function (g) {
       return g.is_member === false;
     });
-    var groupsCount = 1 + groups.length;
-    var canWrite = claimCanWrite();
+    var groupsCount = 1 + myGroups.length;
+    var canWrite = canWriteInClaim();
 
     var agentRows = agents
       .map(function (a) {
@@ -563,13 +639,13 @@
           ico("users") +
           "Изменить состав</button>";
       }
-      if (ownsCurrentDm() && claimCanWrite()) {
+      if (ownsCurrentDm() && canWriteInClaim()) {
         items +=
           '<button type="button" role="menuitem" data-oc-convert-dm="1">' +
           ico("user-plus") +
           "Добавить участника</button>";
       }
-    } else if (ownsCurrentDm() && claimCanWrite()) {
+    } else if (ownsCurrentDm() && canWriteInClaim()) {
       items +=
         '<button type="button" role="menuitem" data-oc-convert-dm="1">' +
         ico("user-plus") +
@@ -672,24 +748,40 @@
     return isDmView() ? "bot" : "users";
   }
 
+  function headerActionBtn(label, attrs, compactInner) {
+    var aria = ' aria-label="' + esc(label) + '"';
+    var inner = compactInner
+      ? '<span class="oc-hbtn-long">' + esc(label) + '</span><span class="oc-hbtn-short">' + compactInner + "</span>"
+      : esc(label);
+    return '<button type="button" class="oc-hbtn" ' + attrs + aria + ">" + inner + "</button>";
+  }
+
   function chatHeaderActions() {
     var bits = "";
     if (isGroupView()) {
       var th = st.chat && st.chat.thread;
       var n = (th && th.members && th.members.length) || 0;
-      bits +=
-        '<button type="button" class="oc-hbtn" data-oc-group-members="1" data-testid="oc-group-members-btn">' +
-        "Участники " +
-        esc(String(n)) +
-        "</button>";
+      var glabel = "Участники " + n;
+      bits += headerActionBtn(
+        glabel,
+        'data-oc-group-members="1" data-testid="oc-group-members-btn"',
+        ico("users") + '<span class="oc-hbtn-n">' + esc(String(n)) + "</span>",
+      );
+    } else if (!isDmView()) {
+      var cnt = commonMembersCount();
+      var clabel = cnt != null ? "Участники " + cnt : "Участники";
+      bits += headerActionBtn(
+        clabel,
+        'data-oc-open-common-members="1" data-testid="oc-common-members-btn"',
+        ico("users") + '<span class="oc-hbtn-n">' + esc(cnt != null ? String(cnt) : "…") + "</span>",
+      );
     }
-    if (!isGroupView() && !isDmView() && claimCanWrite()) {
-      bits +=
-        '<button type="button" class="oc-hbtn" data-oc-open-common-members="1" data-testid="oc-common-members-btn">Участники</button>';
-    }
-    if (ownsCurrentDm() && claimCanWrite()) {
-      bits +=
-        '<button type="button" class="oc-hbtn" data-oc-convert-dm="1" data-testid="oc-dm-add-btn">Добавить</button>';
+    if (ownsCurrentDm() && canWriteInClaim()) {
+      bits += headerActionBtn(
+        "Добавить",
+        'data-oc-convert-dm="1" data-testid="oc-dm-add-btn"',
+        ico("user-plus"),
+      );
     }
     return bits;
   }
@@ -930,12 +1022,14 @@
       return (
         '<div class="oc-foot-wrap" data-testid="oc-orphan-draft">' +
         footErrHtml() +
-        '<p class="oc-hint">Группа недоступна. Текст сохранён — скопируйте, если нужно.</p>' +
+        '<p class="oc-hint">' +
+        esc(st.routeWarn || "Группа недоступна.") +
+        " Текст сохранён — скопируйте, если нужно.</p>" +
         '<div class="oc-orphan"><textarea readonly rows="2">' +
         esc(st.orphanDraft) +
-        '</textarea><button type="button" class="oc-copy-orphan" data-oc-copy-orphan="1" aria-label="Копировать">' +
+        '</textarea><div class="oc-orphan-acts"><button type="button" class="oc-copy-orphan" data-oc-copy-orphan="1" aria-label="Копировать">' +
         ico("copy") +
-        "Копировать</button></div></div>"
+        'Копировать</button><button type="button" data-oc-dismiss-orphan="1">Закрыть</button></div></div></div>'
       );
     }
     var mode = footModeNow();
@@ -1098,11 +1192,37 @@
     return "Создать";
   }
 
+  function modalCandidateLists() {
+    var cands = st.candidates || { agents: [], users: [] };
+    var agents = (cands.agents || []).slice();
+    var users = (cands.users || []).slice();
+    var m = st.modal;
+    if (m && m.mode === "edit") {
+      var th = st.chat && st.chat.thread;
+      (th && th.members ? th.members : []).forEach(function (mem) {
+        if (mem.kind === "agent") {
+          if (!agents.some(function (a) {
+            return a.code === mem.code;
+          })) {
+            agents.push({ code: mem.code, title: mem.title || mem.code });
+          }
+        } else if (mem.kind === "human" && mem.user_id) {
+          if (!users.some(function (u) {
+            return u.user_id === mem.user_id;
+          })) {
+            users.push({ user_id: mem.user_id, full_name: mem.title || "Сотрудник", role_label: "" });
+          }
+        }
+      });
+    }
+    return { agents: agents, users: users };
+  }
+
   function modalHtml() {
     var m = st.modal;
     if (!m) return "";
-    var cands = st.candidates || { agents: [], users: [] };
-    var agents = (cands.agents || [])
+    var lists = modalCandidateLists();
+    var agents = lists.agents
       .map(function (a) {
         var locked = m.lockedAgents && m.lockedAgents[a.code];
         var checked = locked || (m.agents && m.agents[a.code]);
@@ -1110,13 +1230,23 @@
         return candidateAgentRow(a, { locked: locked, checked: checked, note: note });
       })
       .join("");
-    var users = (cands.users || [])
+    var users = lists.users
       .map(function (u) {
         var locked = m.lockedUsers && m.lockedUsers[u.user_id];
         var checked = locked || (m.users && m.users[u.user_id]);
         return candidateUserRow(u, { locked: locked, checked: checked });
       })
       .join("");
+    var pickBlock =
+      st.candidatesErr && st.candidatesReady
+        ? '<p class="oc-err" role="alert">' +
+          esc(st.candidatesErr) +
+          '</p><button type="button" class="primary" data-oc-retry-candidates="1">Повторить</button>'
+        : '<div class="oc-fg"><span>Агенты</span><div class="oc-cks" data-testid="oc-modal-agents">' +
+          agents +
+          '</div></div><div class="oc-fg"><span>Сотрудники</span><div class="oc-cks" data-testid="oc-modal-users">' +
+          users +
+          "</div></div>";
     return (
       '<div class="oc-modal" data-oc-modal-shade="1" data-testid="oc-group-modal"><div class="oc-win" role="dialog" aria-modal="true" aria-labelledby="oc-modal-title" tabindex="-1" data-oc-modal-win="1">' +
       '<div class="oc-wh"><h3 id="oc-modal-title">' +
@@ -1124,26 +1254,23 @@
       '</h3><button type="button" class="oc-ib" data-oc-modal-close="1" aria-label="Закрыть">' +
       ico("x") +
       "</button></div>" +
-      '<p class="oc-note">' +
+      '<div class="oc-win-body"><p class="oc-note">' +
       esc(modalIntro(m.mode)) +
       "</p>" +
       '<div class="oc-f" data-oc-modal-form="1">' +
-      (m.mode !== "convert"
-        ? '<label class="oc-fg"><span>Название (можно не писать)</span><input id="oc-g-title" type="text" maxlength="40" value="' +
-          esc(m.title || "") +
-          '" placeholder="Например: Эксперт и склад" /></label>'
-        : "") +
-      '<div class="oc-fg"><span>Агенты</span><div class="oc-cks" data-testid="oc-modal-agents">' +
-      agents +
-      '</div></div><div class="oc-fg"><span>Сотрудники</span><div class="oc-cks" data-testid="oc-modal-users">' +
-      users +
-      "</div></div>" +
+      '<label class="oc-fg"><span>Название (можно не писать)</span><input id="oc-g-title" type="text" maxlength="40" value="' +
+      esc(m.title || "") +
+      '" placeholder="Например: Эксперт и склад" /></label>' +
+      pickBlock +
       (st.modalErr ? '<p class="oc-err" role="alert">' + esc(st.modalErr) + "</p>" : "") +
-      '<div class="oc-acts"><button type="button" data-oc-modal-close="1">Отмена</button><button type="button" class="primary" data-oc-modal-save="1"' +
+      "</div></div>" +
+      '<div class="oc-acts"><button type="button" data-oc-modal-close="1"' +
       (st.modalBusy ? " disabled" : "") +
+      '>Отмена</button><button type="button" class="primary" data-oc-modal-save="1"' +
+      (st.modalBusy || (st.candidatesErr && st.candidatesReady) ? " disabled" : "") +
       ">" +
       esc(modalSubmitLabel(m.mode)) +
-      "</button></div></div></div></div>"
+      "</button></div></div></div>"
     );
   }
 
@@ -1168,7 +1295,9 @@
               (cm.can_edit && a.removable
                 ? '<button type="button" class="oc-mem-rm" data-oc-rm-common-agent="' +
                   esc(a.code) +
-                  '">Убрать</button>'
+                  '"' +
+                  (st.membersPatchBusy ? " disabled" : "") +
+                  ">Убрать</button>"
                 : lock
                   ? '<span class="oc-lock" aria-hidden="true">' +
                     ico("lock") +
@@ -1194,7 +1323,9 @@
               (cm.can_edit && u.removable
                 ? '<button type="button" class="oc-mem-rm" data-oc-rm-common-user="' +
                   esc(u.user_id) +
-                  '">Убрать</button>'
+                  '"' +
+                  (st.membersPatchBusy ? " disabled" : "") +
+                  ">Убрать</button>"
                 : lock
                   ? '<span class="oc-lock" aria-hidden="true">' +
                     ico("lock") +
@@ -1204,23 +1335,30 @@
             );
           })
           .join("");
-      var existing = {};
+      var existingA = {};
+      var existingU = {};
       (cm.agents || []).forEach(function (a) {
-        existing[a.code] = true;
+        existingA[a.code] = true;
+      });
+      (cm.users || []).forEach(function (u) {
+        existingU[u.user_id] = true;
       });
       var addAgents = (st.candidates && st.candidates.agents) || [];
-      var addBlock =
-        cm.can_edit && addAgents.length
+      var addUsers = (st.candidates && st.candidates.users) || [];
+      var addAgentsBlock =
+        cm.can_edit
           ? '<div class="oc-fg"><span>Добавить агента</span><div class="oc-add-agents">' +
             addAgents
               .filter(function (a) {
-                return !existing[a.code];
+                return !existingA[a.code];
               })
               .map(function (a) {
                 return (
                   '<button type="button" class="oc-plus" data-oc-add-common-agent="' +
                   esc(a.code) +
-                  '">' +
+                  '"' +
+                  (st.membersPatchBusy ? " disabled" : "") +
+                  ">" +
                   ico("plus") +
                   esc(a.title || a.code) +
                   "</button>"
@@ -1229,21 +1367,44 @@
               .join("") +
             "</div></div>"
           : "";
+      var addUsersBlock =
+        cm.can_edit
+          ? '<div class="oc-fg"><span>Добавить сотрудника</span><div class="oc-add-agents">' +
+            addUsers
+              .filter(function (u) {
+                return !existingU[u.user_id];
+              })
+              .map(function (u) {
+                return (
+                  '<button type="button" class="oc-plus" data-oc-add-common-user="' +
+                  esc(u.user_id) +
+                  '"' +
+                  (st.membersPatchBusy ? " disabled" : "") +
+                  ">" +
+                  ico("plus") +
+                  esc(u.full_name || u.user_id) +
+                  "</button>"
+                );
+              })
+              .join("") +
+            "</div></div>"
+          : "";
+      var addBlock = addAgentsBlock + addUsersBlock;
       return (
         '<div class="oc-modal" data-oc-modal-shade="1" data-testid="oc-common-members-modal"><div class="oc-win" role="dialog" aria-modal="true" tabindex="-1" data-oc-modal-win="1">' +
         '<div class="oc-wh"><h3>Участники рекламации</h3><button type="button" class="oc-ib" data-oc-members-close="1" aria-label="Закрыть">' +
         ico("x") +
         "</button></div>" +
-        '<p class="oc-note">Агенты цепочки подключаются сами, когда рекламация переходит на их этап. Убрать можно только тех, кого добавили вручную.</p>' +
+        '<div class="oc-win-body"><p class="oc-note">Агенты цепочки подключаются сами, когда рекламация переходит на их этап. Убрать можно только тех, кого добавили вручную.</p>' +
+        (st.membersPatchErr ? '<p class="oc-err" role="alert">' + esc(st.membersPatchErr) + "</p>" : "") +
         '<div class="oc-mem-list">' +
         rows +
         "</div>" +
         addBlock +
-        '<div class="oc-acts">' +
-        (cm.can_edit
-          ? '<button type="button" class="primary" data-oc-members-close="1">Закрыть</button>'
-          : '<button type="button" class="primary" data-oc-members-close="1">Закрыть</button>') +
-        "</div></div></div>"
+        "</div>" +
+        '<div class="oc-acts"><button type="button" class="primary" data-oc-members-close="1"' +
+        (st.membersPatchBusy ? " disabled" : "") +
+        ">Закрыть</button></div></div></div>"
       );
     }
     var th = st.chat && st.chat.thread;
@@ -1267,9 +1428,9 @@
       '<div class="oc-wh"><h3>Состав группы</h3><button type="button" class="oc-ib" data-oc-members-close="1" aria-label="Закрыть">' +
       ico("x") +
       "</button></div>" +
-      '<div class="oc-mem-list">' +
+      '<div class="oc-win-body"><div class="oc-mem-list">' +
       body +
-      '</div><div class="oc-acts"><button type="button" class="primary" data-oc-members-close="1">Закрыть</button></div></div></div>'
+      '</div></div><div class="oc-acts"><button type="button" class="primary" data-oc-members-close="1">Закрыть</button></div></div></div>'
     );
   }
 
@@ -1350,6 +1511,54 @@
     st.modal.title = snap.title;
     st.modal.agents = snap.agents;
     st.modal.users = snap.users;
+    var host = document.getElementById("oc-overlay-host");
+    if (!host || !snap.scroll) return;
+    var sa = host.querySelector('[data-testid="oc-modal-agents"]');
+    var su = host.querySelector('[data-testid="oc-modal-users"]');
+    if (sa instanceof HTMLElement) sa.scrollTop = snap.scroll.agents;
+    if (su instanceof HTMLElement) su.scrollTop = snap.scroll.users;
+    if (snap.focus instanceof HTMLElement) {
+      try {
+        snap.focus.focus();
+      } catch (_e) {
+        /* ignore */
+      }
+    }
+  }
+
+  function overlayFocusables(win) {
+    return Array.prototype.slice
+      .call(
+        win.querySelectorAll(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      )
+      .filter(function (el) {
+        return el instanceof HTMLElement && el.offsetParent !== null;
+      });
+  }
+
+  function bindOverlayFocusTrap(host) {
+    var win = host.querySelector("[data-oc-modal-win]");
+    if (!(win instanceof HTMLElement) || win.dataset.ocTrap === "1") return;
+    win.dataset.ocTrap = "1";
+    win.addEventListener("keydown", function (ev) {
+      if (ev.key !== "Tab") return;
+      var items = overlayFocusables(win);
+      if (!items.length) return;
+      var first = items[0];
+      var last = items[items.length - 1];
+      var active = document.activeElement;
+      if (ev.shiftKey) {
+        if (active === first || !win.contains(active)) {
+          ev.preventDefault();
+          last.focus();
+        }
+      } else if (active === last) {
+        ev.preventDefault();
+        first.focus();
+      }
+    });
   }
 
   function paintOverlays(preserveFocus) {
@@ -1360,39 +1569,95 @@
       rootEl.appendChild(host);
     }
     var snap = preserveFocus ? captureModalUi() : null;
-    var active = document.activeElement;
+    if (snap) {
+      var hostPrev = document.getElementById("oc-overlay-host");
+      snap.focus = document.activeElement;
+      snap.scroll = { agents: 0, users: 0 };
+      if (hostPrev) {
+        var sa0 = hostPrev.querySelector('[data-testid="oc-modal-agents"]');
+        var su0 = hostPrev.querySelector('[data-testid="oc-modal-users"]');
+        if (sa0 instanceof HTMLElement) snap.scroll.agents = sa0.scrollTop;
+        if (su0 instanceof HTMLElement) snap.scroll.users = su0.scrollTop;
+      }
+    }
     host.innerHTML = overlaysHtml();
     st.modalFp = modalFingerprint();
     if (snap) restoreModalUi(snap);
+    bindOverlayFocusTrap(host);
     if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: host });
     var win = host.querySelector("[data-oc-modal-win]");
     if (win instanceof HTMLElement && (st.modal || st.membersSheet || st.deleteDlg) && !preserveFocus) {
       win.focus();
-    } else if (preserveFocus && active instanceof HTMLElement && host.contains(active)) {
-      active.focus();
     }
   }
 
   function closeModalUi() {
+    var focusBack = st.modalReturnFocus;
     st.modal = null;
     st.modalErr = "";
     st.modalBusy = false;
     st.modalFp = "";
     st.membersSheet = null;
+    st.membersPatchErr = "";
+    st.membersPatchBusy = false;
     st.deleteDlg = null;
     paintOverlays(false);
-    if (st.modalReturnFocus instanceof HTMLElement) {
-      st.modalReturnFocus.focus();
-      st.modalReturnFocus = null;
+    st.modalReturnFocus = null;
+    var el = focusBack instanceof HTMLElement ? focusBack : st.menuTriggerEl;
+    if (el instanceof HTMLElement) {
+      el.focus();
     }
+    st.menuTriggerEl = null;
   }
 
   function loadCandidates() {
     if (!st.claimId) return Promise.resolve();
+    st.candidatesReady = false;
+    st.candidatesErr = "";
     return api.apiRequest("/api/ork/claims/" + encodeURIComponent(st.claimId) + "/chat/candidates").then(function (r) {
-      if (r.response.ok && r.data) st.candidates = r.data;
-      else st.candidates = { agents: [], users: [] };
+      st.candidatesReady = true;
+      if (r.response.ok && r.data) {
+        st.candidates = r.data;
+        st.candidatesErr = "";
+      } else {
+        st.candidates = { agents: [], users: [] };
+        st.candidatesErr =
+          api.extractErrorMessage(r.data, "") || (r.data && r.data.message) || "Не удалось загрузить список.";
+      }
     });
+  }
+
+  function patchCommonMembers(body) {
+    if (!st.claimId || st.membersPatchBusy) return Promise.resolve();
+    st.membersPatchBusy = true;
+    st.membersPatchErr = "";
+    paintOverlays(true);
+    var claimId = st.claimId;
+    return api
+      .apiRequest("/api/ork/claims/" + encodeURIComponent(claimId) + "/chat/members", {
+        method: "PATCH",
+        body: body,
+      })
+      .then(function (r) {
+        st.membersPatchBusy = false;
+        if (!r.response.ok) {
+          st.membersPatchErr =
+            api.extractErrorMessage(r.data, "") || (r.data && r.data.message) || "Не удалось изменить состав.";
+          paintOverlays(true);
+          return;
+        }
+        st.membersPatchErr = "";
+        return Promise.all([loadCommonMembers(), loadThreads(claimId)]).then(function () {
+          paintOverlays(true);
+          paintBackground();
+          if (st.route.kind === "common") return loadChat(0, claimId);
+        });
+      })
+      .catch(function () {
+        st.membersPatchBusy = false;
+        st.membersPatchErr = "Не удалось изменить состав.";
+        paintOverlays(true);
+      });
   }
 
   function loadCommonMembers() {
@@ -1406,7 +1671,7 @@
   }
 
   function openCreateGroupModal(trigger) {
-    if (!claimCanWrite()) return;
+    if (!canWriteInClaim()) return;
     st.modalReturnFocus = trigger instanceof HTMLElement ? trigger : null;
     st.modal = {
       mode: "create",
@@ -1629,6 +1894,7 @@
 
   function openMembersSheet(kind, trigger) {
     st.modalReturnFocus = trigger instanceof HTMLElement ? trigger : null;
+    st.membersPatchErr = "";
     if (kind === "common") {
       Promise.all([loadCommonMembers(), loadCandidates()]).then(function () {
         st.membersSheet = { kind: "common" };
@@ -1672,9 +1938,8 @@
         }
         st.deleteDlg = null;
         paintOverlays(false);
-        st.pane = wide() ? "chat" : "list";
         return loadThreads(claimId).then(function () {
-          return openRoute({ kind: "common" }, { replaceUrl: true });
+          return openRoute({ kind: "common" }, { replaceUrl: true, pane: wide() ? "chat" : "list" });
         });
       })
       .catch(function () {
@@ -1844,6 +2109,8 @@
     if (st.claimId !== st.renderedFootClaimId) return true;
     if (logic.chatRouteKey(st.route) !== st.renderedRouteKey) return true;
     if (footModeNow() !== st.footMode) return true;
+    if (Boolean(st.orphanDraft) !== Boolean(st.renderedOrphanDraft)) return true;
+    if ((st.routeWarn || "") !== (st.renderedRouteWarn || "")) return true;
     var metaFp = chatMetaFp();
     if (metaFp !== st.renderedChatMetaFp) return true;
     return false;
@@ -1877,12 +2144,15 @@
     st.renderedChatMetaFp = chatMetaFp();
     st.renderedSendErr = st.sendErr;
     st.renderedLoadErr = st.loadErr;
+    st.renderedOrphanDraft = st.orphanDraft;
+    st.renderedRouteWarn = st.routeWarn;
     grow();
   }
 
   function syncFootExtras(chatSection) {
     var errEl = chatSection.querySelector(".oc-err");
-    var errText = st.sendErr || st.routeErr || st.loadErr;
+    var errText = st.sendErr || st.loadErr;
+    if (!st.orphanDraft) errText = errText || st.routeErr || st.routeWarn;
     if (errText) {
       if (!errEl) {
         var fw = chatSection.querySelector(".oc-foot-wrap");
@@ -2088,7 +2358,13 @@
           st.orphanDraftKey = logic.draftStoreKey(claimId, route);
           st.drafts[st.orphanDraftKey] = st.draft;
         }
-        st.routeErr = wasGroup ? "Группа недоступна." : api.extractErrorMessage(r.data, "") || "Переписка не найдена";
+        if (wasGroup) {
+          st.routeWarn = "Группа недоступна.";
+          st.routeErr = "";
+        } else {
+          st.routeWarn = "";
+          st.routeErr = api.extractErrorMessage(r.data, "") || "Переписка не найдена";
+        }
         st.route = { kind: "common" };
         st.draft = st.drafts[logic.draftStoreKey(claimId, st.route)] || "";
         st.renderedRouteKey = "";
@@ -2131,6 +2407,11 @@
       if (seq !== st.chatLoadSeq || claimId !== st.claimId) return;
       if (logic.chatRouteKey(route) !== logic.chatRouteKey(st.route)) return;
       st.chat = data;
+      if (route.kind === "common" && typeof data.can_write === "boolean") {
+        st.writeInClaim = data.can_write;
+        updateCommonNavPreviewFromChat();
+      }
+      if (route.kind === "common") ensureCommonMembersLoaded();
     });
   }
 
@@ -2138,10 +2419,7 @@
     opts = opts || {};
     if (!st.claimId) return Promise.resolve();
     saveDraftFromUi();
-    if (st.orphanDraft && logic.chatRouteKey(nextRoute) !== logic.chatRouteKey(st.route)) {
-      st.orphanDraft = "";
-      st.orphanDraftKey = "";
-    }
+    clearOrphanDraft();
     st.route = nextRoute;
     restoreDraftForRoute();
     st.sendErr = "";
@@ -2153,10 +2431,14 @@
       if (opts.replaceUrl) pushUrl(true);
       else pushUrl(false);
     }
-    if (!wide()) st.pane = "chat";
+    if (opts.pane) st.pane = opts.pane;
+    else if (!wide()) st.pane = "chat";
     st.scrollPinned = true;
     paintBackground();
     return loadChat(0, st.claimId, st.route).then(function () {
+      if (seq !== st.chatLoadSeq) return;
+      return refreshCommonNavPreview(st.claimId);
+    }).then(function () {
       if (seq !== st.chatLoadSeq) return;
       paintBackground();
       scrollLogToBottom();
@@ -2189,9 +2471,17 @@
       st.renderedNavFp = "";
       st.renderedRouteKey = "";
       paintBackground();
-      return loadThreads(st.claimId).then(function () {
-        return loadChat(0, st.claimId, st.route);
-      }).then(function () {
+      return loadThreads(st.claimId)
+        .then(function () {
+          return refreshClaimWriteFlag(st.claimId);
+        })
+        .then(function () {
+          return loadChat(0, st.claimId, st.route);
+        })
+        .then(function () {
+          return refreshCommonNavPreview(st.claimId);
+        })
+        .then(function () {
         st.loading = false;
         st.scrollPinned = true;
         if (seq !== st.chatLoadSeq) {
@@ -2210,6 +2500,7 @@
     });
     if (!it) return;
     saveDraftFromUi();
+    clearOrphanDraft();
     st.pickerOpen = false;
     paintPicker();
     st.chatLoadSeq += 1;
@@ -2218,6 +2509,9 @@
     st.claim = it;
     st.chat = null;
     st.threads = null;
+    st.commonNavPreview = null;
+    st.writeInClaim = null;
+    st.commonMembers = null;
     st.route = opts.route || { kind: "common" };
     st.renderedFeedFp = "";
     st.renderedMsgFp = "";
@@ -2242,10 +2536,20 @@
     paintBackground();
     var seq = st.chatLoadSeq;
     var tSeq = st.threadsLoadSeq;
-    return loadThreads(id).then(function () {
-      if (tSeq !== st.threadsLoadSeq) return;
-      return loadChat(0, id, st.route);
-    }).then(function () {
+    return loadThreads(id)
+      .then(function () {
+        if (tSeq !== st.threadsLoadSeq) return;
+        return refreshClaimWriteFlag(id);
+      })
+      .then(function () {
+        if (tSeq !== st.threadsLoadSeq) return;
+        return loadChat(0, id, st.route);
+      })
+      .then(function () {
+        if (tSeq !== st.threadsLoadSeq) return;
+        return refreshCommonNavPreview(id);
+      })
+      .then(function () {
       st.claimSwitching = false;
       if (seq !== st.chatLoadSeq) {
         paint(true);
@@ -2264,7 +2568,7 @@
     var after = msgs.length ? msgs[msgs.length - 1].id : 0;
     var prevFp = feedFpFromChat();
     var prevThreadsFp = logic.threadsFingerprint(st.threads);
-    Promise.all([loadThreads(claimId), loadChat(after, claimId, st.route)]).then(function () {
+    Promise.all([loadThreads(claimId), loadChat(after, claimId, st.route), refreshCommonNavPreview(claimId)]).then(function () {
       if (seq !== st.chatLoadSeq || claimId !== st.claimId) return;
       var nextFp = feedFpFromChat();
       var msgChanged = nextFp !== prevFp;
@@ -2472,13 +2776,28 @@
       return;
     }
     if (t.closest("[data-oc-group-members]")) {
-      openMembersSheet("group", t.closest("[data-oc-group-members]"));
+      var gbtn = t.closest("[data-oc-group-members]");
+      var gth = st.chat && st.chat.thread;
+      if (gth && gth.can_edit) openEditGroupModal(gbtn);
+      else openMembersSheet("group", gbtn);
       return;
     }
     if (t.closest("[data-oc-convert-dm]") || t.closest("[data-oc-edit-group]")) {
+      st.menu = false;
+      paintBackground();
       if (t.closest("[data-oc-edit-group]")) openEditGroupModal(t.closest("[data-oc-edit-group]"));
       else openConvertModal(t.closest("[data-oc-convert-dm]"));
-      st.menu = false;
+      return;
+    }
+    if (t.closest("[data-oc-retry-candidates]")) {
+      loadCandidates().then(function () {
+        paintOverlays(true);
+      });
+      return;
+    }
+    if (t.closest("[data-oc-dismiss-orphan]")) {
+      clearOrphanDraft();
+      paintBackground();
       return;
     }
     if (t.closest("[data-oc-delete-group]")) {
@@ -2494,45 +2813,25 @@
     var addCA = t.closest("[data-oc-add-common-agent]");
     if (addCA) {
       var ac = addCA.getAttribute("data-oc-add-common-agent");
-      if (ac && st.claimId) {
-        api
-          .apiRequest("/api/ork/claims/" + encodeURIComponent(st.claimId) + "/chat/members", {
-            method: "PATCH",
-            body: { add_agent_codes: [ac] },
-          })
-          .then(function () {
-            return Promise.all([loadCommonMembers(), loadThreads(st.claimId)]);
-          })
-          .then(function () {
-            paintOverlays(false);
-            return loadChat(0, st.claimId);
-          })
-          .then(function () {
-            paintBackground();
-          });
-      }
+      if (ac && st.claimId) patchCommonMembers({ add_agent_codes: [ac] });
+      return;
+    }
+    var addCU = t.closest("[data-oc-add-common-user]");
+    if (addCU) {
+      var uid = addCU.getAttribute("data-oc-add-common-user");
+      if (uid && st.claimId) patchCommonMembers({ add_user_ids: [uid] });
       return;
     }
     var rmA = t.closest("[data-oc-rm-common-agent]");
     if (rmA) {
       var code = rmA.getAttribute("data-oc-rm-common-agent");
-      if (code && st.claimId) {
-        api
-          .apiRequest("/api/ork/claims/" + encodeURIComponent(st.claimId) + "/chat/members", {
-            method: "PATCH",
-            body: { remove_agent_codes: [code] },
-          })
-          .then(function () {
-            return loadCommonMembers();
-          })
-          .then(function () {
-            paintOverlays(false);
-            return loadChat(0, st.claimId);
-          })
-          .then(function () {
-            paintBackground();
-          });
-      }
+      if (code && st.claimId) patchCommonMembers({ remove_agent_codes: [code] });
+      return;
+    }
+    var rmU = t.closest("[data-oc-rm-common-user]");
+    if (rmU) {
+      var uidRm = rmU.getAttribute("data-oc-rm-common-user");
+      if (uidRm && st.claimId) patchCommonMembers({ remove_user_ids: [uidRm] });
       return;
     }
     if (t.closest("[data-oc-picker-shade]") && t.closest("[data-oc-picker-shade]") === t) {
@@ -2561,6 +2860,7 @@
       return;
     }
     if (t.closest("[data-oc-back]")) {
+      clearOrphanDraft();
       st.pane = "list";
       st.menu = false;
       syncLayout();
@@ -2568,6 +2868,7 @@
       return;
     }
     if (t.closest("[data-oc-menu]")) {
+      st.menuTriggerEl = t.closest("[data-oc-menu]");
       st.menu = !st.menu;
       paintBackground();
       return;
@@ -2609,22 +2910,32 @@
     var agentRow = t.closest("[data-oc-agent]");
     if (agentRow) {
       var code = agentRow.getAttribute("data-oc-agent") || "";
-      if (code) openRoute({ kind: "dm", agent: code });
+      if (code) {
+        clearOrphanDraft();
+        openRoute({ kind: "dm", agent: code });
+      }
       return;
     }
     var groupRow = t.closest("[data-oc-group-thread]");
     if (groupRow) {
       var gid = Number(groupRow.getAttribute("data-oc-group-thread"));
-      if (Number.isFinite(gid) && gid > 0) openRoute({ kind: "foreign", thread_id: Math.floor(gid) });
+      if (Number.isFinite(gid) && gid > 0) {
+        clearOrphanDraft();
+        openRoute({ kind: "foreign", thread_id: Math.floor(gid) });
+      }
       return;
     }
     var foreignRow = t.closest("[data-oc-foreign-thread]");
     if (foreignRow) {
       var tid = Number(foreignRow.getAttribute("data-oc-foreign-thread"));
-      if (Number.isFinite(tid) && tid > 0) openRoute({ kind: "foreign", thread_id: Math.floor(tid) });
+      if (Number.isFinite(tid) && tid > 0) {
+        clearOrphanDraft();
+        openRoute({ kind: "foreign", thread_id: Math.floor(tid) });
+      }
       return;
     }
     if (t.closest('[data-oc-thread="common"]')) {
+      clearOrphanDraft();
       openRoute({ kind: "common" });
       if (!wide()) {
         st.pane = "chat";
@@ -2670,7 +2981,6 @@
       if (ac && !t.disabled) {
         if (!st.modal.agents) st.modal.agents = {};
         st.modal.agents[ac] = t.checked;
-        paintOverlays(true);
       }
     }
     if (st.modal && t instanceof HTMLInputElement && t.matches("[data-oc-pick-user]")) {
@@ -2678,7 +2988,6 @@
       if (uid && !t.disabled) {
         if (!st.modal.users) st.modal.users = {};
         st.modal.users[uid] = t.checked;
-        paintOverlays(true);
       }
     }
   });

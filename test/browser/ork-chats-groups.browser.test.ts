@@ -176,9 +176,31 @@ describe("ork chats groups ui (5v)", { concurrency: false }, () => {
     await page.waitForSelector("text=Ответ другого", { timeout: 20_000 });
     await shot(page, "ork-grp5v-group-chat-1366-light");
 
+    await page.locator('[data-oc-thread="common"]').click();
+    await page.waitForSelector('[data-testid="oc-common-chat"]');
+    await page.fill("#oc-in", "в общую");
+    await page.locator("[data-oc-do-send]").click();
+    await page.waitForSelector("text=в общую");
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="oc-common-row"] .oc-prev');
+      return Boolean(el && el.textContent && el.textContent.startsWith("Вы:"));
+    });
+
+    await page.locator(`[data-oc-group-thread="${threadId}"]`).click();
+    await page.waitForSelector('[data-testid="oc-group-chat"]');
+    await page.fill("#oc-in", "ещё в группу");
+    await page.locator("[data-oc-do-send]").click();
+    await page.waitForSelector("text=ещё в группу");
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="oc-common-row"] .oc-prev');
+      return Boolean(el && el.textContent && el.textContent.startsWith("Вы:"));
+    });
+
     await page.locator("[data-oc-menu]").click();
     await page.locator("[data-oc-edit-group]").click();
     await page.waitForSelector('[data-testid="oc-group-modal"]');
+    assert.equal(await page.locator('[data-oc-modal-shade="1"]').count(), 1);
+    assert.equal(await page.locator(".oc-menu").count(), 0);
     await shot(page, "ork-grp5v-modal-edit-1366-light");
     await page.locator('label:has([data-oc-pick-agent="intake_bot"])').click();
     await page.locator('[data-oc-modal-save]').click();
@@ -191,21 +213,37 @@ describe("ork chats groups ui (5v)", { concurrency: false }, () => {
     await adminPage.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}&thread=${threadId}`, {
       waitUntil: "domcontentloaded",
     });
-    await adminPage.waitForSelector("text=Группа сотрудников", { timeout: 15_000 });
+    await adminPage.waitForSelector("text=Группы сотрудников", { timeout: 15_000 });
+    assert.equal(await adminPage.locator('[data-testid="oc-create-group"]').count(), 1);
     await shot(adminPage, "ork-grp5v-admin-readonly-1366-light");
     await adminPage.close();
 
     await page.locator('[data-oc-thread="common"]').click();
     await page.waitForSelector('[data-testid="oc-common-chat"]');
-    await page.locator('[data-testid="oc-common-members-btn"]').click();
+    const membersBtn = page.locator('[data-testid="oc-common-members-btn"]');
+    await membersBtn.waitFor();
+    await membersBtn.click();
     await page.waitForSelector('[data-testid="oc-common-members-modal"]');
+    await page.waitForSelector("text=Добавить сотрудника", { timeout: 10_000 });
     await shot(page, "ork-grp5v-members-1366-light");
-    const addBtn = page.locator('[data-oc-add-common-agent="intake_bot"]');
-    if (await addBtn.count()) {
-      await addBtn.click();
-      await page.waitForSelector('[data-oc-rm-common-agent="intake_bot"]', { timeout: 10_000 });
-    }
+    await page.locator('[data-oc-add-common-agent="intake_bot"]').click();
+    await page.waitForSelector('[data-oc-rm-common-agent="intake_bot"]', { timeout: 10_000 });
+    await page.locator(`[data-oc-add-common-user]`).first().click();
+    await page.waitForSelector(`[data-oc-rm-common-user]`, { timeout: 10_000 });
+    const rmUser = page.locator("[data-oc-rm-common-user]").first();
+    const rmId = await rmUser.getAttribute("data-oc-rm-common-user");
+    assert.ok(rmId);
+    await rmUser.click();
+    await page.waitForFunction(
+      (id) => !document.querySelector(`[data-oc-rm-common-user="${id}"]`),
+      rmId,
+      { timeout: 10_000 },
+    );
+    await page.locator('[data-oc-rm-common-agent="intake_bot"]').click();
+    await page.waitForSelector('[data-oc-add-common-agent="intake_bot"]', { timeout: 10_000 });
+
     await page.locator('[data-oc-members-close][aria-label="Закрыть"]').click();
+    await page.waitForSelector('[data-testid="oc-common-members-modal"]', { state: "detached" });
 
     for (const [theme, vp, tag] of [
       ["light", { width: 375, height: 812 }, "375-light"],
@@ -219,6 +257,11 @@ describe("ork chats groups ui (5v)", { concurrency: false }, () => {
       await page.waitForSelector('[data-testid="oc-groups-section"]');
       await shot(page, `ork-grp5v-list-${tag}`);
     }
+
+    const hbtn = page.locator('[data-testid="oc-common-members-btn"]');
+    await hbtn.waitFor();
+    const box = await hbtn.boundingBox();
+    assert.ok(box && box.height >= 44);
 
     const expertPage = await fx.browser.newPage({
       viewport: { width: 1366, height: 800 },
@@ -250,6 +293,7 @@ describe("ork chats groups ui (5v)", { concurrency: false }, () => {
     await page.waitForSelector('[data-testid="oc-msg"]');
     await page.locator('[data-testid="oc-dm-add-btn"]').click();
     await page.waitForSelector('[data-testid="oc-group-modal"]');
+    await page.waitForSelector("#oc-g-title", { timeout: 5000 });
     await shot(page, "ork-grp5v-modal-convert-1366-light");
     await page.locator(`label:has([data-oc-pick-user="${otherId}"])`).click();
     await page.locator('[data-oc-modal-save]').click();
@@ -261,6 +305,122 @@ describe("ork chats groups ui (5v)", { concurrency: false }, () => {
     await shot(page, "ork-grp5v-delete-1366-light");
     await page.locator("[data-oc-delete-yes]").click();
     await page.waitForSelector('[data-testid="oc-common-chat"]', { timeout: 15_000 });
+
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector(".oc-shell.is-list", { timeout: 15_000 });
+    await page.waitForSelector('[data-testid="oc-groups-section"]', { timeout: 15_000 });
+    await page.close();
+  });
+
+  it("modal errors, double submit, tab trap, orphan draft, closed claim members, groups count", async () => {
+    const taskId = 8805103;
+    const claimId = await seedClaim(pool, fx, taskId);
+    await pool.query(`UPDATE ork_claims SET responsible_user_id = $1::uuid WHERE id = $2::uuid`, [ownerId, claimId]);
+
+    const created = await fetch(`${fx.baseUrl}/api/ork/claims/${claimId}/chat/groups`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: fx.baseUrl, Cookie: ownerCookie },
+      body: JSON.stringify({ title: "Удалим", agent_codes: ["coordinator"], user_ids: [] }),
+    });
+    assert.equal(created.status, 201);
+    const threadId = Number((await created.json()).thread_id);
+    assert.ok(threadId > 0);
+
+    const page = await fx.browser.newPage({
+      viewport: { width: 1366, height: 800 },
+      extraHTTPHeaders: { Cookie: ownerCookie },
+    });
+    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}&thread=${threadId}`, {
+      waitUntil: "domcontentloaded",
+    });
+    await page.waitForSelector('[data-testid="oc-group-chat"]', { timeout: 15_000 });
+
+    await page.locator('[data-testid="oc-create-group"]').click();
+    await page.waitForSelector('[data-testid="oc-group-modal"]');
+    await page.locator('label:has([data-oc-pick-agent="intake_bot"])').click();
+    await page.route(`**/api/ork/claims/${claimId}/chat/groups`, (route) =>
+      route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ message: "сервер упал" }) }),
+    );
+    await page.locator('[data-oc-modal-save]').click();
+    await page.waitForSelector("text=сервер упал", { timeout: 8000 });
+    assert.equal(await page.locator('[data-testid="oc-group-modal"]').count(), 1);
+    await page.unrouteAll();
+
+    await page.locator('[data-oc-modal-close]').first().click();
+
+    const groupsHead = page.locator('[data-testid="oc-groups-section"] h3 span');
+    const countText = await groupsHead.innerText();
+    assert.equal(countText.trim(), "2");
+
+    await page.locator('[data-oc-thread="common"]').click();
+    await page.waitForSelector("#oc-in");
+    await page.fill("#oc-in", "черновик общий");
+    await page.locator(`[data-oc-group-thread="${threadId}"]`).click();
+    await page.waitForSelector("#oc-in");
+    await page.fill("#oc-in", "черновик группы");
+    await page.locator('[data-oc-thread="common"]').click();
+    assert.equal(await page.locator("#oc-in").inputValue(), "черновик общий");
+    await page.locator(`[data-oc-group-thread="${threadId}"]`).click();
+    assert.equal(await page.locator("#oc-in").inputValue(), "черновик группы");
+    await page.route(`**/api/ork/claims/${claimId}/chat?*thread_id=${threadId}*`, (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      return route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        body: JSON.stringify({ message: "Переписка не найдена" }),
+      });
+    });
+    await page.locator('[data-oc-thread="common"]').click();
+    await page.locator(`[data-oc-group-thread="${threadId}"]`).click();
+    await page.waitForSelector('[data-testid="oc-orphan-draft"]', { timeout: 15_000 });
+    await page.unrouteAll();
+    assert.equal(await page.locator("text=Группа недоступна").count(), 1);
+    await page.locator("[data-oc-dismiss-orphan]").click();
+    await page.waitForSelector('[data-testid="oc-orphan-draft"]', { state: "detached" });
+
+    await page.locator('[data-testid="oc-create-group"]').click();
+    await page.waitForSelector('[data-testid="oc-group-modal"]');
+    const win = page.locator("[data-oc-modal-win]").first();
+    for (let i = 0; i < 28; i += 1) {
+      await page.keyboard.press("Tab");
+      const inWin = await win.evaluate((el) => el.contains(document.activeElement));
+      assert.ok(inWin);
+    }
+    await page.locator('[data-oc-modal-close]').first().click();
+
+    await page.locator('[data-testid="oc-create-group"]').click();
+    await page.waitForSelector('[data-testid="oc-group-modal"]');
+    await page.locator('label:has([data-oc-pick-agent="intake_bot"])').click();
+    let posts = 0;
+    await page.route(`**/api/ork/claims/${claimId}/chat/groups`, async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      posts += 1;
+      await new Promise((r) => setTimeout(r, 1200));
+      return route.continue();
+    });
+    const saveBtn = page.locator("[data-oc-modal-save]");
+    await saveBtn.click();
+    await page.waitForFunction(() => {
+      const b = document.querySelector("[data-oc-modal-save]");
+      return b instanceof HTMLButtonElement && b.disabled;
+    });
+    await saveBtn.click({ force: true });
+    await page.waitForTimeout(200);
+    assert.equal(posts, 1);
+    await page.unrouteAll();
+    await page.locator('[data-oc-modal-close]').first().click();
+
+    await pool.query(`UPDATE ork_claims SET closed_at = NOW() WHERE id = $1::uuid`, [claimId]);
+    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector('[data-testid="oc-readonly"]', { timeout: 15_000 });
+    assert.equal(await page.locator('[data-testid="oc-create-group"]').count(), 0);
+    const closedMembers = page.locator('[data-testid="oc-common-members-btn"]');
+    assert.equal(await closedMembers.count(), 1);
+    await closedMembers.click();
+    await page.waitForSelector('[data-testid="oc-common-members-modal"]');
+    assert.equal(await page.locator("[data-oc-rm-common-agent]").count(), 0);
+
     await page.close();
   });
 });
