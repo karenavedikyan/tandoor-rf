@@ -447,94 +447,138 @@ describe("ork claim chat dm (4a)", { concurrency: false }, () => {
     assert.ok(closedPost.status === 403 || closedPost.status === 409);
   });
 
-  it("migration 117 restore survives extra column on messages table", async () => {
+  it("migration 117 rollback and re-apply preserves interleaved dm across claims", async () => {
     await db.query(`UPDATE ork_agents SET active = TRUE WHERE code = 'coordinator' AND section = 'ork'`);
-    const taskId = 8802015;
-    await agent("put", `/claims/${taskId}`).send(claimBody(taskId));
-    const claimId = (await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId])).rows[0]!
-      .id;
-    await db.query(`UPDATE ork_claims SET responsible_user_id = $1::uuid WHERE id = $2::uuid`, [ownerId, claimId]);
-    const archPost = await lk("post", `/claims/${claimId}/chat`, "owner", "?agent=coordinator").send({ text: "архив" });
-    assert.ok(archPost.status === 200 || archPost.status === 201, JSON.stringify(archPost.body));
-    const dmMsg = (
+    const taskIds = [8802101, 8802102, 8802103, 8802104, 8802105];
+    const claimIds: string[] = [];
+    for (const taskId of taskIds) {
+      await agent("put", `/claims/${taskId}`).send(claimBody(taskId));
+      const claimId = (await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId])).rows[0]!
+        .id;
+      await db.query(`UPDATE ork_claims SET responsible_user_id = $1::uuid WHERE id = $2::uuid`, [ownerId, claimId]);
+      claimIds.push(claimId);
+    }
+    const [c1, c2, c3, c4, c5] = claimIds;
+    await lk("post", `/claims/${c1}/chat`, "owner").send({ text: "c1 общая" });
+    await lk("post", `/claims/${c1}/chat`, "owner", "?agent=coordinator").send({ text: "личное от владельца" });
+    await lk("post", `/claims/${c2}/chat`, "other", "?agent=coordinator").send({ text: "личное от другого" });
+    await lk("post", `/claims/${c2}/chat`, "owner").send({ text: "c2 общая" });
+    await lk("post", `/claims/${c3}/chat`, "owner", "?agent=coordinator").send({ text: "c3 владелец" });
+    await lk("post", `/claims/${c3}/chat`, "other", "?agent=coordinator").send({ text: "c3 другой" });
+    await lk("post", `/claims/${c3}/chat`, "owner").send({ text: "c3 общая" });
+    await lk("post", `/claims/${c4}/chat`, "owner").send({ text: "c4 общая" });
+    await lk("post", `/claims/${c4}/chat`, "owner", "?agent=coordinator").send({ text: "c4 вопрос" });
+    const human4 = (
       await db.query<{ id: string }>(
-        `SELECT id::text FROM ork_claim_chat_messages WHERE claim_id = $1::uuid AND text = 'архив'`,
-        [claimId],
+        `SELECT m.id::text FROM ork_claim_chat_messages m
+          JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind = 'dm'
+         WHERE m.claim_id = $1::uuid AND m.text = 'c4 вопрос'`,
+        [c4],
       )
     ).rows[0]!.id;
-    await db.query(`ALTER TABLE ork_claim_chat_messages ADD COLUMN IF NOT EXISTS rollback_test_extra TEXT`);
-    await db.query(`UPDATE ork_claim_chat_messages SET rollback_test_extra = 'keep' WHERE id = $1`, [dmMsg]);
-    const dir = resolveMigrationsDir();
-    const down = fs.readFileSync(path.join(dir, "117_ork_claim_chat_threads.down.sql"), "utf8");
-    await db.query(down);
-    resetClaimChatSchemaCacheForTests();
-    const up = fs.readFileSync(path.join(dir, "117_ork_claim_chat_threads.sql"), "utf8");
-    await db.query(up);
-    resetClaimChatSchemaCacheForTests();
-    const row = await db.query<{ text: string }>(`SELECT text FROM ork_claim_chat_messages WHERE id = $1`, [dmMsg]);
-    assert.equal(row.rows[0]?.text, "архив");
-    await db.query(`ALTER TABLE ork_claim_chat_messages DROP COLUMN IF EXISTS rollback_test_extra`);
-    await db.query(`DELETE FROM ork_claims WHERE id = $1::uuid`, [claimId]);
-  });
+    await agent("post", `/claims/${8802104}/chat`).send({
+      text: "c4 ответ агента",
+      agent_code: "coordinator",
+      reply_to: Number(human4),
+    });
+    await lk("post", `/claims/${c5}/chat`, "other", "?agent=coordinator").send({ text: "c5 личное" });
+    await lk("post", `/claims/${c5}/chat`, "owner").send({ text: "c5 общая" });
 
-  it("migration 117 rollback restores dm after re-apply", async () => {
-    const claimId = (
-      await db.query<{ id: string }>(
-        `INSERT INTO ork_claims (b24_task_id, claim_no, client_name, stage, responsible_user_id)
-         VALUES (8802006, '880206', 'Клиент', 'P1', $1::uuid) RETURNING id::text`,
-        [ownerId],
-      )
-    ).rows[0]!.id;
-    const commonId = (
-      await db.query<{ id: string }>(`INSERT INTO ork_claim_chat_threads (claim_id, kind) VALUES ($1::uuid, 'common') RETURNING id::text`, [claimId])
-    ).rows[0]!.id;
-    await db.query(
-      `INSERT INTO ork_claim_chat_messages (claim_id, thread_id, stage, author_kind, author_name, text)
-       VALUES ($1::uuid, $2, 'P1', 'human', 'А', 'общий')`,
-      [claimId, commonId],
+    await db.query(`ALTER TABLE ork_claim_chat_messages ADD COLUMN IF NOT EXISTS rollback_test_msg_extra TEXT`);
+    await db.query(`ALTER TABLE ork_claim_chat_threads ADD COLUMN IF NOT EXISTS rollback_test_thr_extra TEXT`);
+    await db.query(`UPDATE ork_claim_chat_messages SET rollback_test_msg_extra = 'x'`);
+    await db.query(`UPDATE ork_claim_chat_threads SET rollback_test_thr_extra = 'y'`);
+
+    type SnapThread = {
+      id: string;
+      claim_id: string;
+      dm_human_user_id: string;
+      dm_agent_code: string;
+      member_n: string;
+    };
+    type SnapMsg = { id: string; text: string; claim_id: string; thread_id: string; reply_to_id: string | null };
+    const snapThreads = await db.query<SnapThread>(
+      `SELECT t.id::text, t.claim_id::text, t.dm_human_user_id::text, t.dm_agent_code,
+              (SELECT COUNT(*)::text FROM ork_claim_chat_thread_members m WHERE m.thread_id = t.id AND m.removed_at IS NULL) AS member_n
+         FROM ork_claim_chat_threads t WHERE t.kind = 'dm' ORDER BY t.id`,
     );
-    const dmId = (
-      await db.query<{ id: string }>(
-        `INSERT INTO ork_claim_chat_threads (claim_id, kind, dm_human_user_id, dm_agent_code, created_by_user_id)
-         VALUES ($1::uuid, 'dm', $2::uuid, 'coordinator', $2::uuid) RETURNING id::text`,
-        [claimId, ownerId],
-      )
-    ).rows[0]!.id;
-    await db.query(
-      `INSERT INTO ork_claim_chat_thread_members (thread_id, member_kind, user_id) VALUES ($1, 'human', $2::uuid)`,
-      [dmId, ownerId],
+    const snapMsgs = await db.query<SnapMsg>(
+      `SELECT m.id::text, m.text, m.claim_id::text, m.thread_id::text, m.reply_to_id::text
+         FROM ork_claim_chat_messages m
+         JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind = 'dm'
+        ORDER BY m.id`,
     );
-    const dmMsg = (
-      await db.query<{ id: string }>(
-        `INSERT INTO ork_claim_chat_messages (claim_id, thread_id, stage, author_kind, author_name, text)
-         VALUES ($1::uuid, $2, 'P1', 'human', 'А', 'личный текст') RETURNING id::text`,
-        [claimId, dmId],
-      )
-    ).rows[0]!.id;
+    assert.ok(snapThreads.rows.length >= 5);
+    assert.ok(snapMsgs.rows.length >= 6);
+
     const dir = resolveMigrationsDir();
     const down = fs.readFileSync(path.join(dir, "117_ork_claim_chat_threads.down.sql"), "utf8");
-    await db.query(down);
-    resetClaimChatSchemaCacheForTests();
-    const card = await lk("get", `/claims/${claimId}/chat`, "owner");
-    assert.equal(card.status, 200);
-    assert.equal(card.body.messages?.length, 1);
-    assert.equal(card.body.messages[0]?.text, "общий");
-    await db.query(down);
-    resetClaimChatSchemaCacheForTests();
     const up = fs.readFileSync(path.join(dir, "117_ork_claim_chat_threads.sql"), "utf8");
+
+    await db.query(down);
+    resetClaimChatSchemaCacheForTests();
+    const during = await lk("post", `/claims/${c1}/chat`, "owner").send({ text: "во время отката" });
+    assert.ok(during.status === 200 || during.status === 201);
+    const duringCard = await lk("get", `/claims/${c1}/chat`, "owner");
+    assert.equal(duringCard.status, 200);
+    assert.ok(duringCard.body.messages.some((x: { text: string }) => x.text === "во время отката"));
+    assert.equal(
+      (await lk("get", `/claims/${c1}/chat`, "owner", "?agent=coordinator")).body.messages?.length ?? 0,
+      0,
+    );
+    await db.query(down);
+    resetClaimChatSchemaCacheForTests();
+
     await db.query(up);
     resetClaimChatSchemaCacheForTests();
-    const restored = await db.query<{ text: string }>(
-      `SELECT text FROM ork_claim_chat_messages WHERE id = $1`,
-      [dmMsg],
-    );
-    assert.equal(restored.rows[0]?.text, "личный текст");
+
     const arch = await db.query<{ reg: string | null }>(
       `SELECT to_regclass('public.rollback_117_ork_claim_chat_threads')::text AS reg`,
     );
     assert.equal(arch.rows[0]?.reg, null);
-    const dmRead = await lk("get", `/claims/${claimId}/chat`, "owner", "?agent=coordinator");
-    assert.equal(dmRead.body.messages?.[0]?.text, "личный текст");
-    await db.query(`DELETE FROM ork_claims WHERE id = $1::uuid`, [claimId]);
+
+    const afterThreads = await db.query<SnapThread>(
+      `SELECT t.id::text, t.claim_id::text, t.dm_human_user_id::text, t.dm_agent_code,
+              (SELECT COUNT(*)::text FROM ork_claim_chat_thread_members m WHERE m.thread_id = t.id AND m.removed_at IS NULL) AS member_n
+         FROM ork_claim_chat_threads t WHERE t.kind = 'dm' ORDER BY t.id`,
+    );
+    const afterMsgs = await db.query<SnapMsg>(
+      `SELECT m.id::text, m.text, m.claim_id::text, m.thread_id::text, m.reply_to_id::text
+         FROM ork_claim_chat_messages m
+         JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind = 'dm'
+        ORDER BY m.id`,
+    );
+    assert.deepEqual(afterThreads.rows, snapThreads.rows);
+    assert.deepEqual(afterMsgs.rows, snapMsgs.rows);
+
+    const dmMsgIds = snapMsgs.rows.map((r) => Number(r.id));
+    const badJoin = await db.query<{ n: string }>(
+      `SELECT COUNT(*)::text AS n FROM ork_claim_chat_messages m
+        JOIN ork_claim_chat_threads t ON t.id = m.thread_id
+       WHERE m.id = ANY($1::bigint[])
+         AND (t.kind <> 'dm' OR t.claim_id <> m.claim_id)`,
+      [dmMsgIds],
+    );
+    assert.equal(badJoin.rows[0]?.n, "0");
+
+    const ownerDm = await lk("get", `/claims/${c1}/chat`, "owner", "?agent=coordinator");
+    assert.equal(ownerDm.body.messages?.find((m: { text: string }) => m.text === "личное от владельца")?.text, "личное от владельца");
+    const otherDm = await lk("get", `/claims/${c2}/chat`, "other", "?agent=coordinator");
+    assert.equal(otherDm.body.messages?.[0]?.text, "личное от другого");
+
+    assert.ok(
+      (await lk("get", `/claims/${c1}/chat`, "owner")).body.messages.some((x: { text: string }) => x.text === "во время отката"),
+    );
+
+    const newDm = await lk("post", `/claims/${c5}/chat`, "owner", "?agent=coordinator").send({ text: "после restore" });
+    assert.ok(newDm.status === 200 || newDm.status === 201);
+    const newCommon = await lk("post", `/claims/${c5}/chat`, "owner").send({ text: "после restore общая" });
+    assert.ok(newCommon.status === 200 || newCommon.status === 201);
+
+    await db.query(`ALTER TABLE ork_claim_chat_messages DROP COLUMN IF EXISTS rollback_test_msg_extra`);
+    await db.query(`ALTER TABLE ork_claim_chat_threads DROP COLUMN IF EXISTS rollback_test_thr_extra`);
+    for (const id of claimIds) {
+      await db.query(`DELETE FROM ork_claims WHERE id = $1::uuid`, [id]);
+    }
   });
 });
