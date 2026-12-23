@@ -911,7 +911,7 @@
     if (isForeignDmView()) {
       var thf = st.chat && st.chat.thread;
       var who = (thf && thf.user_name) || "Сотрудник";
-      return who + " · №" + st.claim.claim_no + " · " + (st.claim.client_name || "клиент");
+      return who + "\n" + dmHeaderSub();
     }
     if (isDmView()) return dmHeaderSub();
     return headerSub();
@@ -974,7 +974,12 @@
       '<div class="oc-tt"><strong class="oc-tt-title">' +
       esc(chatHeaderTitle()) +
       '</strong><span class="oc-sub">' +
-      esc(sub) +
+      sub
+        .split("\n")
+        .map(function (line) {
+          return '<span class="oc-sub-line">' + esc(line) + "</span>";
+        })
+        .join("") +
       "</span></div>" +
       '<div class="oc-top-actions">' +
       chatHeaderActions() +
