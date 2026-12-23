@@ -19,6 +19,7 @@
   display: inline-block; padding: 1px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; vertical-align: middle;
 }
 .ork-test-badge { background: #fde68a; color: #6b4e00; }
+.ork-test-badge[hidden] { display: none; }
 .ork-tag { background: var(--rf-surface-muted); color: var(--rf-text); border: 1px solid var(--rf-border); }
 .ork-tag--ok { background: #d9f0c4; color: #2f5a10; }
 .ork-test-banner {

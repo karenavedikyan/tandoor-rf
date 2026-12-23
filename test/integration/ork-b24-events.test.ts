@@ -174,6 +174,7 @@ function resetBitrixHandlersToDefaults(): void {
           task: {
             ID: String(body.taskId),
             TITLE: globalThis.__testTaskTitle ?? "претензия тест",
+            DESCRIPTION: "Текст задачи из Б24: петли скрипят после монтажа.",
             RESPONSIBLE_ID: String(globalThis.__testResponsible ?? COORD_B24_ID),
             CREATED_DATE: "2026-12-10T12:00:00+03:00",
             chatId: 1489,
@@ -404,6 +405,12 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     assert.equal(ev!.source, "b24");
     assert.equal(ev!.test_mode, true);
     assert.equal(ev!.claim_b24_task_id, taskId);
+    const card = await request(app)
+      .get(`/api/ork/v1/claims/${taskId}`)
+      .set("Authorization", `Bearer ${AGENT_KEY}`);
+    assert.equal(card.status, 200);
+    assert.equal(card.body.b24_task_description, ev!.description);
+    assert.ok(card.body.b24_task_description);
   });
 
   it("deduplicates repeated ONTASKADD", async () => {
