@@ -279,7 +279,10 @@ export async function listClaimChatThreadsForLk(
   const catalog = await loadOrkAgentTitleCatalog(pool);
   const { codes: claimCodes, leaderCode } = await loadClaimDmAgentCodes(pool, claimId, claim);
   const myDmCodes = await loadMyDmAgentCodes(pool, claimId, actor.userId);
-  const codeSet = new Set<string>([...claimCodes, ...myDmCodes]);
+  const writeFlags = computeClaimChatWriteFlags(actor, claim);
+  const codeSet = writeFlags.can_write
+    ? new Set<string>([...claimCodes, ...myDmCodes])
+    : new Set<string>(myDmCodes);
   const codes = [...codeSet].sort((a, b) => {
     const ta = resolveOrkAgentTitle(a, catalog) ?? a;
     const tb = resolveOrkAgentTitle(b, catalog) ?? b;

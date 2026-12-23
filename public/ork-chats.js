@@ -48,7 +48,19 @@
     feedMode: "important",
     threadNotFoundToast: false,
     renderedRouteKey: "",
+    routeErr: "",
+    renderedNavFp: "",
+    renderedRouteErr: "",
+    claimSwitching: false,
   };
+
+  function navFingerprint() {
+    return logic.threadsFingerprint(st.threads) + "|" + logic.chatRouteKey(st.route);
+  }
+
+  function clearRouteErr() {
+    st.routeErr = "";
+  }
 
   function isDmView() {
     return Boolean(st.route && st.route.kind !== "common");
@@ -226,7 +238,7 @@
   }
 
   function footErrHtml() {
-    var err = st.sendErr || st.loadErr;
+    var err = st.sendErr || st.routeErr || st.loadErr;
     return err ? '<p class="oc-err" role="alert">' + esc(err) + "</p>" : "";
   }
 
@@ -312,6 +324,7 @@
     var active = Boolean(opts.active);
     var dot = opts.dotOn ? '<span class="oc-dot on" aria-hidden="true"></span>' : "";
     var attrs = opts.attrs || "";
+    var titleCls = opts.titleClass ? " " + opts.titleClass : "";
     return (
       '<button type="button" class="oc-row' +
       (active ? " is-sel" : "") +
@@ -322,7 +335,9 @@
       ico(opts.icon) +
       dot +
       "</span>" +
-      '<span class="oc-rt"><strong>' +
+      '<span class="oc-rt"><strong class="oc-row-title' +
+      titleCls +
+      '">' +
       esc(opts.title) +
       '</strong><span class="oc-time">' +
       esc(formatTime(opts.at)) +
@@ -364,6 +379,7 @@
         var at = (f.last_message && f.last_message.created_at) || null;
         return rowHtml({
           title: title,
+          titleClass: " oc-row-title--pair",
           icon: "bot",
           prev: logic.foreignRowPreview(f),
           at: at,
@@ -473,9 +489,20 @@
     if (!isDmView()) return "Общая группа";
     var th = st.chat && st.chat.thread;
     if (st.route.kind === "foreign" && th) {
-      return (th.agent_title || th.agent_code || "Агент") + " · " + (th.user_name || "Сотрудник");
+      return (th.agent_title || th.agent_code || "Агент");
     }
     return (th && th.agent_title) || "Агент";
+  }
+
+  function chatHeaderSubLine() {
+    if (!st.claim) return "";
+    if (st.route.kind === "foreign") {
+      var th = st.chat && st.chat.thread;
+      var who = (th && th.user_name) || "Сотрудник";
+      return who + " · №" + st.claim.claim_no + " · " + (st.claim.client_name || "клиент");
+    }
+    if (isDmView()) return dmHeaderSub();
+    return headerSub();
   }
 
   function chatHeaderIcon() {
@@ -495,7 +522,7 @@
       '<div class="oc-tt"><strong>' +
       esc(chatHeaderTitle()) +
       '</strong><span class="oc-sub">' +
-      esc(dm ? dmHeaderSub() : headerSub()) +
+      esc(dm || st.route.kind === "foreign" ? chatHeaderSubLine() : headerSub()) +
       "</span></div>" +
       '<div class="oc-mw"><button type="button" class="oc-ib" data-oc-menu="1" aria-label="Меню" aria-expanded="' +
       (st.menu ? "true" : "false") +
@@ -554,7 +581,9 @@
       ico("bot") +
       '</span><div class="oc-stack"><div class="oc-b"><span class="oc-from">' +
       esc(title) +
-      '</span><span class="oc-work-tag">работа агента</span><div class="oc-text">' +
+      '</span><span class="oc-work-tag">работа агента</span><div class="oc-text' +
+      logic.chatBubbleWidthClass(row.text) +
+      '">' +
       esc(row.text) +
       '</div></div><div class="oc-foot"><span class="oc-time">' +
       esc(formatTime(row.created_at)) +
@@ -603,7 +632,9 @@
       (!mine ? '<span class="oc-ava oc-ava-s">' + ico(icon) + "</span>" : "") +
       '<div class="oc-stack"><div class="oc-b">' +
       who +
-      '<div class="oc-text">' +
+      '<div class="oc-text' +
+      logic.chatBubbleWidthClass(m.text) +
+      '">' +
       esc(m.text) +
       '</div></div><div class="oc-foot"><span class="oc-time">' +
       esc(formatTime(m.created_at)) +
@@ -949,7 +980,7 @@
 
   function syncFootExtras(chatSection) {
     var errEl = chatSection.querySelector(".oc-err");
-    var errText = st.sendErr || st.loadErr;
+    var errText = st.sendErr || st.routeErr || st.loadErr;
     if (errText) {
       if (!errEl) {
         var fw = chatSection.querySelector(".oc-foot-wrap");
@@ -963,6 +994,7 @@
       } else errEl.textContent = errText;
     } else if (errEl) errEl.remove();
     st.renderedSendErr = st.sendErr;
+    st.renderedRouteErr = st.routeErr;
     st.renderedLoadErr = st.loadErr;
     syncSendDisabled();
   }
@@ -998,6 +1030,8 @@
     st.renderedLoadErr = st.loadErr;
     st.renderedFeedFp = feedFpFromChat();
     st.renderedThreadsFp = logic.threadsFingerprint(st.threads);
+    st.renderedNavFp = navFingerprint();
+    st.renderedRouteErr = st.routeErr;
     st.renderedMsgFp = logic.messagesFingerprint(st.chat && st.chat.messages);
     document.body.classList.add("oc-screen");
     syncLayout();
@@ -1013,6 +1047,17 @@
     grow();
   }
 
+  function replaceChatSection(shellEl, chatEl) {
+    var secWrap = document.createElement("div");
+    secWrap.innerHTML = chatSectionHtml();
+    var nextChat = secWrap.firstElementChild;
+    if (chatEl && nextChat) chatEl.replaceWith(nextChat);
+    else if (nextChat) shellEl.appendChild(nextChat);
+    st.renderedRouteKey = logic.chatRouteKey(st.route);
+    st.renderedFeedFp = feedFpFromChat();
+    return nextChat || shellEl.querySelector("section.oc-chat");
+  }
+
   function paintBackground() {
     var shellEl = document.getElementById("oc-shell");
     if (!shellEl) {
@@ -1022,34 +1067,34 @@
     syncLayout();
     shellEl.className = "oc-shell is-" + st.pane;
 
-    var threadsFp = logic.threadsFingerprint(st.threads);
-    if (threadsFp !== st.renderedThreadsFp) {
+    var navFp = navFingerprint();
+    if (navFp !== st.renderedNavFp) {
       var navWrap = document.createElement("div");
       navWrap.innerHTML = navHtml();
       var nextNav = navWrap.firstElementChild;
       var curNav = shellEl.querySelector("aside.oc-nav");
       if (nextNav && curNav) curNav.replaceWith(nextNav);
-      st.renderedThreadsFp = threadsFp;
+      st.renderedNavFp = navFp;
+      st.renderedThreadsFp = logic.threadsFingerprint(st.threads);
     }
 
     var chat = shellEl.querySelector("section.oc-chat");
-    if (!chat || !st.claim) {
+    if (!st.claim) {
       if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: shellEl });
+      fit();
+      return;
+    }
+    if (!chat || !document.getElementById("oc-log")) {
+      chat = replaceChatSection(shellEl, chat);
+    }
+    if (!chat) {
       fit();
       return;
     }
 
     var routeKey = logic.chatRouteKey(st.route);
     if (routeKey !== st.renderedRouteKey) {
-      var secWrap = document.createElement("div");
-      secWrap.innerHTML = chatSectionHtml();
-      var nextChat = secWrap.firstElementChild;
-      if (nextChat) {
-        chat.replaceWith(nextChat);
-        chat = nextChat;
-      }
-      st.renderedRouteKey = routeKey;
-      st.renderedFeedFp = feedFpFromChat();
+      chat = replaceChatSection(shellEl, chat);
     } else {
       syncChatChrome(chat);
     }
@@ -1126,13 +1171,18 @@
       (afterId != null ? String(afterId) : "0");
     return api.apiRequest(path).then(function (r) {
       if (seq !== st.chatLoadSeq || claimId !== st.claimId) return;
+      var routeStill = logic.chatRouteKey(route) === logic.chatRouteKey(st.route);
       if (
-        r.response.status === 404 &&
+        (r.response.status === 404 || r.response.status === 422) &&
         route.kind !== "common" &&
-        logic.chatRouteKey(route) === logic.chatRouteKey(st.route)
+        routeStill
       ) {
-        st.loadErr = "Переписка не найдена";
+        st.routeErr =
+          api.extractErrorMessage(r.data, "") ||
+          (r.data && r.data.message) ||
+          "Переписка не найдена";
         st.route = { kind: "common" };
+        st.renderedRouteKey = "";
         pushUrl(true);
         return loadChat(0, claimId, st.route);
       }
@@ -1181,6 +1231,7 @@
     st.route = nextRoute;
     restoreDraftForRoute();
     st.sendErr = "";
+    clearRouteErr();
     st.menu = false;
     st.chatLoadSeq += 1;
     var seq = st.chatLoadSeq;
@@ -1221,12 +1272,18 @@
       st.chatLoadSeq += 1;
       st.threadsLoadSeq += 1;
       var seq = st.chatLoadSeq;
+      st.renderedNavFp = "";
+      st.renderedRouteKey = "";
+      paintBackground();
       return loadThreads(st.claimId).then(function () {
         return loadChat(0, st.claimId, st.route);
       }).then(function () {
-        if (seq !== st.chatLoadSeq) return;
         st.loading = false;
         st.scrollPinned = true;
+        if (seq !== st.chatLoadSeq) {
+          paint(true);
+          return;
+        }
         paint(true);
       });
     });
@@ -1257,9 +1314,11 @@
     restoreDraftForRoute();
     st.sendErr = "";
     st.loadErr = "";
+    clearRouteErr();
     st.qUi = {};
     st.sending = false;
     st.menu = false;
+    st.claimSwitching = true;
     st.pane = "chat";
     st.scrollPinned = true;
     if (!opts.skipUrl) {
@@ -1273,7 +1332,11 @@
       if (tSeq !== st.threadsLoadSeq) return;
       return loadChat(0, id, st.route);
     }).then(function () {
-      if (seq !== st.chatLoadSeq) return;
+      st.claimSwitching = false;
+      if (seq !== st.chatLoadSeq) {
+        paint(true);
+        return;
+      }
       paintBackground();
     });
   }
@@ -1295,7 +1358,9 @@
       var metaChanged = metaFp !== st.renderedChatMetaFp;
       var threadsChanged = logic.threadsFingerprint(st.threads) !== prevThreadsFp;
       var errChanged =
-        st.sendErr !== st.renderedSendErr || st.loadErr !== st.renderedLoadErr;
+        st.sendErr !== st.renderedSendErr ||
+        st.routeErr !== st.renderedRouteErr ||
+        st.loadErr !== st.renderedLoadErr;
       if (!msgChanged && !metaChanged && !errChanged && !threadsChanged && !st.copyFeedback) return;
       if (tSeq !== st.threadsLoadSeq) return;
       paintBackground();
@@ -1355,6 +1420,7 @@
           return;
         }
         st.sendErr = "";
+        clearRouteErr();
         var ta = document.getElementById("oc-in");
         var currentDraft = ta instanceof HTMLTextAreaElement ? ta.value : st.draft;
         st.draft = logic.draftAfterSuccessfulSend(draftAtSend, sentText, currentDraft);

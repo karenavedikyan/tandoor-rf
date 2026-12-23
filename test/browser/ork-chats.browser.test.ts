@@ -885,6 +885,8 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
     assert.match(await page.locator('[data-testid="oc-agent-row"] .oc-prev').innerText(), /Ведёт этап/);
     await page.locator('[data-oc-agent="coordinator"]').click();
     await page.waitForSelector('[data-testid="oc-dm-chat"]', { timeout: 15_000 });
+    assert.ok(await page.locator('[data-oc-agent="coordinator"].is-sel').count());
+    assert.equal(await page.locator('[data-oc-thread="common"].is-sel').count(), 0);
     await page.waitForSelector('[data-testid="oc-dm-empty"]', { timeout: 10_000 });
     assert.match(await page.locator(".oc-hint").innerText(), /администратор/);
     await page.fill("#oc-in", "черновик-агент");
@@ -939,6 +941,10 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
     await foreignBtn.click();
     await page.waitForSelector("text=Переписка сотрудника с агентом", { timeout: 15_000 });
     assert.ok(page.url().includes(`thread=${threadAttr}`));
+    assert.ok(await page.locator(`[data-oc-foreign-thread="${threadAttr}"].is-sel`).count());
+    const foreignTitle = await page.locator("[data-oc-foreign-thread] .oc-row-title--pair").first().innerText();
+    assert.match(foreignTitle, /·/);
+    assert.match(await page.locator("header.oc-top .oc-sub").innerText(), /Руководитель|ОРК/);
     await shot(page, "ork-chats-admin-foreign-1366-light");
     const adminForeignDark = await fx.browser.newPage({
       viewport: { width: 1366, height: 800 },
@@ -968,7 +974,8 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
     await page.waitForSelector('[data-testid="oc-readonly"]', { timeout: 15_000 });
     assert.match(await page.locator('[data-testid="oc-readonly"]').innerText(), /закрыта/i);
 
-    const bubbleClaim = await seedClaim(pool, fx, 8800502);
+    const bubbleTask = 8800502;
+    const bubbleClaim = await seedClaim(pool, fx, bubbleTask);
     await pool.query(`UPDATE ork_claims SET responsible_user_id = $1::uuid WHERE id = $2::uuid`, [browserUserId, bubbleClaim]);
     const longMsg =
       "Очень длинное сообщение для проверки ширины пузыря на мобильном экране без переноса слов до нужной ширины";
@@ -977,6 +984,26 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
       headers: { "Content-Type": "application/json", Cookie: cookie, Origin: fx.baseUrl },
       body: JSON.stringify({ text: longMsg }),
     });
+    await fetch(`${fx.baseUrl}/api/ork/v1/claims/${bubbleTask}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${AGENT_KEY}` },
+      body: JSON.stringify({ text: longMsg + " от агента", agent_code: "coordinator" }),
+    });
+    await fetch(`${fx.baseUrl}/api/ork/v1/claims/${bubbleTask}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${AGENT_KEY}` },
+      body: JSON.stringify({ text: "Да", agent_code: "coordinator" }),
+    });
+    await fetch(`${fx.baseUrl}/api/ork/claims/${bubbleClaim}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie, Origin: fx.baseUrl },
+      body: JSON.stringify({ text: "Ок" }),
+    });
+    await pool.query(
+      `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, agent_code, payload)
+       VALUES ($1::uuid, 'agent_log', $2, 'ИИ-агент ОРК', 'coordinator', '{}'::jsonb)`,
+      [bubbleClaim, longMsg + " работа агента"],
+    );
     const bubblePage = await fx.browser.newPage({
       viewport: { width: 375, height: 812 },
       extraHTTPHeaders: { Cookie: cookie },
@@ -986,9 +1013,30 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
     });
     await bubblePage.waitForSelector('[data-oc-thread="common"]', { timeout: 15_000 });
     await bubblePage.locator('[data-oc-thread="common"]').click();
-    await bubblePage.waitForSelector('[data-testid="oc-msg"] .oc-text', { timeout: 15_000 });
-    const bubbleW = await bubblePage.locator('[data-testid="oc-msg"] .oc-text').first().evaluate((el) => el.getBoundingClientRect().width);
-    assert.ok(bubbleW >= 250, `bubble width ${bubbleW} < 250`);
+    await bubblePage.waitForSelector('[data-testid="oc-msg"]', { timeout: 15_000 });
+    await bubblePage.waitForSelector("[data-testid=oc-feed-filter]", { timeout: 15_000 });
+    await bubblePage.locator('[data-oc-feed-mode="all"]').click();
+    await bubblePage.waitForSelector('[data-testid="oc-work-log"]', { timeout: 15_000 });
+    const widths = await bubblePage.evaluate(() => {
+      const mine = [...document.querySelectorAll(".oc-msg.is-me .oc-text")];
+      const theirs = [...document.querySelectorAll(".oc-msg:not(.is-me):not(.oc-work) .oc-text")];
+      const work = document.querySelector(".oc-msg.oc-work .oc-text");
+      const mw = mine.map((el) => Math.round(el.getBoundingClientRect().width));
+      const tw = theirs.map((el) => Math.round(el.getBoundingClientRect().width));
+      return {
+        longMine: mw.length ? Math.max(...mw) : 0,
+        longTheirs: tw.length ? Math.max(...tw) : 0,
+        work: work ? Math.round(work.getBoundingClientRect().width) : 0,
+        shortMine: mw.length ? mw[mw.length - 1]! : 0,
+        shortTheirs: tw.length ? tw[tw.length - 1]! : 0,
+      };
+    });
+    assert.ok(widths.longMine >= 250, `long mine ${widths.longMine}`);
+    assert.ok(widths.longTheirs >= 250, `long theirs ${widths.longTheirs}`);
+    assert.ok(widths.work >= 250, `work ${widths.work}`);
+    assert.ok(widths.shortMine <= 120, `short mine ${widths.shortMine}`);
+    assert.ok(widths.shortTheirs <= 120, `short theirs ${widths.shortTheirs}`);
+    console.log("bubble-widths-375", JSON.stringify(widths));
 
     for (const [theme, w, tag] of [
       ["light", 375, "dm-list-375-light"],
@@ -1025,5 +1073,106 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
     await expertPage.close();
     await bubblePage.close();
     await page.close();
+  });
+
+  it("bootstrap: nav click during delayed chat load does not break shell", async () => {
+    const taskId = 8800601;
+    const claimId = await seedClaim(pool, fx, taskId);
+    const browserUserId = (
+      await pool.query<{ id: string }>(`SELECT id::text FROM users WHERE email = 'ork-chats-browser@test.local'`)
+    ).rows[0]!.id;
+    await pool.query(`UPDATE ork_claims SET responsible_user_id = $1::uuid WHERE id = $2::uuid`, [browserUserId, claimId]);
+    for (const width of [375, 1366] as const) {
+      const page = await fx.browser.newPage({
+        viewport: { width, height: width >= 1000 ? 800 : 812 },
+        extraHTTPHeaders: { Cookie: cookie },
+      });
+      let delay = true;
+      await page.route(`**/api/ork/claims/${claimId}/chat?after_id=0**`, async (route) => {
+        if (route.request().method() !== "GET") {
+          await route.continue();
+          return;
+        }
+        if (delay) {
+          delay = false;
+          await new Promise((r) => setTimeout(r, 2000));
+        }
+        await route.continue();
+      });
+      await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}`, { waitUntil: "domcontentloaded" });
+      await page.waitForResponse((r) => r.url().includes("/chat/threads") && r.request().method() === "GET");
+      await page.locator('[data-oc-thread="common"]').click();
+      await page.waitForResponse((r) => r.url().includes("/chat?") && r.request().method() === "GET", { timeout: 25_000 });
+      await page.waitForSelector("#oc-log", { timeout: 20_000 });
+      await page.waitForSelector("header.oc-top", { timeout: 10_000 });
+      assert.match(await page.locator(".oc-blank, [data-testid=oc-msg], .oc-qcard").first().innerText(), /./);
+      await page.close();
+    }
+  });
+
+  it("route not found shows message on common chat", async () => {
+    const claimId = await seedClaim(pool, fx, 8800602);
+    const page = await fx.browser.newPage({
+      viewport: { width: 1366, height: 800 },
+      extraHTTPHeaders: { Cookie: cookie },
+    });
+    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}&thread=999999999`, {
+      waitUntil: "domcontentloaded",
+    });
+    await page.waitForSelector('[data-testid="oc-common-chat"]', { timeout: 20_000 });
+    await page.waitForSelector("text=Переписка не найдена", { timeout: 15_000 });
+    await page.locator('[data-oc-agent="coordinator"]').click();
+    await page.waitForSelector('[data-testid="oc-dm-chat"]', { timeout: 15_000 });
+    assert.equal(await page.locator(".oc-err").count(), 0);
+    await page.close();
+  });
+
+  it("read-only claim hides agents without prior dm", async () => {
+    const taskId = 8800603;
+    const claimId = await seedClaim(pool, fx, taskId);
+    const browserUserId = (
+      await pool.query<{ id: string }>(`SELECT id::text FROM users WHERE email = 'ork-chats-browser@test.local'`)
+    ).rows[0]!.id;
+    await pool.query(`UPDATE ork_claims SET responsible_user_id = $1::uuid WHERE id = $2::uuid`, [browserUserId, claimId]);
+    await pool.query(`UPDATE ork_claims SET closed_at = NOW() WHERE id = $1::uuid`, [claimId]);
+    const page = await fx.browser.newPage({
+      viewport: { width: 1366, height: 800 },
+      extraHTTPHeaders: { Cookie: cookie },
+    });
+    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector('[data-testid="oc-common-chat"]', { timeout: 20_000 });
+    assert.equal(await page.locator('[data-testid="oc-agents-section"]').count(), 0);
+    await page.close();
+  });
+
+  it("foreign dm list and chat shots mobile", async () => {
+    const headId = (
+      await pool.query<{ id: string }>(`SELECT id::text FROM users WHERE email = 'ork-chats-head@test.local'`)
+    ).rows[0]!.id;
+    const claimForeign = await seedClaim(pool, fx, 8800604);
+    await pool.query(`UPDATE ork_claims SET responsible_user_id = $1::uuid WHERE id = $2::uuid`, [headId, claimForeign]);
+    await fetch(`${fx.baseUrl}/api/ork/claims/${claimForeign}/chat?agent=coordinator`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: headCookie, Origin: fx.baseUrl },
+      body: JSON.stringify({ text: "коротко" }),
+    });
+    for (const [theme, tag] of [
+      ["light", "375-light"],
+      ["dark", "375-dark"],
+    ] as const) {
+      const page = await fx.browser.newPage({
+        viewport: { width: 375, height: 812 },
+        colorScheme: theme,
+        extraHTTPHeaders: { Cookie: cookie },
+      });
+      await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimForeign)}`, { waitUntil: "domcontentloaded" });
+      await page.waitForSelector('[data-testid="oc-foreign-dms"]', { timeout: 15_000 });
+      await shot(page, `ork-chats-admin-foreign-list-${tag}`);
+      const tid = await page.locator("[data-oc-foreign-thread]").first().getAttribute("data-oc-foreign-thread");
+      await page.locator("[data-oc-foreign-thread]").first().click();
+      await page.waitForSelector('[data-testid="oc-dm-chat"]', { timeout: 15_000 });
+      await shot(page, `ork-chats-admin-foreign-open-${tag}`);
+      await page.close();
+    }
   });
 });

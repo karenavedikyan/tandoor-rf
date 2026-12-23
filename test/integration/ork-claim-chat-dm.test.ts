@@ -473,6 +473,31 @@ describe("ork claim chat dm (4a)", { concurrency: false }, () => {
     assert.equal(closedChat.body.can_write, false);
     const closedPost = await lk("post", `/claims/${claimId}/chat`, "owner", "?agent=coordinator").send({ text: "поздно" });
     assert.ok(closedPost.status === 403 || closedPost.status === 409);
+    const closedThreads = await lk("get", `/claims/${claimId}/chat/threads`, "owner");
+    assert.equal(closedThreads.status, 200);
+    assert.equal(closedThreads.body.agents.length, 0);
+  });
+
+  it("threads list read-only: only agents with existing dm", async () => {
+    const taskOpen = 8802006;
+    const taskDm = 8802007;
+    await agent("put", `/claims/${taskOpen}`).send(claimBody(taskOpen));
+    await agent("put", `/claims/${taskDm}`).send(claimBody(taskDm, { current_agent_code: "coordinator" }));
+    const openId = (await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskOpen])).rows[0]!
+      .id;
+    const dmId = (await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskDm])).rows[0]!
+      .id;
+    await db.query(`UPDATE ork_claims SET responsible_user_id = $1::uuid WHERE id = ANY($2::uuid[])`, [ownerId, [openId, dmId]]);
+    const openThreads = await lk("get", `/claims/${openId}/chat/threads`, "owner");
+    assert.ok(openThreads.body.agents.some((a: { code: string }) => a.code === "coordinator"));
+    await lk("post", `/claims/${dmId}/chat`, "owner", "?agent=coordinator").send({ text: "личное до закрытия" });
+    await db.query(`UPDATE ork_claims SET closed_at = NOW() WHERE id = $1::uuid`, [dmId]);
+    const closedWithDm = await lk("get", `/claims/${dmId}/chat/threads`, "owner");
+    assert.equal(closedWithDm.body.agents.length, 1);
+    assert.equal(closedWithDm.body.agents[0]?.code, "coordinator");
+    await db.query(`UPDATE ork_claims SET closed_at = NOW() WHERE id = $1::uuid`, [openId]);
+    const closedNoDm = await lk("get", `/claims/${openId}/chat/threads`, "owner");
+    assert.equal(closedNoDm.body.agents.length, 0);
   });
 
   it("migration 117 rollback and re-apply preserves interleaved dm across claims", async () => {

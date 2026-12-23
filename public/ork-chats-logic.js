@@ -359,6 +359,12 @@
     return "Сообщений пока нет";
   }
 
+  function chatBubbleWidthClass(text) {
+    var t = String(text || "").trim();
+    if (t.length <= 12) return " oc-text--short";
+    return " oc-text--wide";
+  }
+
   function dmChatEmptyHint() {
     return {
       title: "Сообщений пока нет",
@@ -464,5 +470,6 @@
     isDmChatView: isDmChatView,
     threadsFingerprint: threadsFingerprint,
     dmChatMetaFingerprint: dmChatMetaFingerprint,
+    chatBubbleWidthClass: chatBubbleWidthClass,
   };
 })(typeof window !== "undefined" ? window : globalThis);
