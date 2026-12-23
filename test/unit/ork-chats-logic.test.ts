@@ -89,6 +89,42 @@ describe("ork chats logic", () => {
     );
   });
 
+  it("agentRowPreview without messages", () => {
+    const logicExt = logic as typeof logic & {
+      agentRowPreview: (a: Record<string, unknown>) => string;
+    };
+    const lead = logicExt.agentRowPreview({
+      title: "Координатор",
+      leads_stage: true,
+      stage_title: "Первичный разбор",
+      last_message: null,
+    });
+    assert.match(lead, /Ведёт этап/);
+    const worked = logicExt.agentRowPreview({
+      title: "Эксперт",
+      leads_stage: false,
+      last_message: null,
+    });
+    assert.match(worked, /Работал по рекламации/);
+  });
+
+  it("parseUrlChatRoute and chatApiQuery", () => {
+    const logicExt = logic as typeof logic & {
+      parseUrlChatRoute: (p: URLSearchParams) => { kind: string; agent?: string; thread_id?: number };
+      chatApiQuery: (r: { kind: string; agent?: string; thread_id?: number }) => string;
+      draftStoreKey: (id: string, r: { kind: string; agent?: string }) => string;
+    };
+    const params = new URLSearchParams("claim=x&agent=coordinator");
+    assert.deepEqual(logicExt.parseUrlChatRoute(params), { kind: "dm", agent: "coordinator" });
+    const tParams = new URLSearchParams("thread=42");
+    assert.deepEqual(logicExt.parseUrlChatRoute(tParams), { kind: "foreign", thread_id: 42 });
+    assert.equal(logicExt.chatApiQuery({ kind: "dm", agent: "coordinator" }), "?agent=coordinator");
+    assert.equal(
+      logicExt.draftStoreKey("c1", { kind: "dm", agent: "a" }),
+      "c1|agent:a",
+    );
+  });
+
   it("draftAfterSuccessfulSend keeps only text appended during send", () => {
     const logicExt = logic as typeof logic & {
       draftAfterSuccessfulSend: (a: string, b: string, c: string) => string;

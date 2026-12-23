@@ -838,11 +838,24 @@
     left: 50%;
     bottom: 80px;
   }
+  .oc-msg,
+  .oc-msg.oc-work {
+    max-width: min(100%, 560px);
+  }
   .oc-msg.is-me {
     max-width: 100%;
+    width: auto;
+    align-self: flex-end;
   }
-  .oc-msg.is-me .oc-stack {
-    width: 100%;
+  .oc-msg.is-me .oc-stack,
+  .oc-msg:not(.is-me) .oc-stack,
+  .oc-msg.oc-work .oc-stack {
+    width: auto;
+    max-width: 100%;
+    min-width: min(250px, 100%);
+  }
+  .oc-msg .oc-b {
+    min-width: min(250px, 100%);
   }
 }
 
