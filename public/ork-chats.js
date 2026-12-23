@@ -1569,7 +1569,16 @@
               .join("") +
             "</div></div>"
           : "";
-      var addBlock = addAgentsBlock + addUsersBlock;
+      var addBlock = "";
+      if (cm.can_edit) {
+        if (!st.candidatesReady && !st.candidatesErr) addBlock = '<p class="oc-note">Загрузка…</p>';
+        else if (st.candidatesErr && st.candidatesReady) {
+          addBlock =
+            '<p class="oc-err" role="alert">' +
+            esc(st.candidatesErr) +
+            '</p><button type="button" class="primary" data-oc-retry-candidates="1">Повторить</button>';
+        } else addBlock = addAgentsBlock + addUsersBlock;
+      }
       return (
         '<div class="oc-modal" data-oc-modal-shade="1" data-testid="oc-common-members-modal"><div class="oc-win" role="dialog" aria-modal="true" tabindex="-1" data-oc-modal-win="1">' +
         '<div class="oc-wh"><h3>Участники рекламации</h3><button type="button" class="oc-ib" data-oc-members-close="1" aria-label="Закрыть">' +
@@ -1665,14 +1674,85 @@
     );
   }
 
+  function overlayFocusPick(host, ae) {
+    if (!(host instanceof HTMLElement)) return "win";
+    if (!(ae instanceof HTMLElement) || !host.contains(ae)) return "win";
+    if (ae.matches("[data-oc-modal-win]")) return "win";
+    if (ae.matches("[data-oc-modal-close]")) return "close";
+    if (ae.matches("[data-oc-modal-save]")) return "save";
+    if (ae.matches("[data-oc-members-close]")) return "members-close";
+    if (ae.matches("[data-oc-delete-cancel]")) return "delete-cancel";
+    if (ae.matches("[data-oc-delete-yes]")) return "delete-yes";
+    if (ae.matches("[data-oc-retry-candidates]")) return "retry-candidates";
+    if (ae.matches("[data-oc-retry-members-load]")) return "retry-members";
+    if (ae.matches("[data-oc-pick-agent]")) return "a:" + ae.getAttribute("data-oc-pick-agent");
+    if (ae.matches("[data-oc-pick-user]")) return "u:" + ae.getAttribute("data-oc-pick-user");
+    if (ae.matches("[data-oc-add-common-agent]")) return "add-a:" + ae.getAttribute("data-oc-add-common-agent");
+    if (ae.matches("[data-oc-add-common-user]")) return "add-u:" + ae.getAttribute("data-oc-add-common-user");
+    if (ae.matches("[data-oc-rm-common-agent]")) return "rm-a:" + ae.getAttribute("data-oc-rm-common-agent");
+    if (ae.matches("[data-oc-rm-common-user]")) return "rm-u:" + ae.getAttribute("data-oc-rm-common-user");
+    if (ae.id) return "#" + ae.id;
+    return "win";
+  }
+
+  function resolveOverlayFocusTarget(host, pick) {
+    if (!(host instanceof HTMLElement) || !pick) return null;
+    var tgt = null;
+    if (pick === "win") tgt = host.querySelector("[data-oc-modal-win]");
+    else if (pick === "close") tgt = host.querySelector("[data-oc-modal-close]");
+    else if (pick === "save") tgt = host.querySelector("[data-oc-modal-save]");
+    else if (pick === "members-close") tgt = host.querySelector("[data-oc-members-close]");
+    else if (pick === "delete-cancel") tgt = host.querySelector("[data-oc-delete-cancel]");
+    else if (pick === "delete-yes") tgt = host.querySelector("[data-oc-delete-yes]");
+    else if (pick === "retry-candidates") tgt = host.querySelector("[data-oc-retry-candidates]");
+    else if (pick === "retry-members") tgt = host.querySelector("[data-oc-retry-members-load]");
+    else if (pick.indexOf("a:") === 0) tgt = host.querySelector('[data-oc-pick-agent="' + pick.slice(2) + '"]');
+    else if (pick.indexOf("u:") === 0) tgt = host.querySelector('[data-oc-pick-user="' + pick.slice(2) + '"]');
+    else if (pick.indexOf("add-a:") === 0) tgt = host.querySelector('[data-oc-add-common-agent="' + pick.slice(6) + '"]');
+    else if (pick.indexOf("add-u:") === 0) tgt = host.querySelector('[data-oc-add-common-user="' + pick.slice(6) + '"]');
+    else if (pick.indexOf("rm-a:") === 0) tgt = host.querySelector('[data-oc-rm-common-agent="' + pick.slice(5) + '"]');
+    else if (pick.indexOf("rm-u:") === 0) tgt = host.querySelector('[data-oc-rm-common-user="' + pick.slice(5) + '"]');
+    else if (pick.indexOf("#") === 0) tgt = host.querySelector(pick);
+    if (tgt instanceof HTMLElement) return tgt;
+  }
+
+  function ensureFocusInsideOverlay(host) {
+    if (!(host instanceof HTMLElement)) return;
+    var ae = document.activeElement;
+    if (ae instanceof HTMLElement && host.contains(ae)) return;
+    var win = host.querySelector("[data-oc-modal-win]");
+    if (win instanceof HTMLElement) {
+      try {
+        win.focus();
+      } catch (_e) {
+        /* ignore */
+      }
+    }
+  }
+
+  function restoreOverlayFocus(host, snap) {
+    if (!(host instanceof HTMLElement) || !snap) return;
+    var pick = snap.focusPick || "win";
+    var tgt = resolveOverlayFocusTarget(host, pick);
+    if (tgt instanceof HTMLElement) {
+      try {
+        tgt.focus();
+      } catch (_e) {
+        /* ignore */
+      }
+    }
+    ensureFocusInsideOverlay(host);
+  }
+
   function captureModalUi() {
-    var snap = { title: "", agents: {}, users: {}, focus: null };
+    var snap = { title: "", agents: {}, users: {}, focusPick: "win" };
+    var host = document.getElementById("oc-overlay-host");
     var m = st.modal;
+    if (host) snap.focusPick = overlayFocusPick(host, document.activeElement);
     if (!m) return snap;
     snap.title = m.title;
     snap.agents = Object.assign({}, m.agents);
     snap.users = Object.assign({}, m.users);
-    var host = document.getElementById("oc-overlay-host");
     if (!host) return snap;
     var ti = host.querySelector("#oc-g-title");
     if (ti instanceof HTMLInputElement) {
@@ -1689,25 +1769,20 @@
       var uid = inp.getAttribute("data-oc-pick-user");
       if (uid && !inp.disabled) snap.users[uid] = inp.checked;
     });
-    if (m) {
-      m.agents = snap.agents;
-      m.users = snap.users;
-      m.title = snap.title;
-    }
-    var ae = document.activeElement;
-    if (ae instanceof HTMLElement) {
-      if (ae.matches("[data-oc-pick-agent]")) snap.focusPick = "a:" + ae.getAttribute("data-oc-pick-agent");
-      else if (ae.matches("[data-oc-pick-user]")) snap.focusPick = "u:" + ae.getAttribute("data-oc-pick-user");
-      else if (ae.id) snap.focusPick = "#" + ae.id;
-    }
+    m.agents = snap.agents;
+    m.users = snap.users;
+    m.title = snap.title;
+    snap.focusPick = overlayFocusPick(host, document.activeElement);
     return snap;
   }
 
   function restoreModalUi(snap) {
-    if (!st.modal || !snap) return;
-    st.modal.title = snap.title;
-    st.modal.agents = snap.agents;
-    st.modal.users = snap.users;
+    if (!snap) return;
+    if (st.modal) {
+      st.modal.title = snap.title;
+      st.modal.agents = snap.agents;
+      st.modal.users = snap.users;
+    }
     var host = document.getElementById("oc-overlay-host");
     if (!host) return;
     if (snap.scroll) {
@@ -1722,26 +1797,6 @@
       if (snap.titleSel && snap.titleSel.length === 2) {
         try {
           ti2.setSelectionRange(snap.titleSel[0], snap.titleSel[1]);
-        } catch (_e) {
-          /* ignore */
-        }
-      }
-    }
-    if (snap.focusPick) {
-      var fp = snap.focusPick;
-      var tgt = null;
-      if (fp.indexOf("a:") === 0) {
-        tgt = host.querySelector('[data-oc-pick-agent="' + fp.slice(2) + '"]');
-      } else if (fp.indexOf("u:") === 0) {
-        tgt = host.querySelector('[data-oc-pick-user="' + fp.slice(2) + '"]');
-      } else if (fp.indexOf("#") === 0) {
-        tgt = host.querySelector(fp);
-      } else if (fp === "save") {
-        tgt = host.querySelector("[data-oc-modal-save]");
-      }
-      if (tgt instanceof HTMLElement) {
-        try {
-          tgt.focus();
         } catch (_e) {
           /* ignore */
         }
@@ -1812,9 +1867,12 @@
     if (snap) restoreModalUi(snap);
     bindOverlayFocusTrap(host);
     if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: host });
-    var win = host.querySelector("[data-oc-modal-win]");
-    if (win instanceof HTMLElement && (st.modal || st.membersSheet || st.deleteDlg) && !preserveFocus) {
-      win.focus();
+    if (st.modal || st.membersSheet || st.deleteDlg) {
+      if (snap) restoreOverlayFocus(host, snap);
+      else {
+        var win0 = host.querySelector("[data-oc-modal-win]");
+        if (win0 instanceof HTMLElement) win0.focus();
+      }
     }
   }
 

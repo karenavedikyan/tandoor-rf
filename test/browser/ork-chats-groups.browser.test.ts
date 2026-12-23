@@ -163,6 +163,27 @@ describe("ork chats groups ui (5v)", { concurrency: false }, () => {
     await page.close();
   }
 
+  async function assertOverlayFocusTrapAfterList(page: import("playwright").Page, listSelector: string) {
+    const win = page.locator("[data-oc-modal-win]").first();
+    await page.waitForSelector(listSelector, { timeout: 20_000 });
+    await page.waitForFunction(() => {
+      const w = document.querySelector("[data-oc-modal-win]");
+      return w instanceof HTMLElement && w.contains(document.activeElement);
+    });
+    for (let i = 0; i < 16; i += 1) await page.keyboard.press("Shift+Tab");
+    assert.ok(await win.evaluate((el) => el.contains(document.activeElement)), "Shift+Tab вышел из окна");
+    for (let i = 0; i < 16; i += 1) await page.keyboard.press("Tab");
+    assert.ok(await win.evaluate((el) => el.contains(document.activeElement)), "Tab вышел из окна");
+  }
+
+  async function withDelayedCandidates(page: import("playwright").Page, claimId: string) {
+    await page.unrouteAll({ behavior: "wait" });
+    await page.route(`**/api/ork/claims/${claimId}/chat/candidates`, async (route) => {
+      await new Promise((r) => setTimeout(r, 1500));
+      await route.continue();
+    });
+  }
+
   it("lifecycle: create, chat, edit, delete, dm convert, members, rights, drafts", async () => {
     const taskId = 8805101;
     const claimId = await seedClaim(pool, fx, taskId);
@@ -301,10 +322,13 @@ describe("ork chats groups ui (5v)", { concurrency: false }, () => {
     if (await page.locator(".oc-shell.is-chat").count()) await page.locator("[data-oc-back]").click();
     await page.locator('[data-oc-thread="common"]').click();
     await page.waitForSelector('[data-testid="oc-common-chat"]', { timeout: 10_000 });
-    await page.locator('[data-testid="oc-common-members-btn"]').waitFor({ timeout: 10_000 });
-    const menuBtn = page.locator("[data-oc-menu]");
-    const menuBox = await menuBtn.boundingBox();
-    assert.ok(menuBox && menuBox.x >= 0 && menuBox.x + menuBox.width <= 375);
+    await page.waitForSelector("header.oc-top [data-oc-menu]", { state: "visible", timeout: 15_000 });
+    await page.waitForFunction(() => {
+      const btn = document.querySelector("header.oc-top [data-oc-menu]");
+      if (!btn) return false;
+      const r = btn.getBoundingClientRect();
+      return r.width > 8 && r.height > 8 && r.x >= 0 && r.right <= 375;
+    });
     await assertChatNoHScroll(page);
     await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}&thread=${threadId}`, {
       waitUntil: "domcontentloaded",
@@ -468,14 +492,11 @@ describe("ork chats groups ui (5v)", { concurrency: false }, () => {
     await page.locator("[data-oc-dismiss-orphan]").click();
     await page.waitForSelector('[data-testid="oc-orphan-draft"]', { state: "detached" });
 
+    await withDelayedCandidates(page, claimId);
     await page.locator('[data-testid="oc-create-group"]').click();
     await page.waitForSelector('[data-testid="oc-group-modal"]');
-    const win = page.locator("[data-oc-modal-win]").first();
-    await page.locator('[data-oc-pick-agent="intake_bot"]').focus();
-    for (let i = 0; i < 24; i += 1) await page.keyboard.press("Tab");
-    assert.ok(await win.evaluate((el) => el.contains(document.activeElement)));
-    for (let i = 0; i < 24; i += 1) await page.keyboard.press("Shift+Tab");
-    assert.ok(await win.evaluate((el) => el.contains(document.activeElement)));
+    await assertOverlayFocusTrapAfterList(page, '[data-testid="oc-modal-agents"]');
+    await page.unrouteAll({ behavior: "wait" });
     await page.locator('[data-oc-modal-close]').first().click();
 
     await page.locator('[data-testid="oc-create-group"]').click();
@@ -658,5 +679,75 @@ describe("ork chats groups ui (5v)", { concurrency: false }, () => {
     await ownerPage.waitForSelector('[data-oc-rm-common-agent="intake_bot"]', { timeout: 10_000 });
 
     await closePage(ownerPage);
+  });
+
+  it("5v05: focus stays inside all five overlays after list load", async () => {
+    const taskId = 8805105;
+    const claimId = await seedClaim(pool, fx, taskId);
+    await pool.query(`UPDATE ork_claims SET responsible_user_id = $1::uuid WHERE id = $2::uuid`, [ownerId, claimId]);
+
+    const created = await fetch(`${fx.baseUrl}/api/ork/claims/${claimId}/chat/groups`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: fx.baseUrl, Cookie: ownerCookie },
+      body: JSON.stringify({ title: "Фокус", agent_codes: ["coordinator"], user_ids: [otherId] }),
+    });
+    assert.equal(created.status, 201);
+    const threadId = Number((await created.json()).thread_id);
+
+    const page = await fx.browser.newPage({
+      viewport: { width: 1366, height: 800 },
+      extraHTTPHeaders: { Cookie: ownerCookie },
+    });
+    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector('[data-testid="oc-groups-section"]', { timeout: 20_000 });
+
+    await withDelayedCandidates(page, claimId);
+    await page.locator('[data-testid="oc-create-group"]').click();
+    await page.waitForSelector('[data-testid="oc-group-modal"]');
+    await assertOverlayFocusTrapAfterList(page, '[data-testid="oc-modal-agents"]');
+    await page.locator('[data-oc-modal-close]').first().click();
+    await page.unrouteAll({ behavior: "wait" });
+
+    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}&thread=${threadId}`, {
+      waitUntil: "domcontentloaded",
+    });
+    await page.waitForSelector('[data-testid="oc-group-chat"]', { timeout: 15_000 });
+
+    await withDelayedCandidates(page, claimId);
+    await page.locator("[data-oc-menu]").click();
+    await page.locator("[data-oc-edit-group]").click();
+    await page.waitForSelector('[data-testid="oc-group-modal"]');
+    await assertOverlayFocusTrapAfterList(page, '[data-testid="oc-modal-agents"]');
+    await page.locator('[data-oc-modal-close]').first().click();
+    await page.unrouteAll({ behavior: "wait" });
+
+    await withDelayedCandidates(page, claimId);
+    await page.locator('[data-testid="oc-group-members-btn"]').click();
+    await page.waitForSelector('[data-testid="oc-group-modal"]');
+    await assertOverlayFocusTrapAfterList(page, '[data-testid="oc-modal-agents"]');
+    await page.locator('[data-oc-modal-close]').first().click();
+    await page.unrouteAll({ behavior: "wait" });
+
+    await page.locator('[data-oc-thread="common"]').click();
+    await page.waitForSelector('[data-testid="oc-common-chat"]');
+    await withDelayedCandidates(page, claimId);
+    await page.locator('[data-testid="oc-common-members-btn"]').click();
+    await page.waitForSelector('[data-testid="oc-common-members-modal"]');
+    await assertOverlayFocusTrapAfterList(page, '[data-oc-add-common-agent="intake_bot"]');
+    await page.keyboard.press("Escape");
+    await page.unrouteAll({ behavior: "wait" });
+
+    await page.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimId)}&agent=coordinator`, {
+      waitUntil: "domcontentloaded",
+    });
+    await page.waitForSelector('[data-testid="oc-dm-chat"]', { timeout: 15_000 });
+    await withDelayedCandidates(page, claimId);
+    await page.locator('[data-testid="oc-dm-add-btn"]').click();
+    await page.waitForSelector('[data-testid="oc-group-modal"]');
+    await assertOverlayFocusTrapAfterList(page, '[data-testid="oc-modal-agents"]');
+    await page.locator('[data-oc-modal-close]').first().click();
+    await page.unrouteAll({ behavior: "wait" });
+
+    await closePage(page);
   });
 });
