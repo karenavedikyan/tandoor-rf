@@ -17,6 +17,9 @@
     claimId: "",
     claim: null,
     chat: null,
+    threads: null,
+    route: { kind: "common" },
+    drafts: {},
     pickerItems: [],
     pane: "list",
     pickerOpen: false,
@@ -30,10 +33,12 @@
     qUi: {},
     renderedFeedFp: "",
     renderedQUiFp: "",
+    renderedThreadsFp: "",
     copyFeedback: null,
     scrollPinned: true,
     logScrollTop: 0,
     chatLoadSeq: 0,
+    threadsLoadSeq: 0,
     renderedMsgFp: "",
     footMode: "",
     renderedFootClaimId: "",
@@ -41,7 +46,45 @@
     renderedSendErr: "",
     renderedLoadErr: "",
     feedMode: "important",
+    threadNotFoundToast: false,
+    renderedRouteKey: "",
+    routeErr: "",
+    renderedNavFp: "",
+    renderedRouteErr: "",
+    claimSwitching: false,
   };
+
+  function navFingerprint() {
+    return logic.threadsFingerprint(st.threads) + "|" + logic.chatRouteKey(st.route);
+  }
+
+  function clearRouteErr() {
+    st.routeErr = "";
+  }
+
+  function isDmView() {
+    return Boolean(st.route && st.route.kind !== "common");
+  }
+
+  function saveDraftFromUi() {
+    if (!st.claimId) return;
+    var ta = document.getElementById("oc-in");
+    var val = ta instanceof HTMLTextAreaElement ? ta.value : st.draft;
+    st.drafts[logic.draftStoreKey(st.claimId, st.route)] = val;
+  }
+
+  function restoreDraftForRoute() {
+    if (!st.claimId) {
+      st.draft = "";
+      return;
+    }
+    var key = logic.draftStoreKey(st.claimId, st.route);
+    st.draft = Object.prototype.hasOwnProperty.call(st.drafts, key) ? st.drafts[key] : "";
+  }
+
+  function chatMetaFp() {
+    return isDmView() ? logic.dmChatMetaFingerprint(st.chat) : logic.chatMetaFingerprint(st.chat);
+  }
 
   function chatWorkFeed() {
     return (st.chat && st.chat.feed) || [];
@@ -52,6 +95,14 @@
   }
 
   function feedFpFromChat() {
+    if (isDmView()) {
+      return (
+        "dm|" +
+        logic.chatRouteKey(st.route) +
+        "|" +
+        logic.messagesFingerprint((st.chat && st.chat.messages) || [])
+      );
+    }
     return (
       String(st.feedMode) +
       "|" +
@@ -187,7 +238,7 @@
   }
 
   function footErrHtml() {
-    var err = st.sendErr || st.loadErr;
+    var err = st.sendErr || st.routeErr || st.loadErr;
     return err ? '<p class="oc-err" role="alert">' + esc(err) + "</p>" : "";
   }
 
@@ -207,17 +258,28 @@
     return logic.formatFeedTime(iso);
   }
 
-  function parseUrl() {
+  function parseUrlClaim() {
     return new URL(window.location.href).searchParams.get("claim") || "";
+  }
+
+  function parseUrlRoute() {
+    return logic.parseUrlChatRoute(new URL(window.location.href).searchParams);
   }
 
   function pushUrl(replace) {
     var u = new URL(window.location.href);
     if (st.claimId) u.searchParams.set("claim", st.claimId);
     else u.searchParams.delete("claim");
+    u.searchParams.delete("agent");
+    u.searchParams.delete("thread");
+    if (st.route.kind === "dm" && st.route.agent) u.searchParams.set("agent", String(st.route.agent));
+    if (st.route.kind === "foreign" && st.route.thread_id != null) {
+      u.searchParams.set("thread", String(st.route.thread_id));
+    }
     var path = u.pathname + (u.search ? u.search : "");
-    if (replace) window.history.replaceState({ ocClaim: st.claimId }, "", path);
-    else window.history.pushState({ ocClaim: st.claimId }, "", path);
+    var state = { ocClaim: st.claimId, ocRoute: st.route };
+    if (replace) window.history.replaceState(state, "", path);
+    else window.history.pushState(state, "", path);
   }
 
   function syncLayout() {
@@ -242,10 +304,12 @@
   }
 
   function lastPreviewFromChat() {
-    var msgs = (st.chat && st.chat.messages) || [];
-    for (var i = msgs.length - 1; i >= 0; i -= 1) {
-      var m = msgs[i];
-      return { text: logic.previewLine(m.author_name, m.text), at: m.created_at };
+    if (!isDmView()) {
+      var msgs = (st.chat && st.chat.messages) || [];
+      for (var i = msgs.length - 1; i >= 0; i -= 1) {
+        var m = msgs[i];
+        return { text: logic.previewLine(m.author_name, m.text), at: m.created_at };
+      }
     }
     if (st.claim && st.claim.last_message_text) {
       return {
@@ -256,21 +320,30 @@
     return { text: "Сообщений пока нет", at: null };
   }
 
-  function rowHtml(title, icon, prev, at, active) {
+  function rowHtml(opts) {
+    var active = Boolean(opts.active);
+    var dot = opts.dotOn ? '<span class="oc-dot on" aria-hidden="true"></span>' : "";
+    var attrs = opts.attrs || "";
+    var titleCls = opts.titleClass ? " " + opts.titleClass : "";
     return (
       '<button type="button" class="oc-row' +
       (active ? " is-sel" : "") +
-      '" data-oc-thread="common">' +
+      '"' +
+      attrs +
+      ">" +
       '<span class="oc-ava">' +
-      ico(icon) +
+      ico(opts.icon) +
+      dot +
       "</span>" +
-      '<span class="oc-rt"><strong>' +
-      esc(title) +
+      '<span class="oc-rt"><strong class="oc-row-title' +
+      titleCls +
+      '">' +
+      esc(opts.title) +
       '</strong><span class="oc-time">' +
-      esc(formatTime(at)) +
+      esc(formatTime(opts.at)) +
       "</span></span>" +
       '<span class="oc-rb"><span class="oc-prev">' +
-      esc(prev) +
+      esc(opts.prev) +
       "</span></span></button>"
     );
   }
@@ -280,6 +353,55 @@
       return '<aside class="oc-nav"><div class="oc-scroll"><p class="oc-none">Рекламаций пока нет</p></div></aside>';
     }
     var prev = lastPreviewFromChat();
+    var agents = (st.threads && st.threads.agents) || [];
+    var foreign = (st.threads && st.threads.foreign_dms) || [];
+    var agentRows = agents
+      .map(function (a) {
+        var p = logic.agentRowPreview(a);
+        var at = (a.last_message && a.last_message.created_at) || null;
+        return rowHtml({
+          title: a.title || a.code,
+          icon: "bot",
+          prev: p,
+          at: at,
+          active: logic.routeMatchesSelection(st.route, "agent", a.code, null),
+          dotOn: Boolean(a.leads_stage),
+          attrs:
+            ' data-oc-thread="agent" data-oc-agent="' +
+            esc(a.code) +
+            '" data-testid="oc-agent-row"',
+        });
+      })
+      .join("");
+    var foreignRows = foreign
+      .map(function (f) {
+        var title = (f.agent_title || f.agent_code) + " · " + (f.user_name || "Сотрудник");
+        var at = (f.last_message && f.last_message.created_at) || null;
+        return rowHtml({
+          title: title,
+          titleClass: " oc-row-title--pair",
+          icon: "bot",
+          prev: logic.foreignRowPreview(f),
+          at: at,
+          active: logic.routeMatchesSelection(st.route, "foreign", null, f.thread_id),
+          dotOn: false,
+          attrs:
+            ' data-oc-thread="foreign" data-oc-foreign-thread="' +
+            esc(String(f.thread_id)) +
+            '"',
+        });
+      })
+      .join("");
+    var agentsBlock = agents.length
+      ? '<div class="oc-sec" data-testid="oc-agents-section"><h3>Агенты</h3></div><div class="oc-rows">' +
+        agentRows +
+        "</div>"
+      : "";
+    var foreignBlock = foreign.length
+      ? '<div class="oc-sec" data-testid="oc-foreign-dms"><h3>Переписки сотрудников</h3></div><div class="oc-rows">' +
+        foreignRows +
+        "</div>"
+      : "";
     return (
       '<aside class="oc-nav"><div class="oc-scroll" id="oc-scroll">' +
       '<button type="button" class="oc-claim-pick" data-oc-open-picker="1">' +
@@ -287,9 +409,20 @@
       "<span>" +
       esc(claimPickLabel()) +
       "</span></button>" +
+      agentsBlock +
       '<div class="oc-sec"><h3>Группы</h3></div><div class="oc-rows">' +
-      rowHtml("Общая группа", "users", prev.text, prev.at, true) +
-      "</div></div></aside>"
+      rowHtml({
+        title: "Общая группа",
+        icon: "users",
+        prev: prev.text,
+        at: prev.at,
+        active: logic.routeMatchesSelection(st.route, "common", null, null),
+        dotOn: false,
+        attrs: ' data-oc-thread="common"',
+      }) +
+      "</div>" +
+      foreignBlock +
+      "</div></aside>"
     );
   }
 
@@ -315,6 +448,7 @@
   }
 
   function feedFilterHtml() {
+    if (isDmView()) return "";
     if (!st.chat || !st.chat.show_work_feed) return "";
     var counts = logic.feedModeCounts(
       (st.chat && st.chat.messages) || [],
@@ -342,20 +476,53 @@
   }
 
   function chatHasFeedFilter() {
+    if (isDmView()) return false;
     return Boolean(st.chat && st.chat.show_work_feed);
   }
 
+  function dmHeaderSub() {
+    if (!st.claim) return "";
+    return "№" + st.claim.claim_no + " · " + (st.claim.client_name || "клиент");
+  }
+
+  function chatHeaderTitle() {
+    if (!isDmView()) return "Общая группа";
+    var th = st.chat && st.chat.thread;
+    if (st.route.kind === "foreign" && th) {
+      return (th.agent_title || th.agent_code || "Агент");
+    }
+    return (th && th.agent_title) || "Агент";
+  }
+
+  function chatHeaderSubLine() {
+    if (!st.claim) return "";
+    if (st.route.kind === "foreign") {
+      var th = st.chat && st.chat.thread;
+      var who = (th && th.user_name) || "Сотрудник";
+      return who + " · №" + st.claim.claim_no + " · " + (st.claim.client_name || "клиент");
+    }
+    if (isDmView()) return dmHeaderSub();
+    return headerSub();
+  }
+
+  function chatHeaderIcon() {
+    return isDmView() ? "bot" : "users";
+  }
+
   function chatHeaderHtml() {
+    var dm = isDmView();
     return (
       '<header class="oc-top">' +
       '<button type="button" class="oc-ib oc-back" data-oc-back="1" aria-label="Назад">' +
       ico("arrow-left") +
       "</button>" +
       '<span class="oc-ava">' +
-      ico("users") +
+      ico(chatHeaderIcon()) +
       "</span>" +
-      '<div class="oc-tt"><strong>Общая группа</strong><span class="oc-sub">' +
-      esc(headerSub()) +
+      '<div class="oc-tt"><strong>' +
+      esc(chatHeaderTitle()) +
+      '</strong><span class="oc-sub">' +
+      esc(dm || st.route.kind === "foreign" ? chatHeaderSubLine() : headerSub()) +
       "</span></div>" +
       '<div class="oc-mw"><button type="button" class="oc-ib" data-oc-menu="1" aria-label="Меню" aria-expanded="' +
       (st.menu ? "true" : "false") +
@@ -475,6 +642,21 @@
 
   function chatLogHtml() {
     var msgs = (st.chat && st.chat.messages) || [];
+    if (isDmView()) {
+      if (!msgs.length) {
+        var dmHint = logic.dmChatEmptyHint();
+        return (
+          '<div class="oc-blank" data-testid="oc-dm-empty">' +
+          ico("bot") +
+          "<strong>" +
+          esc(dmHint.title) +
+          "</strong><span>" +
+          esc(dmHint.sub) +
+          "</span></div>"
+        );
+      }
+      return msgs.map(msgHtml).join("");
+    }
     var questions = chatQuestions();
     var feed = chatWorkFeed();
     var stages = chatWorkStages();
@@ -504,8 +686,17 @@
   }
 
   function inputHint() {
+    if (isDmView()) return logic.dmInputHint();
     var agent = (st.chat && st.chat.responder && st.chat.responder.title) || "агент этапа";
     return "Сообщение увидят все участники. Отвечает " + agent + ". Файлы прикладывайте в задачу Битрикс24.";
+  }
+
+  function readOnlyBannerText() {
+    var th = st.chat && st.chat.thread;
+    if (st.route.kind === "foreign" || (th && th.read_only)) {
+      return logic.foreignDmReadOnlyBanner();
+    }
+    return logic.readOnlyBanner(st.chat && st.chat.cannot_write_reason);
   }
 
   function footModeNow() {
@@ -522,7 +713,7 @@
         '<div class="oc-foot-wrap">' +
         footErrHtml() +
         '<div class="oc-readonly" data-testid="oc-readonly">' +
-        esc(logic.readOnlyBanner(st.chat && st.chat.cannot_write_reason)) +
+        esc(readOnlyBannerText()) +
         "</div></div>"
       );
     }
@@ -552,6 +743,9 @@
     return (
       '<section class="oc-chat' +
       (chatHasFeedFilter() ? " has-feed-filter" : "") +
+      (isDmView() ? " is-dm" : "") +
+      '" data-testid="' +
+      (isDmView() ? "oc-dm-chat" : "oc-common-chat") +
       '">' +
       chatHeaderHtml() +
       feedFilterHtml() +
@@ -758,8 +952,9 @@
   function footNeedsRebuild() {
     if (!st.claim) return false;
     if (st.claimId !== st.renderedFootClaimId) return true;
+    if (logic.chatRouteKey(st.route) !== st.renderedRouteKey) return true;
     if (footModeNow() !== st.footMode) return true;
-    var metaFp = logic.chatMetaFingerprint(st.chat);
+    var metaFp = chatMetaFp();
     if (metaFp !== st.renderedChatMetaFp) return true;
     return false;
   }
@@ -773,7 +968,7 @@
     else if (!footWrap && nextFoot) chatSection.appendChild(nextFoot);
     st.footMode = footModeNow();
     st.renderedFootClaimId = st.claimId;
-    st.renderedChatMetaFp = logic.chatMetaFingerprint(st.chat);
+    st.renderedChatMetaFp = chatMetaFp();
     st.renderedSendErr = st.sendErr;
     st.renderedLoadErr = st.loadErr;
     grow();
@@ -781,7 +976,7 @@
 
   function syncFootExtras(chatSection) {
     var errEl = chatSection.querySelector(".oc-err");
-    var errText = st.sendErr || st.loadErr;
+    var errText = st.sendErr || st.routeErr || st.loadErr;
     if (errText) {
       if (!errEl) {
         var fw = chatSection.querySelector(".oc-foot-wrap");
@@ -795,6 +990,7 @@
       } else errEl.textContent = errText;
     } else if (errEl) errEl.remove();
     st.renderedSendErr = st.sendErr;
+    st.renderedRouteErr = st.routeErr;
     st.renderedLoadErr = st.loadErr;
     syncSendDisabled();
   }
@@ -824,10 +1020,14 @@
       '</div><div id="oc-picker-host"></div>';
     st.footMode = footModeNow();
     st.renderedFootClaimId = st.claimId;
-    st.renderedChatMetaFp = logic.chatMetaFingerprint(st.chat);
+    st.renderedRouteKey = logic.chatRouteKey(st.route);
+    st.renderedChatMetaFp = chatMetaFp();
     st.renderedSendErr = st.sendErr;
     st.renderedLoadErr = st.loadErr;
     st.renderedFeedFp = feedFpFromChat();
+    st.renderedThreadsFp = logic.threadsFingerprint(st.threads);
+    st.renderedNavFp = navFingerprint();
+    st.renderedRouteErr = st.routeErr;
     st.renderedMsgFp = logic.messagesFingerprint(st.chat && st.chat.messages);
     document.body.classList.add("oc-screen");
     syncLayout();
@@ -843,6 +1043,17 @@
     grow();
   }
 
+  function replaceChatSection(shellEl, chatEl) {
+    var secWrap = document.createElement("div");
+    secWrap.innerHTML = chatSectionHtml();
+    var nextChat = secWrap.firstElementChild;
+    if (chatEl && nextChat) chatEl.replaceWith(nextChat);
+    else if (nextChat) shellEl.appendChild(nextChat);
+    st.renderedRouteKey = logic.chatRouteKey(st.route);
+    st.renderedFeedFp = feedFpFromChat();
+    return nextChat || shellEl.querySelector("section.oc-chat");
+  }
+
   function paintBackground() {
     var shellEl = document.getElementById("oc-shell");
     if (!shellEl) {
@@ -852,20 +1063,37 @@
     syncLayout();
     shellEl.className = "oc-shell is-" + st.pane;
 
-    var navWrap = document.createElement("div");
-    navWrap.innerHTML = navHtml();
-    var nextNav = navWrap.firstElementChild;
-    var curNav = shellEl.querySelector("aside.oc-nav");
-    if (nextNav && curNav) curNav.replaceWith(nextNav);
+    var navFp = navFingerprint();
+    if (navFp !== st.renderedNavFp) {
+      var navWrap = document.createElement("div");
+      navWrap.innerHTML = navHtml();
+      var nextNav = navWrap.firstElementChild;
+      var curNav = shellEl.querySelector("aside.oc-nav");
+      if (nextNav && curNav) curNav.replaceWith(nextNav);
+      st.renderedNavFp = navFp;
+      st.renderedThreadsFp = logic.threadsFingerprint(st.threads);
+    }
 
     var chat = shellEl.querySelector("section.oc-chat");
-    if (!chat || !st.claim) {
+    if (!st.claim) {
       if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: shellEl });
       fit();
       return;
     }
+    if (!chat || !document.getElementById("oc-log")) {
+      chat = replaceChatSection(shellEl, chat);
+    }
+    if (!chat) {
+      fit();
+      return;
+    }
 
-    syncChatChrome(chat);
+    var routeKey = logic.chatRouteKey(st.route);
+    if (routeKey !== st.renderedRouteKey) {
+      chat = replaceChatSection(shellEl, chat);
+    } else {
+      syncChatChrome(chat);
+    }
 
     var fp = feedFpFromChat();
     var lg = document.getElementById("oc-log");
@@ -903,17 +1131,57 @@
     });
   }
 
-  function loadChat(afterId, forClaimId) {
+  function loadThreads(forClaimId) {
+    var claimId = forClaimId || st.claimId;
+    if (!claimId) return Promise.resolve();
+    var seq = st.threadsLoadSeq;
+    return api
+      .apiRequest("/api/ork/claims/" + encodeURIComponent(claimId) + "/chat/threads")
+      .then(function (r) {
+        if (seq !== st.threadsLoadSeq || claimId !== st.claimId) return;
+        if (!r.response.ok) {
+          st.threads = { agents: [], foreign_dms: [] };
+          return;
+        }
+        var data = r.data || {};
+        st.threads = {
+          agents: Array.isArray(data.agents) ? data.agents : [],
+          foreign_dms: Array.isArray(data.foreign_dms) ? data.foreign_dms : [],
+        };
+      });
+  }
+
+  function loadChat(afterId, forClaimId, routeAtStart) {
     var claimId = forClaimId || st.claimId;
     if (!claimId) return Promise.resolve();
     var seq = st.chatLoadSeq;
+    var route = routeAtStart || st.route;
+    var apiQs = logic.chatApiQuery(route);
     var path =
       "/api/ork/claims/" +
       encodeURIComponent(claimId) +
-      "/chat?after_id=" +
+      "/chat" +
+      apiQs +
+      (apiQs ? "&" : "?") +
+      "after_id=" +
       (afterId != null ? String(afterId) : "0");
     return api.apiRequest(path).then(function (r) {
       if (seq !== st.chatLoadSeq || claimId !== st.claimId) return;
+      var routeStill = logic.chatRouteKey(route) === logic.chatRouteKey(st.route);
+      if (
+        (r.response.status === 404 || r.response.status === 422) &&
+        route.kind !== "common" &&
+        routeStill
+      ) {
+        st.routeErr =
+          api.extractErrorMessage(r.data, "") ||
+          (r.data && r.data.message) ||
+          "Переписка не найдена";
+        st.route = { kind: "common" };
+        st.renderedRouteKey = "";
+        pushUrl(true);
+        return loadChat(0, claimId, st.route);
+      }
       if (!r.response.ok) {
         st.loadErr =
           api.extractErrorMessage(r.data, "") ||
@@ -923,23 +1191,57 @@
         return;
       }
       st.loadErr = "";
-      var prev = claimId === st.claimId && st.chat && st.chat.messages ? st.chat.messages : [];
+      var prev =
+        claimId === st.claimId &&
+        st.chat &&
+        st.chat.messages &&
+        logic.chatRouteKey(route) === logic.chatRouteKey(st.route)
+          ? st.chat.messages
+          : [];
       var data = r.data || {};
       if (!Array.isArray(data.questions)) data.questions = [];
       if (!Array.isArray(data.feed)) data.feed = [];
       if (!Array.isArray(data.stages)) data.stages = [];
       if (afterId > 0 && prev.length) {
         var merged = prev.slice();
-        var seen = new Set(merged.map(function (m) {
-          return m.id;
-        }));
+        var seen = new Set(
+          merged.map(function (m) {
+            return m.id;
+          }),
+        );
         (data.messages || []).forEach(function (m) {
           if (!seen.has(m.id)) merged.push(m);
         });
         data.messages = merged;
       }
       if (seq !== st.chatLoadSeq || claimId !== st.claimId) return;
+      if (logic.chatRouteKey(route) !== logic.chatRouteKey(st.route)) return;
       st.chat = data;
+    });
+  }
+
+  function openRoute(nextRoute, opts) {
+    opts = opts || {};
+    if (!st.claimId) return Promise.resolve();
+    saveDraftFromUi();
+    st.route = nextRoute;
+    restoreDraftForRoute();
+    st.sendErr = "";
+    clearRouteErr();
+    st.menu = false;
+    st.chatLoadSeq += 1;
+    var seq = st.chatLoadSeq;
+    if (!opts.skipUrl) {
+      if (opts.replaceUrl) pushUrl(true);
+      else pushUrl(false);
+    }
+    if (!wide()) st.pane = "chat";
+    st.scrollPinned = true;
+    paintBackground();
+    return loadChat(0, st.claimId, st.route).then(function () {
+      if (seq !== st.chatLoadSeq) return;
+      paintBackground();
+      scrollLogToBottom();
     });
   }
 
@@ -947,7 +1249,8 @@
     st.loading = true;
     paint(true);
     return loadPicker("").then(function () {
-      var fromUrl = parseUrl();
+      var fromUrl = parseUrlClaim();
+      var urlRoute = parseUrlRoute();
       var pick =
         (fromUrl &&
           st.pickerItems.find(function (it) {
@@ -957,15 +1260,26 @@
       if (pick) {
         st.claimId = pick.id;
         st.claim = pick;
-        st.pane = wide() ? "chat" : "list";
+        st.route = urlRoute.kind === "common" ? { kind: "common" } : urlRoute;
+        restoreDraftForRoute();
+        st.pane = wide() ? "chat" : urlRoute.kind === "common" ? "list" : "chat";
         pushUrl(true);
       }
       st.chatLoadSeq += 1;
+      st.threadsLoadSeq += 1;
       var seq = st.chatLoadSeq;
-      return loadChat(0, st.claimId).then(function () {
-        if (seq !== st.chatLoadSeq) return;
+      st.renderedNavFp = "";
+      st.renderedRouteKey = "";
+      paintBackground();
+      return loadThreads(st.claimId).then(function () {
+        return loadChat(0, st.claimId, st.route);
+      }).then(function () {
         st.loading = false;
         st.scrollPinned = true;
+        if (seq !== st.chatLoadSeq) {
+          paint(true);
+          return;
+        }
         paint(true);
       });
     });
@@ -977,22 +1291,30 @@
       return row.id === id;
     });
     if (!it) return;
+    saveDraftFromUi();
     st.pickerOpen = false;
     paintPicker();
     st.chatLoadSeq += 1;
+    st.threadsLoadSeq += 1;
     st.claimId = id;
     st.claim = it;
     st.chat = null;
+    st.threads = null;
+    st.route = opts.route || { kind: "common" };
     st.renderedFeedFp = "";
     st.renderedMsgFp = "";
     st.renderedFootClaimId = "";
     st.renderedChatMetaFp = "";
-    if (!opts.keepDraft) st.draft = "";
+    st.renderedThreadsFp = "";
+    st.renderedRouteKey = "";
+    restoreDraftForRoute();
     st.sendErr = "";
     st.loadErr = "";
+    clearRouteErr();
     st.qUi = {};
     st.sending = false;
     st.menu = false;
+    st.claimSwitching = true;
     st.pane = "chat";
     st.scrollPinned = true;
     if (!opts.skipUrl) {
@@ -1001,8 +1323,16 @@
     }
     paintBackground();
     var seq = st.chatLoadSeq;
-    return loadChat(0, id).then(function () {
-      if (seq !== st.chatLoadSeq) return;
+    var tSeq = st.threadsLoadSeq;
+    return loadThreads(id).then(function () {
+      if (tSeq !== st.threadsLoadSeq) return;
+      return loadChat(0, id, st.route);
+    }).then(function () {
+      st.claimSwitching = false;
+      if (seq !== st.chatLoadSeq) {
+        paint(true);
+        return;
+      }
       paintBackground();
     });
   }
@@ -1010,22 +1340,25 @@
   function poll() {
     if (document.hidden || st.sending || !st.claimId || st.pickerOpen) return;
     var seq = st.chatLoadSeq;
+    var tSeq = st.threadsLoadSeq;
     var claimId = st.claimId;
     var msgs = (st.chat && st.chat.messages) || [];
     var after = msgs.length ? msgs[msgs.length - 1].id : 0;
-    var prevQs = (st.chat && st.chat.questions) || [];
-    var prevFeed = (st.chat && st.chat.feed) || [];
-    var prevStages = (st.chat && st.chat.stages) || [];
-    var prevFp = logic.feedFingerprint(msgs, prevQs, prevFeed, prevStages);
-    loadChat(after, claimId).then(function () {
+    var prevFp = feedFpFromChat();
+    var prevThreadsFp = logic.threadsFingerprint(st.threads);
+    Promise.all([loadThreads(claimId), loadChat(after, claimId, st.route)]).then(function () {
       if (seq !== st.chatLoadSeq || claimId !== st.claimId) return;
       var nextFp = feedFpFromChat();
       var msgChanged = nextFp !== prevFp;
-      var metaFp = logic.chatMetaFingerprint(st.chat);
+      var metaFp = chatMetaFp();
       var metaChanged = metaFp !== st.renderedChatMetaFp;
+      var threadsChanged = logic.threadsFingerprint(st.threads) !== prevThreadsFp;
       var errChanged =
-        st.sendErr !== st.renderedSendErr || st.loadErr !== st.renderedLoadErr;
-      if (!msgChanged && !metaChanged && !errChanged && !st.copyFeedback) return;
+        st.sendErr !== st.renderedSendErr ||
+        st.routeErr !== st.renderedRouteErr ||
+        st.loadErr !== st.renderedLoadErr;
+      if (!msgChanged && !metaChanged && !errChanged && !threadsChanged && !st.copyFeedback) return;
+      if (tSeq !== st.threadsLoadSeq) return;
       paintBackground();
     });
   }
@@ -1064,10 +1397,13 @@
     st.sending = true;
     syncSendDisabled();
     api
-      .apiRequest("/api/ork/claims/" + encodeURIComponent(claimId) + "/chat", {
+      .apiRequest(
+        "/api/ork/claims/" + encodeURIComponent(claimId) + "/chat" + logic.chatApiQuery(st.route),
+        {
         method: "POST",
         body: { text: text },
-      })
+        },
+      )
       .then(function (r) {
         st.sending = false;
         if (claimId !== st.claimId || seq !== st.chatLoadSeq) return;
@@ -1080,6 +1416,7 @@
           return;
         }
         st.sendErr = "";
+        clearRouteErr();
         var ta = document.getElementById("oc-in");
         var currentDraft = ta instanceof HTMLTextAreaElement ? ta.value : st.draft;
         st.draft = logic.draftAfterSuccessfulSend(draftAtSend, sentText, currentDraft);
@@ -1251,6 +1588,27 @@
       submitQuestionAnswer(qSub.getAttribute("data-oc-q-submit") || "");
       return;
     }
+    var agentRow = t.closest("[data-oc-agent]");
+    if (agentRow) {
+      var code = agentRow.getAttribute("data-oc-agent") || "";
+      if (code) openRoute({ kind: "dm", agent: code });
+      return;
+    }
+    var foreignRow = t.closest("[data-oc-foreign-thread]");
+    if (foreignRow) {
+      var tid = Number(foreignRow.getAttribute("data-oc-foreign-thread"));
+      if (Number.isFinite(tid) && tid > 0) openRoute({ kind: "foreign", thread_id: Math.floor(tid) });
+      return;
+    }
+    if (t.closest('[data-oc-thread="common"]')) {
+      openRoute({ kind: "common" });
+      if (!wide()) {
+        st.pane = "chat";
+        syncLayout();
+        scrollLogToBottom();
+      }
+      return;
+    }
     if (t.closest("[data-oc-thread]") && !wide()) {
       st.pane = "chat";
       st.scrollPinned = true;
@@ -1329,10 +1687,24 @@
   });
 
   window.addEventListener("popstate", function () {
-    var id = parseUrl();
-    if (id === st.claimId) return;
-    if (!id) return;
-    selectClaim(id, { fromHistory: true, skipUrl: true });
+    var id = parseUrlClaim();
+    var urlRoute = parseUrlRoute();
+    if (id && id !== st.claimId) {
+      selectClaim(id, { fromHistory: true, skipUrl: true, route: urlRoute });
+      return;
+    }
+    if (!id || id !== st.claimId) return;
+    saveDraftFromUi();
+    st.route = urlRoute;
+    restoreDraftForRoute();
+    st.chatLoadSeq += 1;
+    var seq = st.chatLoadSeq;
+    st.pane = wide() ? "chat" : urlRoute.kind === "common" ? "list" : "chat";
+    paintBackground();
+    loadChat(0, st.claimId, st.route).then(function () {
+      if (seq !== st.chatLoadSeq) return;
+      paintBackground();
+    });
   });
 
   shell.ensureAuthenticated(function (user, reason) {

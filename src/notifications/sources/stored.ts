@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { ADMIN_TASK_LK_EVENT } from "../../admin-tasks/constants";
+import { ORK_DM_AGENT_BODY_PREFIX } from "../../ork/claim-lk-event-types";
 import {
   assignmentNotifications,
   buildAssignmentNotificationInboxWhere,
@@ -52,7 +53,7 @@ export async function listStoredFreshAndEarlier(
   for (const row of tt.rows) {
     const isOrk = row.event_type.startsWith("ork.") || row.claim_id != null;
     const source = isOrk ? "ork" : "tan_tracker";
-    const href =
+    let href =
       row.claim_id != null && row.event_type === "ork.claim.chat_agent"
         ? `/ork/claims/${row.claim_id}?pane=chat`
         : row.claim_id != null
@@ -60,9 +61,20 @@ export async function listStoredFreshAndEarlier(
           : row.transfer_id
             ? `/tan-tracker#?tt_screen=detail&tt_id=${encodeURIComponent(row.transfer_id)}`
             : "/tan-tracker";
+    if (row.claim_id != null && row.event_type === "ork.claim.chat_agent_dm") {
+      const idx = row.body.indexOf(ORK_DM_AGENT_BODY_PREFIX);
+      const agentCode = idx >= 0 ? row.body.slice(idx + ORK_DM_AGENT_BODY_PREFIX.length).split("\n")[0]?.trim() : "";
+      href = agentCode
+        ? `/ork/chats?claim=${encodeURIComponent(row.claim_id)}&agent=${encodeURIComponent(agentCode)}`
+        : `/ork/chats?claim=${encodeURIComponent(row.claim_id)}`;
+    }
+    const publicBody = row.body
+      .split("\n")
+      .filter((line) => !line.startsWith(ORK_DM_AGENT_BODY_PREFIX))
+      .join("\n");
     const subtitle = isOrk
-      ? row.body.split("\n")[0]?.slice(0, 160) || "Рекламация"
-      : `Тан-трекер · «${row.body.slice(0, 80)}»`;
+      ? publicBody.split("\n")[0]?.slice(0, 160) || "Рекламация"
+      : `Тан-трекер · «${publicBody.slice(0, 80)}»`;
     const mapped: UnifiedNotificationRow = {
       id: ttLkNotificationId(row.id),
       source,

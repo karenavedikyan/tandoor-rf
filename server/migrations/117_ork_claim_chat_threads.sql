@@ -61,6 +61,96 @@ ALTER TABLE ork_claim_chat_messages
     CHECK (message_kind IN ('user', 'system')),
   ADD COLUMN IF NOT EXISTS b24_link TEXT NULL;
 
+-- Restore personal threads from rollback_117 archive before common-thread backfill (idempotent if no archive).
+DO $$
+DECLARE
+  expected_threads BIGINT;
+  restored_threads BIGINT;
+  expected_messages BIGINT;
+  restored_messages BIGINT;
+BEGIN
+  IF to_regclass('public.rollback_117_ork_claim_chat_threads') IS NULL THEN
+    RETURN;
+  END IF;
+  EXECUTE 'SELECT COUNT(*) FROM rollback_117_ork_claim_chat_threads r JOIN ork_claims c ON c.id = r.claim_id'
+    INTO expected_threads;
+  IF expected_threads < 1 THEN
+    RETURN;
+  END IF;
+
+  INSERT INTO ork_claim_chat_threads (
+    id, claim_id, kind, title, dm_human_user_id, dm_agent_code, created_by_user_id, created_at, deleted_at
+  )
+  SELECT r.id, r.claim_id, r.kind, r.title, r.dm_human_user_id, r.dm_agent_code, r.created_by_user_id, r.created_at, r.deleted_at
+    FROM rollback_117_ork_claim_chat_threads r
+    JOIN ork_claims c ON c.id = r.claim_id;
+
+  SELECT COUNT(*)::bigint INTO restored_threads
+    FROM ork_claim_chat_threads t
+   WHERE t.kind = 'dm'
+     AND t.id IN (SELECT r.id FROM rollback_117_ork_claim_chat_threads r JOIN ork_claims c ON c.id = r.claim_id);
+
+  IF restored_threads <> expected_threads THEN
+    RAISE EXCEPTION 'rollback_117: восстановлено % личных переписок из %', restored_threads, expected_threads;
+  END IF;
+
+  PERFORM setval(
+    pg_get_serial_sequence('ork_claim_chat_threads', 'id'),
+    (SELECT COALESCE(MAX(id), 1) FROM ork_claim_chat_threads)
+  );
+
+  INSERT INTO ork_claim_chat_thread_members (
+    thread_id, member_kind, user_id, agent_code, manual_common, added_by_user_id, added_at, removed_at
+  )
+  SELECT m.thread_id, m.member_kind, m.user_id, m.agent_code, m.manual_common, m.added_by_user_id, m.added_at, m.removed_at
+    FROM rollback_117_ork_claim_chat_thread_members m
+    JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind = 'dm';
+
+  EXECUTE 'SELECT COUNT(*) FROM rollback_117_ork_claim_chat_messages msg
+            JOIN rollback_117_ork_claim_chat_threads r ON r.id = msg.thread_id
+            JOIN ork_claims c ON c.id = msg.claim_id'
+    INTO expected_messages;
+
+  INSERT INTO ork_claim_chat_messages (
+    id, claim_id, stage, author_kind, author_user_id, author_name, author_role_label, agent_code, reply_to_id, text,
+    created_at, thread_id, message_kind, b24_link
+  )
+  SELECT msg.id, msg.claim_id, msg.stage, msg.author_kind, msg.author_user_id, msg.author_name, msg.author_role_label,
+         msg.agent_code, msg.reply_to_id, msg.text, msg.created_at, msg.thread_id, msg.message_kind, msg.b24_link
+    FROM rollback_117_ork_claim_chat_messages msg
+    JOIN ork_claim_chat_threads t ON t.id = msg.thread_id AND t.kind = 'dm'
+    JOIN ork_claims c ON c.id = msg.claim_id;
+
+  SELECT COUNT(*)::bigint INTO restored_messages
+    FROM ork_claim_chat_messages m
+   WHERE m.id IN (
+     SELECT msg.id
+       FROM rollback_117_ork_claim_chat_messages msg
+       JOIN ork_claim_chat_threads t ON t.id = msg.thread_id AND t.kind = 'dm'
+       JOIN ork_claims c ON c.id = msg.claim_id
+   );
+
+  IF restored_messages <> expected_messages THEN
+    RAISE EXCEPTION 'rollback_117: восстановлено % личных сообщений из %', restored_messages, expected_messages;
+  END IF;
+
+  PERFORM setval(
+    pg_get_serial_sequence('ork_claim_chat_messages', 'id'),
+    GREATEST(
+    (SELECT COALESCE(MAX(id), 1) FROM ork_claim_chat_messages),
+    (SELECT COALESCE(MAX(msg.id), 1) FROM rollback_117_ork_claim_chat_messages msg)
+  ));
+
+  PERFORM setval(
+    pg_get_serial_sequence('ork_claim_chat_thread_members', 'id'),
+    (SELECT COALESCE(MAX(id), 1) FROM ork_claim_chat_thread_members)
+  );
+
+  DROP TABLE rollback_117_ork_claim_chat_messages;
+  DROP TABLE rollback_117_ork_claim_chat_thread_members;
+  DROP TABLE rollback_117_ork_claim_chat_threads;
+END $$;
+
 -- Backfill common threads for claims that already have chat messages
 INSERT INTO ork_claim_chat_threads (claim_id, kind, created_at)
 SELECT m.claim_id, 'common', MIN(m.created_at)
@@ -131,3 +221,5 @@ CREATE TABLE IF NOT EXISTS ork_claim_chat_thread_reads (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (thread_id, user_id)
 );
+
+-- If archive tables remain, pre-backfill restore did not run (failure) — leave them for inspection.

@@ -129,7 +129,13 @@ import {
   listClaimAttachments,
   streamClaimAttachment,
 } from "./claim-attachments";
-import { getClaimChatForLk, loadClaimChatSummary, postClaimChatByHuman } from "./claim-chat";
+import {
+  getClaimChatForLk,
+  loadClaimChatSummary,
+  parseLkClaimChatRoutingParams,
+  postClaimChatByHuman,
+} from "./claim-chat";
+import { listClaimChatThreadsForLk } from "./claim-chat-dm";
 import { maskClaimEventsForActor } from "./claim-event-mask";
 import { loadOrkChatsList } from "./ork-chats-list";
 import {
@@ -1935,19 +1941,51 @@ export function createOrkLkRouter(): express.Router {
     return loadOrkChatsList(pool, actor, q);
   }, { orkMemberOnly: false }));
 
+  router.get("/claims/:id/chat/threads", handle(async ({ pool, actor, req }) => {
+    const id = parseClaimRouteId(String(req.params.id));
+    await resolveClaimForSubroute(pool, actor, id);
+    const claim = await pool.query<{
+      stage: string | null;
+      current_agent_code: string | null;
+      category: string | null;
+      manual_by: string | null;
+      closed_at: Date | null;
+      archived_at: Date | null;
+      deleted_at: Date | null;
+      responsible_user_id: string | null;
+    }>(
+      `SELECT stage, current_agent_code, category, manual_by::text, closed_at, archived_at, deleted_at,
+              responsible_user_id::text
+         FROM ork_claims WHERE id = $1::uuid`,
+      [id],
+    );
+    const row = claim.rows[0];
+    if (!row) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    return listClaimChatThreadsForLk(pool, id, actor, row);
+  }, { orkMemberOnly: false }));
+
   router.get("/claims/:id/chat", handle(async ({ pool, actor, req }) => {
     const id = parseClaimRouteId(String(req.params.id));
     await resolveClaimForSubroute(pool, actor, id);
     const afterRaw = typeof req.query.after_id === "string" ? Number(req.query.after_id) : 0;
     const afterId = Number.isFinite(afterRaw) && afterRaw > 0 ? Math.floor(afterRaw) : 0;
-    return getClaimChatForLk(pool, id, actor, afterId);
+    const route = parseLkClaimChatRoutingParams(req.query);
+    if (route.mode === "common") {
+      return getClaimChatForLk(pool, id, actor, afterId, {});
+    }
+    return getClaimChatForLk(pool, id, actor, afterId, { agent: route.agent, thread_id: route.thread_id });
   }, { orkMemberOnly: false }));
 
   router.post("/claims/:id/chat", handle(async ({ pool, actor, req }) => {
     const id = parseClaimRouteId(String(req.params.id));
     await resolveClaimForSubroute(pool, actor, id);
-    const text = typeof (req.body as { text?: string })?.text === "string" ? (req.body as { text: string }).text : "";
-    return postClaimChatByHuman(pool, id, actor, text);
+    const body = (req.body ?? {}) as { text?: string; agent?: string };
+    const text = typeof body.text === "string" ? body.text : "";
+    const route = parseLkClaimChatRoutingParams(req.query, body.agent);
+    if (route.mode === "common") {
+      return postClaimChatByHuman(pool, id, actor, text, null, null);
+    }
+    return postClaimChatByHuman(pool, id, actor, text, route.agent, route.thread_id);
   }, { orkMemberOnly: false }));
 
   router.get("/admin/settings", handle(async ({ pool }) => loadOrkSettings(pool), { admin: true }));

@@ -297,6 +297,137 @@
     return line.length > 80 ? line.slice(0, 77) + "…" : line;
   }
 
+  function chatRouteKey(route) {
+    if (!route || route.kind === "common") return "common";
+    if (route.kind === "dm" && route.agent) return "agent:" + String(route.agent);
+    if (route.kind === "foreign" && route.thread_id != null) return "thread:" + String(route.thread_id);
+    return "common";
+  }
+
+  function draftStoreKey(claimId, route) {
+    return String(claimId || "") + "|" + chatRouteKey(route);
+  }
+
+  function parseUrlChatRoute(searchParams) {
+    var agent = (searchParams.get("agent") || "").trim();
+    var threadRaw = (searchParams.get("thread") || "").trim();
+    if (threadRaw) {
+      var tid = Number(threadRaw);
+      if (Number.isFinite(tid) && tid > 0) return { kind: "foreign", thread_id: Math.floor(tid) };
+    }
+    if (agent) return { kind: "dm", agent: agent };
+    return { kind: "common" };
+  }
+
+  function chatApiQuery(route) {
+    if (route && route.kind === "dm" && route.agent) {
+      return "?agent=" + encodeURIComponent(String(route.agent));
+    }
+    if (route && route.kind === "foreign" && route.thread_id != null) {
+      return "?thread_id=" + encodeURIComponent(String(route.thread_id));
+    }
+    return "";
+  }
+
+  function routeMatchesSelection(route, rowKind, rowAgent, rowThreadId) {
+    if (!route || route.kind === "common") return rowKind === "common";
+    if (route.kind === "dm") return rowKind === "agent" && String(route.agent) === String(rowAgent);
+    if (route.kind === "foreign") {
+      return rowKind === "foreign" && String(route.thread_id) === String(rowThreadId);
+    }
+    return false;
+  }
+
+  function agentRowPreview(agent) {
+    var lm = agent && agent.last_message;
+    if (lm && String(lm.text || "").trim()) {
+      var who = lm.from_agent ? String(agent.title || "Агент") : "Вы";
+      return previewLine(who, lm.text);
+    }
+    if (agent && agent.leads_stage && agent.stage_title) {
+      return "Ведёт этап «" + String(agent.stage_title) + "»";
+    }
+    return "Работал по рекламации";
+  }
+
+  function foreignRowPreview(row) {
+    var lm = row && row.last_message;
+    if (lm && String(lm.text || "").trim()) {
+      var who = lm.from_agent ? String(row.agent_title || "Агент") : String(row.user_name || "Сотрудник");
+      return previewLine(who, lm.text);
+    }
+    return "Сообщений пока нет";
+  }
+
+  function dmChatEmptyHint() {
+    return {
+      title: "Сообщений пока нет",
+      sub: "Напишите агенту",
+    };
+  }
+
+  function dmInputHint() {
+    return "Переписку видите вы и администратор. Файлы прикладывайте в задачу Битрикс24.";
+  }
+
+  function foreignDmReadOnlyBanner() {
+    return "Переписка сотрудника с агентом. Только чтение.";
+  }
+
+  function isDmChatView(route, chat) {
+    if (route && route.kind !== "common") return true;
+    return Boolean(chat && chat.thread && chat.thread.kind === "dm");
+  }
+
+  function threadsFingerprint(threads) {
+    if (!threads) return "none";
+    var agents = threads.agents || [];
+    var foreign = threads.foreign_dms || [];
+    var a = agents
+      .map(function (row) {
+        var lm = row.last_message;
+        return (
+          String(row.code) +
+          ":" +
+          String(row.leads_stage) +
+          ":" +
+          String((lm && lm.text) || "").slice(0, 40) +
+          ":" +
+          String((lm && lm.created_at) || "")
+        );
+      })
+      .join(";");
+    var f = foreign
+      .map(function (row) {
+        var lm = row.last_message;
+        return (
+          String(row.thread_id) +
+          ":" +
+          String((lm && lm.text) || "").slice(0, 40) +
+          ":" +
+          String((lm && lm.created_at) || "")
+        );
+      })
+      .join(";");
+    return String(agents.length) + "/" + String(foreign.length) + "|" + a + "|" + f;
+  }
+
+  function dmChatMetaFingerprint(chat) {
+    if (!chat || !chat.thread) return "none";
+    var t = chat.thread;
+    return (
+      String(t.id) +
+      ":" +
+      String(t.agent_code || "") +
+      ":" +
+      String(Boolean(t.read_only)) +
+      ":" +
+      String(Boolean(chat.can_write)) +
+      ":" +
+      String(chat.cannot_write_reason || "")
+    );
+  }
+
   root.OrkChatsLogic = {
     mobileShellLayout: mobileShellLayout,
     readOnlyBanner: readOnlyBanner,
@@ -320,5 +451,18 @@
     copyKeyForMessage: copyKeyForMessage,
     copyKeyForFeedWork: copyKeyForFeedWork,
     resolveChatCopyText: resolveChatCopyText,
+    chatRouteKey: chatRouteKey,
+    draftStoreKey: draftStoreKey,
+    parseUrlChatRoute: parseUrlChatRoute,
+    chatApiQuery: chatApiQuery,
+    routeMatchesSelection: routeMatchesSelection,
+    agentRowPreview: agentRowPreview,
+    foreignRowPreview: foreignRowPreview,
+    dmChatEmptyHint: dmChatEmptyHint,
+    dmInputHint: dmInputHint,
+    foreignDmReadOnlyBanner: foreignDmReadOnlyBanner,
+    isDmChatView: isDmChatView,
+    threadsFingerprint: threadsFingerprint,
+    dmChatMetaFingerprint: dmChatMetaFingerprint,
   };
 })(typeof window !== "undefined" ? window : globalThis);

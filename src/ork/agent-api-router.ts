@@ -379,8 +379,19 @@ export function createOrkAgentApiRouter(): express.Router {
     const row = await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
     if (!row.rows[0]) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
     const afterRaw = typeof req.query.after_id === "string" ? Number(req.query.after_id) : 0;
-    const afterId = Number.isFinite(afterRaw) && afterRaw > 0 ? afterRaw : 0;
-    return { status: 200, body: { messages: await listClaimChatMessages(pool, row.rows[0].id, afterId) } };
+    const afterId = Number.isFinite(afterRaw) && afterRaw > 0 ? Math.floor(afterRaw) : 0;
+    const agentCode = typeof req.query.agent_code === "string" ? req.query.agent_code.trim() : "";
+    const threadRaw = typeof req.query.thread_id === "string" ? Number(req.query.thread_id) : null;
+    const threadId =
+      threadRaw != null && Number.isFinite(threadRaw) && threadRaw > 0 ? Math.floor(threadRaw) : null;
+    if (threadId != null && !agentCode) {
+      throw new OrkValidationError("Для чтения личной переписки укажите thread_id и agent_code.");
+    }
+    const scope = threadId != null && agentCode ? { agentCode, threadId } : undefined;
+    return {
+      status: 200,
+      body: { messages: await listClaimChatMessages(pool, row.rows[0].id, afterId, scope) },
+    };
   }));
 
   router.post("/claims/:taskId/chat", run("claims.chat.post", async (pool, req) => {
@@ -397,10 +408,18 @@ export function createOrkAgentApiRouter(): express.Router {
         : typeof replyRaw === "number"
           ? replyRaw
           : Number(String(replyRaw));
+    const threadRaw = body.thread_id;
+    const thread_id =
+      threadRaw === undefined || threadRaw === null
+        ? null
+        : typeof threadRaw === "number"
+          ? threadRaw
+          : Number(String(threadRaw));
     const r = await postClaimChatByAgent(pool, taskId, {
       text,
       agent_code: agentCode,
       reply_to: Number.isFinite(reply_to) && reply_to! > 0 ? reply_to! : null,
+      thread_id: Number.isFinite(thread_id) && thread_id! > 0 ? thread_id! : null,
     });
     return { status: 201, body: r };
   }));
