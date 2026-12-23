@@ -911,14 +911,16 @@
     min-height: 56px;
     padding: 6px 8px 6px 8px;
     max-width: 100%;
-    overflow: hidden;
+    overflow: visible;
+    position: relative;
+    z-index: 4;
   }
   .oc-top .oc-ava {
     display: none;
   }
   .oc-top .oc-tt {
     flex: 1 1 auto;
-    min-width: 120px;
+    min-width: 0;
     max-width: 42vw;
   }
   .oc-top-actions {
@@ -939,6 +941,20 @@
   }
   .oc-mw {
     flex: 0 0 auto;
+    z-index: 6;
+  }
+  .oc-shell.oc-menu-open .oc-mw .oc-menu {
+    position: fixed;
+    top: 8px;
+    right: 12px;
+    bottom: auto;
+    z-index: 200;
+  }
+  .oc-shell.oc-menu-open {
+    overflow: visible;
+  }
+  .oc-shell.oc-menu-open .oc-chat {
+    overflow: visible;
   }
   .oc-chat,
   .oc-log,

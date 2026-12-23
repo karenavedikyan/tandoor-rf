@@ -63,8 +63,12 @@
     membersPatchErr: "",
     candidatesErr: "",
     candidatesReady: false,
+    overlayEpoch: 0,
+    membersLoading: false,
+    membersLoadErr: "",
     focusAfterOverlay: "",
     membersFocusKey: "",
+    modalReturnFocusSel: "",
     routeWarn: "",
     modal: null,
     modalFp: "",
@@ -270,6 +274,30 @@
     });
   }
 
+  function focusMembersInSheet() {
+    requestAnimationFrame(function () {
+      var host = document.querySelector('[data-testid="oc-common-members-modal"]');
+      if (!host) return;
+      var key = st.membersFocusKey;
+      if (key) {
+        var t = host.querySelector(key);
+        if (t instanceof HTMLElement) {
+          t.focus();
+          return;
+        }
+      }
+      var close = host.querySelector("[data-oc-members-close]");
+      if (close instanceof HTMLElement) close.focus();
+    });
+  }
+
+  function focusModalSaveButton() {
+    requestAnimationFrame(function () {
+      var btn = document.querySelector("[data-oc-modal-save]");
+      if (btn instanceof HTMLElement) btn.focus();
+    });
+  }
+
   function focusAfterOverlayClose() {
     var sel = st.focusAfterOverlay;
     if (sel) {
@@ -280,11 +308,17 @@
         return;
       }
     }
-    if (st.modalReturnFocus instanceof HTMLElement && document.contains(st.modalReturnFocus)) {
-      st.modalReturnFocus.focus();
-    }
-    st.focusAfterOverlay = "";
-    st.modalReturnFocus = null;
+  }
+
+  function nextOverlayEpoch() {
+    st.overlayEpoch += 1;
+    return st.overlayEpoch;
+  }
+
+  function refreshOverlayIfCurrent(epoch) {
+    if (epoch !== st.overlayEpoch) return;
+    if (!st.modal && !st.membersSheet && !st.deleteDlg) return;
+    paintOverlays(true);
   }
 
   function commonMembersCount() {
@@ -538,7 +572,10 @@
   function syncLayout() {
     var layout = logic.mobileShellLayout(st.pane, wide());
     var el = document.getElementById("oc-shell");
-    if (el) el.className = layout.shellClass;
+    if (el) {
+      el.className = layout.shellClass;
+      el.classList.toggle("oc-menu-open", Boolean(st.menu));
+    }
     document.body.classList.toggle("oc-chat-mobile-full", layout.mobileFull);
     var hdr = document.querySelector(".ork-chats-page .clients-page-header");
     if (hdr) hdr.classList.toggle("clients-hidden", layout.mobileFull && st.pane === "chat");
@@ -549,6 +586,31 @@
     if (!sh) return;
     var top = sh.getBoundingClientRect().top + window.scrollY;
     sh.style.setProperty("--oc-top", Math.round(top) + "px");
+    positionHeaderMenu();
+  }
+
+  function positionHeaderMenu() {
+    var menu = document.querySelector("header.oc-top .oc-menu");
+    if (!(menu instanceof HTMLElement)) return;
+    if (wide() || !st.menu) {
+      menu.style.position = "";
+      menu.style.top = "";
+      menu.style.right = "";
+      menu.style.bottom = "";
+      menu.style.zIndex = "";
+      return;
+    }
+    var btn = document.querySelector("header.oc-top [data-oc-menu]");
+    if (!(btn instanceof HTMLElement)) return;
+    var r = btn.getBoundingClientRect();
+    var below = r.bottom + 4;
+    var menuH = menu.offsetHeight || 220;
+    var top = below + menuH > window.innerHeight - 8 ? Math.max(8, r.top - menuH - 4) : below;
+    menu.style.position = "fixed";
+    menu.style.top = Math.round(top) + "px";
+    menu.style.right = Math.round(Math.max(8, window.innerWidth - r.right)) + "px";
+    menu.style.bottom = "auto";
+    menu.style.zIndex = "200";
   }
 
   function claimPickLabel() {
@@ -1357,11 +1419,13 @@
         ? '<p class="oc-err" role="alert">' +
           esc(st.candidatesErr) +
           '</p><button type="button" class="primary" data-oc-retry-candidates="1">Повторить</button>'
-        : '<div class="oc-fg"><span>Агенты</span><div class="oc-cks" data-testid="oc-modal-agents">' +
-          agents +
-          '</div></div><div class="oc-fg"><span>Сотрудники</span><div class="oc-cks" data-testid="oc-modal-users">' +
-          users +
-          "</div></div>";
+        : !st.candidatesReady
+          ? '<p class="oc-note">Загрузка…</p>'
+          : '<div class="oc-fg"><span>Агенты</span><div class="oc-cks" data-testid="oc-modal-agents">' +
+            agents +
+            '</div></div><div class="oc-fg"><span>Сотрудники</span><div class="oc-cks" data-testid="oc-modal-users">' +
+            users +
+            "</div></div>";
     return (
       '<div class="oc-modal" data-oc-modal-shade="1" data-testid="oc-group-modal"><div class="oc-win" role="dialog" aria-modal="true" aria-labelledby="oc-modal-title" tabindex="-1" data-oc-modal-win="1">' +
       '<div class="oc-wh"><h3 id="oc-modal-title">' +
@@ -1382,7 +1446,7 @@
       '<div class="oc-acts"><button type="button" data-oc-modal-close="1"' +
       (st.modalBusy ? " disabled" : "") +
       '>Отмена</button><button type="button" class="primary" data-oc-modal-save="1"' +
-      (st.modalBusy || (st.candidatesErr && st.candidatesReady) ? " disabled" : "") +
+      (st.modalBusy || !st.candidatesReady || (st.candidatesErr && st.candidatesReady) ? " disabled" : "") +
       ">" +
       esc(modalSubmitLabel(m.mode)) +
       "</button></div></div></div>"
@@ -1512,6 +1576,12 @@
         ico("x") +
         "</button></div>" +
         '<div class="oc-win-body"><p class="oc-note">Агенты цепочки подключаются сами, когда рекламация переходит на их этап. Убрать можно только тех, кого добавили вручную.</p>' +
+        (st.membersLoadErr && !rows
+          ? '<p class="oc-err" role="alert">' +
+            esc(st.membersLoadErr) +
+            '</p><button type="button" class="primary" data-oc-retry-members-load="1">Повторить</button>'
+          : "") +
+        (st.membersLoading && !rows ? '<p class="oc-note">Загрузка…</p>' : "") +
         (st.membersPatchErr ? '<p class="oc-err" role="alert">' + esc(st.membersPatchErr) + "</p>" : "") +
         '<div class="oc-mem-rows">' +
         rows +
@@ -1605,7 +1675,10 @@
     var host = document.getElementById("oc-overlay-host");
     if (!host) return snap;
     var ti = host.querySelector("#oc-g-title");
-    if (ti instanceof HTMLInputElement) snap.title = ti.value;
+    if (ti instanceof HTMLInputElement) {
+      snap.title = ti.value;
+      snap.titleSel = [ti.selectionStart, ti.selectionEnd];
+    }
     host.querySelectorAll("[data-oc-pick-agent]").forEach(function (inp) {
       if (!(inp instanceof HTMLInputElement)) return;
       var code = inp.getAttribute("data-oc-pick-agent");
@@ -1636,11 +1709,24 @@
     st.modal.agents = snap.agents;
     st.modal.users = snap.users;
     var host = document.getElementById("oc-overlay-host");
-    if (!host || !snap.scroll) return;
-    var sa = host.querySelector('[data-testid="oc-modal-agents"]');
-    var su = host.querySelector('[data-testid="oc-modal-users"]');
-    if (sa instanceof HTMLElement) sa.scrollTop = snap.scroll.agents;
-    if (su instanceof HTMLElement) su.scrollTop = snap.scroll.users;
+    if (!host) return;
+    if (snap.scroll) {
+      var sa = host.querySelector('[data-testid="oc-modal-agents"]');
+      var su = host.querySelector('[data-testid="oc-modal-users"]');
+      if (sa instanceof HTMLElement) sa.scrollTop = snap.scroll.agents;
+      if (su instanceof HTMLElement) su.scrollTop = snap.scroll.users;
+    }
+    var ti2 = host.querySelector("#oc-g-title");
+    if (ti2 instanceof HTMLInputElement && snap.title != null) {
+      ti2.value = String(snap.title);
+      if (snap.titleSel && snap.titleSel.length === 2) {
+        try {
+          ti2.setSelectionRange(snap.titleSel[0], snap.titleSel[1]);
+        } catch (_e) {
+          /* ignore */
+        }
+      }
+    }
     if (snap.focusPick) {
       var fp = snap.focusPick;
       var tgt = null;
@@ -1650,6 +1736,8 @@
         tgt = host.querySelector('[data-oc-pick-user="' + fp.slice(2) + '"]');
       } else if (fp.indexOf("#") === 0) {
         tgt = host.querySelector(fp);
+      } else if (fp === "save") {
+        tgt = host.querySelector("[data-oc-modal-save]");
       }
       if (tgt instanceof HTMLElement) {
         try {
@@ -1730,7 +1818,32 @@
     }
   }
 
+  function rememberModalOpener(trigger) {
+    st.modalReturnFocus = trigger instanceof HTMLElement ? trigger : null;
+    st.modalReturnFocusSel = "";
+    if (!(trigger instanceof HTMLElement)) return;
+    var tid = trigger.getAttribute("data-testid");
+    if (tid) st.modalReturnFocusSel = '[data-testid="' + tid + '"]';
+    else if (trigger.matches("[data-oc-menu]")) st.modalReturnFocusSel = "header.oc-top [data-oc-menu]";
+    else if (trigger.hasAttribute("data-oc-open-common-members")) {
+      st.modalReturnFocusSel = '[data-testid="oc-common-members-btn"]';
+    }
+  }
+
+  function resolveModalOpener(fallback) {
+    var opener = fallback;
+    if (!(opener instanceof HTMLElement) || !document.contains(opener)) {
+      if (st.modalReturnFocusSel) {
+        var q = document.querySelector(st.modalReturnFocusSel);
+        if (q instanceof HTMLElement) opener = q;
+      }
+    }
+    return opener instanceof HTMLElement && document.contains(opener) ? opener : null;
+  }
+
   function closeModalUi() {
+    nextOverlayEpoch();
+    var opener = resolveModalOpener(st.modalReturnFocus);
     st.modal = null;
     st.modalErr = "";
     st.modalBusy = false;
@@ -1738,9 +1851,22 @@
     st.membersSheet = null;
     st.membersPatchErr = "";
     st.membersPatchBusy = false;
+    st.membersFocusKey = "";
     st.deleteDlg = null;
     paintOverlays(false);
-    focusAfterOverlayClose();
+    var focusOpener = resolveModalOpener(opener);
+    if (!st.focusAfterOverlay && focusOpener) {
+      requestAnimationFrame(function () {
+        requestAnimationFrame(function () {
+          focusOpener.focus();
+        });
+      });
+    } else {
+      focusAfterOverlayClose();
+    }
+    st.modalReturnFocus = null;
+    st.modalReturnFocusSel = "";
+    st.focusAfterOverlay = "";
   }
 
   function loadCandidates() {
@@ -1767,8 +1893,21 @@
       });
   }
 
+  function membersFocusAfterPatch(body) {
+    if (!body) return;
+    var addA = body.add_agent_codes;
+    var remA = body.remove_agent_codes;
+    var addU = body.add_user_ids;
+    var remU = body.remove_user_ids;
+    if (addA && addA.length === 1) st.membersFocusKey = '[data-oc-rm-common-agent="' + addA[0] + '"]';
+    else if (remA && remA.length === 1) st.membersFocusKey = '[data-oc-add-common-agent="' + remA[0] + '"]';
+    else if (addU && addU.length === 1) st.membersFocusKey = '[data-oc-rm-common-user="' + addU[0] + '"]';
+    else if (remU && remU.length === 1) st.membersFocusKey = '[data-oc-add-common-user="' + remU[0] + '"]';
+  }
+
   function patchCommonMembers(body) {
     if (!st.claimId || st.membersPatchBusy) return Promise.resolve();
+    membersFocusAfterPatch(body);
     st.membersPatchBusy = true;
     st.membersPatchErr = "";
     paintOverlays(true);
@@ -1784,41 +1923,56 @@
           st.membersPatchErr =
             api.extractErrorMessage(r.data, "") || (r.data && r.data.message) || "Не удалось изменить состав.";
           paintOverlays(true);
-          st.focusAfterOverlay = st.membersFocusKey || '[data-testid="oc-common-members-modal"]';
-          focusAfterOverlayClose();
+          focusMembersInSheet();
           return;
         }
         st.membersPatchErr = "";
         st.renderedCommonMembersFp = "";
-        return Promise.all([loadCommonMembers(), loadThreads(claimId)]).then(function () {
-          st.renderedCommonMembersFp = commonMembersFingerprint();
-          paintOverlays(true);
-          paintBackground();
-          st.focusAfterOverlay = st.membersFocusKey || '[data-testid="oc-common-members-modal"] [data-oc-members-close="1"]';
-          focusAfterOverlayClose();
-          if (st.route.kind === "common") return loadChat(0, claimId);
-        });
+        return loadCommonMembers()
+          .then(function () {
+            return loadThreads(claimId);
+          })
+          .then(function () {
+            st.renderedCommonMembersFp = commonMembersFingerprint();
+            paintOverlays(true);
+            paintBackground();
+            focusMembersInSheet();
+            if (st.route.kind === "common") return loadChat(0, claimId);
+          });
       })
       .catch(function () {
         st.membersPatchBusy = false;
         st.membersPatchErr = "Не удалось изменить состав.";
         paintOverlays(true);
+        focusMembersInSheet();
       });
   }
 
   function loadCommonMembers() {
     if (!st.claimId) return Promise.resolve();
+    st.membersLoading = true;
     return api
       .apiRequest("/api/ork/claims/" + encodeURIComponent(st.claimId) + "/chat/members")
       .then(function (r) {
-        if (r.response.ok && r.data) st.commonMembers = r.data;
-        else st.commonMembers = { agents: [], users: [], can_edit: false };
+        if (r.response.ok && r.data) {
+          st.commonMembers = r.data;
+          st.membersLoadErr = "";
+        } else {
+          st.membersLoadErr =
+            api.extractErrorMessage(r.data, "") || (r.data && r.data.message) || "Не удалось загрузить участников.";
+        }
+      })
+      .catch(function () {
+        st.membersLoadErr = "Не удалось загрузить участников.";
+      })
+      .then(function () {
+        st.membersLoading = false;
       });
   }
 
   function openCreateGroupModal(trigger) {
     if (!canWriteInClaim()) return;
-    st.modalReturnFocus = trigger instanceof HTMLElement ? trigger : null;
+    rememberModalOpener(trigger);
     st.modal = {
       mode: "create",
       title: "",
@@ -1828,9 +1982,10 @@
       lockedUsers: {},
     };
     st.modalErr = "";
+    var epoch = nextOverlayEpoch();
     paintOverlays(false);
     loadCandidates().then(function () {
-      paintOverlays(false);
+      refreshOverlayIfCurrent(epoch);
     });
   }
 
@@ -1839,7 +1994,7 @@
     var th = st.chat && st.chat.thread;
     var agent = (th && th.agent_code) || st.route.agent;
     var title = (th && th.agent_title) || agent;
-    st.modalReturnFocus = trigger instanceof HTMLElement ? trigger : null;
+    rememberModalOpener(trigger);
     var locked = {};
     if (agent) locked[agent] = true;
     var agents = {};
@@ -1855,16 +2010,17 @@
       lockedUsers: {},
     };
     st.modalErr = "";
+    var epoch = nextOverlayEpoch();
     paintOverlays(false);
     loadCandidates().then(function () {
-      paintOverlays(false);
+      refreshOverlayIfCurrent(epoch);
     });
   }
 
   function openEditGroupModal(trigger) {
     var th = st.chat && st.chat.thread;
     if (!th || !th.can_edit) return;
-    st.modalReturnFocus = trigger instanceof HTMLElement ? trigger : null;
+    rememberModalOpener(trigger);
     var lockedU = {};
     var pickA = {};
     var pickU = {};
@@ -1892,9 +2048,10 @@
       lockedUsers: lockedU,
     };
     st.modalErr = "";
+    var epoch = nextOverlayEpoch();
     paintOverlays(false);
     loadCandidates().then(function () {
-      paintOverlays(false);
+      refreshOverlayIfCurrent(epoch);
     });
   }
 
@@ -1975,7 +2132,10 @@
     }
     st.modalBusy = true;
     st.modalErr = "";
+    var busySnap = captureModalUi();
+    if (busySnap) busySnap.focusPick = "save";
     paintOverlays(true);
+    restoreModalUi(busySnap);
     var claimId = st.claimId;
     var req;
     if (m.mode === "edit") {
@@ -2018,6 +2178,7 @@
             (r.data && r.data.message) ||
             "Не удалось сохранить.";
           paintOverlays(true);
+          focusModalSaveButton();
           return;
         }
         var threadId = Number(r.data && r.data.thread_id);
@@ -2038,20 +2199,23 @@
         st.modalBusy = false;
         st.modalErr = "Не удалось сохранить.";
         paintOverlays(true);
+        focusModalSaveButton();
       });
   }
 
   function openMembersSheet(kind, trigger) {
-    st.modalReturnFocus = trigger instanceof HTMLElement ? trigger : null;
+    rememberModalOpener(trigger);
     st.membersPatchErr = "";
+    st.membersLoadErr = "";
     if (kind === "common") {
-      Promise.all([loadCommonMembers(), loadCandidates()]).then(function () {
-        st.membersSheet = { kind: "common" };
+      st.membersSheet = { kind: "common" };
+      var epoch = nextOverlayEpoch();
+      paintOverlays(false);
+      return Promise.all([loadCommonMembers(), loadCandidates()]).then(function () {
+        refreshOverlayIfCurrent(epoch);
         st.renderedCommonMembersFp = commonMembersFingerprint();
-        paintOverlays(false);
         paintBackground();
       });
-      return;
     }
     st.membersSheet = { kind: "group" };
     paintOverlays(false);
@@ -2384,7 +2548,6 @@
       return;
     }
     syncLayout();
-    shellEl.className = "oc-shell is-" + st.pane;
 
     var navFp = navFingerprint();
     if (navFp !== st.renderedNavFp) {
@@ -2444,6 +2607,7 @@
 
     if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: shellEl });
     fit();
+    positionHeaderMenu();
   }
 
   function loadPicker(q) {
@@ -2590,7 +2754,7 @@
       })
       .then(function () {
         if (seq !== st.chatLoadSeq) return;
-        return loadCommonMembers();
+        if (st.route.kind !== "common") return loadCommonMembers();
       })
       .then(function () {
         if (seq !== st.chatLoadSeq) return;
@@ -2634,7 +2798,7 @@
           return syncCommonSideQuiet(st.claimId);
         })
         .then(function () {
-          return loadCommonMembers();
+          if (st.route.kind !== "common") return loadCommonMembers();
         })
         .then(function () {
           st.renderedCommonMembersFp = commonMembersFingerprint();
@@ -2705,7 +2869,7 @@
       })
       .then(function () {
         if (tSeq !== st.threadsLoadSeq) return;
-        return loadCommonMembers();
+        if (st.route.kind !== "common") return loadCommonMembers();
       })
       .then(function () {
         if (tSeq !== st.threadsLoadSeq) return;
@@ -2729,7 +2893,7 @@
     var prevFp = feedFpFromChat();
     var prevThreadsFp = logic.threadsFingerprint(st.threads);
     var sidePromise = st.route.kind === "common" ? Promise.resolve() : syncCommonSideQuiet(claimId);
-    Promise.all([loadThreads(claimId), loadChat(after, claimId, st.route), sidePromise, loadCommonMembers()]).then(function () {
+    Promise.all([loadThreads(claimId), loadChat(after, claimId, st.route), sidePromise]).then(function () {
       if (seq !== st.chatLoadSeq || claimId !== st.claimId) return;
       var nextFp = feedFpFromChat();
       var msgChanged = nextFp !== prevFp;
@@ -2957,8 +3121,19 @@
       return;
     }
     if (t.closest("[data-oc-retry-candidates]")) {
+      var candEpoch = nextOverlayEpoch();
       loadCandidates().then(function () {
-        paintOverlays(true);
+        refreshOverlayIfCurrent(candEpoch);
+      });
+      return;
+    }
+    if (t.closest("[data-oc-retry-members-load]")) {
+      st.membersLoadErr = "";
+      var memEpoch = nextOverlayEpoch();
+      loadCommonMembers().then(function () {
+        refreshOverlayIfCurrent(memEpoch);
+        st.renderedCommonMembersFp = commonMembersFingerprint();
+        paintBackground();
       });
       return;
     }
@@ -3210,6 +3385,12 @@
         closeModalUi();
       }
       ev.preventDefault();
+      return;
+    }
+    if (st.menu) {
+      st.menu = false;
+      paintBackground();
+      ev.preventDefault();
     }
   }
   document.addEventListener("keydown", onDocKey);
@@ -3279,7 +3460,7 @@
         accessEl.classList.remove("clients-hidden");
         return;
       }
-      meUserId = String(r.data.user_id || r.data.id || "");
+      meUserId = String((r.data.user && r.data.user.id) || r.data.user_id || r.data.id || "");
       rootEl.classList.remove("clients-hidden");
       bootstrap().then(function () {
         if (!pollTimer) pollTimer = setInterval(poll, 12000);
