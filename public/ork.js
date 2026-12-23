@@ -2613,7 +2613,7 @@
   var claimAqUi = {
     choice: null,
     ownText: "",
-    remember: true,
+    remember: false,
     files: [],
     reassignOpen: false,
     assigneeQ: "",
@@ -3574,11 +3574,11 @@
     };
   }
 
-  function resetClaimAqUi(keepRemember) {
+  function resetClaimAqUi() {
     claimAqUi = {
       choice: null,
       ownText: "",
-      remember: keepRemember === false ? false : true,
+      remember: false,
       files: [],
       reassignOpen: false,
       assigneeQ: "",
@@ -5682,7 +5682,7 @@
               body: { user_id: uid },
             })
               .then(function () {
-                resetClaimAqUi(true);
+                resetClaimAqUi();
                 loadClaim();
               })
               .catch(function (err) {
@@ -5846,7 +5846,7 @@
             body: body,
           })
             .then(function () {
-              resetClaimAqUi(true);
+              resetClaimAqUi();
               loadClaim();
             })
             .catch(function (err) {
@@ -6706,7 +6706,7 @@
       claimNowMoreExpanded = false;
       claimNowTextExpanded = {};
       claimAgentWorkTextExpanded = {};
-      resetClaimAqUi(true);
+      resetClaimAqUi();
       claimAqAssigneesCache = null;
       claimDetailsExpanded = null;
       claimSectionOpen = {};

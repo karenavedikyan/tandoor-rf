@@ -113,6 +113,7 @@
 Сценарии: `ork-claim-intake-chat.FLOWS.md`.
 
 - `claim.created` дополнен: `title`, `description` (до 20000, `description_truncated`), `created_by`, `crm`, `attachments[]`, `intake`.
+- `GET /claims/:taskId` и `ork_claim_get` отдают `b24_task_description` — тот же текст задачи, что ушёл в `claim.created`.
 - `claim.updated_by_human`: `intake_changes[]` (`filled` | `no_data` | `file_added`), актуальный `intake`.
 - `claim.chat_message`: `message`, `history`, `intake.missing`, `agent_code`, `thread` (`{ id, kind: "common" | "dm" | "group", title? }`). В личной переписке `agent_code` — выбранный агент, `history` — до 10 **пользовательских** сообщений этой же переписки. В группе на одно сообщение человека уходит **несколько** событий (по одному на каждого действующего агента-участника), у каждого свой `agent_code` и свой `delivery_id`; `history` — до 10 предыдущих сообщений этой группы без служебных строк.
 - `claim.chat_joined`: при ручном добавлении агента в **общую** группу — одно событие на агента; `thread: { id, kind: "common" }`, `history` — до 10 последних **пользовательских** сообщений общей группы, `intake.missing`. Повторное добавление после снятия — новое событие и новый `delivery_id`. Для сотрудников события нет.

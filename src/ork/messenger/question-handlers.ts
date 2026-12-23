@@ -101,7 +101,7 @@ export async function handleOrkMaxQuestionCallback(
       actor: { ...actorStub, userId: actor.actorUserId, fullName: actor.actorLabel },
       optionKey: action,
       ownText: null,
-      remember: true,
+      remember: false,
       channel: "max",
     });
     await api.answerCallback({ callbackId: input.callbackId, notification: `Ответ принят: ${shortPersonName(actor.actorLabel)}` });
@@ -154,7 +154,7 @@ export async function handleOrkTelegramQuestionCallback(
       actor: { ...actorStub, userId: actor.actorUserId, fullName: actor.actorLabel },
       optionKey: action,
       ownText: null,
-      remember: true,
+      remember: false,
       channel: "telegram",
     });
     return { text: `Ответ принят: ${shortPersonName(actor.actorLabel)}` };
@@ -204,7 +204,7 @@ export async function handleOrkTelegramQuestionPendingAttachment(
       actor: actorStub,
       optionKey: "own",
       ownText: text || "См. вложение",
-      remember: true,
+      remember: false,
       channel: "telegram",
       files: [{ name: input.fileName || "file", mime: fetched.mimeType, content: fetched.buffer }],
     });
@@ -236,7 +236,7 @@ export async function handleOrkTelegramQuestionPendingText(
       actor: actorStub,
       optionKey: "own",
       ownText: text,
-      remember: true,
+      remember: false,
       channel: "telegram",
     });
     return "Ответ принят.";
@@ -293,7 +293,7 @@ export async function handleOrkMaxQuestionPendingAttachment(
       actor: actorStub,
       optionKey: "own",
       ownText: text || "См. вложение",
-      remember: true,
+      remember: false,
       channel: "max",
       files: [{ name: input.fileName || "file", mime: fetched.mimeType, content: fetched.buffer }],
     });
@@ -328,7 +328,7 @@ export async function handleOrkMaxQuestionPendingText(
       actor: actorStub,
       optionKey: "own",
       ownText: text,
-      remember: true,
+      remember: false,
       channel: "max",
     });
     return "Ответ принят.";

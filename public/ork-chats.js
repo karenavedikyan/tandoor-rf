@@ -407,7 +407,7 @@
 
   function qUiFor(id) {
     if (!st.qUi[id]) {
-      st.qUi[id] = { choice: "", ownText: "", remember: true, err: "", busy: false };
+      st.qUi[id] = { choice: "", ownText: "", remember: false, err: "", busy: false };
     }
     return st.qUi[id];
   }

@@ -5,6 +5,18 @@ import { listClaimAttachments } from "./claim-attachments";
 
 type Db = Pool | PoolClient;
 
+/** Full B24 task text as it was sent in claim.created; the card event keeps only a short copy. */
+export async function loadB24TaskDescription(db: Db, claimId: string): Promise<string> {
+  const r = await db.query<{ description: string | null }>(
+    `SELECT o.payload->>'description' AS description
+       FROM ork_claims c
+       JOIN ork_agent_webhook_outbox o ON o.delivery_id = 'b24-task:' || c.b24_task_id || ':created'
+      WHERE c.id = $1::uuid`,
+    [claimId],
+  );
+  return r.rows[0]?.description ?? "";
+}
+
 export async function loadClaimAgentIntakeBundle(db: Db, claimId: string) {
   const row = await db.query<{
     client_name: string;
@@ -33,6 +45,7 @@ export async function loadClaimAgentIntakeBundle(db: Db, claimId: string) {
     category: c.category,
     fields: c.fields,
     b24_task_title: c.b24_task_title,
+    b24_task_description: await loadB24TaskDescription(db, claimId),
     waiting_client: c.waiting_client,
     attachments: attachments.map((a) => ({
       id: a.id,
