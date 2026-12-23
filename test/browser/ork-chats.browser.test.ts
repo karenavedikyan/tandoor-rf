@@ -944,7 +944,10 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
     assert.ok(await page.locator(`[data-oc-foreign-thread="${threadAttr}"].is-sel`).count());
     const foreignTitle = await page.locator("[data-oc-foreign-thread] .oc-row-title--pair").first().innerText();
     assert.match(foreignTitle, /·/);
-    assert.match(await page.locator("header.oc-top .oc-sub").innerText(), /Руководитель|ОРК/);
+    const foreignSub = await page.locator("header.oc-top .oc-sub-line").allInnerTexts();
+    assert.equal(foreignSub.length, 2);
+    assert.match(foreignSub[0]!, /Руководитель|ОРК/);
+    assert.match(foreignSub[1]!, /^№.+ · /);
     const foreignListMobile = await fx.browser.newPage({
       viewport: { width: 375, height: 812 },
       extraHTTPHeaders: { Cookie: cookie },
@@ -968,6 +971,13 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
     assert.match(foreignTitleMetrics.text, /Руководитель/);
     assert.ok(foreignTitleMetrics.scrollWidth <= foreignTitleMetrics.clientWidth + 1);
     assert.ok(foreignTitleMetrics.clientHeight > foreignTitleMetrics.lineHeight * 1.2, "foreign title multi-line");
+    await foreignRowTitle.click();
+    await foreignListMobile.waitForSelector("header.oc-top .oc-sub-line", { timeout: 15_000 });
+    const headerClipped = await foreignListMobile
+      .locator("header.oc-top .oc-tt-title, header.oc-top .oc-sub-line")
+      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth + 1).length);
+    assert.equal(headerClipped, 0, "foreign header not clipped on 375");
+    await shot(foreignListMobile, "ork-chats-admin-foreign-open-375-light");
     await foreignListMobile.close();
     await shot(page, "ork-chats-admin-foreign-1366-light");
     const adminForeignDark = await fx.browser.newPage({
