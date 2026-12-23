@@ -52,6 +52,19 @@
     renderedNavFp: "",
     renderedRouteErr: "",
     claimSwitching: false,
+    viewerName: "",
+    viewerId: "",
+    modal: null,
+    modalFp: "",
+    membersSheet: null,
+    deleteDlg: null,
+    candidates: null,
+    commonMembers: null,
+    modalBusy: false,
+    modalErr: "",
+    modalReturnFocus: null,
+    orphanDraft: "",
+    orphanDraftKey: "",
   };
 
   function navFingerprint() {
@@ -62,8 +75,47 @@
     st.routeErr = "";
   }
 
+  function isGroupView() {
+    if (!st.route || st.route.kind !== "foreign") return false;
+    if (logic.isGroupThread(st.chat)) return true;
+    var tid = st.route.thread_id;
+    var groups = (st.threads && st.threads.groups) || [];
+    return groups.some(function (g) {
+      return Number(g.thread_id) === Number(tid);
+    });
+  }
+
   function isDmView() {
-    return Boolean(st.route && st.route.kind !== "common");
+    if (isGroupView()) return false;
+    return logic.isDmChatView(st.route, st.chat);
+  }
+
+  function isForeignDmView() {
+    return (
+      st.route.kind === "foreign" &&
+      st.chat &&
+      st.chat.thread &&
+      st.chat.thread.kind === "dm"
+    );
+  }
+
+  function claimCanWrite() {
+    if (st.chat && typeof st.chat.can_write === "boolean") return st.chat.can_write;
+    return false;
+  }
+
+  function ownsCurrentDm() {
+    return (
+      st.route.kind === "dm" &&
+      st.chat &&
+      st.chat.thread &&
+      st.chat.thread.kind === "dm" &&
+      !st.chat.thread.read_only
+    );
+  }
+
+  function modalOpen() {
+    return Boolean(st.modal || st.membersSheet || st.deleteDlg);
   }
 
   function saveDraftFromUi() {
@@ -83,7 +135,9 @@
   }
 
   function chatMetaFp() {
-    return isDmView() ? logic.dmChatMetaFingerprint(st.chat) : logic.chatMetaFingerprint(st.chat);
+    if (isGroupView()) return logic.groupChatMetaFingerprint(st.chat);
+    if (isDmView()) return logic.dmChatMetaFingerprint(st.chat);
+    return logic.chatMetaFingerprint(st.chat);
   }
 
   function chatWorkFeed() {
@@ -95,9 +149,10 @@
   }
 
   function feedFpFromChat() {
-    if (isDmView()) {
+    if (isGroupView() || isDmView()) {
       return (
-        "dm|" +
+        (isGroupView() ? "grp" : "dm") +
+        "|" +
         logic.chatRouteKey(st.route) +
         "|" +
         logic.messagesFingerprint((st.chat && st.chat.messages) || [])
@@ -348,6 +403,27 @@
     );
   }
 
+  function groupRowHtml(g) {
+    var at = (g.last_message && g.last_message.created_at) || null;
+    var prev = logic.groupRowPreview(g, st.viewerId);
+    var lm = g.last_message;
+    if (lm && !lm.from_agent && st.viewerName && lm.author_name === st.viewerName) {
+      prev = logic.previewLine("Вы", lm.text);
+    }
+    return rowHtml({
+      title: g.title || "Группа",
+      icon: "users",
+      prev: prev,
+      at: at,
+      active: logic.routeMatchesSelection(st.route, "foreign", null, g.thread_id),
+      dotOn: false,
+      attrs:
+        ' data-oc-thread="foreign" data-oc-group-thread="' +
+        esc(String(g.thread_id)) +
+        '" data-testid="oc-group-row"',
+    });
+  }
+
   function navHtml() {
     if (!st.claim && !st.loading) {
       return '<aside class="oc-nav"><div class="oc-scroll"><p class="oc-none">Рекламаций пока нет</p></div></aside>';
@@ -355,6 +431,16 @@
     var prev = lastPreviewFromChat();
     var agents = (st.threads && st.threads.agents) || [];
     var foreign = (st.threads && st.threads.foreign_dms) || [];
+    var groups = (st.threads && st.threads.groups) || [];
+    var myGroups = groups.filter(function (g) {
+      return g.is_member !== false;
+    });
+    var staffGroups = groups.filter(function (g) {
+      return g.is_member === false;
+    });
+    var groupsCount = 1 + groups.length;
+    var canWrite = claimCanWrite();
+
     var agentRows = agents
       .map(function (a) {
         var p = logic.agentRowPreview(a);
@@ -388,20 +474,60 @@
           attrs:
             ' data-oc-thread="foreign" data-oc-foreign-thread="' +
             esc(String(f.thread_id)) +
-            '"',
+            '" data-oc-foreign-dm="1"',
         });
       })
       .join("");
+
+    var agentsHead =
+      '<div class="oc-sec" data-testid="oc-agents-section"><h3>Агенты <span>' +
+      esc(String(agents.length)) +
+      "</span></h3>" +
+      (canWrite
+        ? '<button type="button" class="oc-plus" data-oc-open-common-members="1" data-testid="oc-agents-add">' +
+          ico("plus") +
+          "Добавить</button>"
+        : "") +
+      "</div>";
     var agentsBlock = agents.length
-      ? '<div class="oc-sec" data-testid="oc-agents-section"><h3>Агенты</h3></div><div class="oc-rows">' +
-        agentRows +
-        "</div>"
-      : "";
+      ? agentsHead + '<div class="oc-rows">' + agentRows + "</div>"
+      : canWrite
+        ? agentsHead + '<div class="oc-rows"></div>'
+        : "";
+
+    var groupRows =
+      rowHtml({
+        title: "Общая группа",
+        icon: "users",
+        prev: prev.text,
+        at: prev.at,
+        active: logic.routeMatchesSelection(st.route, "common", null, null),
+        dotOn: false,
+        attrs: ' data-oc-thread="common" data-testid="oc-common-row"',
+      }) + myGroups.map(groupRowHtml).join("");
+
+    var groupsHead =
+      '<div class="oc-sec" data-testid="oc-groups-section"><h3>Группы <span>' +
+      esc(String(groupsCount)) +
+      "</span></h3>" +
+      (canWrite
+        ? '<button type="button" class="oc-plus" data-oc-open-create-group="1" data-testid="oc-create-group">' +
+          ico("plus") +
+          "Создать</button>"
+        : "") +
+      "</div>";
+
     var foreignBlock = foreign.length
       ? '<div class="oc-sec" data-testid="oc-foreign-dms"><h3>Переписки сотрудников</h3></div><div class="oc-rows">' +
         foreignRows +
         "</div>"
       : "";
+    var staffBlock = staffGroups.length
+      ? '<div class="oc-sec" data-testid="oc-staff-groups"><h3>Группы сотрудников</h3></div><div class="oc-rows">' +
+        staffGroups.map(groupRowHtml).join("") +
+        "</div>"
+      : "";
+
     return (
       '<aside class="oc-nav"><div class="oc-scroll" id="oc-scroll">' +
       '<button type="button" class="oc-claim-pick" data-oc-open-picker="1">' +
@@ -410,18 +536,12 @@
       esc(claimPickLabel()) +
       "</span></button>" +
       agentsBlock +
-      '<div class="oc-sec"><h3>Группы</h3></div><div class="oc-rows">' +
-      rowHtml({
-        title: "Общая группа",
-        icon: "users",
-        prev: prev.text,
-        at: prev.at,
-        active: logic.routeMatchesSelection(st.route, "common", null, null),
-        dotOn: false,
-        attrs: ' data-oc-thread="common"',
-      }) +
+      groupsHead +
+      '<div class="oc-rows">' +
+      groupRows +
       "</div>" +
       foreignBlock +
+      staffBlock +
       "</div></aside>"
     );
   }
@@ -434,7 +554,28 @@
 
   function menuHtml() {
     if (!st.menu || !st.claim) return "";
-    var items =
+    var items = "";
+    var th = st.chat && st.chat.thread;
+    if (isGroupView() && th) {
+      if (th.can_edit) {
+        items +=
+          '<button type="button" role="menuitem" data-oc-edit-group="1">' +
+          ico("users") +
+          "Изменить состав</button>";
+      }
+      if (ownsCurrentDm() && claimCanWrite()) {
+        items +=
+          '<button type="button" role="menuitem" data-oc-convert-dm="1">' +
+          ico("user-plus") +
+          "Добавить участника</button>";
+      }
+    } else if (ownsCurrentDm() && claimCanWrite()) {
+      items +=
+        '<button type="button" role="menuitem" data-oc-convert-dm="1">' +
+        ico("user-plus") +
+        "Добавить участника</button>";
+    }
+    items +=
       '<button type="button" role="menuitem" data-oc-open-claim="1">' +
       ico("external-link") +
       "Открыть рекламацию</button>";
@@ -443,6 +584,12 @@
         '<button type="button" role="menuitem" data-oc-b24="1">' +
         ico("paperclip") +
         "Файлы в задаче Битрикс24</button>";
+    }
+    if (isGroupView() && th && th.can_delete) {
+      items +=
+        '<button type="button" role="menuitem" data-oc-delete-group="1">' +
+        ico("trash-2") +
+        "Удалить группу</button>";
     }
     return '<div class="oc-menu" role="menu">' + items + "</div>";
   }
@@ -486,9 +633,13 @@
   }
 
   function chatHeaderTitle() {
+    if (isGroupView()) {
+      var gt = st.chat && st.chat.thread && st.chat.thread.title;
+      return gt || "Группа";
+    }
     if (!isDmView()) return "Общая группа";
     var th = st.chat && st.chat.thread;
-    if (st.route.kind === "foreign" && th) {
+    if (isForeignDmView() && th) {
       return (th.agent_title || th.agent_code || "Агент");
     }
     return (th && th.agent_title) || "Агент";
@@ -496,9 +647,20 @@
 
   function chatHeaderSubLine() {
     if (!st.claim) return "";
-    if (st.route.kind === "foreign") {
+    if (isGroupView()) {
       var th = st.chat && st.chat.thread;
-      var who = (th && th.user_name) || "Сотрудник";
+      var mem = logic.groupMembersLine((th && th.members) || [], 72);
+      return (
+        "№" +
+        st.claim.claim_no +
+        " · " +
+        (st.claim.client_name || "клиент") +
+        (mem ? " · " + mem : "")
+      );
+    }
+    if (isForeignDmView()) {
+      var thf = st.chat && st.chat.thread;
+      var who = (thf && thf.user_name) || "Сотрудник";
       return who + " · №" + st.claim.claim_no + " · " + (st.claim.client_name || "клиент");
     }
     if (isDmView()) return dmHeaderSub();
@@ -506,11 +668,35 @@
   }
 
   function chatHeaderIcon() {
+    if (isGroupView()) return "users";
     return isDmView() ? "bot" : "users";
+  }
+
+  function chatHeaderActions() {
+    var bits = "";
+    if (isGroupView()) {
+      var th = st.chat && st.chat.thread;
+      var n = (th && th.members && th.members.length) || 0;
+      bits +=
+        '<button type="button" class="oc-hbtn" data-oc-group-members="1" data-testid="oc-group-members-btn">' +
+        "Участники " +
+        esc(String(n)) +
+        "</button>";
+    }
+    if (!isGroupView() && !isDmView() && claimCanWrite()) {
+      bits +=
+        '<button type="button" class="oc-hbtn" data-oc-open-common-members="1" data-testid="oc-common-members-btn">Участники</button>';
+    }
+    if (ownsCurrentDm() && claimCanWrite()) {
+      bits +=
+        '<button type="button" class="oc-hbtn" data-oc-convert-dm="1" data-testid="oc-dm-add-btn">Добавить</button>';
+    }
+    return bits;
   }
 
   function chatHeaderHtml() {
     var dm = isDmView();
+    var sub = isGroupView() || dm || isForeignDmView() ? chatHeaderSubLine() : headerSub();
     return (
       '<header class="oc-top">' +
       '<button type="button" class="oc-ib oc-back" data-oc-back="1" aria-label="Назад">' +
@@ -519,12 +705,14 @@
       '<span class="oc-ava">' +
       ico(chatHeaderIcon()) +
       "</span>" +
-      '<div class="oc-tt"><strong>' +
+      '<div class="oc-tt"><strong class="oc-tt-title">' +
       esc(chatHeaderTitle()) +
       '</strong><span class="oc-sub">' +
-      esc(dm || st.route.kind === "foreign" ? chatHeaderSubLine() : headerSub()) +
+      esc(sub) +
       "</span></div>" +
-      '<div class="oc-mw"><button type="button" class="oc-ib" data-oc-menu="1" aria-label="Меню" aria-expanded="' +
+      '<div class="oc-top-actions">' +
+      chatHeaderActions() +
+      '</div><div class="oc-mw"><button type="button" class="oc-ib" data-oc-menu="1" aria-label="Меню" aria-expanded="' +
       (st.menu ? "true" : "false") +
       '">' +
       ico("ellipsis") +
@@ -608,17 +796,31 @@
     );
   }
 
+  function groupSystemHtml(m) {
+    return (
+      '<div class="oc-sys oc-sys-group" data-testid="oc-group-system" data-msg-id="' +
+      esc(String(m.id)) +
+      '"><span class="oc-sys-text">' +
+      esc(m.text) +
+      '</span><span class="oc-sys-time">' +
+      esc(formatTime(m.created_at)) +
+      "</span></div>"
+    );
+  }
+
   function msgHtml(m) {
+    if (isGroupView() && m.message_kind === "system") return groupSystemHtml(m);
     var mine = Boolean(m.mine);
     var isAgent = m.author_kind === "agent";
     var icon = isAgent ? "bot" : "user";
+    var showWho = isGroupView() ? !mine : !mine;
     var who =
-      !mine && !isAgent
+      showWho && !isAgent
         ? '<span class="oc-from">' +
           esc(m.author_name || "Сотрудник") +
-          (m.author_role_label ? " · " + esc(m.author_role_label) : "") +
+          (m.author_role_label && !isGroupView() ? " · " + esc(m.author_role_label) : "") +
           "</span>"
-        : !mine && isAgent
+        : showWho && isAgent
           ? '<span class="oc-from">' + esc(m.author_name || "Агент") + "</span>"
           : "";
     return (
@@ -642,6 +844,21 @@
 
   function chatLogHtml() {
     var msgs = (st.chat && st.chat.messages) || [];
+    if (isGroupView()) {
+      if (!msgs.length) {
+        var gHint = logic.groupChatEmptyHint();
+        return (
+          '<div class="oc-blank" data-testid="oc-group-empty">' +
+          ico("users") +
+          "<strong>" +
+          esc(gHint.title) +
+          "</strong><span>" +
+          esc(gHint.sub) +
+          "</span></div>"
+        );
+      }
+      return msgs.map(msgHtml).join("");
+    }
     if (isDmView()) {
       if (!msgs.length) {
         var dmHint = logic.dmChatEmptyHint();
@@ -686,6 +903,7 @@
   }
 
   function inputHint() {
+    if (isGroupView()) return logic.groupInputHint();
     if (isDmView()) return logic.dmInputHint();
     var agent = (st.chat && st.chat.responder && st.chat.responder.title) || "агент этапа";
     return "Сообщение увидят все участники. Отвечает " + agent + ". Файлы прикладывайте в задачу Битрикс24.";
@@ -693,7 +911,8 @@
 
   function readOnlyBannerText() {
     var th = st.chat && st.chat.thread;
-    if (st.route.kind === "foreign" || (th && th.read_only)) {
+    if (isGroupView() && th && th.read_only) return logic.groupReadOnlyBanner();
+    if (isForeignDmView() || (th && th.read_only && !isGroupView())) {
       return logic.foreignDmReadOnlyBanner();
     }
     return logic.readOnlyBanner(st.chat && st.chat.cannot_write_reason);
@@ -707,6 +926,18 @@
 
   function footHtml() {
     if (!st.claim) return "";
+    if (st.orphanDraft) {
+      return (
+        '<div class="oc-foot-wrap" data-testid="oc-orphan-draft">' +
+        footErrHtml() +
+        '<p class="oc-hint">Группа недоступна. Текст сохранён — скопируйте, если нужно.</p>' +
+        '<div class="oc-orphan"><textarea readonly rows="2">' +
+        esc(st.orphanDraft) +
+        '</textarea><button type="button" class="oc-copy-orphan" data-oc-copy-orphan="1" aria-label="Копировать">' +
+        ico("copy") +
+        "Копировать</button></div></div>"
+      );
+    }
     var mode = footModeNow();
     if (mode.indexOf("ro:") === 0) {
       return (
@@ -722,7 +953,9 @@
       footErrHtml() +
       '<p class="oc-hint">' +
       esc(inputHint()) +
-      '</p><form class="oc-form" data-oc-send="1"><textarea id="oc-in" rows="1" maxlength="4000" placeholder="Сообщение…">' +
+      '</p><form class="oc-form" data-oc-send="1"><textarea id="oc-in" rows="1" maxlength="4000" placeholder="' +
+      esc(isGroupView() ? "Сообщение группе" : "Сообщение…") +
+      '">' +
       esc(st.draft) +
       '</textarea><button type="button" class="oc-send" data-oc-do-send="1" aria-label="Отправить"' +
       (st.sending || !st.draft.trim() ? " disabled" : "") +
@@ -740,12 +973,16 @@
         "<strong>Рекламаций пока нет</strong></div></div></section>"
       );
     }
+    var testId = "oc-common-chat";
+    if (isGroupView()) testId = "oc-group-chat";
+    else if (isDmView()) testId = "oc-dm-chat";
     return (
       '<section class="oc-chat' +
       (chatHasFeedFilter() ? " has-feed-filter" : "") +
       (isDmView() ? " is-dm" : "") +
+      (isGroupView() ? " is-group" : "") +
       '" data-testid="' +
-      (isDmView() ? "oc-dm-chat" : "oc-common-chat") +
+      testId +
       '">' +
       chatHeaderHtml() +
       feedFilterHtml() +
@@ -792,6 +1029,659 @@
       pickerBodyHtml() +
       "</div></div></div>"
     );
+  }
+
+  function candidateAgentRow(a, state) {
+    var locked = Boolean(state.locked);
+    var on = Boolean(state.checked);
+    var badge = logic.agentBadgeLabel(a);
+    return (
+      '<label class="oc-ck' +
+      (on ? " on" : "") +
+      (locked ? " is-lock" : "") +
+      '"><input type="checkbox"' +
+      (on ? " checked" : "") +
+      (locked ? " disabled" : "") +
+      ' data-oc-pick-agent="' +
+      esc(a.code) +
+      '" /><span class="oc-ava oc-ava-sm">' +
+      ico("bot") +
+      '</span><span class="oc-ckn"><strong>' +
+      esc(a.title || a.code) +
+      "</strong>" +
+      (badge ? '<span class="oc-tag">' + esc(badge) + "</span>" : "") +
+      (state.note ? '<span class="oc-tag oc-tag-dim">' + esc(state.note) + "</span>" : "") +
+      '</span><span class="oc-box" aria-hidden="true">' +
+      (locked ? ico("lock") : ico("check")) +
+      "</span></label>"
+    );
+  }
+
+  function candidateUserRow(u, state) {
+    var locked = Boolean(state.locked);
+    var on = Boolean(state.checked);
+    var badge = logic.userBadgeLabel(u);
+    return (
+      '<label class="oc-ck' +
+      (on ? " on" : "") +
+      (locked ? " is-lock" : "") +
+      '"><input type="checkbox"' +
+      (on ? " checked" : "") +
+      (locked ? " disabled" : "") +
+      ' data-oc-pick-user="' +
+      esc(u.user_id) +
+      '" /><span class="oc-ava oc-ava-sm">' +
+      ico("user") +
+      '</span><span class="oc-ckn"><strong>' +
+      esc(u.full_name) +
+      "</strong>" +
+      (badge ? '<span class="oc-tag">' + esc(badge) + "</span>" : "") +
+      '</span><span class="oc-box" aria-hidden="true">' +
+      (locked ? ico("lock") : ico("check")) +
+      "</span></label>"
+    );
+  }
+
+  function modalIntro(mode) {
+    if (mode === "edit") return "Кого добавите, тот увидит всю историю группы.";
+    if (mode === "convert") {
+      var title = (st.modal && st.modal.agentTitle) || "агентом";
+      return "Переписка с агентом «" + title + "» станет группой. Все, кого добавите, увидят историю.";
+    }
+    var no = (st.claim && st.claim.claim_no) || "—";
+    return "Группа внутри рекламации №" + no + ". Отметьте, с кем обсудить: агентов и сотрудников.";
+  }
+
+  function modalSubmitLabel(mode) {
+    if (mode === "convert") return "Добавить";
+    if (mode === "edit") return "Сохранить";
+    return "Создать";
+  }
+
+  function modalHtml() {
+    var m = st.modal;
+    if (!m) return "";
+    var cands = st.candidates || { agents: [], users: [] };
+    var agents = (cands.agents || [])
+      .map(function (a) {
+        var locked = m.lockedAgents && m.lockedAgents[a.code];
+        var checked = locked || (m.agents && m.agents[a.code]);
+        var note = m.mode === "convert" && a.code === m.fromAgent ? "эта переписка" : "";
+        return candidateAgentRow(a, { locked: locked, checked: checked, note: note });
+      })
+      .join("");
+    var users = (cands.users || [])
+      .map(function (u) {
+        var locked = m.lockedUsers && m.lockedUsers[u.user_id];
+        var checked = locked || (m.users && m.users[u.user_id]);
+        return candidateUserRow(u, { locked: locked, checked: checked });
+      })
+      .join("");
+    return (
+      '<div class="oc-modal" data-oc-modal-shade="1" data-testid="oc-group-modal"><div class="oc-win" role="dialog" aria-modal="true" aria-labelledby="oc-modal-title" tabindex="-1" data-oc-modal-win="1">' +
+      '<div class="oc-wh"><h3 id="oc-modal-title">' +
+      esc(m.mode === "edit" ? "Состав группы" : m.mode === "convert" ? "Добавить в переписку" : "Новая группа") +
+      '</h3><button type="button" class="oc-ib" data-oc-modal-close="1" aria-label="Закрыть">' +
+      ico("x") +
+      "</button></div>" +
+      '<p class="oc-note">' +
+      esc(modalIntro(m.mode)) +
+      "</p>" +
+      '<div class="oc-f" data-oc-modal-form="1">' +
+      (m.mode !== "convert"
+        ? '<label class="oc-fg"><span>Название (можно не писать)</span><input id="oc-g-title" type="text" maxlength="40" value="' +
+          esc(m.title || "") +
+          '" placeholder="Например: Эксперт и склад" /></label>'
+        : "") +
+      '<div class="oc-fg"><span>Агенты</span><div class="oc-cks" data-testid="oc-modal-agents">' +
+      agents +
+      '</div></div><div class="oc-fg"><span>Сотрудники</span><div class="oc-cks" data-testid="oc-modal-users">' +
+      users +
+      "</div></div>" +
+      (st.modalErr ? '<p class="oc-err" role="alert">' + esc(st.modalErr) + "</p>" : "") +
+      '<div class="oc-acts"><button type="button" data-oc-modal-close="1">Отмена</button><button type="button" class="primary" data-oc-modal-save="1"' +
+      (st.modalBusy ? " disabled" : "") +
+      ">" +
+      esc(modalSubmitLabel(m.mode)) +
+      "</button></div></div></div></div>"
+    );
+  }
+
+  function membersSheetHtml() {
+    var sheet = st.membersSheet;
+    if (!sheet) return "";
+    if (sheet.kind === "common") {
+      var cm = st.commonMembers || { agents: [], users: [], can_edit: false };
+      var rows =
+        (cm.agents || [])
+          .map(function (a) {
+            var lock = !a.removable;
+            return (
+              '<div class="oc-mem"><span class="oc-ava oc-ava-sm">' +
+              ico("bot") +
+              '</span><span class="oc-mem-t"><strong>' +
+              esc(a.title) +
+              "</strong>" +
+              (a.leads_stage ? '<span class="oc-tag">ведёт этап</span>' : "") +
+              (lock ? '<span class="oc-tag">авто</span>' : "") +
+              "</span>" +
+              (cm.can_edit && a.removable
+                ? '<button type="button" class="oc-mem-rm" data-oc-rm-common-agent="' +
+                  esc(a.code) +
+                  '">Убрать</button>'
+                : lock
+                  ? '<span class="oc-lock" aria-hidden="true">' +
+                    ico("lock") +
+                    "</span>"
+                  : "") +
+              "</div>"
+            );
+          })
+          .join("") +
+        (cm.users || [])
+          .map(function (u) {
+            var lock = !u.removable;
+            return (
+              '<div class="oc-mem"><span class="oc-ava oc-ava-sm">' +
+              ico("user") +
+              '</span><span class="oc-mem-t"><strong>' +
+              esc(u.full_name) +
+              '</strong><span class="oc-tag">' +
+              esc(u.role_label || "") +
+              "</span>" +
+              (lock ? '<span class="oc-tag">авто</span>' : "") +
+              "</span>" +
+              (cm.can_edit && u.removable
+                ? '<button type="button" class="oc-mem-rm" data-oc-rm-common-user="' +
+                  esc(u.user_id) +
+                  '">Убрать</button>'
+                : lock
+                  ? '<span class="oc-lock" aria-hidden="true">' +
+                    ico("lock") +
+                    "</span>"
+                  : "") +
+              "</div>"
+            );
+          })
+          .join("");
+      var existing = {};
+      (cm.agents || []).forEach(function (a) {
+        existing[a.code] = true;
+      });
+      var addAgents = (st.candidates && st.candidates.agents) || [];
+      var addBlock =
+        cm.can_edit && addAgents.length
+          ? '<div class="oc-fg"><span>Добавить агента</span><div class="oc-add-agents">' +
+            addAgents
+              .filter(function (a) {
+                return !existing[a.code];
+              })
+              .map(function (a) {
+                return (
+                  '<button type="button" class="oc-plus" data-oc-add-common-agent="' +
+                  esc(a.code) +
+                  '">' +
+                  ico("plus") +
+                  esc(a.title || a.code) +
+                  "</button>"
+                );
+              })
+              .join("") +
+            "</div></div>"
+          : "";
+      return (
+        '<div class="oc-modal" data-oc-modal-shade="1" data-testid="oc-common-members-modal"><div class="oc-win" role="dialog" aria-modal="true" tabindex="-1" data-oc-modal-win="1">' +
+        '<div class="oc-wh"><h3>Участники рекламации</h3><button type="button" class="oc-ib" data-oc-members-close="1" aria-label="Закрыть">' +
+        ico("x") +
+        "</button></div>" +
+        '<p class="oc-note">Агенты цепочки подключаются сами, когда рекламация переходит на их этап. Убрать можно только тех, кого добавили вручную.</p>' +
+        '<div class="oc-mem-list">' +
+        rows +
+        "</div>" +
+        addBlock +
+        '<div class="oc-acts">' +
+        (cm.can_edit
+          ? '<button type="button" class="primary" data-oc-members-close="1">Закрыть</button>'
+          : '<button type="button" class="primary" data-oc-members-close="1">Закрыть</button>') +
+        "</div></div></div>"
+      );
+    }
+    var th = st.chat && st.chat.thread;
+    var mems = (th && th.members) || [];
+    var body = mems
+      .map(function (m) {
+        var icon = m.kind === "agent" ? "bot" : "user";
+        return (
+          '<div class="oc-mem"><span class="oc-ava oc-ava-sm">' +
+          ico(icon) +
+          '</span><span class="oc-mem-t"><strong>' +
+          esc(m.title) +
+          "</strong>" +
+          (m.is_creator ? '<span class="oc-tag">создатель</span>' : "") +
+          "</span></div>"
+        );
+      })
+      .join("");
+    return (
+      '<div class="oc-modal" data-oc-modal-shade="1" data-testid="oc-group-members-modal"><div class="oc-win" role="dialog" aria-modal="true" tabindex="-1" data-oc-modal-win="1">' +
+      '<div class="oc-wh"><h3>Состав группы</h3><button type="button" class="oc-ib" data-oc-members-close="1" aria-label="Закрыть">' +
+      ico("x") +
+      "</button></div>" +
+      '<div class="oc-mem-list">' +
+      body +
+      '</div><div class="oc-acts"><button type="button" class="primary" data-oc-members-close="1">Закрыть</button></div></div></div>'
+    );
+  }
+
+  function deleteDialogHtml() {
+    var d = st.deleteDlg;
+    if (!d) return "";
+    return (
+      '<div class="oc-modal" data-oc-modal-shade="1" data-testid="oc-delete-group-modal"><div class="oc-win" role="dialog" aria-modal="true" tabindex="-1" data-oc-modal-win="1">' +
+      '<div class="oc-wh"><h3>Удалить группу «' +
+      esc(d.title) +
+      '»?</h3></div>' +
+      '<p class="oc-note">Переписка этой группы исчезнет. Общая группа и личные переписки с агентами останутся.</p>' +
+      (st.modalErr ? '<p class="oc-err" role="alert">' + esc(st.modalErr) + "</p>" : "") +
+      '<div class="oc-acts"><button type="button" data-oc-delete-cancel="1">Отмена</button><button type="button" class="oc-danger" data-oc-delete-yes="1"' +
+      (st.modalBusy ? " disabled" : "") +
+      ">Удалить</button></div></div></div>"
+    );
+  }
+
+  function overlaysHtml() {
+    return pickerHtml() + modalHtml() + membersSheetHtml() + deleteDialogHtml();
+  }
+
+  function modalFingerprint() {
+    var m = st.modal;
+    if (!m) return "";
+    return (
+      m.mode +
+      "|" +
+      String(m.threadId || "") +
+      "|" +
+      String(m.title || "") +
+      "|" +
+      Object.keys(m.agents || {})
+        .sort()
+        .join(",") +
+      "|" +
+      Object.keys(m.users || {})
+        .sort()
+        .join(",") +
+      "|" +
+      String(st.modalBusy) +
+      "|" +
+      st.modalErr
+    );
+  }
+
+  function captureModalUi() {
+    var snap = { title: "", agents: {}, users: {}, focus: null };
+    var m = st.modal;
+    if (!m) return snap;
+    snap.title = m.title;
+    snap.agents = Object.assign({}, m.agents);
+    snap.users = Object.assign({}, m.users);
+    var host = document.getElementById("oc-overlay-host");
+    if (!host) return snap;
+    var ti = host.querySelector("#oc-g-title");
+    if (ti instanceof HTMLInputElement) snap.title = ti.value;
+    host.querySelectorAll("[data-oc-pick-agent]").forEach(function (inp) {
+      if (!(inp instanceof HTMLInputElement)) return;
+      var code = inp.getAttribute("data-oc-pick-agent");
+      if (code && !inp.disabled) snap.agents[code] = inp.checked;
+    });
+    host.querySelectorAll("[data-oc-pick-user]").forEach(function (inp) {
+      if (!(inp instanceof HTMLInputElement)) return;
+      var uid = inp.getAttribute("data-oc-pick-user");
+      if (uid && !inp.disabled) snap.users[uid] = inp.checked;
+    });
+    if (m) {
+      m.agents = snap.agents;
+      m.users = snap.users;
+      m.title = snap.title;
+    }
+  }
+
+  function restoreModalUi(snap) {
+    if (!st.modal || !snap) return;
+    st.modal.title = snap.title;
+    st.modal.agents = snap.agents;
+    st.modal.users = snap.users;
+  }
+
+  function paintOverlays(preserveFocus) {
+    var host = document.getElementById("oc-overlay-host");
+    if (!host) {
+      host = document.createElement("div");
+      host.id = "oc-overlay-host";
+      rootEl.appendChild(host);
+    }
+    var snap = preserveFocus ? captureModalUi() : null;
+    var active = document.activeElement;
+    host.innerHTML = overlaysHtml();
+    st.modalFp = modalFingerprint();
+    if (snap) restoreModalUi(snap);
+    if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: host });
+    var win = host.querySelector("[data-oc-modal-win]");
+    if (win instanceof HTMLElement && (st.modal || st.membersSheet || st.deleteDlg) && !preserveFocus) {
+      win.focus();
+    } else if (preserveFocus && active instanceof HTMLElement && host.contains(active)) {
+      active.focus();
+    }
+  }
+
+  function closeModalUi() {
+    st.modal = null;
+    st.modalErr = "";
+    st.modalBusy = false;
+    st.modalFp = "";
+    st.membersSheet = null;
+    st.deleteDlg = null;
+    paintOverlays(false);
+    if (st.modalReturnFocus instanceof HTMLElement) {
+      st.modalReturnFocus.focus();
+      st.modalReturnFocus = null;
+    }
+  }
+
+  function loadCandidates() {
+    if (!st.claimId) return Promise.resolve();
+    return api.apiRequest("/api/ork/claims/" + encodeURIComponent(st.claimId) + "/chat/candidates").then(function (r) {
+      if (r.response.ok && r.data) st.candidates = r.data;
+      else st.candidates = { agents: [], users: [] };
+    });
+  }
+
+  function loadCommonMembers() {
+    if (!st.claimId) return Promise.resolve();
+    return api
+      .apiRequest("/api/ork/claims/" + encodeURIComponent(st.claimId) + "/chat/members")
+      .then(function (r) {
+        if (r.response.ok && r.data) st.commonMembers = r.data;
+        else st.commonMembers = { agents: [], users: [], can_edit: false };
+      });
+  }
+
+  function openCreateGroupModal(trigger) {
+    if (!claimCanWrite()) return;
+    st.modalReturnFocus = trigger instanceof HTMLElement ? trigger : null;
+    st.modal = {
+      mode: "create",
+      title: "",
+      agents: {},
+      users: {},
+      lockedAgents: {},
+      lockedUsers: {},
+    };
+    st.modalErr = "";
+    loadCandidates().then(function () {
+      paintOverlays(false);
+    });
+  }
+
+  function openConvertModal(trigger) {
+    if (!ownsCurrentDm()) return;
+    var th = st.chat && st.chat.thread;
+    var agent = (th && th.agent_code) || st.route.agent;
+    var title = (th && th.agent_title) || agent;
+    st.modalReturnFocus = trigger instanceof HTMLElement ? trigger : null;
+    var locked = {};
+    if (agent) locked[agent] = true;
+    var agents = {};
+    if (agent) agents[agent] = true;
+    st.modal = {
+      mode: "convert",
+      fromAgent: agent,
+      agentTitle: title,
+      title: "",
+      agents: agents,
+      users: {},
+      lockedAgents: locked,
+      lockedUsers: {},
+    };
+    st.modalErr = "";
+    loadCandidates().then(function () {
+      paintOverlays(false);
+    });
+  }
+
+  function openEditGroupModal(trigger) {
+    var th = st.chat && st.chat.thread;
+    if (!th || !th.can_edit) return;
+    st.modalReturnFocus = trigger instanceof HTMLElement ? trigger : null;
+    var lockedU = {};
+    var pickA = {};
+    var pickU = {};
+    var initialA = {};
+    var initialU = {};
+    (th.members || []).forEach(function (m) {
+      if (m.kind === "agent") {
+        pickA[m.code] = true;
+        initialA[m.code] = true;
+      } else if (m.kind === "human") {
+        pickU[m.user_id] = true;
+        initialU[m.user_id] = true;
+        if (m.is_creator) lockedU[m.user_id] = true;
+      }
+    });
+    st.modal = {
+      mode: "edit",
+      threadId: th.id,
+      title: th.title || "",
+      agents: pickA,
+      users: pickU,
+      initialAgents: initialA,
+      initialUsers: initialU,
+      lockedAgents: {},
+      lockedUsers: lockedU,
+    };
+    st.modalErr = "";
+    loadCandidates().then(function () {
+      paintOverlays(false);
+    });
+  }
+
+  function collectModalSelection() {
+    captureModalUi();
+    var m = st.modal;
+    if (!m) return { agent_codes: [], user_ids: [], title: "" };
+    if (m.mode === "edit") {
+      var addA = [];
+      var remA = [];
+      var addU = [];
+      var remU = [];
+      var initA = m.initialAgents || {};
+      var initU = m.initialUsers || {};
+      Object.keys(m.agents || {}).forEach(function (k) {
+        var on = Boolean(m.agents[k]);
+        if (on && !initA[k]) addA.push(k);
+        if (!on && initA[k]) remA.push(k);
+      });
+      Object.keys(m.users || {}).forEach(function (k) {
+        if (m.lockedUsers && m.lockedUsers[k]) return;
+        var on = Boolean(m.users[k]);
+        if (on && !initU[k]) addU.push(k);
+        if (!on && initU[k]) remU.push(k);
+      });
+      Object.keys(initU).forEach(function (k) {
+        if (m.lockedUsers && m.lockedUsers[k] && !m.users[k]) m.users[k] = true;
+      });
+      return {
+        title: String(m.title || "").trim(),
+        add_agent_codes: addA,
+        remove_agent_codes: remA,
+        add_user_ids: addU,
+        remove_user_ids: remU,
+      };
+    }
+    var agent_codes = Object.keys(m.agents || {}).filter(function (k) {
+      return m.agents[k];
+    });
+    var user_ids = Object.keys(m.users || {}).filter(function (k) {
+      return m.users[k];
+    });
+    if (m.mode === "convert" && m.fromAgent) {
+      agent_codes = agent_codes.filter(function (c) {
+        return c !== m.fromAgent;
+      });
+      user_ids = user_ids.filter(function (id) {
+        return id !== st.viewerId;
+      });
+    }
+    if (m.mode === "create") {
+      user_ids = user_ids.filter(function (id) {
+        return id !== st.viewerId;
+      });
+    }
+    return { agent_codes: agent_codes, user_ids: user_ids, title: String(m.title || "").trim() };
+  }
+
+  function saveGroupModal() {
+    if (!st.modal || st.modalBusy || !st.claimId) return;
+    var m = st.modal;
+    var sel = collectModalSelection();
+    var prevTitle = (st.chat && st.chat.thread && st.chat.thread.title) || "";
+    var empty =
+      m.mode === "edit"
+        ? !sel.add_agent_codes.length &&
+          !sel.remove_agent_codes.length &&
+          !sel.add_user_ids.length &&
+          !sel.remove_user_ids.length &&
+          sel.title === prevTitle
+        : m.mode === "convert"
+          ? !sel.agent_codes.length && !sel.user_ids.length
+          : !sel.agent_codes.length && !sel.user_ids.length;
+    if (empty) {
+      st.modalErr = m.mode === "edit" ? "Измените состав или название." : logic.modalSelectionError(m.mode);
+      paintOverlays(true);
+      return;
+    }
+    st.modalBusy = true;
+    st.modalErr = "";
+    paintOverlays(true);
+    var claimId = st.claimId;
+    var req;
+    if (m.mode === "edit") {
+      req = api.apiRequest(
+        "/api/ork/claims/" + encodeURIComponent(claimId) + "/chat/groups/" + encodeURIComponent(String(m.threadId)),
+        {
+          method: "PATCH",
+          body: {
+            title: sel.title,
+            add_agent_codes: sel.add_agent_codes,
+            remove_agent_codes: sel.remove_agent_codes,
+            add_user_ids: sel.add_user_ids,
+            remove_user_ids: sel.remove_user_ids,
+          },
+        },
+      );
+    } else if (m.mode === "convert") {
+      var bodyConv = {
+        from_agent: m.fromAgent,
+        agent_codes: sel.agent_codes,
+        user_ids: sel.user_ids,
+        title: sel.title,
+      };
+      req = api.apiRequest("/api/ork/claims/" + encodeURIComponent(claimId) + "/chat/groups", {
+        method: "POST",
+        body: bodyConv,
+      });
+    } else {
+      req = api.apiRequest("/api/ork/claims/" + encodeURIComponent(claimId) + "/chat/groups", {
+        method: "POST",
+        body: { title: sel.title, agent_codes: sel.agent_codes, user_ids: sel.user_ids },
+      });
+    }
+    req
+      .then(function (r) {
+        st.modalBusy = false;
+        if (!r.response.ok) {
+          st.modalErr =
+            api.extractErrorMessage(r.data, "") ||
+            (r.data && r.data.message) ||
+            "Не удалось сохранить.";
+          paintOverlays(true);
+          return;
+        }
+        var threadId = Number(r.data && r.data.thread_id);
+        st.modal = null;
+        st.modalFp = "";
+        paintOverlays(false);
+        return loadThreads(claimId).then(function () {
+          if (threadId > 0) {
+            return openRoute({ kind: "foreign", thread_id: threadId }, { replaceUrl: true });
+          }
+          return loadChat(0, claimId);
+        }).then(function () {
+          paintBackground();
+          scrollLogToBottom();
+        });
+      })
+      .catch(function () {
+        st.modalBusy = false;
+        st.modalErr = "Не удалось сохранить.";
+        paintOverlays(true);
+      });
+  }
+
+  function openMembersSheet(kind, trigger) {
+    st.modalReturnFocus = trigger instanceof HTMLElement ? trigger : null;
+    if (kind === "common") {
+      Promise.all([loadCommonMembers(), loadCandidates()]).then(function () {
+        st.membersSheet = { kind: "common" };
+        paintOverlays(false);
+      });
+      return;
+    }
+    st.membersSheet = { kind: "group" };
+    paintOverlays(false);
+  }
+
+  function confirmDeleteGroup() {
+    var th = st.chat && st.chat.thread;
+    if (!th || !th.can_delete) return;
+    st.deleteDlg = { threadId: th.id, title: th.title || "Группа" };
+    st.modalErr = "";
+    st.menu = false;
+    paintOverlays(false);
+  }
+
+  function deleteGroupNow() {
+    var d = st.deleteDlg;
+    if (!d || st.modalBusy || !st.claimId) return;
+    st.modalBusy = true;
+    paintOverlays(true);
+    var claimId = st.claimId;
+    api
+      .apiRequest(
+        "/api/ork/claims/" + encodeURIComponent(claimId) + "/chat/groups/" + encodeURIComponent(String(d.threadId)),
+        { method: "DELETE" },
+      )
+      .then(function (r) {
+        st.modalBusy = false;
+        if (!r.response.ok) {
+          st.modalErr =
+            api.extractErrorMessage(r.data, "") ||
+            (r.data && r.data.message) ||
+            "Не удалось удалить.";
+          paintOverlays(true);
+          return;
+        }
+        st.deleteDlg = null;
+        paintOverlays(false);
+        st.pane = wide() ? "chat" : "list";
+        return loadThreads(claimId).then(function () {
+          return openRoute({ kind: "common" }, { replaceUrl: true });
+        });
+      })
+      .catch(function () {
+        st.modalBusy = false;
+        st.modalErr = "Не удалось удалить.";
+        paintOverlays(true);
+      });
   }
 
   function syncCopyButtons(root) {
@@ -960,12 +1850,28 @@
   }
 
   function replaceFoot(chatSection) {
+    var prevTa = document.getElementById("oc-in");
+    var hadFocus = prevTa instanceof HTMLTextAreaElement && document.activeElement === prevTa;
+    var selStart = hadFocus ? prevTa.selectionStart : 0;
+    var selEnd = hadFocus ? prevTa.selectionEnd : 0;
+    if (prevTa instanceof HTMLTextAreaElement) st.draft = prevTa.value;
     var footWrap = chatSection.querySelector(".oc-foot-wrap");
     var tmp = document.createElement("div");
     tmp.innerHTML = footHtml();
     var nextFoot = tmp.firstElementChild;
     if (footWrap && nextFoot) footWrap.replaceWith(nextFoot);
     else if (!footWrap && nextFoot) chatSection.appendChild(nextFoot);
+    if (hadFocus) {
+      var nextTa = document.getElementById("oc-in");
+      if (nextTa instanceof HTMLTextAreaElement) {
+        nextTa.focus();
+        try {
+          nextTa.setSelectionRange(selStart, selEnd);
+        } catch (_e) {
+          /* ignore */
+        }
+      }
+    }
     st.footMode = footModeNow();
     st.renderedFootClaimId = st.claimId;
     st.renderedChatMetaFp = chatMetaFp();
@@ -996,14 +1902,7 @@
   }
 
   function paintPicker() {
-    var host = document.getElementById("oc-picker-host");
-    if (!host) {
-      host = document.createElement("div");
-      host.id = "oc-picker-host";
-      rootEl.appendChild(host);
-    }
-    host.innerHTML = pickerHtml();
-    if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: host });
+    paintOverlays(false);
     if (st.pickerOpen) {
       var inp = document.getElementById("oc-picker-q");
       if (inp instanceof HTMLInputElement) inp.focus();
@@ -1017,7 +1916,7 @@
       '" id="oc-shell">' +
       navHtml() +
       chatSectionHtml() +
-      '</div><div id="oc-picker-host"></div>';
+      '</div><div id="oc-overlay-host"></div>';
     st.footMode = footModeNow();
     st.renderedFootClaimId = st.claimId;
     st.renderedRouteKey = logic.chatRouteKey(st.route);
@@ -1034,6 +1933,7 @@
     paintPicker();
     if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: rootEl });
     fit();
+    paintOverlays(false);
     var lg = document.getElementById("oc-log");
     if (lg) {
       if (st.scrollPinned || full) scrollLogToBottom();
@@ -1140,13 +2040,14 @@
       .then(function (r) {
         if (seq !== st.threadsLoadSeq || claimId !== st.claimId) return;
         if (!r.response.ok) {
-          st.threads = { agents: [], foreign_dms: [] };
+          st.threads = { agents: [], foreign_dms: [], groups: [] };
           return;
         }
         var data = r.data || {};
         st.threads = {
           agents: Array.isArray(data.agents) ? data.agents : [],
           foreign_dms: Array.isArray(data.foreign_dms) ? data.foreign_dms : [],
+          groups: Array.isArray(data.groups) ? data.groups : [],
         };
       });
   }
@@ -1173,13 +2074,26 @@
         route.kind !== "common" &&
         routeStill
       ) {
-        st.routeErr =
-          api.extractErrorMessage(r.data, "") ||
-          (r.data && r.data.message) ||
-          "Переписка не найдена";
+        var wasGroup = false;
+        if (logic.isThreadRoute(route)) {
+          var gl = (st.threads && st.threads.groups) || [];
+          wasGroup = gl.some(function (g) {
+            return Number(g.thread_id) === Number(route.thread_id);
+          });
+          if (st.chat && st.chat.thread && st.chat.thread.kind === "group") wasGroup = true;
+        }
+        saveDraftFromUi();
+        if (wasGroup && st.draft) {
+          st.orphanDraft = st.draft;
+          st.orphanDraftKey = logic.draftStoreKey(claimId, route);
+          st.drafts[st.orphanDraftKey] = st.draft;
+        }
+        st.routeErr = wasGroup ? "Группа недоступна." : api.extractErrorMessage(r.data, "") || "Переписка не найдена";
         st.route = { kind: "common" };
+        st.draft = st.drafts[logic.draftStoreKey(claimId, st.route)] || "";
         st.renderedRouteKey = "";
         pushUrl(true);
+        if (!wide()) st.pane = "chat";
         return loadChat(0, claimId, st.route);
       }
       if (!r.response.ok) {
@@ -1224,6 +2138,10 @@
     opts = opts || {};
     if (!st.claimId) return Promise.resolve();
     saveDraftFromUi();
+    if (st.orphanDraft && logic.chatRouteKey(nextRoute) !== logic.chatRouteKey(st.route)) {
+      st.orphanDraft = "";
+      st.orphanDraftKey = "";
+    }
     st.route = nextRoute;
     restoreDraftForRoute();
     st.sendErr = "";
@@ -1338,7 +2256,7 @@
   }
 
   function poll() {
-    if (document.hidden || st.sending || !st.claimId || st.pickerOpen) return;
+    if (document.hidden || st.sending || !st.claimId || st.pickerOpen || modalOpen()) return;
     var seq = st.chatLoadSeq;
     var tSeq = st.threadsLoadSeq;
     var claimId = st.claimId;
@@ -1517,6 +2435,106 @@
   rootEl.addEventListener("click", function (ev) {
     var t = ev.target;
     if (!(t instanceof Element)) return;
+    var modalShade = t.closest("[data-oc-modal-shade]");
+    if (modalShade && modalShade === t) {
+      if (st.deleteDlg) {
+        st.deleteDlg = null;
+        paintOverlays(false);
+        return;
+      }
+      if (st.membersSheet) {
+        closeModalUi();
+        return;
+      }
+      if (st.modal) {
+        closeModalUi();
+        return;
+      }
+    }
+    if (t.closest("[data-oc-modal-close]") || t.closest("[data-oc-members-close]") || t.closest("[data-oc-delete-cancel]")) {
+      closeModalUi();
+      return;
+    }
+    if (t.closest("[data-oc-modal-save]")) {
+      saveGroupModal();
+      return;
+    }
+    if (t.closest("[data-oc-delete-yes]")) {
+      deleteGroupNow();
+      return;
+    }
+    if (t.closest("[data-oc-open-create-group]")) {
+      openCreateGroupModal(t.closest("[data-oc-open-create-group]"));
+      return;
+    }
+    if (t.closest("[data-oc-open-common-members]")) {
+      openMembersSheet("common", t.closest("[data-oc-open-common-members]"));
+      return;
+    }
+    if (t.closest("[data-oc-group-members]")) {
+      openMembersSheet("group", t.closest("[data-oc-group-members]"));
+      return;
+    }
+    if (t.closest("[data-oc-convert-dm]") || t.closest("[data-oc-edit-group]")) {
+      if (t.closest("[data-oc-edit-group]")) openEditGroupModal(t.closest("[data-oc-edit-group]"));
+      else openConvertModal(t.closest("[data-oc-convert-dm]"));
+      st.menu = false;
+      return;
+    }
+    if (t.closest("[data-oc-delete-group]")) {
+      confirmDeleteGroup();
+      return;
+    }
+    if (t.closest("[data-oc-copy-orphan]")) {
+      if (st.orphanDraft) {
+        copyMessageText(st.orphanDraft, function () {});
+      }
+      return;
+    }
+    var addCA = t.closest("[data-oc-add-common-agent]");
+    if (addCA) {
+      var ac = addCA.getAttribute("data-oc-add-common-agent");
+      if (ac && st.claimId) {
+        api
+          .apiRequest("/api/ork/claims/" + encodeURIComponent(st.claimId) + "/chat/members", {
+            method: "PATCH",
+            body: { add_agent_codes: [ac] },
+          })
+          .then(function () {
+            return Promise.all([loadCommonMembers(), loadThreads(st.claimId)]);
+          })
+          .then(function () {
+            paintOverlays(false);
+            return loadChat(0, st.claimId);
+          })
+          .then(function () {
+            paintBackground();
+          });
+      }
+      return;
+    }
+    var rmA = t.closest("[data-oc-rm-common-agent]");
+    if (rmA) {
+      var code = rmA.getAttribute("data-oc-rm-common-agent");
+      if (code && st.claimId) {
+        api
+          .apiRequest("/api/ork/claims/" + encodeURIComponent(st.claimId) + "/chat/members", {
+            method: "PATCH",
+            body: { remove_agent_codes: [code] },
+          })
+          .then(function () {
+            return loadCommonMembers();
+          })
+          .then(function () {
+            paintOverlays(false);
+            return loadChat(0, st.claimId);
+          })
+          .then(function () {
+            paintBackground();
+          });
+      }
+      return;
+    }
     if (t.closest("[data-oc-picker-shade]") && t.closest("[data-oc-picker-shade]") === t) {
       st.pickerOpen = false;
       paintPicker();
@@ -1594,6 +2612,12 @@
       if (code) openRoute({ kind: "dm", agent: code });
       return;
     }
+    var groupRow = t.closest("[data-oc-group-thread]");
+    if (groupRow) {
+      var gid = Number(groupRow.getAttribute("data-oc-group-thread"));
+      if (Number.isFinite(gid) && gid > 0) openRoute({ kind: "foreign", thread_id: Math.floor(gid) });
+      return;
+    }
     var foreignRow = t.closest("[data-oc-foreign-thread]");
     if (foreignRow) {
       var tid = Number(foreignRow.getAttribute("data-oc-foreign-thread"));
@@ -1641,6 +2665,22 @@
       var qrid = qcard && qcard.getAttribute("data-oc-qcard");
       if (qrid) qUiFor(qrid).remember = t.checked;
     }
+    if (st.modal && t instanceof HTMLInputElement && t.matches("[data-oc-pick-agent]")) {
+      var ac = t.getAttribute("data-oc-pick-agent");
+      if (ac && !t.disabled) {
+        if (!st.modal.agents) st.modal.agents = {};
+        st.modal.agents[ac] = t.checked;
+        paintOverlays(true);
+      }
+    }
+    if (st.modal && t instanceof HTMLInputElement && t.matches("[data-oc-pick-user]")) {
+      var uid = t.getAttribute("data-oc-pick-user");
+      if (uid && !t.disabled) {
+        if (!st.modal.users) st.modal.users = {};
+        st.modal.users[uid] = t.checked;
+        paintOverlays(true);
+      }
+    }
   });
 
   rootEl.addEventListener("input", function (ev) {
@@ -1666,6 +2706,17 @@
       });
     }
   });
+
+  function onDocKey(ev) {
+    if (ev.key !== "Escape") return;
+    if (st.modal || st.membersSheet || st.deleteDlg) {
+      if (st.deleteDlg) st.deleteDlg = null;
+      else closeModalUi();
+      paintOverlays(false);
+      ev.preventDefault();
+    }
+  }
+  document.addEventListener("keydown", onDocKey);
 
   rootEl.addEventListener("keydown", function (ev) {
     if (ev.key === "Escape" && st.pickerOpen) {
@@ -1727,6 +2778,8 @@
         accessEl.classList.remove("clients-hidden");
         return;
       }
+      st.viewerName = String(r.data.full_name || r.data.name || "");
+      st.viewerId = String(r.data.user_id || r.data.id || "");
       rootEl.classList.remove("clients-hidden");
       bootstrap().then(function () {
         if (!pollTimer) pollTimer = setInterval(poll, 12000);

@@ -374,15 +374,115 @@
     return "Переписка сотрудника с агентом. Только чтение.";
   }
 
+  function isGroupThread(chat) {
+    return Boolean(chat && chat.thread && chat.thread.kind === "group");
+  }
+
   function isDmChatView(route, chat) {
-    if (route && route.kind !== "common") return true;
-    return Boolean(chat && chat.thread && chat.thread.kind === "dm");
+    if (!route || route.kind === "common") return false;
+    if (isGroupThread(chat)) return false;
+    if (route.kind === "dm") return true;
+    if (route.kind === "foreign") {
+      if (!chat || !chat.thread) return true;
+      return chat.thread.kind === "dm";
+    }
+    return false;
+  }
+
+  function isThreadRoute(route) {
+    return Boolean(route && route.kind === "foreign" && route.thread_id != null);
+  }
+
+  function groupRowPreview(row, viewerUserId) {
+    var lm = row && row.last_message;
+    if (lm && String(lm.text || "").trim()) {
+      var who = lm.from_agent
+        ? String(lm.author_name || "Агент")
+        : lm.mine || (viewerUserId && lm.author_user_id === viewerUserId)
+          ? "Вы"
+          : String(lm.author_name || "Сотрудник");
+      return previewLine(who, lm.text);
+    }
+    return "Сообщений пока нет";
+  }
+
+  function agentBadgeLabel(agent) {
+    if (agent && agent.leads_stage) return "ведёт этап";
+    if (agent && agent.in_claim) return "в рекламации";
+    return "";
+  }
+
+  function userBadgeLabel(user) {
+    if (user && user.is_responsible) return "ответственный";
+    if (user && user.role_label) return String(user.role_label);
+    return "";
+  }
+
+  function groupMembersLine(members, maxLen) {
+    var list = members || [];
+    var names = list
+      .map(function (m) {
+        return String(m.title || m.full_name || m.code || "").trim();
+      })
+      .filter(Boolean);
+    var line = names.join(", ");
+    var cap = typeof maxLen === "number" ? maxLen : 80;
+    if (line.length <= cap) return line;
+    return line.slice(0, cap - 1) + "…";
+  }
+
+  function modalSelectionError(mode) {
+    if (mode === "convert") return "Отметьте, кого добавить.";
+    return "Отметьте хотя бы одного агента или сотрудника.";
+  }
+
+  function groupChatMetaFingerprint(chat) {
+    if (!chat || !chat.thread) return "none";
+    var t = chat.thread;
+    var mem = (t.members || [])
+      .map(function (m) {
+        return String(m.kind) + ":" + String(m.code || m.user_id || "") + ":" + String(Boolean(m.is_creator));
+      })
+      .join(";");
+    return (
+      String(t.id) +
+      ":" +
+      String(t.title || "") +
+      ":" +
+      String(Boolean(t.read_only)) +
+      ":" +
+      String(Boolean(t.can_edit)) +
+      ":" +
+      String(Boolean(t.can_delete)) +
+      ":" +
+      mem +
+      ":" +
+      String(Boolean(chat.can_write)) +
+      ":" +
+      String(chat.cannot_write_reason || "")
+    );
+  }
+
+  function groupChatEmptyHint() {
+    return {
+      title: "Сообщений пока нет",
+      sub: "Напишите первое сообщение. Его получат все участники группы.",
+    };
+  }
+
+  function groupInputHint() {
+    return "Сообщение получат все участники группы. Файлы прикладывайте в задачу Битрикс24.";
+  }
+
+  function groupReadOnlyBanner() {
+    return "Группа сотрудников. Только чтение.";
   }
 
   function threadsFingerprint(threads) {
     if (!threads) return "none";
     var agents = threads.agents || [];
     var foreign = threads.foreign_dms || [];
+    var groups = threads.groups || [];
     var a = agents
       .map(function (row) {
         var lm = row.last_message;
@@ -409,7 +509,23 @@
         );
       })
       .join(";");
-    return String(agents.length) + "/" + String(foreign.length) + "|" + a + "|" + f;
+    var g = groups
+      .map(function (row) {
+        var lm = row.last_message;
+        return (
+          String(row.thread_id) +
+          ":" +
+          String(row.title || "").slice(0, 20) +
+          ":" +
+          String(row.is_member) +
+          ":" +
+          String((lm && lm.text) || "").slice(0, 40) +
+          ":" +
+          String((lm && lm.created_at) || "")
+        );
+      })
+      .join(";");
+    return String(agents.length) + "/" + String(foreign.length) + "/" + String(groups.length) + "|" + a + "|" + f + "|" + g;
   }
 
   function dmChatMetaFingerprint(chat) {
@@ -461,7 +577,18 @@
     dmChatEmptyHint: dmChatEmptyHint,
     dmInputHint: dmInputHint,
     foreignDmReadOnlyBanner: foreignDmReadOnlyBanner,
+    isGroupThread: isGroupThread,
     isDmChatView: isDmChatView,
+    isThreadRoute: isThreadRoute,
+    groupRowPreview: groupRowPreview,
+    agentBadgeLabel: agentBadgeLabel,
+    userBadgeLabel: userBadgeLabel,
+    groupMembersLine: groupMembersLine,
+    modalSelectionError: modalSelectionError,
+    groupChatMetaFingerprint: groupChatMetaFingerprint,
+    groupChatEmptyHint: groupChatEmptyHint,
+    groupInputHint: groupInputHint,
+    groupReadOnlyBanner: groupReadOnlyBanner,
     threadsFingerprint: threadsFingerprint,
     dmChatMetaFingerprint: dmChatMetaFingerprint,
   };
