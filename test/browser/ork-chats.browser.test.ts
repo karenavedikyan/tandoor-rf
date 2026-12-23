@@ -940,6 +940,17 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
     await page.waitForSelector("text=Переписка сотрудника с агентом", { timeout: 15_000 });
     assert.ok(page.url().includes(`thread=${threadAttr}`));
     await shot(page, "ork-chats-admin-foreign-1366-light");
+    const adminForeignDark = await fx.browser.newPage({
+      viewport: { width: 1366, height: 800 },
+      colorScheme: "dark",
+      extraHTTPHeaders: { Cookie: cookie },
+    });
+    await adminForeignDark.goto(
+      `${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimForeign)}&thread=${encodeURIComponent(String(threadAttr))}`,
+      { waitUntil: "domcontentloaded" },
+    );
+    await adminForeignDark.waitForSelector('[data-testid="oc-dm-chat"]', { timeout: 15_000 });
+    await shot(adminForeignDark, "ork-chats-admin-foreign-1366-dark");
 
     const expertPage = await fx.browser.newPage({
       viewport: { width: 1366, height: 800 },
@@ -1010,6 +1021,7 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
     }
 
     await mobile.close();
+    await adminForeignDark.close();
     await expertPage.close();
     await bubblePage.close();
     await page.close();
