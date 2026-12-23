@@ -93,12 +93,12 @@ export async function listClaimChatMessages(
         ? agentScope.threadId
         : null;
   if (threadId != null) {
-      const t = await db.query<{ kind: string; dm_agent_code: string | null }>(
-        `SELECT kind, dm_agent_code FROM ork_claim_chat_threads WHERE id = $1 AND claim_id = $2::uuid`,
+      const t = await db.query<{ kind: string; dm_agent_code: string | null; deleted_at: Date | null }>(
+        `SELECT kind, dm_agent_code, deleted_at FROM ork_claim_chat_threads WHERE id = $1 AND claim_id = $2::uuid`,
         [threadId, claimId],
       );
       const row = t.rows[0];
-      if (!row || row.kind === "common") {
+      if (!row || row.deleted_at || row.kind === "common") {
         throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
       }
       if (row.kind === "group") {

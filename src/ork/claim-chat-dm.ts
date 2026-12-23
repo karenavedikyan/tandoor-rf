@@ -57,8 +57,14 @@ export async function loadClaimDmAgentCodes(
   }
 
   const fromChat = await db.query<{ code: string }>(
-    `SELECT DISTINCT agent_code AS code FROM ork_claim_chat_messages
-      WHERE claim_id = $1::uuid AND agent_code IS NOT NULL AND char_length(agent_code) > 0`,
+    `SELECT DISTINCT m.agent_code AS code
+       FROM ork_claim_chat_messages m
+       LEFT JOIN ork_claim_chat_threads t ON t.id = m.thread_id
+      WHERE m.claim_id = $1::uuid AND m.agent_code IS NOT NULL AND char_length(m.agent_code) > 0
+        AND (
+          m.thread_id IS NULL
+          OR (t.kind = 'common' AND t.deleted_at IS NULL)
+        )`,
     [claimId],
   );
   for (const row of fromChat.rows) {
@@ -466,11 +472,14 @@ export async function resolveAgentDmThread(
       const { ensureCommonThread } = await import("./claim-chat-common-thread");
       return { threadId: await ensureCommonThread(db, claimId), kind: "common" };
     }
-    const kindRow = await db.query<{ kind: string; dm_agent_code: string | null }>(
-      `SELECT kind, dm_agent_code FROM ork_claim_chat_threads WHERE id = $1`,
+    const kindRow = await db.query<{ kind: string; dm_agent_code: string | null; deleted_at: Date | null; claim_id: string }>(
+      `SELECT kind, dm_agent_code, deleted_at, claim_id::text FROM ork_claim_chat_threads WHERE id = $1`,
       [row.thread_id],
     );
     const tk = kindRow.rows[0];
+    if (tk?.deleted_at || tk?.claim_id !== claimId) {
+      throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
+    }
     if (tk?.kind === "dm") {
       if (tk.dm_agent_code !== agentCode) {
         throw new OrkError(422, "VALIDATION_ERROR", "agent_code не совпадает с агентом личной переписки.");
@@ -492,7 +501,7 @@ export async function resolveAgentDmThread(
       return { threadId: Number(row.thread_id), kind: "group" };
     }
     if (tk?.kind === "common") {
-      throw new OrkError(422, "VALIDATION_ERROR", "reply_to должно относиться к той же переписке.");
+      return { threadId: Number(row.thread_id), kind: "common" };
     }
     const { ensureCommonThread } = await import("./claim-chat-common-thread");
     return { threadId: await ensureCommonThread(db, claimId), kind: "common" };

@@ -13,11 +13,75 @@ import {
   loadClaimDmAgentCodes,
 } from "./claim-chat-dm";
 import { humanRoleLabel } from "./claim-chat-groups-label";
-import { toMskIso } from "./format";
+import { toMskIso, ORK_ROLE_LABELS, type OrkRole } from "./format";
+import { normalizeOrkRoles, actorIsProjectExpert } from "./profile-roles";
 
 type Db = Pool | PoolClient;
 
 const MAX_GROUP_TITLE = 40;
+const USER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function validateGroupUserUuidList(userIds: string[]): void {
+  for (const id of userIds) {
+    if (!USER_UUID_RE.test(id)) {
+      throw new OrkError(422, "VALIDATION_ERROR", "Некорректный идентификатор сотрудника.");
+    }
+  }
+}
+
+function orkRolesOnlyExpert(orkRoles: OrkRole[]): boolean {
+  return actorIsProjectExpert(orkRoles) && !orkRoles.some((r) => r !== "project_expert");
+}
+
+function actorForClaimIntakeCheck(row: {
+  id: string;
+  full_name: string;
+  role: string;
+  ork_role: OrkRole | null;
+  ork_roles: string[] | null;
+  profile_active: boolean | null;
+}): OrkActor {
+  const orkRoles = row.profile_active ? normalizeOrkRoles(row.ork_role, row.ork_roles) : [];
+  const isAdmin = row.role === "admin" || orkRoles.includes("ork_admin");
+  return {
+    userId: row.id,
+    fullName: row.full_name,
+    lkRole: row.role,
+    orkRole: orkRoles[0] ?? null,
+    orkRoles,
+    isAdmin,
+    canConfigure: row.role === "admin" || row.role === "director" || row.role === "rop",
+    canManageExpertProfiles: false,
+    canEditApprovalSettings: false,
+    canEditStageSettings: false,
+    canEditTechnicalSettings: false,
+    b24UserId: null,
+    maxLinked: false,
+    expertCategories: [],
+    factoryCoordinator: false,
+    scope: "combined",
+    hasOrkAccess: true,
+    isOrkParticipant: true,
+    hasPendingApprovals: false,
+  };
+}
+
+function primaryOrkRoleLabel(orkRole: OrkRole | null, orkRoles: OrkRole[]): string {
+  const primary = orkRoles[0] ?? orkRole;
+  return primary ? (ORK_ROLE_LABELS[primary] ?? primary) : "";
+}
+
+async function assertGroupKeepsExtraParticipant(db: Db, threadId: number, creatorId: string | null): Promise<void> {
+  const r = await db.query<{ n: string }>(
+    `SELECT COUNT(*)::text AS n FROM ork_claim_chat_thread_members
+      WHERE thread_id = $1 AND removed_at IS NULL
+        AND NOT (member_kind = 'human' AND user_id = $2::uuid)`,
+    [threadId, creatorId],
+  );
+  if (Number(r.rows[0]?.n ?? 0) < 1) {
+    throw new OrkError(422, "VALIDATION_ERROR", "Отметьте хотя бы одного агента или сотрудника.");
+  }
+}
 
 export type GroupThreadRow = {
   id: number;
@@ -241,50 +305,90 @@ async function assertCanPickAgents(db: Db, codes: string[]): Promise<void> {
   }
 }
 
-async function assertCanPickUsers(db: Db, claim: ClaimRow, actor: OrkActor, userIds: string[]): Promise<void> {
+async function assertCanPickUsers(
+  db: Db,
+  claim: ClaimRow,
+  userIds: string[],
+  opts?: { threadId?: number },
+): Promise<void> {
   if (!userIds.length) return;
-  const r = await db.query<{ id: string; full_name: string }>(
-    `SELECT u.id::text, u.full_name
+  validateGroupUserUuidList(userIds);
+  const r = await db.query<{
+    id: string;
+    full_name: string;
+    role: string;
+    status: string;
+    ork_role: OrkRole | null;
+    ork_roles: string[] | null;
+    profile_active: boolean | null;
+  }>(
+    `SELECT u.id::text, u.full_name, u.role, u.status, p.ork_role, p.ork_roles, p.active AS profile_active
        FROM users u
        LEFT JOIN ork_profiles p ON p.user_id = u.id
-      WHERE u.id = ANY($1::uuid[]) AND u.status = 'active'`,
+      WHERE u.id = ANY($1::uuid[])`,
     [userIds],
   );
-  const byId = new Map(r.rows.map((row) => [row.id, row.full_name]));
+  const byId = new Map(r.rows.map((row) => [row.id, row]));
   for (const id of userIds) {
-    const name = byId.get(id);
-    if (!name) {
+    if (opts?.threadId != null && (await isActiveGroupHumanMember(db, opts.threadId, id))) {
+      continue;
+    }
+    const row = byId.get(id);
+    if (!row || row.status !== "active") {
       throw new OrkError(422, "VALIDATION_ERROR", "Указан недействующий сотрудник.");
     }
-    const fakeActor = { ...actor, userId: id } as OrkActor;
-    if (!canActOnClaimIntake(fakeActor, claim)) {
-      throw new OrkError(422, "VALIDATION_ERROR", `${name} не может писать в этой рекламации.`);
-    }
-    const expert = await db.query<{ ok: string }>(
-      `SELECT 1::text AS ok FROM ork_profiles
-        WHERE user_id = $1::uuid AND active
-          AND ('project_expert' = ANY (ork_roles) OR ork_role = 'project_expert') LIMIT 1`,
-      [id],
-    );
-    if (expert.rows[0]) {
+    const target = actorForClaimIntakeCheck(row);
+    if (orkRolesOnlyExpert(target.orkRoles)) {
       throw new OrkError(422, "VALIDATION_ERROR", "Эксперта проекта нельзя добавить в группу.");
+    }
+    if (!canActOnClaimIntake(target, claim)) {
+      throw new OrkError(422, "VALIDATION_ERROR", `${row.full_name} не может писать в этой рекламации.`);
     }
   }
 }
 
 async function resolveDisplayNamesForAutoTitle(
   db: Db,
-  agentCodes: string[],
-  userIds: string[],
+  orderedAgentCodes: string[],
+  orderedUserIds: string[],
+  excludeCreatorId: string | null,
 ): Promise<{ agentTitles: string[]; userNames: string[] }> {
   const catalog = await loadOrkAgentTitleCatalog(db);
-  const agentTitles = agentCodes.map((c) => resolveOrkAgentTitle(c, catalog) ?? c);
-  let userNames: string[] = [];
+  const agentTitles = orderedAgentCodes.map((c) => resolveOrkAgentTitle(c, catalog) ?? c);
+  const userIds = orderedUserIds.filter((id) => id !== excludeCreatorId);
+  const userNames: string[] = [];
   if (userIds.length) {
-    const r = await db.query<{ full_name: string }>(`SELECT full_name FROM users WHERE id = ANY($1::uuid[])`, [userIds]);
-    userNames = r.rows.map((x) => x.full_name);
+    const r = await db.query<{ id: string; full_name: string }>(
+      `SELECT id::text, full_name FROM users WHERE id = ANY($1::uuid[])`,
+      [userIds],
+    );
+    const byId = new Map(r.rows.map((x) => [x.id, x.full_name]));
+    for (const id of userIds) {
+      const name = byId.get(id);
+      if (name) userNames.push(name);
+    }
   }
   return { agentTitles, userNames };
+}
+
+async function autoTitleFromThreadMembers(db: Db, threadId: number, creatorId: string | null): Promise<string> {
+  const agents = await db.query<{ agent_code: string }>(
+    `SELECT agent_code FROM ork_claim_chat_thread_members
+      WHERE thread_id = $1 AND member_kind = 'agent' AND removed_at IS NULL ORDER BY id`,
+    [threadId],
+  );
+  const humans = await db.query<{ user_id: string }>(
+    `SELECT user_id::text FROM ork_claim_chat_thread_members
+      WHERE thread_id = $1 AND member_kind = 'human' AND removed_at IS NULL ORDER BY id`,
+    [threadId],
+  );
+  const names = await resolveDisplayNamesForAutoTitle(
+    db,
+    agents.rows.map((x) => x.agent_code),
+    humans.rows.map((x) => x.user_id),
+    creatorId,
+  );
+  return buildAutoGroupTitle(names);
 }
 
 async function ensureHumanMember(db: Db, threadId: number, userId: string, addedBy: string): Promise<void> {
@@ -354,29 +458,19 @@ export async function listClaimChatGroupCandidates(pool: Pool, claimId: string, 
     full_name: string;
     role: string;
     responsible: boolean;
-    is_expert: boolean;
+    ork_role: OrkRole | null;
+    ork_roles: string[] | null;
+    profile_active: boolean | null;
   }>(
     `SELECT u.id::text AS user_id, u.full_name, u.role,
             (c.responsible_user_id = u.id) AS responsible,
-            EXISTS (
-              SELECT 1 FROM ork_profiles p
-               WHERE p.user_id = u.id AND p.active
-                 AND ('project_expert' = ANY (p.ork_roles) OR p.ork_role = 'project_expert')
-            ) AS is_expert
+            p.ork_role, p.ork_roles, p.active AS profile_active
        FROM users u
        CROSS JOIN ork_claims c
-       LEFT JOIN ork_profiles p ON p.user_id = u.id AND p.active
+       LEFT JOIN ork_profiles p ON p.user_id = u.id
       WHERE c.id = $1::uuid AND u.status = 'active' AND u.id <> $2::uuid`,
     [claimId, actor.userId],
   );
-  const USER_ROLE_LABELS: Record<string, string> = {
-    admin: "администратор",
-    manager: "менеджер",
-    coordinator: "координатор",
-    director: "директор",
-    rop: "РОП",
-    assistant: "ассистент",
-  };
   const users: Array<{
     user_id: string;
     full_name: string;
@@ -384,39 +478,20 @@ export async function listClaimChatGroupCandidates(pool: Pool, claimId: string, 
     is_responsible: boolean;
   }> = [];
   for (const row of usersRes.rows) {
-    if (row.is_expert) continue;
-    const profile = await pool.query<{ ork_role: string | null; ork_roles: string[] | null }>(
-      `SELECT ork_role, ork_roles FROM ork_profiles WHERE user_id = $1::uuid AND active LIMIT 1`,
-      [row.user_id],
-    );
-    const pr = profile.rows[0];
-    const orkRoles = (pr?.ork_roles?.length ? pr.ork_roles : pr?.ork_role ? [pr.ork_role] : []) as OrkActor["orkRoles"];
-    const fake: OrkActor = {
-      userId: row.user_id,
-      fullName: row.full_name,
-      lkRole: row.role,
-      orkRole: orkRoles[0] ?? null,
-      orkRoles,
-      isAdmin: row.role === "admin",
-      canConfigure: row.role === "admin",
-      canManageExpertProfiles: false,
-      canEditApprovalSettings: false,
-      canEditStageSettings: false,
-      canEditTechnicalSettings: false,
-      b24UserId: null,
-      maxLinked: false,
-      expertCategories: [],
-      factoryCoordinator: false,
-      scope: "combined",
-      hasOrkAccess: true,
-      isOrkParticipant: true,
-      hasPendingApprovals: false,
-    };
-    if (!canActOnClaimIntake(fake, claim)) continue;
+    const target = actorForClaimIntakeCheck({
+      id: row.user_id,
+      full_name: row.full_name,
+      role: row.role,
+      ork_role: row.ork_role,
+      ork_roles: row.ork_roles,
+      profile_active: row.profile_active,
+    });
+    if (orkRolesOnlyExpert(target.orkRoles)) continue;
+    if (!canActOnClaimIntake(target, claim)) continue;
     users.push({
       user_id: row.user_id,
       full_name: row.full_name,
-      role_label: USER_ROLE_LABELS[row.role] ?? row.role,
+      role_label: primaryOrkRoleLabel(target.orkRole, target.orkRoles),
       is_responsible: row.responsible,
     });
   }
@@ -555,20 +630,23 @@ export async function createClaimChatGroup(
     }
 
     if (fromAgent) {
-      if (!agentCodes.length && !userIds.length) {
+      const toAddAgents = agentCodes.filter((c) => c !== fromAgent);
+      const extraUsers = userIds.filter((id) => id !== actor.userId);
+      if (!toAddAgents.length && !extraUsers.length) {
         throw new OrkError(422, "VALIDATION_ERROR", "Отметьте, кого добавить.");
       }
-      const toAddAgents = agentCodes.filter((c) => c !== fromAgent);
       await assertCanPickAgents(db, [fromAgent, ...toAddAgents]);
-      await assertCanPickUsers(db, claim, actor, userIds.filter((id) => id !== actor.userId));
+      await assertCanPickUsers(db, claim, userIds.filter((id) => id !== actor.userId));
 
       const dm = await findMyDmThreadRow(db, claimId, actor.userId, fromAgent);
       let threadId: number;
       const stage = claim.stage ?? "P1";
+      const titleAgents = [fromAgent, ...toAddAgents];
+      const addedUsersForMsg = userIds.filter((id) => id !== actor.userId);
       if (dm) {
         threadId = dm.id;
         if (!title) {
-          const names = await resolveDisplayNamesForAutoTitle(db, toAddAgents, userIds);
+          const names = await resolveDisplayNamesForAutoTitle(db, titleAgents, userIds, actor.userId);
           title = buildAutoGroupTitle(names);
         }
         await db.query(
@@ -582,7 +660,7 @@ export async function createClaimChatGroup(
         await ensureAgentMember(db, threadId, fromAgent, actor.userId);
         for (const c of toAddAgents) await ensureAgentMember(db, threadId, c, actor.userId);
         for (const uid of userIds) if (uid !== actor.userId) await ensureHumanMember(db, threadId, uid, actor.userId);
-        const addedText = await formatMemberListForSystem(db, toAddAgents, userIds.filter((id) => id !== actor.userId));
+        const addedText = await formatMemberListForSystem(db, titleAgents, addedUsersForMsg);
         await insertSystemMessage(db, {
           claimId,
           threadId,
@@ -592,7 +670,7 @@ export async function createClaimChatGroup(
         });
       } else {
         if (!title) {
-          const names = await resolveDisplayNamesForAutoTitle(db, toAddAgents, userIds);
+          const names = await resolveDisplayNamesForAutoTitle(db, titleAgents, userIds, actor.userId);
           title = buildAutoGroupTitle(names);
         }
         const ins = await db.query<{ id: string }>(
@@ -605,24 +683,26 @@ export async function createClaimChatGroup(
         await ensureAgentMember(db, threadId, fromAgent, actor.userId);
         for (const c of toAddAgents) await ensureAgentMember(db, threadId, c, actor.userId);
         for (const uid of userIds) if (uid !== actor.userId) await ensureHumanMember(db, threadId, uid, actor.userId);
+        const addedText = await formatMemberListForSystem(db, titleAgents, addedUsersForMsg);
         await insertSystemMessage(db, {
           claimId,
           threadId,
           stage,
           actor,
-          text: `Группа создана: ${title}`,
+          text: `Переписка стала группой, история видна всем. Добавлены: ${addedText}`,
         });
       }
       return { thread_id: threadId };
     }
 
-    if (!agentCodes.length && !userIds.length) {
+    const extraUsers = userIds.filter((id) => id !== actor.userId);
+    if (!agentCodes.length && !extraUsers.length) {
       throw new OrkError(422, "VALIDATION_ERROR", "Отметьте хотя бы одного агента или сотрудника.");
     }
     await assertCanPickAgents(db, agentCodes);
-    await assertCanPickUsers(db, claim, actor, userIds.filter((id) => id !== actor.userId));
+    await assertCanPickUsers(db, claim, userIds.filter((id) => id !== actor.userId));
     if (!title) {
-      const names = await resolveDisplayNamesForAutoTitle(db, agentCodes, userIds);
+      const names = await resolveDisplayNamesForAutoTitle(db, agentCodes, userIds, actor.userId);
       title = buildAutoGroupTitle(names);
     }
     const ins = await db.query<{ id: string }>(
@@ -634,12 +714,17 @@ export async function createClaimChatGroup(
     await ensureHumanMember(db, threadId, actor.userId, actor.userId);
     for (const c of agentCodes) await ensureAgentMember(db, threadId, c, actor.userId);
     for (const uid of userIds) if (uid !== actor.userId) await ensureHumanMember(db, threadId, uid, actor.userId);
+    const composition = await formatMemberListForSystem(
+      db,
+      agentCodes,
+      userIds.filter((id) => id !== actor.userId),
+    );
     await insertSystemMessage(db, {
       claimId,
       threadId,
       stage: claim.stage ?? "P1",
       actor,
-      text: `Группа создана: ${title}`,
+      text: `Группа создана: ${composition}`,
     });
     return { thread_id: threadId };
   });
@@ -679,6 +764,7 @@ export async function patchClaimChatGroup(
   const addUsers = normalizeUserIds(body.add_user_ids);
   const remAgents = normalizeCodes(body.remove_agent_codes);
   const remUsers = normalizeUserIds(body.remove_user_ids);
+  validateGroupUserUuidList([...addUsers, ...remUsers]);
   let title = body.title === undefined ? undefined : typeof body.title === "string" ? body.title.trim() : "";
   if (title !== undefined && title.length > MAX_GROUP_TITLE) {
     throw new OrkError(422, "VALIDATION_ERROR", "Название: не больше 40 символов.");
@@ -693,13 +779,19 @@ export async function patchClaimChatGroup(
       throw new OrkError(422, "VALIDATION_ERROR", "Создателя нельзя убрать из группы.");
     }
     await assertCanPickAgents(db, addAgents);
-    await assertCanPickUsers(db, claim, actor, addUsers.filter((id) => id !== actor.userId));
+    await assertCanPickUsers(db, claim, addUsers.filter((id) => id !== actor.userId), { threadId });
 
     const stage = claim.stage ?? "P1";
     const beforeTitle = access.thread.title;
 
-    if (title !== undefined && title !== beforeTitle) {
-      await db.query(`UPDATE ork_claim_chat_threads SET title = $2 WHERE id = $1`, [threadId, title]);
+    if (title !== undefined) {
+      let nextTitle = title;
+      if (nextTitle === "") {
+        nextTitle = await autoTitleFromThreadMembers(db, threadId, createdBy);
+      }
+      if (nextTitle !== beforeTitle) {
+        await db.query(`UPDATE ork_claim_chat_threads SET title = $2 WHERE id = $1`, [threadId, nextTitle]);
+      }
     }
 
     const addedAgents: string[] = [];
@@ -757,6 +849,7 @@ export async function patchClaimChatGroup(
         text: `Убраны: ${text}`,
       });
     }
+    await assertGroupKeepsExtraParticipant(db, threadId, createdBy);
     return { ok: true as const };
   });
 }
@@ -807,13 +900,18 @@ export async function resolveGroupNotifyHuman(
     }
   }
   const last = await db.query<{ author_user_id: string | null }>(
-    `SELECT author_user_id::text FROM ork_claim_chat_messages
-      WHERE thread_id = $1 AND author_kind = 'human' AND message_kind = 'user'
-      ORDER BY id DESC LIMIT 1`,
+    `SELECT m.author_user_id::text
+       FROM ork_claim_chat_messages m
+      WHERE m.thread_id = $1 AND m.author_kind = 'human' AND m.message_kind = 'user'
+        AND EXISTS (
+          SELECT 1 FROM ork_claim_chat_thread_members hm
+           WHERE hm.thread_id = $1 AND hm.member_kind = 'human' AND hm.user_id = m.author_user_id AND hm.removed_at IS NULL
+        )
+      ORDER BY m.id DESC LIMIT 1`,
     [threadId],
   );
   const uid = last.rows[0]?.author_user_id ?? null;
-  if (uid && (await isActiveGroupHumanMember(db, threadId, uid))) return uid;
+  if (uid) return uid;
   if (createdBy && (await isActiveGroupHumanMember(db, threadId, createdBy))) return createdBy;
   return null;
 }
