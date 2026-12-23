@@ -1810,9 +1810,9 @@
         : '<li class="ork-muted">Все действия требуют подтверждения.</li>') +
       "</ul></details></div>" +
       '<aside class="ork-settings-aside">' +
-      '<section class="ork-settings-card"><h3 class="ork-h2">Второй ответ на «Решении»</h3>' +
+      '<section class="ork-settings-card"><h3 class="ork-h2">Второй ответ на «Решении» и списании</h3>' +
       pickerButton(approverDisplay({ approver_kind: second.approver_kind, approver_role: second.approver_role, approver_user_id: second.approver_user_id, requires_approval: true }, opts), ' data-second="1"') +
-      '<p class="ork-muted">Подключается при любом из условий. Если ответы разошлись, решает второй ответ.</p>' +
+      '<p class="ork-muted">Подключается при любом из условий, для списания только по сумме от порога. Если ответы разошлись, решает второй ответ.</p>' +
       '<label class="ork-check"><input type="checkbox" data-second-flag="on_threshold"' + (second.on_threshold ? " checked" : "") + "> Сумма от порога</label>" +
       '<span class="ork-settings-threshold-wrap"><input type="number" class="field__input ork-settings-threshold" value="' +
       esc(String(data.thresholdRub || 20000)) + '"> ₽</span>' +
@@ -2088,7 +2088,7 @@
       var titleEl = dlg.querySelector(".ork-picker-dialog__title");
       if (titleEl) {
         titleEl.textContent = isSecond
-          ? "Второй ответ на «Решении»"
+          ? "Второй ответ на «Решении» и списании"
           : isCategory
             ? (CATEGORY_LABELS[currentCategoryCode] || currentCategoryCode)
             : "Кто подтверждает";
@@ -2179,7 +2179,7 @@
                 var catPrefix = isCategory ? (CATEGORY_LABELS[currentCategoryCode] || currentCategoryCode) + ": " : "";
                 var actTitle = act ? act.title : currentAction;
                 var msg = isSecond
-                  ? "Второй ответ на «Решении»: " + whoLabel + ". Действует со следующего запроса."
+                  ? "Второй ответ на «Решении» и списании: " + whoLabel + ". Действует со следующего запроса."
                   : "«" + actTitle + "», " + catPrefix + "подтверждает " + whoLabel + ". Действует со следующего запроса.";
                 if (isCategory || isSecond) {
                   var rowToast = isCategory
