@@ -180,6 +180,14 @@ describe("ork claim chat groups (5a)", { concurrency: false }, () => {
     const postOther = await lk("post", `/claims/${claimId}/chat`, "other", `?thread_id=${threadId}`).send({ text: "из группы" });
     assert.ok(postOther.status === 200 || postOther.status === 201);
 
+    await lk("post", `/claims/${claimId}/chat`, "owner", `?thread_id=${threadId}`).send({ text: "моё в списке" });
+    const threadsAfter = await lk("get", `/claims/${claimId}/chat/threads`, "owner");
+    const grow = threadsAfter.body.groups?.find((g: { thread_id: number }) => g.thread_id === threadId);
+    assert.equal(grow?.last_message?.mine, true);
+    const threadsOther = await lk("get", `/claims/${claimId}/chat/threads`, "other");
+    const goth = threadsOther.body.groups?.find((g: { thread_id: number }) => g.thread_id === threadId);
+    assert.equal(goth?.last_message?.mine, false);
+
     hookBodies.length = 0;
     await lk("post", `/claims/${claimId}/chat`, "owner", `?thread_id=${threadId}`).send({ text: "для агентов" });
     await deliverDueAgentEvents(db, 20);

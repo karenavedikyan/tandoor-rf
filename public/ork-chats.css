@@ -654,13 +654,64 @@
   overflow-y: auto;
 }
 .oc-win {
-  display: grid;
-  gap: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
   width: min(440px, 100%);
-  padding: 20px;
+  max-height: min(calc(100dvh - 32px), 720px);
+  padding: 0;
+  overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 16px;
   background: var(--surface);
+}
+.oc-win .oc-wh {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px 0;
+  flex: 0 0 auto;
+}
+.oc-win-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 20px;
+  display: grid;
+  gap: 14px;
+}
+.oc-win .oc-acts {
+  flex: 0 0 auto;
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+.oc-win .oc-cks {
+  max-height: min(32vh, 220px);
+}
+.oc-hbtn-long {
+  display: inline;
+}
+.oc-hbtn-short {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.oc-hbtn-short svg {
+  width: 18px;
+  height: 18px;
+}
+.oc-hbtn-n {
+  font-weight: 700;
+  font-size: 13px;
+}
+.oc-orphan-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
 }
 .oc-wh h3 {
   margin: 0;
@@ -854,6 +905,63 @@
   .oc-chat .oc-msg:not(.is-me),
   .oc-chat .oc-msg.oc-work {
     max-width: 100%;
+  }
+  .oc-top {
+    gap: 6px;
+    min-height: 56px;
+    padding: 6px 8px 6px 8px;
+    max-width: 100%;
+    overflow: visible;
+    position: relative;
+    z-index: 4;
+  }
+  .oc-top .oc-ava {
+    display: none;
+  }
+  .oc-top .oc-tt {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 42vw;
+  }
+  .oc-top-actions {
+    flex: 0 0 auto;
+    gap: 4px;
+    flex-wrap: nowrap;
+  }
+  .oc-hbtn-long {
+    display: none;
+  }
+  .oc-hbtn-short {
+    display: inline-flex;
+  }
+  .oc-hbtn {
+    min-width: 44px;
+    padding: 0 6px;
+    max-width: 56px;
+  }
+  .oc-mw {
+    flex: 0 0 auto;
+    z-index: 6;
+  }
+  .oc-shell.oc-menu-open .oc-mw .oc-menu {
+    position: fixed;
+    top: 8px;
+    right: 12px;
+    bottom: auto;
+    z-index: 200;
+  }
+  .oc-shell.oc-menu-open {
+    overflow: visible;
+  }
+  .oc-shell.oc-menu-open .oc-chat {
+    overflow: visible;
+  }
+  .oc-chat,
+  .oc-log,
+  .oc-scroll,
+  .oc-shell {
+    max-width: 100%;
+    overflow-x: hidden;
   }
   .oc-chat .oc-msg:not(.is-me) .oc-stack,
   .oc-chat .oc-msg.oc-work .oc-stack {
@@ -1167,4 +1275,135 @@ body.ork-chats-page #lk-tan-dock .lk-tan-fab {
 }
 .oc-sys-time {
   font-size: 12px;
+}
+.oc-sys-group {
+  text-align: center;
+  margin-left: auto;
+  margin-right: auto;
+  max-width: 92%;
+}
+
+.oc-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.oc-hbtn {
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--green);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: min(42vw, 200px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.oc-tt-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.oc-sub {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oc-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.oc-tag-dim {
+  font-weight: 500;
+}
+.oc-ck.is-lock {
+  opacity: 0.92;
+}
+.oc-lock svg {
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+}
+
+.oc-mem-rows {
+  display: grid;
+  gap: 8px;
+}
+.oc-modal-foot-err {
+  margin: 0 20px 4px;
+}
+.oc-mem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 50px;
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.oc-mem:last-child {
+  border-bottom: 0;
+}
+.oc-mem-t {
+  flex: 1;
+  min-width: 0;
+}
+.oc-mem-rm {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--bad);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.oc-orphan {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 0 16px 12px;
+  align-items: end;
+}
+.oc-orphan textarea {
+  width: 100%;
+  min-height: 72px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font: inherit;
+  resize: vertical;
+}
+.oc-copy-orphan {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.oc-chat.is-group .oc-msg.is-me {
+  align-self: flex-end;
 }
