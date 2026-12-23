@@ -451,12 +451,11 @@ export async function resolveApproversWithMeta(db: Db, input: ResolveInput): Pro
       [input.actionCode],
     );
     const f = flags.rows[0];
-    const allowSecond = f && (f.on_threshold || f.on_top_or_key || f.on_repeat);
-    if (allowSecond && secondRule.on_threshold && input.amount !== null && input.amount >= input.thresholdRub) {
+    if (f?.on_threshold && secondRule.on_threshold && input.amount !== null && input.amount >= input.thresholdRub) {
       secondReasons.push("threshold");
     }
-    if (allowSecond && secondRule.on_top_or_key && (input.clientIsTop || input.clientIsKey)) secondReasons.push("top_key");
-    if (allowSecond && secondRule.on_repeat && input.repeatReasons.length) secondReasons.push("repeat");
+    if (f?.on_top_or_key && secondRule.on_top_or_key && (input.clientIsTop || input.clientIsKey)) secondReasons.push("top_key");
+    if (f?.on_repeat && secondRule.on_repeat && input.repeatReasons.length) secondReasons.push("repeat");
     if (secondReasons.length) {
       const role = secondRule.approver_kind === "user" ? "manager" : (secondRule.approver_role ?? "rop");
       secondIds = await pickFromRole(
