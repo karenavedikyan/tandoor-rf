@@ -384,6 +384,9 @@ export function createOrkAgentApiRouter(): express.Router {
     const threadRaw = typeof req.query.thread_id === "string" ? Number(req.query.thread_id) : null;
     const threadId =
       threadRaw != null && Number.isFinite(threadRaw) && threadRaw > 0 ? Math.floor(threadRaw) : null;
+    if (threadId != null && !agentCode) {
+      throw new OrkValidationError("Для чтения личной переписки укажите thread_id и agent_code.");
+    }
     const scope = threadId != null && agentCode ? { agentCode, threadId } : undefined;
     return {
       status: 200,

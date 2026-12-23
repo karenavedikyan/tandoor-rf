@@ -68,9 +68,13 @@ export async function listStoredFreshAndEarlier(
         ? `/ork/chats?claim=${encodeURIComponent(row.claim_id)}&agent=${encodeURIComponent(agentCode)}`
         : `/ork/chats?claim=${encodeURIComponent(row.claim_id)}`;
     }
+    const publicBody = row.body
+      .split("\n")
+      .filter((line) => !line.startsWith(ORK_DM_AGENT_BODY_PREFIX))
+      .join("\n");
     const subtitle = isOrk
-      ? row.body.split("\n")[0]?.slice(0, 160) || "Рекламация"
-      : `Тан-трекер · «${row.body.slice(0, 80)}»`;
+      ? publicBody.split("\n")[0]?.slice(0, 160) || "Рекламация"
+      : `Тан-трекер · «${publicBody.slice(0, 80)}»`;
     const mapped: UnifiedNotificationRow = {
       id: ttLkNotificationId(row.id),
       source,

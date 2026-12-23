@@ -25,7 +25,9 @@ import {
   chatEventThreadPayload,
   computeClaimChatWriteFlags,
   ensureDmThread,
+  findMyDmThreadRow,
   formatChatHistoryRow,
+  isAgentEligibleOnClaim,
   listDmChatMessages,
   resolveAgentDmThread,
   resolveDmThreadAccess,
@@ -84,8 +86,11 @@ export async function listClaimChatMessages(
         [threadId, claimId],
       );
       const row = t.rows[0];
-      if (!row || row.kind !== "dm" || row.dm_agent_code !== agentScope.agentCode) {
+      if (!row || row.kind !== "dm") {
         throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
+      }
+      if (row.dm_agent_code !== agentScope.agentCode) {
+        throw new OrkError(422, "VALIDATION_ERROR", "agent_code не совпадает с агентом личной переписки.");
       }
       const params: unknown[] = [threadId];
       let sql = `SELECT id, stage, author_kind, author_name, author_role_label, agent_code, text, created_at
@@ -193,18 +198,24 @@ export async function getClaimChatForLk(
       agentCode: agentParam || null,
       threadId: threadParam,
     });
-    await assertAgentEligibleOnClaim(pool, claimId, row, access.agentCode);
-    const catalog = await loadOrkAgentTitleCatalog(pool);
     const thread = access.thread;
+    if (!thread && agentParam) {
+      await assertAgentEligibleOnClaim(pool, claimId, row, access.agentCode);
+    }
+    const catalog = await loadOrkAgentTitleCatalog(pool);
     const humanRow = await pool.query<{ full_name: string }>(
       `SELECT full_name FROM users WHERE id = $1::uuid`,
       [thread?.dm_human_user_id ?? actor.userId],
     );
     const writeFlags = computeClaimChatWriteFlags(actor, row);
     const readOnly = access.mode === "admin_ro";
-    let can_write = writeFlags.can_write && !readOnly;
+    const agentEligible = await isAgentEligibleOnClaim(pool, claimId, row, access.agentCode);
+    let can_write = writeFlags.can_write && !readOnly && agentEligible;
     let cannot_write_reason = writeFlags.cannot_write_reason;
     if (readOnly) {
+      can_write = false;
+      if (!cannot_write_reason) cannot_write_reason = "no_right";
+    } else if (writeFlags.can_write && !agentEligible) {
       can_write = false;
       if (!cannot_write_reason) cannot_write_reason = "no_right";
     }
@@ -285,6 +296,7 @@ export async function postClaimChatByHuman(
   actor: OrkActor,
   textRaw: string,
   agentDm?: string | null,
+  threadIdDm?: number | null,
 ): Promise<{ id: number; outboxId: number | null }> {
   const text = textRaw.trim();
   if (text.length < 1 || text.length > 4000) {
@@ -320,13 +332,36 @@ export async function postClaimChatByHuman(
     if (!canActOnClaimIntake(actor, row)) throw new OrkError(403, "FORBIDDEN", "Недостаточно прав.");
     const stage = row.stage ?? "P1";
     const dmAgent = typeof agentDm === "string" ? agentDm.trim() : "";
+    const dmThreadParam =
+      threadIdDm != null && Number.isFinite(threadIdDm) && threadIdDm > 0 ? Math.floor(threadIdDm) : null;
     let threadId: number | null = null;
     let eventAgentCode: string;
     let threadKind: "common" | "dm" = "common";
-    if (dmAgent) {
+    if (dmThreadParam != null) {
       if (!storageReady) throw new OrkError(409, "CONFLICT", "Личная переписка недоступна.");
-      await assertAgentEligibleOnClaim(db, claimId, row, dmAgent);
-      threadId = await ensureDmThread(db, claimId, actor, dmAgent);
+      const access = await resolveDmThreadAccess(db, claimId, actor, { threadId: dmThreadParam });
+      if (access.mode === "admin_ro") {
+        throw new OrkError(403, "FORBIDDEN", "Администратор может только читать чужую переписку.");
+      }
+      if (!access.thread) throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
+      if (!(await isAgentEligibleOnClaim(db, claimId, row, access.agentCode))) {
+        throw new OrkError(403, "FORBIDDEN", "Агент недоступен для новых сообщений.");
+      }
+      threadId = access.thread.id;
+      eventAgentCode = access.agentCode;
+      threadKind = "dm";
+    } else if (dmAgent) {
+      if (!storageReady) throw new OrkError(409, "CONFLICT", "Личная переписка недоступна.");
+      const existingDm = await findMyDmThreadRow(db, claimId, actor.userId, dmAgent);
+      if (existingDm) {
+        if (!(await isAgentEligibleOnClaim(db, claimId, row, dmAgent))) {
+          throw new OrkError(403, "FORBIDDEN", "Агент недоступен для новых сообщений.");
+        }
+        threadId = existingDm.id;
+      } else {
+        await assertAgentEligibleOnClaim(db, claimId, row, dmAgent);
+        threadId = await ensureDmThread(db, claimId, actor, dmAgent);
+      }
       eventAgentCode = dmAgent;
       threadKind = "dm";
     } else {

@@ -74,6 +74,32 @@ export async function loadClaimDmAgentCodes(
   return { codes: sorted, leaderCode };
 }
 
+/** Коды агентов, с которыми у сотрудника уже есть личная переписка (в т.ч. если агент стал неактивным). */
+export async function loadMyDmAgentCodes(db: Db, claimId: string, humanUserId: string): Promise<string[]> {
+  const r = await db.query<{ code: string }>(
+    `SELECT DISTINCT dm_agent_code AS code
+       FROM ork_claim_chat_threads
+      WHERE claim_id = $1::uuid AND kind = 'dm' AND deleted_at IS NULL AND dm_human_user_id = $2::uuid
+      ORDER BY code`,
+    [claimId, humanUserId],
+  );
+  return r.rows.map((row) => row.code);
+}
+
+export async function isAgentEligibleOnClaim(
+  db: Db,
+  claimId: string,
+  claim: { stage: string | null; current_agent_code: string | null; category?: string | null },
+  agentCode: string,
+): Promise<boolean> {
+  const code = agentCode.trim();
+  if (!code) return false;
+  const active = await loadActiveOrkAgentCodeSet(db);
+  if (!active.has(code)) return false;
+  const { codes } = await loadClaimDmAgentCodes(db, claimId, claim);
+  return codes.includes(code);
+}
+
 export async function assertAgentEligibleOnClaim(
   db: Db,
   claimId: string,
@@ -88,24 +114,7 @@ export async function assertAgentEligibleOnClaim(
   if (!codes.includes(code)) throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
 }
 
-async function findDmThreadByAgentOnClaim(
-  db: Db,
-  claimId: string,
-  agentCode: string,
-): Promise<DmThreadRow | null> {
-  const r = await db.query<DmThreadRow & { id: string }>(
-    `SELECT id::text, claim_id::text, dm_human_user_id::text, dm_agent_code
-       FROM ork_claim_chat_threads
-      WHERE claim_id = $1::uuid AND kind = 'dm' AND deleted_at IS NULL AND dm_agent_code = $2
-      LIMIT 1`,
-    [claimId, agentCode],
-  );
-  const row = r.rows[0];
-  if (!row) return null;
-  return { id: Number(row.id), claim_id: row.claim_id, dm_human_user_id: row.dm_human_user_id, dm_agent_code: row.dm_agent_code };
-}
-
-async function findDmThreadRow(
+export async function findMyDmThreadRow(
   db: Db,
   claimId: string,
   humanUserId: string,
@@ -169,11 +178,7 @@ export async function resolveDmThreadAccess(
   }
 
   if (!agentCode) throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
-  const byAgent = await findDmThreadByAgentOnClaim(db, claimId, agentCode);
-  if (byAgent && byAgent.dm_human_user_id !== actor.userId) {
-    throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
-  }
-  thread = byAgent ?? (await findDmThreadRow(db, claimId, actor.userId, agentCode));
+  thread = await findMyDmThreadRow(db, claimId, actor.userId, agentCode);
   return { thread, mode: "owner_rw", agentCode };
 }
 
@@ -183,14 +188,7 @@ export async function ensureDmThread(
   actor: OrkActor,
   agentCode: string,
 ): Promise<number> {
-  const onClaim = await findDmThreadByAgentOnClaim(db, claimId, agentCode);
-  if (onClaim) {
-    if (onClaim.dm_human_user_id !== actor.userId) {
-      throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
-    }
-    return onClaim.id;
-  }
-  const existing = await findDmThreadRow(db, claimId, actor.userId, agentCode);
+  const existing = await findMyDmThreadRow(db, claimId, actor.userId, agentCode);
   if (existing) return existing.id;
   const ins = await db.query<{ id: string }>(
     `INSERT INTO ork_claim_chat_threads (claim_id, kind, dm_human_user_id, dm_agent_code, created_by_user_id)
@@ -279,7 +277,14 @@ export async function listClaimChatThreadsForLk(
     return { agents: [], foreign_dms: undefined };
   }
   const catalog = await loadOrkAgentTitleCatalog(pool);
-  const { codes, leaderCode } = await loadClaimDmAgentCodes(pool, claimId, claim);
+  const { codes: claimCodes, leaderCode } = await loadClaimDmAgentCodes(pool, claimId, claim);
+  const myDmCodes = await loadMyDmAgentCodes(pool, claimId, actor.userId);
+  const codeSet = new Set<string>([...claimCodes, ...myDmCodes]);
+  const codes = [...codeSet].sort((a, b) => {
+    const ta = resolveOrkAgentTitle(a, catalog) ?? a;
+    const tb = resolveOrkAgentTitle(b, catalog) ?? b;
+    return ta.localeCompare(tb, "ru");
+  });
   const stageTitle = orkStageTitle(claim.stage);
   const agents: Array<{
     code: string;
@@ -291,16 +296,14 @@ export async function listClaimChatThreadsForLk(
   }> = [];
 
   for (const code of codes) {
-    const thread = await findDmThreadByAgentOnClaim(pool, claimId, code);
-    const visible =
-      !thread || thread.dm_human_user_id === actor.userId || isLkRoleAdmin(actor) ? thread : null;
+    const thread = await findMyDmThreadRow(pool, claimId, actor.userId, code);
     agents.push({
       code,
       title: resolveOrkAgentTitle(code, catalog) ?? code,
       leads_stage: code === leaderCode,
       stage_title: code === leaderCode ? stageTitle : null,
-      thread_id: visible?.id ?? null,
-      last_message: await loadDmLastMessage(pool, visible?.id ?? null),
+      thread_id: thread?.id ?? null,
+      last_message: await loadDmLastMessage(pool, thread?.id ?? null),
     });
   }
 
@@ -395,8 +398,21 @@ export async function resolveAgentDmThread(
 
   if (threadId != null) {
     const t = await findDmThreadById(db, claimId, threadId);
-    if (!t || t.dm_agent_code !== agentCode) {
+    if (!t) {
       throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
+    }
+    if (t.dm_agent_code !== agentCode) {
+      throw new OrkError(422, "VALIDATION_ERROR", "agent_code не совпадает с агентом личной переписки.");
+    }
+    if (replyToRaw != null && Number.isFinite(replyToRaw) && replyToRaw > 0) {
+      const replyId = Math.floor(replyToRaw);
+      const inThread = await db.query<{ ok: string }>(
+        `SELECT 1::text AS ok FROM ork_claim_chat_messages WHERE id = $1 AND thread_id = $2 LIMIT 1`,
+        [replyId, threadId],
+      );
+      if (!inThread.rows[0]) {
+        throw new OrkError(422, "VALIDATION_ERROR", "reply_to должно относиться к той же переписке.");
+      }
     }
     return { threadId, kind: "dm" };
   }

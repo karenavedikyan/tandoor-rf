@@ -7,29 +7,71 @@ DO $$
 BEGIN
   IF to_regclass('public.ork_claim_chat_threads') IS NOT NULL THEN
     IF to_regclass('public.rollback_117_ork_claim_chat_threads') IS NULL THEN
-      CREATE TABLE rollback_117_ork_claim_chat_threads AS
-        SELECT * FROM ork_claim_chat_threads WHERE FALSE;
-      CREATE TABLE rollback_117_ork_claim_chat_thread_members AS
-        SELECT * FROM ork_claim_chat_thread_members WHERE FALSE;
-      CREATE TABLE rollback_117_ork_claim_chat_messages AS
-        SELECT * FROM ork_claim_chat_messages WHERE FALSE;
+      CREATE TABLE rollback_117_ork_claim_chat_threads (
+        id BIGINT PRIMARY KEY,
+        claim_id UUID NOT NULL,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        dm_human_user_id UUID,
+        dm_agent_code TEXT,
+        created_by_user_id UUID,
+        created_at TIMESTAMPTZ NOT NULL,
+        deleted_at TIMESTAMPTZ
+      );
+      CREATE TABLE rollback_117_ork_claim_chat_thread_members (
+        id BIGINT PRIMARY KEY,
+        thread_id BIGINT NOT NULL,
+        member_kind TEXT NOT NULL,
+        user_id UUID,
+        agent_code TEXT,
+        manual_common BOOLEAN NOT NULL,
+        added_by_user_id UUID,
+        added_at TIMESTAMPTZ NOT NULL,
+        removed_at TIMESTAMPTZ
+      );
+      CREATE TABLE rollback_117_ork_claim_chat_messages (
+        id BIGINT PRIMARY KEY,
+        claim_id UUID NOT NULL,
+        stage TEXT NOT NULL,
+        author_kind TEXT NOT NULL,
+        author_user_id UUID,
+        author_name TEXT NOT NULL,
+        author_role_label TEXT NOT NULL,
+        agent_code TEXT,
+        reply_to_id BIGINT,
+        text TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL,
+        thread_id BIGINT,
+        message_kind TEXT NOT NULL,
+        b24_link TEXT
+      );
     ELSE
       TRUNCATE rollback_117_ork_claim_chat_messages;
       TRUNCATE rollback_117_ork_claim_chat_thread_members;
       TRUNCATE rollback_117_ork_claim_chat_threads;
     END IF;
 
-    INSERT INTO rollback_117_ork_claim_chat_threads
-    SELECT * FROM ork_claim_chat_threads WHERE kind = 'dm';
+    INSERT INTO rollback_117_ork_claim_chat_threads (
+      id, claim_id, kind, title, dm_human_user_id, dm_agent_code, created_by_user_id, created_at, deleted_at
+    )
+    SELECT id, claim_id, kind, title, dm_human_user_id, dm_agent_code, created_by_user_id, created_at, deleted_at
+      FROM ork_claim_chat_threads
+     WHERE kind = 'dm';
 
-    INSERT INTO rollback_117_ork_claim_chat_thread_members
-    SELECT m.*
+    INSERT INTO rollback_117_ork_claim_chat_thread_members (
+      id, thread_id, member_kind, user_id, agent_code, manual_common, added_by_user_id, added_at, removed_at
+    )
+    SELECT m.id, m.thread_id, m.member_kind, m.user_id, m.agent_code, m.manual_common, m.added_by_user_id, m.added_at, m.removed_at
       FROM ork_claim_chat_thread_members m
       JOIN ork_claim_chat_threads t ON t.id = m.thread_id
      WHERE t.kind = 'dm';
 
-    INSERT INTO rollback_117_ork_claim_chat_messages
-    SELECT m.*
+    INSERT INTO rollback_117_ork_claim_chat_messages (
+      id, claim_id, stage, author_kind, author_user_id, author_name, author_role_label, agent_code, reply_to_id, text,
+      created_at, thread_id, message_kind, b24_link
+    )
+    SELECT m.id, m.claim_id, m.stage, m.author_kind, m.author_user_id, m.author_name, m.author_role_label, m.agent_code,
+           m.reply_to_id, m.text, m.created_at, m.thread_id, m.message_kind, m.b24_link
       FROM ork_claim_chat_messages m
       JOIN ork_claim_chat_threads t ON t.id = m.thread_id
      WHERE t.kind = 'dm';

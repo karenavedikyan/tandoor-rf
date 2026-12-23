@@ -144,21 +144,41 @@ BEGIN
   IF NOT has_archive THEN
     RETURN;
   END IF;
-  INSERT INTO ork_claim_chat_threads
-  SELECT r.*
+  INSERT INTO ork_claim_chat_threads (
+    id, claim_id, kind, title, dm_human_user_id, dm_agent_code, created_by_user_id, created_at, deleted_at
+  )
+  SELECT r.id, r.claim_id, r.kind, r.title, r.dm_human_user_id, r.dm_agent_code, r.created_by_user_id, r.created_at, r.deleted_at
     FROM rollback_117_ork_claim_chat_threads r
     JOIN ork_claims c ON c.id = r.claim_id
   ON CONFLICT (id) DO NOTHING;
-  INSERT INTO ork_claim_chat_thread_members
-  SELECT m.*
+  INSERT INTO ork_claim_chat_thread_members (
+    id, thread_id, member_kind, user_id, agent_code, manual_common, added_by_user_id, added_at, removed_at
+  )
+  SELECT m.id, m.thread_id, m.member_kind, m.user_id, m.agent_code, m.manual_common, m.added_by_user_id, m.added_at, m.removed_at
     FROM rollback_117_ork_claim_chat_thread_members m
     JOIN ork_claim_chat_threads t ON t.id = m.thread_id
   ON CONFLICT (id) DO NOTHING;
-  INSERT INTO ork_claim_chat_messages
-  SELECT msg.*
+  INSERT INTO ork_claim_chat_messages (
+    id, claim_id, stage, author_kind, author_user_id, author_name, author_role_label, agent_code, reply_to_id, text,
+    created_at, thread_id, message_kind, b24_link
+  )
+  SELECT msg.id, msg.claim_id, msg.stage, msg.author_kind, msg.author_user_id, msg.author_name, msg.author_role_label,
+         msg.agent_code, msg.reply_to_id, msg.text, msg.created_at, msg.thread_id, msg.message_kind, msg.b24_link
     FROM rollback_117_ork_claim_chat_messages msg
     JOIN ork_claim_chat_threads t ON t.id = msg.thread_id
   ON CONFLICT (id) DO NOTHING;
+  PERFORM setval(
+    pg_get_serial_sequence('ork_claim_chat_threads', 'id'),
+    (SELECT COALESCE(MAX(id), 1) FROM ork_claim_chat_threads)
+  );
+  PERFORM setval(
+    pg_get_serial_sequence('ork_claim_chat_thread_members', 'id'),
+    (SELECT COALESCE(MAX(id), 1) FROM ork_claim_chat_thread_members)
+  );
+  PERFORM setval(
+    pg_get_serial_sequence('ork_claim_chat_messages', 'id'),
+    (SELECT COALESCE(MAX(id), 1) FROM ork_claim_chat_messages)
+  );
   DROP TABLE rollback_117_ork_claim_chat_messages;
   DROP TABLE rollback_117_ork_claim_chat_thread_members;
   DROP TABLE rollback_117_ork_claim_chat_threads;

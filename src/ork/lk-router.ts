@@ -1978,14 +1978,12 @@ export function createOrkLkRouter(): express.Router {
     const text = typeof body.text === "string" ? body.text : "";
     const agentQ = typeof req.query.agent === "string" ? req.query.agent : typeof body.agent === "string" ? body.agent : null;
     const threadRaw = typeof req.query.thread_id === "string" ? Number(req.query.thread_id) : null;
-    if (threadRaw != null && Number.isFinite(threadRaw) && threadRaw > 0) {
-      const { isLkRoleAdmin, resolveDmThreadAccess } = await import("./claim-chat-dm");
-      const access = await resolveDmThreadAccess(pool, id, actor, { threadId: Math.floor(threadRaw) });
-      if (access.mode === "admin_ro") {
-        throw new OrkError(403, "FORBIDDEN", "Администратор может только читать чужую переписку.");
-      }
+    const thread_id =
+      threadRaw != null && Number.isFinite(threadRaw) && threadRaw > 0 ? Math.floor(threadRaw) : null;
+    if (thread_id != null && agentQ) {
+      throw new OrkError(422, "VALIDATION_ERROR", "Укажите либо agent, либо thread_id.");
     }
-    return postClaimChatByHuman(pool, id, actor, text, agentQ);
+    return postClaimChatByHuman(pool, id, actor, text, thread_id != null ? null : agentQ, thread_id);
   }, { orkMemberOnly: false }));
 
   router.get("/admin/settings", handle(async ({ pool }) => loadOrkSettings(pool), { admin: true }));

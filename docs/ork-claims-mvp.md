@@ -116,7 +116,7 @@
 - `claim.updated_by_human`: `intake_changes[]` (`filled` | `no_data` | `file_added`), актуальный `intake`.
 - `claim.chat_message`: `message`, `history`, `intake.missing`, `agent_code`, `thread` (`{ id, kind: "common" | "dm" }`). В личной переписке `agent_code` — выбранный агент, `history` — до 10 сообщений этой же переписки.
 - ЛК: `GET /api/ork/claims/:id/chat/threads`; `GET|POST .../chat?agent=<код>` — личная переписка; `GET ...?thread_id=` — чтение чужой переписки администратором.
-- Агент: `GET|POST .../chat` с необязательным `thread_id`; если `thread_id` нет, а `reply_to` указывает на личное сообщение — ответ попадает в ту же переписку (`agent_code` должен совпадать с агентом переписки).
+- Агент: `GET|POST .../chat` — для личной переписки обязательны `thread_id` и `agent_code` в `GET`; в `POST` необязательный `thread_id` (при несовпадении `agent_code` с перепиской — 422). Без `thread_id` ответ с `reply_to` на личное сообщение попадает в ту же переписку.
 - PUT `/claims/:taskId`: `intake_flags`, `waiting_client`, `fields.client_contact`; пустые `client`/`manager`/`category` не затирают значения.
 - Ответ `409` `INTAKE_INCOMPLETE` при смене этапа с P1 без данных.
 - ЛК: `PATCH /api/ork/claims/:id/intake`, вложения, чат; агент: `GET/POST .../attachments`, `GET/POST .../chat`.
