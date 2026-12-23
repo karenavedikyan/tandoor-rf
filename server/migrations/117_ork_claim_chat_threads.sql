@@ -87,11 +87,11 @@ BEGIN
 
   SELECT COUNT(*)::bigint INTO restored_threads
     FROM ork_claim_chat_threads t
-   WHERE t.kind = 'dm'
+   WHERE t.kind IN ('dm', 'group')
      AND t.id IN (SELECT r.id FROM rollback_117_ork_claim_chat_threads r JOIN ork_claims c ON c.id = r.claim_id);
 
   IF restored_threads <> expected_threads THEN
-    RAISE EXCEPTION 'rollback_117: восстановлено % личных переписок из %', restored_threads, expected_threads;
+    RAISE EXCEPTION 'rollback_117: восстановлено % переписок (dm/group) из %', restored_threads, expected_threads;
   END IF;
 
   PERFORM setval(
@@ -104,7 +104,7 @@ BEGIN
   )
   SELECT m.thread_id, m.member_kind, m.user_id, m.agent_code, m.manual_common, m.added_by_user_id, m.added_at, m.removed_at
     FROM rollback_117_ork_claim_chat_thread_members m
-    JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind = 'dm';
+    JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind IN ('dm', 'group');
 
   EXECUTE 'SELECT COUNT(*) FROM rollback_117_ork_claim_chat_messages msg
             JOIN rollback_117_ork_claim_chat_threads r ON r.id = msg.thread_id
@@ -118,7 +118,7 @@ BEGIN
   SELECT msg.id, msg.claim_id, msg.stage, msg.author_kind, msg.author_user_id, msg.author_name, msg.author_role_label,
          msg.agent_code, msg.reply_to_id, msg.text, msg.created_at, msg.thread_id, msg.message_kind, msg.b24_link
     FROM rollback_117_ork_claim_chat_messages msg
-    JOIN ork_claim_chat_threads t ON t.id = msg.thread_id AND t.kind = 'dm'
+    JOIN ork_claim_chat_threads t ON t.id = msg.thread_id AND t.kind IN ('dm', 'group')
     JOIN ork_claims c ON c.id = msg.claim_id;
 
   SELECT COUNT(*)::bigint INTO restored_messages
@@ -126,7 +126,7 @@ BEGIN
    WHERE m.id IN (
      SELECT msg.id
        FROM rollback_117_ork_claim_chat_messages msg
-       JOIN ork_claim_chat_threads t ON t.id = msg.thread_id AND t.kind = 'dm'
+       JOIN ork_claim_chat_threads t ON t.id = msg.thread_id AND t.kind IN ('dm', 'group')
        JOIN ork_claims c ON c.id = msg.claim_id
    );
 

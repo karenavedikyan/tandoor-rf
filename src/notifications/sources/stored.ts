@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import { ADMIN_TASK_LK_EVENT } from "../../admin-tasks/constants";
-import { ORK_DM_AGENT_BODY_PREFIX } from "../../ork/claim-lk-event-types";
+import { ORK_DM_AGENT_BODY_PREFIX, ORK_GROUP_THREAD_BODY_PREFIX } from "../../ork/claim-lk-event-types";
 import {
   assignmentNotifications,
   buildAssignmentNotificationInboxWhere,
@@ -68,9 +68,16 @@ export async function listStoredFreshAndEarlier(
         ? `/ork/chats?claim=${encodeURIComponent(row.claim_id)}&agent=${encodeURIComponent(agentCode)}`
         : `/ork/chats?claim=${encodeURIComponent(row.claim_id)}`;
     }
+    if (row.claim_id != null && row.event_type === "ork.claim.chat_agent_group") {
+      const idx = row.body.indexOf(ORK_GROUP_THREAD_BODY_PREFIX);
+      const threadId = idx >= 0 ? row.body.slice(idx + ORK_GROUP_THREAD_BODY_PREFIX.length).split("\n")[0]?.trim() : "";
+      href = threadId
+        ? `/ork/chats?claim=${encodeURIComponent(row.claim_id)}&thread=${encodeURIComponent(threadId)}`
+        : `/ork/chats?claim=${encodeURIComponent(row.claim_id)}`;
+    }
     const publicBody = row.body
       .split("\n")
-      .filter((line) => !line.startsWith(ORK_DM_AGENT_BODY_PREFIX))
+      .filter((line) => !line.startsWith(ORK_DM_AGENT_BODY_PREFIX) && !line.startsWith(ORK_GROUP_THREAD_BODY_PREFIX))
       .join("\n");
     const subtitle = isOrk
       ? publicBody.split("\n")[0]?.slice(0, 160) || "Рекламация"
