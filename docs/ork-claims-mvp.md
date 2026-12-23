@@ -118,6 +118,9 @@
 - `claim.chat_joined`: при ручном добавлении агента в **общую** группу — одно событие на агента; `thread: { id, kind: "common" }`, `history` — до 10 последних **пользовательских** сообщений общей группы, `intake.missing`. Повторное добавление после снятия — новое событие и новый `delivery_id`. Для сотрудников события нет.
 - ЛК: `GET /api/ork/claims/:id/chat/threads`; `GET|POST .../chat?agent=<код>` — личная переписка; `GET ...?thread_id=` — личная (админ) или **группа** (участник/админ); `GET|PATCH .../chat/members` — состав общей группы; `GET .../chat/candidates`; `POST/PATCH/DELETE .../chat/groups`.
 - Агент: `GET|POST .../chat` — для личной переписки или группы обязательны `thread_id` и `agent_code` в `GET` (иначе 403 для группы не-участника); в `POST` необязательный `thread_id`. Ответ с `reply_to` на сообщение группы попадает в группу; ответ «в общую» по `reply_to` группы — 422.
+- PUT `/claims/:taskId`: `intake_flags`, `waiting_client`, `fields.client_contact`; пустые `client`/`manager`/`category` не затирают значения.
+- Ответ `409` `INTAKE_INCOMPLETE` при смене этапа с P1 без данных.
+- ЛК: `PATCH /api/ork/claims/:id/intake`, вложения, чат; агент: `GET/POST .../attachments`, `GET/POST .../chat`.
 
 Пример события в группе:
 
@@ -135,15 +138,28 @@
 ```json
 {
   "event": "claim.chat_joined",
+  "claim_b24_task_id": 8800123,
+  "claim_no": "0123",
+  "claim_id": "550e8400-e29b-41d4-a716-446655440000",
+  "lk_url": "https://lk.example.com/ork/claims/550e8400-e29b-41d4-a716-446655440000",
+  "test_mode": false,
+  "stage": "P1",
   "agent_code": "intake_bot",
   "thread": { "id": 7, "kind": "common" },
-  "history": [{ "id": 12, "text": "Последнее сообщение", "author_kind": "human" }],
-  "intake": { "missing": [] }
+  "history": [
+    {
+      "id": 12,
+      "author_kind": "human",
+      "author_name": "Иванова",
+      "text": "Последнее сообщение",
+      "created_at": "2026-03-10T15:04:05+03:00"
+    }
+  ],
+  "intake": {
+    "missing": [{ "key": "photo", "label": "Фото", "note": null }]
+  }
 }
 ```
-- PUT `/claims/:taskId`: `intake_flags`, `waiting_client`, `fields.client_contact`; пустые `client`/`manager`/`category` не затирают значения.
-- Ответ `409` `INTAKE_INCOMPLETE` при смене этапа с P1 без данных.
-- ЛК: `PATCH /api/ork/claims/:id/intake`, вложения, чат; агент: `GET/POST .../attachments`, `GET/POST .../chat`.
 
 Пример `intake_flags`:
 

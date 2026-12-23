@@ -200,16 +200,25 @@ BEGIN
     INTO expected_members;
   IF expected_members > 0 THEN
     INSERT INTO ork_claim_chat_thread_members (
-      id, thread_id, member_kind, user_id, agent_code, manual_common, added_by_user_id, added_at, removed_at
+      thread_id, member_kind, user_id, agent_code, manual_common, added_by_user_id, added_at, removed_at
     )
-    SELECT r.id, t.id, r.member_kind, r.user_id, r.agent_code, TRUE, r.added_by_user_id, r.added_at, r.removed_at
+    SELECT t.id, r.member_kind, r.user_id, r.agent_code, TRUE, r.added_by_user_id, r.added_at, r.removed_at
       FROM rollback_117_ork_common_manual_members r
       JOIN ork_claims c ON c.id = r.claim_id
       JOIN ork_claim_chat_threads t ON t.claim_id = r.claim_id AND t.kind = 'common' AND t.deleted_at IS NULL;
 
     SELECT COUNT(*)::bigint INTO restored_members
-      FROM ork_claim_chat_thread_members m
-     WHERE m.id IN (SELECT r.id FROM rollback_117_ork_common_manual_members r JOIN ork_claims c ON c.id = r.claim_id);
+      FROM rollback_117_ork_common_manual_members r
+      JOIN ork_claims c ON c.id = r.claim_id
+      JOIN ork_claim_chat_threads t ON t.claim_id = r.claim_id AND t.kind = 'common' AND t.deleted_at IS NULL
+      JOIN ork_claim_chat_thread_members m ON m.thread_id = t.id
+        AND m.member_kind = r.member_kind
+        AND m.manual_common = TRUE
+        AND m.user_id IS NOT DISTINCT FROM r.user_id
+        AND m.agent_code IS NOT DISTINCT FROM r.agent_code
+        AND m.added_by_user_id IS NOT DISTINCT FROM r.added_by_user_id
+        AND m.added_at = r.added_at
+        AND m.removed_at IS NOT DISTINCT FROM r.removed_at;
 
     IF restored_members <> expected_members THEN
       RAISE EXCEPTION 'rollback_117: восстановлено % участников общей группы из %', restored_members, expected_members;

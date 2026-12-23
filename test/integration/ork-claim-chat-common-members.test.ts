@@ -344,25 +344,96 @@ describe("ork claim chat common members (5b)", { concurrency: false }, () => {
     assert.ok(chat.body.messages.some((m: { text: string }) => m.text === "ответ"));
   });
 
-  it("rollback 117 restores common manual members and system lines", async () => {
-    const claimId = await newClaim(8821012);
-    await lk("post", `/claims/${claimId}/chat`, "owner").send({ text: "до отката" });
+  type MemberSnap = {
+    member_kind: string;
+    agent_code: string | null;
+    user_id: string | null;
+    manual_common: boolean;
+    added_by: string | null;
+    added_at: string;
+    removed_at: string | null;
+  };
+
+  async function loadCommonMemberSnap(claimId: string): Promise<MemberSnap[]> {
+    const r = await db.query<{
+      member_kind: string;
+      agent_code: string | null;
+      user_id: string | null;
+      manual_common: boolean;
+      added_by_user_id: string | null;
+      added_at: Date;
+      removed_at: Date | null;
+    }>(
+      `SELECT m.member_kind, m.agent_code, m.user_id::text, m.manual_common,
+              m.added_by_user_id::text, m.added_at, m.removed_at
+         FROM ork_claim_chat_thread_members m
+         JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind = 'common'
+        WHERE t.claim_id = $1::uuid AND m.manual_common = TRUE
+        ORDER BY m.member_kind, COALESCE(m.agent_code, ''), COALESCE(m.user_id::text, ''), m.added_at`,
+      [claimId],
+    );
+    return r.rows.map((row) => ({
+      member_kind: row.member_kind,
+      agent_code: row.agent_code,
+      user_id: row.user_id,
+      manual_common: row.manual_common,
+      added_by: row.added_by_user_id,
+      added_at: row.added_at.toISOString(),
+      removed_at: row.removed_at ? row.removed_at.toISOString() : null,
+    }));
+  }
+
+  async function loadCommonSystemSnap(claimId: string) {
+    const r = await db.query<{
+      id: string;
+      text: string;
+      author_name: string;
+      author_user_id: string | null;
+      created_at: Date;
+    }>(
+      `SELECT m.id::text, m.text, m.author_name, m.author_user_id::text, m.created_at
+         FROM ork_claim_chat_messages m
+         JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind = 'common'
+        WHERE m.claim_id = $1::uuid AND m.message_kind = 'system'
+        ORDER BY m.id`,
+      [claimId],
+    );
+    return r.rows.map((row) => ({
+      id: row.id,
+      text: row.text,
+      author_name: row.author_name,
+      author_user_id: row.author_user_id,
+      created_at: row.created_at.toISOString(),
+    }));
+  }
+
+  it("rollback 117 common members restore after group shifts member ids", async () => {
+    const claimId = await newClaim(8821020);
+    await lk("post", `/claims/${claimId}/chat`, "owner").send({ text: "общая до группы" });
     await lk("patch", `/claims/${claimId}/chat/members`, "owner").send({
       add_agent_codes: ["intake_bot"],
       add_user_ids: [thirdId],
     });
-    const snapMembers = await db.query(
-      `SELECT m.* FROM ork_claim_chat_thread_members m
-        JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind = 'common'
-       WHERE t.claim_id = $1::uuid AND m.manual_common`,
+    await lk("patch", `/claims/${claimId}/chat/members`, "owner").send({ remove_user_ids: [thirdId] });
+    await lk("post", `/claims/${claimId}/chat`, "owner", "?agent=coordinator").send({ text: "личная" });
+    const group = await lk("post", `/claims/${claimId}/chat/groups`, "owner").send({
+      agent_codes: ["coordinator"],
+      user_ids: [otherId],
+    });
+    assert.equal(group.status, 201);
+    const snapMembers = await loadCommonMemberSnap(claimId);
+    assert.ok(snapMembers.some((m) => m.agent_code === "intake_bot" && m.removed_at === null));
+    assert.ok(snapMembers.some((m) => m.user_id === thirdId && m.removed_at !== null));
+    const snapSys = await loadCommonSystemSnap(claimId);
+    const snapDm = await db.query<{ id: string }>(
+      `SELECT id::text FROM ork_claim_chat_threads WHERE claim_id = $1::uuid AND kind = 'dm' AND deleted_at IS NULL`,
       [claimId],
     );
-    const snapSys = await db.query(
-      `SELECT m.text FROM ork_claim_chat_messages m
-        JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind = 'common'
-       WHERE m.claim_id = $1::uuid AND m.message_kind = 'system'`,
+    const snapGroup = await db.query<{ id: string }>(
+      `SELECT id::text FROM ork_claim_chat_threads WHERE claim_id = $1::uuid AND kind = 'group' AND deleted_at IS NULL`,
       [claimId],
     );
+
     const dir = resolveMigrationsDir();
     const down = fs.readFileSync(path.join(dir, "117_ork_claim_chat_threads.down.sql"), "utf8");
     const up = fs.readFileSync(path.join(dir, "117_ork_claim_chat_threads.sql"), "utf8");
@@ -372,21 +443,130 @@ describe("ork claim chat common members (5b)", { concurrency: false }, () => {
     resetClaimChatSchemaCacheForTests();
     await db.query(up);
     resetClaimChatSchemaCacheForTests();
-    const afterMembers = await db.query(
-      `SELECT m.agent_code, m.user_id::text FROM ork_claim_chat_thread_members m
-        JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind = 'common'
-       WHERE t.claim_id = $1::uuid AND m.manual_common AND m.removed_at IS NULL`,
-      [claimId],
+
+    assert.deepEqual(await loadCommonMemberSnap(claimId), snapMembers);
+    assert.deepEqual(await loadCommonSystemSnap(claimId), snapSys);
+    assert.deepEqual(
+      (
+        await db.query<{ id: string }>(
+          `SELECT id::text FROM ork_claim_chat_threads WHERE claim_id = $1::uuid AND kind = 'dm' AND deleted_at IS NULL`,
+          [claimId],
+        )
+      ).rows,
+      snapDm.rows,
     );
-    assert.equal(afterMembers.rowCount, snapMembers.rowCount);
-    const afterSys = await db.query(
-      `SELECT m.text FROM ork_claim_chat_messages m
-        JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind = 'common'
-       WHERE m.claim_id = $1::uuid AND m.message_kind = 'system'`,
-      [claimId],
+    assert.deepEqual(
+      (
+        await db.query<{ id: string }>(
+          `SELECT id::text FROM ork_claim_chat_threads WHERE claim_id = $1::uuid AND kind = 'group' AND deleted_at IS NULL`,
+          [claimId],
+        )
+      ).rows,
+      snapGroup.rows,
     );
-    assert.equal(afterSys.rowCount, snapSys.rowCount);
-    const dmOnly = await lk("post", `/claims/${claimId}/chat`, "owner", "?agent=coordinator").send({ text: "лс после" });
-    assert.ok(dmOnly.status === 200 || dmOnly.status === 201);
+  });
+
+  it("patch add_user_ids skips computed writer who lost ork right", async () => {
+    const claimId = await newClaim(8821021);
+    await lk("post", `/claims/${claimId}/chat`, "owner").send({ text: "старт" });
+    await lk("post", `/claims/${claimId}/chat`, "other").send({ text: "писал другой" });
+    await db.query(`UPDATE ork_profiles SET active = FALSE WHERE user_id = $1::uuid`, [otherId]);
+    try {
+      const patch = await lk("patch", `/claims/${claimId}/chat/members`, "owner").send({
+        add_user_ids: [otherId, thirdId],
+      });
+      assert.equal(patch.status, 200);
+      const mem = await lk("get", `/claims/${claimId}/chat/members`, "owner");
+      assert.ok(mem.body.users.some((u: { user_id: string }) => u.user_id === thirdId));
+      assert.equal(
+        (
+          await db.query<{ n: string }>(
+            `SELECT COUNT(*)::text AS n FROM ork_claim_chat_thread_members m
+              JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind = 'common'
+             WHERE t.claim_id = $1::uuid AND m.member_kind = 'human' AND m.user_id = $2::uuid
+               AND m.manual_common AND m.removed_at IS NULL`,
+            [claimId, thirdId],
+          )
+        ).rows[0]?.n,
+        "1",
+      );
+    } finally {
+      await db.query(`UPDATE ork_profiles SET active = TRUE WHERE user_id = $1::uuid`, [otherId]);
+    }
+  });
+
+  it("patch add_agent_codes skips inactive agent already manual member", async () => {
+    const claimId = await newClaim(8821022);
+    await lk("post", `/claims/${claimId}/chat`, "owner").send({ text: "x" });
+    await lk("patch", `/claims/${claimId}/chat/members`, "owner").send({ add_agent_codes: ["intake_bot"] });
+    await db.query(`UPDATE ork_agents SET active = FALSE WHERE code = 'intake_bot'`);
+    try {
+      const patch = await lk("patch", `/claims/${claimId}/chat/members`, "owner").send({
+        add_agent_codes: ["intake_bot"],
+        add_user_ids: [thirdId],
+      });
+      assert.equal(patch.status, 200);
+      const mem = await lk("get", `/claims/${claimId}/chat/members`, "owner");
+      assert.ok(mem.body.users.some((u: { user_id: string }) => u.user_id === thirdId));
+    } finally {
+      await db.query(`UPDATE ork_agents SET active = TRUE WHERE code = 'intake_bot'`);
+    }
+  });
+
+  it("patch rejects add and remove same agent in one request", async () => {
+    const claimId = await newClaim(8821023);
+    await lk("post", `/claims/${claimId}/chat`, "owner").send({ text: "x" });
+    await lk("patch", `/claims/${claimId}/chat/members`, "owner").send({ add_agent_codes: ["intake_bot"] });
+    const sysBefore = Number(
+      (
+        await db.query<{ n: string }>(
+          `SELECT COUNT(*)::text AS n FROM ork_claim_chat_messages m
+            JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind = 'common'
+           WHERE m.claim_id = $1::uuid AND m.message_kind = 'system'`,
+          [claimId],
+        )
+      ).rows[0]?.n,
+    );
+    const outBefore = Number(
+      (
+        await db.query<{ n: string }>(
+          `SELECT COUNT(*)::text AS n FROM ork_agent_webhook_outbox WHERE event_type = 'claim.chat_joined'`,
+        )
+      ).rows[0]?.n,
+    );
+    const patch = await lk("patch", `/claims/${claimId}/chat/members`, "owner").send({
+      add_agent_codes: ["intake_bot"],
+      remove_agent_codes: ["intake_bot"],
+    });
+    assert.equal(patch.status, 422);
+    const sysAfter = Number(
+      (
+        await db.query<{ n: string }>(
+          `SELECT COUNT(*)::text AS n FROM ork_claim_chat_messages m
+            JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind = 'common'
+           WHERE m.claim_id = $1::uuid AND m.message_kind = 'system'`,
+          [claimId],
+        )
+      ).rows[0]?.n,
+    );
+    const outAfter = Number(
+      (
+        await db.query<{ n: string }>(
+          `SELECT COUNT(*)::text AS n FROM ork_agent_webhook_outbox WHERE event_type = 'claim.chat_joined'`,
+        )
+      ).rows[0]?.n,
+    );
+    assert.equal(sysAfter, sysBefore);
+    assert.equal(outAfter, outBefore);
+    assert.ok(
+      (
+        await db.query<{ ok: string }>(
+          `SELECT 1::text AS ok FROM ork_claim_chat_thread_members m
+            JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind = 'common'
+           WHERE t.claim_id = $1::uuid AND m.agent_code = 'intake_bot' AND m.removed_at IS NULL`,
+          [claimId],
+        )
+      ).rows[0],
+    );
   });
 });

@@ -383,6 +383,25 @@ export async function patchCommonChatMembers(
   const remUsers = normalizeUserIds(body.remove_user_ids);
   validateGroupUserUuidList([...addUsers, ...remUsers]);
 
+  for (const code of addAgents) {
+    if (remAgents.includes(code)) {
+      throw new OrkError(
+        422,
+        "VALIDATION_ERROR",
+        "Нельзя одновременно добавить и убрать одного и того же участника.",
+      );
+    }
+  }
+  for (const uid of addUsers) {
+    if (remUsers.includes(uid)) {
+      throw new OrkError(
+        422,
+        "VALIDATION_ERROR",
+        "Нельзя одновременно добавить и убрать одного и того же участника.",
+      );
+    }
+  }
+
   const outboxIds: number[] = [];
 
   await withTx(pool, async (db) => {
@@ -420,8 +439,21 @@ export async function patchCommonChatMembers(
       }
     }
 
-    await assertCanPickAgents(db, addAgents);
-    await assertCanPickUsers(db, claim, addUsers, { threadId });
+    const agentsToValidate: string[] = [];
+    for (const code of addAgents) {
+      if (computedAgents.has(code)) continue;
+      if (await isActiveCommonAgentMember(db, threadId, code)) continue;
+      agentsToValidate.push(code);
+    }
+    await assertCanPickAgents(db, agentsToValidate);
+
+    const usersToValidate: string[] = [];
+    for (const uid of addUsers) {
+      if (computedHumans.has(uid)) continue;
+      if (await isActiveCommonHumanMember(db, threadId, uid)) continue;
+      usersToValidate.push(uid);
+    }
+    await assertCanPickUsers(db, claim, usersToValidate, { threadId });
 
     const stage = claim.stage ?? "P1";
     const addedAgents: string[] = [];
