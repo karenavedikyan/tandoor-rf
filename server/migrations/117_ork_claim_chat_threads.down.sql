@@ -3,6 +3,30 @@
 DROP TRIGGER IF EXISTS ork_claim_chat_messages_default_thread_tr ON ork_claim_chat_messages;
 DROP FUNCTION IF EXISTS ork_claim_chat_messages_default_thread();
 
+CREATE TABLE IF NOT EXISTS rollback_117_ork_common_manual_members (
+  id BIGINT PRIMARY KEY,
+  claim_id UUID NOT NULL,
+  member_kind TEXT NOT NULL,
+  user_id UUID,
+  agent_code TEXT,
+  added_by_user_id UUID,
+  added_at TIMESTAMPTZ NOT NULL,
+  removed_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS rollback_117_ork_common_system_messages (
+  id BIGINT PRIMARY KEY,
+  claim_id UUID NOT NULL,
+  stage TEXT NOT NULL,
+  author_kind TEXT NOT NULL,
+  author_user_id UUID,
+  author_name TEXT NOT NULL,
+  author_role_label TEXT NOT NULL,
+  agent_code TEXT,
+  text TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL
+);
+
 DO $$
 BEGIN
   IF to_regclass('public.ork_claim_chat_threads') IS NOT NULL THEN
@@ -49,6 +73,8 @@ BEGIN
       TRUNCATE rollback_117_ork_claim_chat_messages;
       TRUNCATE rollback_117_ork_claim_chat_thread_members;
       TRUNCATE rollback_117_ork_claim_chat_threads;
+      TRUNCATE rollback_117_ork_common_manual_members;
+      TRUNCATE rollback_117_ork_common_system_messages;
     END IF;
 
     INSERT INTO rollback_117_ork_claim_chat_threads (
@@ -75,6 +101,23 @@ BEGIN
       FROM ork_claim_chat_messages m
       JOIN ork_claim_chat_threads t ON t.id = m.thread_id
      WHERE t.kind IN ('dm', 'group');
+
+    INSERT INTO rollback_117_ork_common_manual_members (
+      id, claim_id, member_kind, user_id, agent_code, added_by_user_id, added_at, removed_at
+    )
+    SELECT m.id, t.claim_id, m.member_kind, m.user_id, m.agent_code, m.added_by_user_id, m.added_at, m.removed_at
+      FROM ork_claim_chat_thread_members m
+      JOIN ork_claim_chat_threads t ON t.id = m.thread_id
+     WHERE t.kind = 'common' AND m.manual_common = TRUE;
+
+    INSERT INTO rollback_117_ork_common_system_messages (
+      id, claim_id, stage, author_kind, author_user_id, author_name, author_role_label, agent_code, text, created_at
+    )
+    SELECT m.id, t.claim_id, m.stage, m.author_kind, m.author_user_id, m.author_name, m.author_role_label, m.agent_code,
+           m.text, m.created_at
+      FROM ork_claim_chat_messages m
+      JOIN ork_claim_chat_threads t ON t.id = m.thread_id
+     WHERE t.kind = 'common' AND m.message_kind = 'system';
   END IF;
 END $$;
 

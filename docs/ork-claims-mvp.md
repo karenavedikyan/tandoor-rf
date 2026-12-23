@@ -115,7 +115,8 @@
 - `claim.created` дополнен: `title`, `description` (до 20000, `description_truncated`), `created_by`, `crm`, `attachments[]`, `intake`.
 - `claim.updated_by_human`: `intake_changes[]` (`filled` | `no_data` | `file_added`), актуальный `intake`.
 - `claim.chat_message`: `message`, `history`, `intake.missing`, `agent_code`, `thread` (`{ id, kind: "common" | "dm" | "group", title? }`). В личной переписке `agent_code` — выбранный агент, `history` — до 10 **пользовательских** сообщений этой же переписки. В группе на одно сообщение человека уходит **несколько** событий (по одному на каждого действующего агента-участника), у каждого свой `agent_code` и свой `delivery_id`; `history` — до 10 предыдущих сообщений этой группы без служебных строк.
-- ЛК: `GET /api/ork/claims/:id/chat/threads`; `GET|POST .../chat?agent=<код>` — личная переписка; `GET ...?thread_id=` — личная (админ) или **группа** (участник/админ); `GET .../chat/candidates`; `POST/PATCH/DELETE .../chat/groups`.
+- `claim.chat_joined`: при ручном добавлении агента в **общую** группу — одно событие на агента; `thread: { id, kind: "common" }`, `history` — до 10 последних **пользовательских** сообщений общей группы, `intake.missing`. Повторное добавление после снятия — новое событие и новый `delivery_id`. Для сотрудников события нет.
+- ЛК: `GET /api/ork/claims/:id/chat/threads`; `GET|POST .../chat?agent=<код>` — личная переписка; `GET ...?thread_id=` — личная (админ) или **группа** (участник/админ); `GET|PATCH .../chat/members` — состав общей группы; `GET .../chat/candidates`; `POST/PATCH/DELETE .../chat/groups`.
 - Агент: `GET|POST .../chat` — для личной переписки или группы обязательны `thread_id` и `agent_code` в `GET` (иначе 403 для группы не-участника); в `POST` необязательный `thread_id`. Ответ с `reply_to` на сообщение группы попадает в группу; ответ «в общую» по `reply_to` группы — 422.
 
 Пример события в группе:
@@ -126,6 +127,18 @@
   "agent_code": "coordinator",
   "thread": { "id": 42, "kind": "group", "title": "Координатор, Приём" },
   "message": { "id": 901, "text": "Уточните срок" }
+}
+```
+
+Пример `claim.chat_joined` (агент добавлен в общую группу):
+
+```json
+{
+  "event": "claim.chat_joined",
+  "agent_code": "intake_bot",
+  "thread": { "id": 7, "kind": "common" },
+  "history": [{ "id": 12, "text": "Последнее сообщение", "author_kind": "human" }],
+  "intake": { "missing": [] }
 }
 ```
 - PUT `/claims/:taskId`: `intake_flags`, `waiting_client`, `fields.client_contact`; пустые `client`/`manager`/`category` не затирают значения.
