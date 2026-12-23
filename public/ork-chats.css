@@ -906,9 +906,25 @@
   .oc-chat .oc-msg.oc-work {
     max-width: 100%;
   }
+  .oc-top {
+    gap: 6px;
+    min-height: 56px;
+    padding: 6px 8px 6px 8px;
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .oc-top .oc-ava {
+    display: none;
+  }
   .oc-top .oc-tt {
     flex: 1 1 auto;
     min-width: 120px;
+    max-width: 42vw;
+  }
+  .oc-top-actions {
+    flex: 0 0 auto;
+    gap: 4px;
+    flex-wrap: nowrap;
   }
   .oc-hbtn-long {
     display: none;
@@ -918,7 +934,18 @@
   }
   .oc-hbtn {
     min-width: 44px;
-    padding: 0 8px;
+    padding: 0 6px;
+    max-width: 56px;
+  }
+  .oc-mw {
+    flex: 0 0 auto;
+  }
+  .oc-chat,
+  .oc-log,
+  .oc-scroll,
+  .oc-shell {
+    max-width: 100%;
+    overflow-x: hidden;
   }
   .oc-chat .oc-msg:not(.is-me) .oc-stack,
   .oc-chat .oc-msg.oc-work .oc-stack {
@@ -1298,11 +1325,12 @@ body.ork-chats-page #lk-tan-dock .lk-tan-fab {
   color: var(--muted);
 }
 
-.oc-mem-list {
+.oc-mem-rows {
   display: grid;
   gap: 8px;
-  max-height: 50vh;
-  overflow-y: auto;
+}
+.oc-modal-foot-err {
+  margin: 0 20px 4px;
 }
 .oc-mem {
   display: flex;

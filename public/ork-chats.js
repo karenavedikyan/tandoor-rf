@@ -12,6 +12,7 @@
   var ORIGIN = window.location.origin;
   var pollTimer = null;
   var copyFeedbackClearTimer = null;
+  var meUserId = "";
 
   var st = {
     claimId: "",
@@ -54,15 +55,16 @@
     renderedOrphanDraft: "",
     renderedRouteWarn: "",
     claimSwitching: false,
-    viewerName: "",
-    viewerId: "",
     writeInClaim: null,
     commonNavPreview: null,
+    commonSide: { lastMsgId: 0, messages: [] },
+    renderedCommonMembersFp: "",
     membersPatchBusy: false,
     membersPatchErr: "",
     candidatesErr: "",
     candidatesReady: false,
-    menuTriggerEl: null,
+    focusAfterOverlay: "",
+    membersFocusKey: "",
     routeWarn: "",
     modal: null,
     modalFp: "",
@@ -79,6 +81,7 @@
 
   function navFingerprint() {
     var prev = st.commonNavPreview ? st.commonNavPreview.text + "|" + String(st.commonNavPreview.at || "") : "";
+    var cm = commonMembersCount();
     return (
       logic.threadsFingerprint(st.threads) +
       "|" +
@@ -86,7 +89,21 @@
       "|" +
       prev +
       "|" +
-      String(canWriteInClaim())
+      String(canWriteInClaim()) +
+      "|" +
+      String(cm != null ? cm : "")
+    );
+  }
+
+  function commonMembersFingerprint() {
+    var cm = st.commonMembers;
+    if (!cm) return "";
+    return (
+      String((cm.agents || []).length) +
+      "|" +
+      String((cm.users || []).length) +
+      "|" +
+      String(Boolean(cm.can_edit))
     );
   }
 
@@ -136,17 +153,6 @@
     st.routeWarn = "";
   }
 
-  function refreshClaimWriteFlag(claimId) {
-    if (!claimId) return Promise.resolve();
-    return api
-      .apiRequest("/api/ork/claims/" + encodeURIComponent(claimId) + "/chat?after_id=0")
-      .then(function (r) {
-        if (r.response.ok && r.data && typeof r.data.can_write === "boolean") {
-          st.writeInClaim = r.data.can_write;
-        }
-      });
-  }
-
   function commonPreviewFromMessages(messages) {
     var msgs = (messages || []).slice().reverse();
     for (var i = 0; i < msgs.length; i += 1) {
@@ -163,19 +169,122 @@
     return { text: "Сообщений пока нет", at: null };
   }
 
-  function updateCommonNavPreviewFromChat() {
-    if (!st.chat) return;
-    st.commonNavPreview = commonPreviewFromMessages(st.chat.messages || []);
+  function lastMessageId(msgs) {
+    if (!msgs || !msgs.length) return 0;
+    return Number(msgs[msgs.length - 1].id) || 0;
   }
 
-  function refreshCommonNavPreview(claimId) {
-    if (!claimId) return Promise.resolve();
-    return api
-      .apiRequest("/api/ork/claims/" + encodeURIComponent(claimId) + "/chat?after_id=0")
-      .then(function (r) {
-        if (claimId !== st.claimId || !r.response.ok || !r.data) return;
-        st.commonNavPreview = commonPreviewFromMessages(r.data.messages || []);
-      });
+  function mergeMessageLists(prev, batch) {
+    var merged = prev.slice();
+    var seen = new Set(
+      merged.map(function (m) {
+        return m.id;
+      }),
+    );
+    (batch || []).forEach(function (m) {
+      if (!seen.has(m.id)) merged.push(m);
+    });
+    return merged;
+  }
+
+  function applyCommonSideFromMessages(messages, canWrite) {
+    var msgs = messages || [];
+    st.commonSide.messages = msgs;
+    st.commonSide.lastMsgId = lastMessageId(msgs);
+    st.commonNavPreview = commonPreviewFromMessages(msgs);
+    if (typeof canWrite === "boolean") st.writeInClaim = canWrite;
+  }
+
+  function applyCommonFromMainChat(data) {
+    if (!data) return;
+    applyCommonSideFromMessages(data.messages || [], data.can_write);
+  }
+
+  function chatFetchPath(claimId, route, afterId) {
+    var apiQs = logic.chatApiQuery(route);
+    return (
+      "/api/ork/claims/" +
+      encodeURIComponent(claimId) +
+      "/chat" +
+      apiQs +
+      (apiQs ? "&" : "?") +
+      "after_id=" +
+      String(afterId != null ? afterId : 0)
+    );
+  }
+
+  function fetchChatPage(claimId, route, afterId) {
+    return api.apiRequest(chatFetchPath(claimId, route, afterId));
+  }
+
+  function chaseCommonTail(claimId, messages, afterId, canWrite) {
+    if (!messages || messages.length < 500) {
+      applyCommonSideFromMessages(messages || [], canWrite);
+      return Promise.resolve();
+    }
+    var lastId = lastMessageId(messages);
+    if (!lastId) {
+      applyCommonSideFromMessages(messages, canWrite);
+      return Promise.resolve();
+    }
+    return fetchChatPage(claimId, { kind: "common" }, lastId).then(function (r) {
+      if (claimId !== st.claimId || !r.response.ok || !r.data) {
+        applyCommonSideFromMessages(messages, canWrite);
+        return;
+      }
+      var batch = r.data.messages || [];
+      var merged = mergeMessageLists(messages, batch);
+      if (batch.length >= 500) return chaseCommonTail(claimId, merged, lastMessageId(merged), r.data.can_write);
+      applyCommonSideFromMessages(merged, r.data.can_write);
+    });
+  }
+
+  function syncCommonSideQuiet(claimId) {
+    if (!claimId || st.route.kind === "common") return Promise.resolve();
+    var after = st.commonSide.lastMsgId || 0;
+    var prevMsgs = st.commonSide.messages || [];
+    return fetchChatPage(claimId, { kind: "common" }, after).then(function (r) {
+      if (claimId !== st.claimId) return;
+      if (!r.response.ok || !r.data) return;
+      var batch = r.data.messages || [];
+      if (typeof r.data.can_write === "boolean") st.writeInClaim = r.data.can_write;
+      if (!batch.length && after > 0) return;
+      var merged = after > 0 ? mergeMessageLists(prevMsgs, batch) : batch;
+      if (!after && batch.length >= 500) return chaseCommonTail(claimId, merged, 0, r.data.can_write);
+      applyCommonSideFromMessages(merged, r.data.can_write);
+    });
+  }
+
+  function chaseMainChatTail(claimId, route, messages, data, seq) {
+    if (!messages || messages.length < 500) return Promise.resolve({ messages: messages, data: data });
+    var lastId = lastMessageId(messages);
+    return fetchChatPage(claimId, route, lastId).then(function (r) {
+      if (seq !== st.chatLoadSeq || claimId !== st.claimId || !r.response.ok || !r.data) {
+        return { messages: messages, data: data };
+      }
+      var batch = r.data.messages || [];
+      var merged = mergeMessageLists(messages, batch);
+      var next = Object.assign({}, data, { messages: merged });
+      if (batch.length >= 500) return chaseMainChatTail(claimId, route, merged, next, seq);
+      return { messages: merged, data: next };
+    });
+  }
+
+  function focusAfterOverlayClose() {
+    var sel = st.focusAfterOverlay;
+    if (sel) {
+      var el = document.querySelector(sel);
+      if (el instanceof HTMLElement) {
+        el.focus();
+        st.focusAfterOverlay = "";
+        return;
+      }
+    }
+    if (st.modalReturnFocus instanceof HTMLElement && document.contains(st.modalReturnFocus)) {
+      st.modalReturnFocus.focus();
+    }
+    st.focusAfterOverlay = "";
+    st.modalReturnFocus = null;
   }
 
   function commonMembersCount() {
@@ -220,9 +329,12 @@
   }
 
   function chatMetaFp() {
-    if (isGroupView()) return logic.groupChatMetaFingerprint(st.chat);
-    if (isDmView()) return logic.dmChatMetaFingerprint(st.chat);
-    return logic.chatMetaFingerprint(st.chat);
+    var fp;
+    if (isGroupView()) fp = logic.groupChatMetaFingerprint(st.chat);
+    else if (isDmView()) fp = logic.dmChatMetaFingerprint(st.chat);
+    else fp = logic.chatMetaFingerprint(st.chat);
+    if (!isGroupView() && !isDmView()) fp += "|cm:" + commonMembersFingerprint();
+    return fp;
   }
 
   function chatWorkFeed() {
@@ -1206,7 +1318,7 @@
           })) {
             agents.push({ code: mem.code, title: mem.title || mem.code });
           }
-        } else if (mem.kind === "human" && mem.user_id) {
+        } else if (mem.kind === "human" && mem.user_id && mem.user_id !== meUserId) {
           if (!users.some(function (u) {
             return u.user_id === mem.user_id;
           })) {
@@ -1215,6 +1327,9 @@
         }
       });
     }
+    users = users.filter(function (u) {
+      return u.user_id !== meUserId;
+    });
     return { agents: agents, users: users };
   }
 
@@ -1262,8 +1377,8 @@
       esc(m.title || "") +
       '" placeholder="Например: Эксперт и склад" /></label>' +
       pickBlock +
-      (st.modalErr ? '<p class="oc-err" role="alert">' + esc(st.modalErr) + "</p>" : "") +
       "</div></div>" +
+      (st.modalErr ? '<p class="oc-err oc-modal-foot-err" role="alert">' + esc(st.modalErr) + "</p>" : "") +
       '<div class="oc-acts"><button type="button" data-oc-modal-close="1"' +
       (st.modalBusy ? " disabled" : "") +
       '>Отмена</button><button type="button" class="primary" data-oc-modal-save="1"' +
@@ -1383,6 +1498,7 @@
                   ">" +
                   ico("plus") +
                   esc(u.full_name || u.user_id) +
+                  (logic.userBadgeLabel(u) ? " · " + esc(logic.userBadgeLabel(u)) : "") +
                   "</button>"
                 );
               })
@@ -1397,7 +1513,7 @@
         "</button></div>" +
         '<div class="oc-win-body"><p class="oc-note">Агенты цепочки подключаются сами, когда рекламация переходит на их этап. Убрать можно только тех, кого добавили вручную.</p>' +
         (st.membersPatchErr ? '<p class="oc-err" role="alert">' + esc(st.membersPatchErr) + "</p>" : "") +
-        '<div class="oc-mem-list">' +
+        '<div class="oc-mem-rows">' +
         rows +
         "</div>" +
         addBlock +
@@ -1428,7 +1544,7 @@
       '<div class="oc-wh"><h3>Состав группы</h3><button type="button" class="oc-ib" data-oc-members-close="1" aria-label="Закрыть">' +
       ico("x") +
       "</button></div>" +
-      '<div class="oc-win-body"><div class="oc-mem-list">' +
+      '<div class="oc-win-body"><div class="oc-mem-rows">' +
       body +
       '</div></div><div class="oc-acts"><button type="button" class="primary" data-oc-members-close="1">Закрыть</button></div></div></div>'
     );
@@ -1442,8 +1558,9 @@
       '<div class="oc-wh"><h3>Удалить группу «' +
       esc(d.title) +
       '»?</h3></div>' +
-      '<p class="oc-note">Переписка этой группы исчезнет. Общая группа и личные переписки с агентами останутся.</p>' +
+      '<div class="oc-win-body"><p class="oc-note">Переписка этой группы исчезнет. Общая группа и личные переписки с агентами останутся.</p>' +
       (st.modalErr ? '<p class="oc-err" role="alert">' + esc(st.modalErr) + "</p>" : "") +
+      "</div>" +
       '<div class="oc-acts"><button type="button" data-oc-delete-cancel="1">Отмена</button><button type="button" class="oc-danger" data-oc-delete-yes="1"' +
       (st.modalBusy ? " disabled" : "") +
       ">Удалить</button></div></div></div>"
@@ -1504,6 +1621,13 @@
       m.users = snap.users;
       m.title = snap.title;
     }
+    var ae = document.activeElement;
+    if (ae instanceof HTMLElement) {
+      if (ae.matches("[data-oc-pick-agent]")) snap.focusPick = "a:" + ae.getAttribute("data-oc-pick-agent");
+      else if (ae.matches("[data-oc-pick-user]")) snap.focusPick = "u:" + ae.getAttribute("data-oc-pick-user");
+      else if (ae.id) snap.focusPick = "#" + ae.id;
+    }
+    return snap;
   }
 
   function restoreModalUi(snap) {
@@ -1517,11 +1641,22 @@
     var su = host.querySelector('[data-testid="oc-modal-users"]');
     if (sa instanceof HTMLElement) sa.scrollTop = snap.scroll.agents;
     if (su instanceof HTMLElement) su.scrollTop = snap.scroll.users;
-    if (snap.focus instanceof HTMLElement) {
-      try {
-        snap.focus.focus();
-      } catch (_e) {
-        /* ignore */
+    if (snap.focusPick) {
+      var fp = snap.focusPick;
+      var tgt = null;
+      if (fp.indexOf("a:") === 0) {
+        tgt = host.querySelector('[data-oc-pick-agent="' + fp.slice(2) + '"]');
+      } else if (fp.indexOf("u:") === 0) {
+        tgt = host.querySelector('[data-oc-pick-user="' + fp.slice(2) + '"]');
+      } else if (fp.indexOf("#") === 0) {
+        tgt = host.querySelector(fp);
+      }
+      if (tgt instanceof HTMLElement) {
+        try {
+          tgt.focus();
+        } catch (_e) {
+          /* ignore */
+        }
       }
     }
   }
@@ -1549,6 +1684,11 @@
       var first = items[0];
       var last = items[items.length - 1];
       var active = document.activeElement;
+      if (active === win) {
+        ev.preventDefault();
+        (ev.shiftKey ? last : first).focus();
+        return;
+      }
       if (ev.shiftKey) {
         if (active === first || !win.contains(active)) {
           ev.preventDefault();
@@ -1571,7 +1711,6 @@
     var snap = preserveFocus ? captureModalUi() : null;
     if (snap) {
       var hostPrev = document.getElementById("oc-overlay-host");
-      snap.focus = document.activeElement;
       snap.scroll = { agents: 0, users: 0 };
       if (hostPrev) {
         var sa0 = hostPrev.querySelector('[data-testid="oc-modal-agents"]');
@@ -1592,7 +1731,6 @@
   }
 
   function closeModalUi() {
-    var focusBack = st.modalReturnFocus;
     st.modal = null;
     st.modalErr = "";
     st.modalBusy = false;
@@ -1602,29 +1740,31 @@
     st.membersPatchBusy = false;
     st.deleteDlg = null;
     paintOverlays(false);
-    st.modalReturnFocus = null;
-    var el = focusBack instanceof HTMLElement ? focusBack : st.menuTriggerEl;
-    if (el instanceof HTMLElement) {
-      el.focus();
-    }
-    st.menuTriggerEl = null;
+    focusAfterOverlayClose();
   }
 
   function loadCandidates() {
     if (!st.claimId) return Promise.resolve();
     st.candidatesReady = false;
     st.candidatesErr = "";
-    return api.apiRequest("/api/ork/claims/" + encodeURIComponent(st.claimId) + "/chat/candidates").then(function (r) {
-      st.candidatesReady = true;
-      if (r.response.ok && r.data) {
-        st.candidates = r.data;
-        st.candidatesErr = "";
-      } else {
+    return api
+      .apiRequest("/api/ork/claims/" + encodeURIComponent(st.claimId) + "/chat/candidates")
+      .then(function (r) {
+        st.candidatesReady = true;
+        if (r.response.ok && r.data) {
+          st.candidates = r.data;
+          st.candidatesErr = "";
+        } else {
+          st.candidates = { agents: [], users: [] };
+          st.candidatesErr =
+            api.extractErrorMessage(r.data, "") || (r.data && r.data.message) || "Не удалось загрузить список.";
+        }
+      })
+      .catch(function () {
+        st.candidatesReady = true;
         st.candidates = { agents: [], users: [] };
-        st.candidatesErr =
-          api.extractErrorMessage(r.data, "") || (r.data && r.data.message) || "Не удалось загрузить список.";
-      }
-    });
+        st.candidatesErr = "Не удалось загрузить список.";
+      });
   }
 
   function patchCommonMembers(body) {
@@ -1644,12 +1784,18 @@
           st.membersPatchErr =
             api.extractErrorMessage(r.data, "") || (r.data && r.data.message) || "Не удалось изменить состав.";
           paintOverlays(true);
+          st.focusAfterOverlay = st.membersFocusKey || '[data-testid="oc-common-members-modal"]';
+          focusAfterOverlayClose();
           return;
         }
         st.membersPatchErr = "";
+        st.renderedCommonMembersFp = "";
         return Promise.all([loadCommonMembers(), loadThreads(claimId)]).then(function () {
+          st.renderedCommonMembersFp = commonMembersFingerprint();
           paintOverlays(true);
           paintBackground();
+          st.focusAfterOverlay = st.membersFocusKey || '[data-testid="oc-common-members-modal"] [data-oc-members-close="1"]';
+          focusAfterOverlayClose();
           if (st.route.kind === "common") return loadChat(0, claimId);
         });
       })
@@ -1682,6 +1828,7 @@
       lockedUsers: {},
     };
     st.modalErr = "";
+    paintOverlays(false);
     loadCandidates().then(function () {
       paintOverlays(false);
     });
@@ -1708,6 +1855,7 @@
       lockedUsers: {},
     };
     st.modalErr = "";
+    paintOverlays(false);
     loadCandidates().then(function () {
       paintOverlays(false);
     });
@@ -1727,8 +1875,8 @@
         pickA[m.code] = true;
         initialA[m.code] = true;
       } else if (m.kind === "human") {
-        pickU[m.user_id] = true;
         initialU[m.user_id] = true;
+        if (m.user_id !== meUserId) pickU[m.user_id] = true;
         if (m.is_creator) lockedU[m.user_id] = true;
       }
     });
@@ -1744,6 +1892,7 @@
       lockedUsers: lockedU,
     };
     st.modalErr = "";
+    paintOverlays(false);
     loadCandidates().then(function () {
       paintOverlays(false);
     });
@@ -1793,12 +1942,12 @@
         return c !== m.fromAgent;
       });
       user_ids = user_ids.filter(function (id) {
-        return id !== st.viewerId;
+        return id !== meUserId;
       });
     }
     if (m.mode === "create") {
       user_ids = user_ids.filter(function (id) {
-        return id !== st.viewerId;
+        return id !== meUserId;
       });
     }
     return { agent_codes: agent_codes, user_ids: user_ids, title: String(m.title || "").trim() };
@@ -1898,7 +2047,9 @@
     if (kind === "common") {
       Promise.all([loadCommonMembers(), loadCandidates()]).then(function () {
         st.membersSheet = { kind: "common" };
+        st.renderedCommonMembersFp = commonMembersFingerprint();
         paintOverlays(false);
+        paintBackground();
       });
       return;
     }
@@ -1912,6 +2063,8 @@
     st.deleteDlg = { threadId: th.id, title: th.title || "Группа" };
     st.modalErr = "";
     st.menu = false;
+    st.focusAfterOverlay = "header.oc-top [data-oc-menu]";
+    paintBackground();
     paintOverlays(false);
   }
 
@@ -2327,16 +2480,9 @@
     if (!claimId) return Promise.resolve();
     var seq = st.chatLoadSeq;
     var route = routeAtStart || st.route;
-    var apiQs = logic.chatApiQuery(route);
-    var path =
-      "/api/ork/claims/" +
-      encodeURIComponent(claimId) +
-      "/chat" +
-      apiQs +
-      (apiQs ? "&" : "?") +
-      "after_id=" +
-      (afterId != null ? String(afterId) : "0");
-    return api.apiRequest(path).then(function (r) {
+    var after = afterId != null ? afterId : 0;
+  var wantFullTail = after === 0;
+    return fetchChatPage(claimId, route, after).then(function (r) {
       if (seq !== st.chatLoadSeq || claimId !== st.claimId) return;
       var routeStill = logic.chatRouteKey(route) === logic.chatRouteKey(st.route);
       if (
@@ -2392,26 +2538,28 @@
       if (!Array.isArray(data.questions)) data.questions = [];
       if (!Array.isArray(data.feed)) data.feed = [];
       if (!Array.isArray(data.stages)) data.stages = [];
-      if (afterId > 0 && prev.length) {
-        var merged = prev.slice();
-        var seen = new Set(
-          merged.map(function (m) {
-            return m.id;
-          }),
-        );
-        (data.messages || []).forEach(function (m) {
-          if (!seen.has(m.id)) merged.push(m);
-        });
-        data.messages = merged;
+      if (after > 0 && prev.length) {
+        data.messages = mergeMessageLists(prev, data.messages || []);
       }
-      if (seq !== st.chatLoadSeq || claimId !== st.claimId) return;
-      if (logic.chatRouteKey(route) !== logic.chatRouteKey(st.route)) return;
-      st.chat = data;
-      if (route.kind === "common" && typeof data.can_write === "boolean") {
-        st.writeInClaim = data.can_write;
-        updateCommonNavPreviewFromChat();
+      var tailPromise;
+      if (wantFullTail && (data.messages || []).length >= 500) {
+        tailPromise = chaseMainChatTail(claimId, route, data.messages || [], data, seq);
+      } else {
+        tailPromise = Promise.resolve({ messages: data.messages || [], data: data });
       }
-      if (route.kind === "common") ensureCommonMembersLoaded();
+      return tailPromise.then(function (packed) {
+        if (seq !== st.chatLoadSeq || claimId !== st.claimId) return;
+        if (logic.chatRouteKey(route) !== logic.chatRouteKey(st.route)) return;
+        data = packed.data || data;
+        data.messages = packed.messages || data.messages || [];
+        st.chat = data;
+        if (route.kind === "common") {
+          applyCommonFromMainChat(data);
+          return loadCommonMembers().then(function () {
+            st.renderedCommonMembersFp = commonMembersFingerprint();
+          });
+        }
+      });
     });
   }
 
@@ -2435,14 +2583,21 @@
     else if (!wide()) st.pane = "chat";
     st.scrollPinned = true;
     paintBackground();
-    return loadChat(0, st.claimId, st.route).then(function () {
-      if (seq !== st.chatLoadSeq) return;
-      return refreshCommonNavPreview(st.claimId);
-    }).then(function () {
-      if (seq !== st.chatLoadSeq) return;
-      paintBackground();
-      scrollLogToBottom();
-    });
+    return loadChat(0, st.claimId, st.route)
+      .then(function () {
+        if (seq !== st.chatLoadSeq) return;
+        return syncCommonSideQuiet(st.claimId);
+      })
+      .then(function () {
+        if (seq !== st.chatLoadSeq) return;
+        return loadCommonMembers();
+      })
+      .then(function () {
+        if (seq !== st.chatLoadSeq) return;
+        st.renderedCommonMembersFp = commonMembersFingerprint();
+        paintBackground();
+        scrollLogToBottom();
+      });
   }
 
   function bootstrap() {
@@ -2473,15 +2628,16 @@
       paintBackground();
       return loadThreads(st.claimId)
         .then(function () {
-          return refreshClaimWriteFlag(st.claimId);
-        })
-        .then(function () {
           return loadChat(0, st.claimId, st.route);
         })
         .then(function () {
-          return refreshCommonNavPreview(st.claimId);
+          return syncCommonSideQuiet(st.claimId);
         })
         .then(function () {
+          return loadCommonMembers();
+        })
+        .then(function () {
+          st.renderedCommonMembersFp = commonMembersFingerprint();
         st.loading = false;
         st.scrollPinned = true;
         if (seq !== st.chatLoadSeq) {
@@ -2512,6 +2668,8 @@
     st.commonNavPreview = null;
     st.writeInClaim = null;
     st.commonMembers = null;
+    st.commonSide = { lastMsgId: 0, messages: [] };
+    st.renderedCommonMembersFp = "";
     st.route = opts.route || { kind: "common" };
     st.renderedFeedFp = "";
     st.renderedMsgFp = "";
@@ -2539,17 +2697,19 @@
     return loadThreads(id)
       .then(function () {
         if (tSeq !== st.threadsLoadSeq) return;
-        return refreshClaimWriteFlag(id);
-      })
-      .then(function () {
-        if (tSeq !== st.threadsLoadSeq) return;
         return loadChat(0, id, st.route);
       })
       .then(function () {
         if (tSeq !== st.threadsLoadSeq) return;
-        return refreshCommonNavPreview(id);
+        return syncCommonSideQuiet(id);
       })
       .then(function () {
+        if (tSeq !== st.threadsLoadSeq) return;
+        return loadCommonMembers();
+      })
+      .then(function () {
+        if (tSeq !== st.threadsLoadSeq) return;
+        st.renderedCommonMembersFp = commonMembersFingerprint();
       st.claimSwitching = false;
       if (seq !== st.chatLoadSeq) {
         paint(true);
@@ -2568,18 +2728,24 @@
     var after = msgs.length ? msgs[msgs.length - 1].id : 0;
     var prevFp = feedFpFromChat();
     var prevThreadsFp = logic.threadsFingerprint(st.threads);
-    Promise.all([loadThreads(claimId), loadChat(after, claimId, st.route), refreshCommonNavPreview(claimId)]).then(function () {
+    var sidePromise = st.route.kind === "common" ? Promise.resolve() : syncCommonSideQuiet(claimId);
+    Promise.all([loadThreads(claimId), loadChat(after, claimId, st.route), sidePromise, loadCommonMembers()]).then(function () {
       if (seq !== st.chatLoadSeq || claimId !== st.claimId) return;
       var nextFp = feedFpFromChat();
       var msgChanged = nextFp !== prevFp;
       var metaFp = chatMetaFp();
       var metaChanged = metaFp !== st.renderedChatMetaFp;
       var threadsChanged = logic.threadsFingerprint(st.threads) !== prevThreadsFp;
+      var memFp = commonMembersFingerprint();
+      var membersChanged = memFp !== st.renderedCommonMembersFp;
+      if (membersChanged) st.renderedCommonMembersFp = memFp;
+      var navFp = navFingerprint();
+      var navChanged = navFp !== st.renderedNavFp;
       var errChanged =
         st.sendErr !== st.renderedSendErr ||
         st.routeErr !== st.renderedRouteErr ||
         st.loadErr !== st.renderedLoadErr;
-      if (!msgChanged && !metaChanged && !errChanged && !threadsChanged && !st.copyFeedback) return;
+      if (!msgChanged && !metaChanged && !errChanged && !threadsChanged && !membersChanged && !navChanged && !st.copyFeedback) return;
       if (tSeq !== st.threadsLoadSeq) return;
       paintBackground();
     });
@@ -2784,6 +2950,7 @@
     }
     if (t.closest("[data-oc-convert-dm]") || t.closest("[data-oc-edit-group]")) {
       st.menu = false;
+      st.focusAfterOverlay = "header.oc-top [data-oc-menu]";
       paintBackground();
       if (t.closest("[data-oc-edit-group]")) openEditGroupModal(t.closest("[data-oc-edit-group]"));
       else openConvertModal(t.closest("[data-oc-convert-dm]"));
@@ -2801,6 +2968,7 @@
       return;
     }
     if (t.closest("[data-oc-delete-group]")) {
+      st.focusAfterOverlay = "header.oc-top [data-oc-menu]";
       confirmDeleteGroup();
       return;
     }
@@ -2813,25 +2981,37 @@
     var addCA = t.closest("[data-oc-add-common-agent]");
     if (addCA) {
       var ac = addCA.getAttribute("data-oc-add-common-agent");
-      if (ac && st.claimId) patchCommonMembers({ add_agent_codes: [ac] });
+      if (ac && st.claimId) {
+        st.membersFocusKey = '[data-oc-add-common-agent="' + ac + '"]';
+        patchCommonMembers({ add_agent_codes: [ac] });
+      }
       return;
     }
     var addCU = t.closest("[data-oc-add-common-user]");
     if (addCU) {
       var uid = addCU.getAttribute("data-oc-add-common-user");
-      if (uid && st.claimId) patchCommonMembers({ add_user_ids: [uid] });
+      if (uid && st.claimId) {
+        st.membersFocusKey = '[data-oc-add-common-user="' + uid + '"]';
+        patchCommonMembers({ add_user_ids: [uid] });
+      }
       return;
     }
     var rmA = t.closest("[data-oc-rm-common-agent]");
     if (rmA) {
       var code = rmA.getAttribute("data-oc-rm-common-agent");
-      if (code && st.claimId) patchCommonMembers({ remove_agent_codes: [code] });
+      if (code && st.claimId) {
+        st.membersFocusKey = '[data-oc-rm-common-agent="' + code + '"]';
+        patchCommonMembers({ remove_agent_codes: [code] });
+      }
       return;
     }
     var rmU = t.closest("[data-oc-rm-common-user]");
     if (rmU) {
       var uidRm = rmU.getAttribute("data-oc-rm-common-user");
-      if (uidRm && st.claimId) patchCommonMembers({ remove_user_ids: [uidRm] });
+      if (uidRm && st.claimId) {
+        st.membersFocusKey = '[data-oc-rm-common-user="' + uidRm + '"]';
+        patchCommonMembers({ remove_user_ids: [uidRm] });
+      }
       return;
     }
     if (t.closest("[data-oc-picker-shade]") && t.closest("[data-oc-picker-shade]") === t) {
@@ -2868,7 +3048,6 @@
       return;
     }
     if (t.closest("[data-oc-menu]")) {
-      st.menuTriggerEl = t.closest("[data-oc-menu]");
       st.menu = !st.menu;
       paintBackground();
       return;
@@ -2981,6 +3160,8 @@
       if (ac && !t.disabled) {
         if (!st.modal.agents) st.modal.agents = {};
         st.modal.agents[ac] = t.checked;
+        var labA = t.closest(".oc-ck");
+        if (labA) labA.classList.toggle("on", t.checked);
       }
     }
     if (st.modal && t instanceof HTMLInputElement && t.matches("[data-oc-pick-user]")) {
@@ -2988,6 +3169,8 @@
       if (uid && !t.disabled) {
         if (!st.modal.users) st.modal.users = {};
         st.modal.users[uid] = t.checked;
+        var labU = t.closest(".oc-ck");
+        if (labU) labU.classList.toggle("on", t.checked);
       }
     }
   });
@@ -3019,9 +3202,13 @@
   function onDocKey(ev) {
     if (ev.key !== "Escape") return;
     if (st.modal || st.membersSheet || st.deleteDlg) {
-      if (st.deleteDlg) st.deleteDlg = null;
-      else closeModalUi();
-      paintOverlays(false);
+      if (st.deleteDlg) {
+        st.deleteDlg = null;
+        paintOverlays(false);
+        focusAfterOverlayClose();
+      } else {
+        closeModalUi();
+      }
       ev.preventDefault();
     }
   }
@@ -3061,10 +3248,15 @@
     var seq = st.chatLoadSeq;
     st.pane = wide() ? "chat" : urlRoute.kind === "common" ? "list" : "chat";
     paintBackground();
-    loadChat(0, st.claimId, st.route).then(function () {
-      if (seq !== st.chatLoadSeq) return;
-      paintBackground();
-    });
+    loadChat(0, st.claimId, st.route)
+      .then(function () {
+        if (seq !== st.chatLoadSeq) return;
+        return syncCommonSideQuiet(st.claimId);
+      })
+      .then(function () {
+        if (seq !== st.chatLoadSeq) return;
+        paintBackground();
+      });
   });
 
   shell.ensureAuthenticated(function (user, reason) {
@@ -3087,8 +3279,7 @@
         accessEl.classList.remove("clients-hidden");
         return;
       }
-      st.viewerName = String(r.data.full_name || r.data.name || "");
-      st.viewerId = String(r.data.user_id || r.data.id || "");
+      meUserId = String(r.data.user_id || r.data.id || "");
       rootEl.classList.remove("clients-hidden");
       bootstrap().then(function () {
         if (!pollTimer) pollTimer = setInterval(poll, 12000);
