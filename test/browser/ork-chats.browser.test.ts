@@ -995,10 +995,10 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
       });
       if (w < 1000) {
         await p.waitForSelector('[data-testid="oc-dm-chat"]', { timeout: 15_000 });
-        await shot(p, tag.replace("dm-list", "dm-chat"));
+        await shot(p, `ork-chats-${tag.replace("dm-list", "dm-chat")}`);
       } else {
         await p.waitForSelector('[data-testid="oc-agents-section"]', { timeout: 15_000 });
-        await shot(p, tag.replace("dm-list", "dm-chat"));
+        await shot(p, `ork-chats-${tag.replace("dm-list", "dm-chat")}`);
       }
       const overflow = await p.evaluate(() => ({
         sw: document.documentElement.scrollWidth,
