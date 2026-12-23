@@ -159,6 +159,61 @@ export type ClaimChatLkQuery = {
   thread_id?: number | null;
 };
 
+export type ParsedLkClaimChatRouting =
+  | { mode: "common" }
+  | { mode: "dm"; agent: string | null; thread_id: number | null };
+
+function parseLkChatThreadIdParam(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === "" || !/^\d+$/.test(trimmed)) return null;
+  const n = Number(trimmed);
+  if (!Number.isSafeInteger(n) || n < 1) return null;
+  return n;
+}
+
+/** LK chat routing: common only when both agent and thread_id are absent; invalid present values → 422. */
+export function parseLkClaimChatRoutingParams(
+  query: { agent?: unknown; thread_id?: unknown },
+  bodyAgent?: unknown,
+): ParsedLkClaimChatRouting {
+  const threadPresent = typeof query.thread_id === "string";
+  const agentQueryPresent = typeof query.agent === "string";
+  const agentBodyPresent = typeof bodyAgent === "string";
+  const agentPresent = agentQueryPresent || agentBodyPresent;
+
+  let thread_id: number | null = null;
+  if (threadPresent) {
+    thread_id = parseLkChatThreadIdParam(String(query.thread_id));
+    if (thread_id == null) {
+      throw new OrkError(422, "VALIDATION_ERROR", "Некорректный thread_id.");
+    }
+  }
+
+  let agent: string | null = null;
+  if (agentPresent) {
+    const raw = agentQueryPresent ? String(query.agent) : String(bodyAgent);
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      throw new OrkError(422, "VALIDATION_ERROR", "Укажите код агента.");
+    }
+    agent = trimmed;
+  }
+
+  if (threadPresent && agentPresent) {
+    throw new OrkError(422, "VALIDATION_ERROR", "Укажите либо agent, либо thread_id.");
+  }
+
+  if (!threadPresent && !agentPresent) {
+    return { mode: "common" };
+  }
+
+  return {
+    mode: "dm",
+    agent: threadPresent ? null : agent,
+    thread_id: threadPresent ? thread_id : null,
+  };
+}
+
 export async function getClaimChatForLk(
   pool: Pool,
   claimId: string,
@@ -191,9 +246,6 @@ export async function getClaimChatForLk(
       : null;
   const wantsDm = Boolean(agentParam || threadParam != null);
   if (wantsDm) {
-    if (threadParam == null && !agentParam) {
-      throw new OrkError(404, "NOT_FOUND", "Переписка не найдена.");
-    }
     const access = await resolveDmThreadAccess(pool, claimId, actor, {
       agentCode: agentParam || null,
       threadId: threadParam,

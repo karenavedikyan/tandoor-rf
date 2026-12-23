@@ -202,6 +202,34 @@ describe("ork claim chat dm (4a)", { concurrency: false }, () => {
     assert.equal(n.rows[0]?.n, "2");
   });
 
+  it("LK: invalid agent/thread_id query → 422, common thread unchanged", async () => {
+    const taskId = 8802009;
+    await agent("put", `/claims/${taskId}`).send(claimBody(taskId));
+    const claimId = (await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId])).rows[0]!.id;
+    await db.query(`UPDATE ork_claims SET responsible_user_id = $1::uuid WHERE id = $2::uuid`, [ownerId, claimId]);
+    await lk("post", `/claims/${claimId}/chat`, "owner").send({ text: "общая база" });
+    const countCommon = async () => {
+      const r = await db.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ork_claim_chat_messages m
+           JOIN ork_claim_chat_threads t ON t.id = m.thread_id AND t.kind = 'common'
+          WHERE m.claim_id = $1::uuid`,
+        [claimId],
+      );
+      return r.rows[0]?.n;
+    };
+    assert.equal(await countCommon(), "1");
+    const badQs = ["?thread_id=abc", "?thread_id=0", "?thread_id=-1", "?agent="];
+    for (const qs of badQs) {
+      const g = await lk("get", `/claims/${claimId}/chat`, "owner", qs);
+      assert.equal(g.status, 422, `GET ${qs}`);
+      assert.equal(await countCommon(), "1", `GET ${qs} common count`);
+      const p = await lk("post", `/claims/${claimId}/chat`, "owner", qs).send({ text: `лс не должно: ${qs}` });
+      assert.equal(p.status, 422, `POST ${qs}`);
+      assert.equal(await countCommon(), "1", `POST ${qs} common count`);
+    }
+    await db.query(`DELETE FROM ork_claims WHERE id = $1::uuid`, [claimId]);
+  });
+
   it("POST thread_id without agent writes to dm not common", async () => {
     const taskId = 8802011;
     await agent("put", `/claims/${taskId}`).send(claimBody(taskId));

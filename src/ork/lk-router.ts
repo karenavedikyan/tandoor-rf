@@ -129,7 +129,12 @@ import {
   listClaimAttachments,
   streamClaimAttachment,
 } from "./claim-attachments";
-import { getClaimChatForLk, loadClaimChatSummary, postClaimChatByHuman } from "./claim-chat";
+import {
+  getClaimChatForLk,
+  loadClaimChatSummary,
+  parseLkClaimChatRoutingParams,
+  postClaimChatByHuman,
+} from "./claim-chat";
 import { listClaimChatThreadsForLk } from "./claim-chat-dm";
 import { maskClaimEventsForActor } from "./claim-event-mask";
 import { loadOrkChatsList } from "./ork-chats-list";
@@ -1964,11 +1969,11 @@ export function createOrkLkRouter(): express.Router {
     await resolveClaimForSubroute(pool, actor, id);
     const afterRaw = typeof req.query.after_id === "string" ? Number(req.query.after_id) : 0;
     const afterId = Number.isFinite(afterRaw) && afterRaw > 0 ? Math.floor(afterRaw) : 0;
-    const agentQ = typeof req.query.agent === "string" ? req.query.agent : null;
-    const threadRaw = typeof req.query.thread_id === "string" ? Number(req.query.thread_id) : null;
-    const thread_id =
-      threadRaw != null && Number.isFinite(threadRaw) && threadRaw > 0 ? Math.floor(threadRaw) : null;
-    return getClaimChatForLk(pool, id, actor, afterId, { agent: agentQ, thread_id });
+    const route = parseLkClaimChatRoutingParams(req.query);
+    if (route.mode === "common") {
+      return getClaimChatForLk(pool, id, actor, afterId, {});
+    }
+    return getClaimChatForLk(pool, id, actor, afterId, { agent: route.agent, thread_id: route.thread_id });
   }, { orkMemberOnly: false }));
 
   router.post("/claims/:id/chat", handle(async ({ pool, actor, req }) => {
@@ -1976,14 +1981,11 @@ export function createOrkLkRouter(): express.Router {
     await resolveClaimForSubroute(pool, actor, id);
     const body = (req.body ?? {}) as { text?: string; agent?: string };
     const text = typeof body.text === "string" ? body.text : "";
-    const agentQ = typeof req.query.agent === "string" ? req.query.agent : typeof body.agent === "string" ? body.agent : null;
-    const threadRaw = typeof req.query.thread_id === "string" ? Number(req.query.thread_id) : null;
-    const thread_id =
-      threadRaw != null && Number.isFinite(threadRaw) && threadRaw > 0 ? Math.floor(threadRaw) : null;
-    if (thread_id != null && agentQ) {
-      throw new OrkError(422, "VALIDATION_ERROR", "Укажите либо agent, либо thread_id.");
+    const route = parseLkClaimChatRoutingParams(req.query, body.agent);
+    if (route.mode === "common") {
+      return postClaimChatByHuman(pool, id, actor, text, null, null);
     }
-    return postClaimChatByHuman(pool, id, actor, text, thread_id != null ? null : agentQ, thread_id);
+    return postClaimChatByHuman(pool, id, actor, text, route.agent, route.thread_id);
   }, { orkMemberOnly: false }));
 
   router.get("/admin/settings", handle(async ({ pool }) => loadOrkSettings(pool), { admin: true }));
