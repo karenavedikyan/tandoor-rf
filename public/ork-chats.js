@@ -581,9 +581,7 @@
       ico("bot") +
       '</span><div class="oc-stack"><div class="oc-b"><span class="oc-from">' +
       esc(title) +
-      '</span><span class="oc-work-tag">работа агента</span><div class="oc-text' +
-      logic.chatBubbleWidthClass(row.text) +
-      '">' +
+      '</span><span class="oc-work-tag">работа агента</span><div class="oc-text">' +
       esc(row.text) +
       '</div></div><div class="oc-foot"><span class="oc-time">' +
       esc(formatTime(row.created_at)) +
@@ -632,9 +630,7 @@
       (!mine ? '<span class="oc-ava oc-ava-s">' + ico(icon) + "</span>" : "") +
       '<div class="oc-stack"><div class="oc-b">' +
       who +
-      '<div class="oc-text' +
-      logic.chatBubbleWidthClass(m.text) +
-      '">' +
+      '<div class="oc-text">' +
       esc(m.text) +
       '</div></div><div class="oc-foot"><span class="oc-time">' +
       esc(formatTime(m.created_at)) +

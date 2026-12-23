@@ -213,7 +213,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.oc-row-title--pair {
+.oc-rt strong.oc-row-title--pair {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
@@ -853,11 +853,12 @@
   }
   .oc-chat .oc-msg:not(.is-me),
   .oc-chat .oc-msg.oc-work {
-    max-width: calc(100% - 40px);
+    max-width: 100%;
   }
   .oc-chat .oc-msg:not(.is-me) .oc-stack,
   .oc-chat .oc-msg.oc-work .oc-stack {
     max-width: calc(100vw - 88px);
+    align-items: flex-start;
   }
   .oc-msg.is-me {
     max-width: 100%;
@@ -873,21 +874,6 @@
   .oc-msg .oc-text {
     width: auto;
     max-width: 100%;
-  }
-  .oc-chat .oc-msg:not(.is-me) .oc-stack:has(.oc-text--wide),
-  .oc-chat .oc-msg.oc-work .oc-stack:has(.oc-text--wide) {
-    min-width: 250px;
-  }
-  .oc-msg.is-me .oc-stack:has(.oc-text--wide) {
-    min-width: 250px;
-  }
-  .oc-msg .oc-text.oc-text--wide {
-    min-width: 250px;
-    box-sizing: border-box;
-  }
-  .oc-msg .oc-text.oc-text--short {
-    width: max-content;
-    max-width: 120px;
   }
 }
 

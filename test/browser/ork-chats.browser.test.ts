@@ -945,6 +945,30 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
     const foreignTitle = await page.locator("[data-oc-foreign-thread] .oc-row-title--pair").first().innerText();
     assert.match(foreignTitle, /·/);
     assert.match(await page.locator("header.oc-top .oc-sub").innerText(), /Руководитель|ОРК/);
+    const foreignListMobile = await fx.browser.newPage({
+      viewport: { width: 375, height: 812 },
+      extraHTTPHeaders: { Cookie: cookie },
+    });
+    await foreignListMobile.goto(`${fx.baseUrl}/ork/chats?claim=${encodeURIComponent(claimForeign)}`, {
+      waitUntil: "domcontentloaded",
+    });
+    await foreignListMobile.waitForSelector("[data-oc-foreign-thread] .oc-row-title--pair", { timeout: 15_000 });
+    const foreignRowTitle = foreignListMobile.locator("[data-oc-foreign-thread] .oc-row-title--pair").first();
+    const foreignTitleMetrics = await foreignRowTitle.evaluate((el) => {
+      const st = getComputedStyle(el);
+      const lineHeight = Number.parseFloat(st.lineHeight) || 16;
+      return {
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+        clientHeight: el.clientHeight,
+        lineHeight,
+        text: (el.textContent || "").trim(),
+      };
+    });
+    assert.match(foreignTitleMetrics.text, /Руководитель/);
+    assert.ok(foreignTitleMetrics.scrollWidth <= foreignTitleMetrics.clientWidth + 1);
+    assert.ok(foreignTitleMetrics.clientHeight > foreignTitleMetrics.lineHeight * 1.2, "foreign title multi-line");
+    await foreignListMobile.close();
     await shot(page, "ork-chats-admin-foreign-1366-light");
     const adminForeignDark = await fx.browser.newPage({
       viewport: { width: 1366, height: 800 },
@@ -989,6 +1013,18 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${AGENT_KEY}` },
       body: JSON.stringify({ text: longMsg + " от агента", agent_code: "coordinator" }),
     });
+    const mediumMine = "Хорошо, спасибо";
+    const mediumTheirs = "Понял, сделаю";
+    await fetch(`${fx.baseUrl}/api/ork/claims/${bubbleClaim}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie, Origin: fx.baseUrl },
+      body: JSON.stringify({ text: mediumMine }),
+    });
+    await fetch(`${fx.baseUrl}/api/ork/v1/claims/${bubbleTask}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${AGENT_KEY}` },
+      body: JSON.stringify({ text: mediumTheirs, agent_code: "coordinator" }),
+    });
     await fetch(`${fx.baseUrl}/api/ork/v1/claims/${bubbleTask}/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${AGENT_KEY}` },
@@ -1017,23 +1053,36 @@ describe("ork chats screen (browser)", { concurrency: false }, () => {
     await bubblePage.waitForSelector("[data-testid=oc-feed-filter]", { timeout: 15_000 });
     await bubblePage.locator('[data-oc-feed-mode="all"]').click();
     await bubblePage.waitForSelector('[data-testid="oc-work-log"]', { timeout: 15_000 });
-    const widths = await bubblePage.evaluate(() => {
-      const mine = [...document.querySelectorAll(".oc-msg.is-me .oc-text")];
-      const theirs = [...document.querySelectorAll(".oc-msg:not(.is-me):not(.oc-work) .oc-text")];
-      const work = document.querySelector(".oc-msg.oc-work .oc-text");
-      const mw = mine.map((el) => Math.round(el.getBoundingClientRect().width));
-      const tw = theirs.map((el) => Math.round(el.getBoundingClientRect().width));
-      return {
-        longMine: mw.length ? Math.max(...mw) : 0,
-        longTheirs: tw.length ? Math.max(...tw) : 0,
-        work: work ? Math.round(work.getBoundingClientRect().width) : 0,
-        shortMine: mw.length ? mw[mw.length - 1]! : 0,
-        shortTheirs: tw.length ? tw[tw.length - 1]! : 0,
-      };
-    });
+    const bubbleTextWidth = async (page: import("@playwright/test").Page, selector: string, text: string) =>
+      Math.round(
+        await page
+          .locator(selector)
+          .filter({ hasText: text, exact: true })
+          .first()
+          .evaluate((el) => el.getBoundingClientRect().width),
+      );
+    const widths = {
+      longMine: Math.max(
+        ...(await bubblePage.locator(".oc-msg.is-me .oc-text").evaluateAll((els) =>
+          els.map((el) => Math.round(el.getBoundingClientRect().width)),
+        )),
+      ),
+      longTheirs: Math.max(
+        ...(await bubblePage.locator(".oc-msg:not(.is-me):not(.oc-work) .oc-text").evaluateAll((els) =>
+          els.map((el) => Math.round(el.getBoundingClientRect().width)),
+        )),
+      ),
+      work: await bubblePage.locator(".oc-msg.oc-work .oc-text").evaluate((el) => Math.round(el.getBoundingClientRect().width)),
+      mediumMine: await bubbleTextWidth(bubblePage, ".oc-msg.is-me .oc-text", mediumMine),
+      mediumTheirs: await bubbleTextWidth(bubblePage, ".oc-msg:not(.is-me):not(.oc-work) .oc-text", mediumTheirs),
+      shortMine: await bubbleTextWidth(bubblePage, ".oc-msg.is-me .oc-text", "Ок"),
+      shortTheirs: await bubbleTextWidth(bubblePage, ".oc-msg:not(.is-me):not(.oc-work) .oc-text", "Да"),
+    };
     assert.ok(widths.longMine >= 250, `long mine ${widths.longMine}`);
     assert.ok(widths.longTheirs >= 250, `long theirs ${widths.longTheirs}`);
     assert.ok(widths.work >= 250, `work ${widths.work}`);
+    assert.ok(widths.mediumMine > 0 && widths.mediumMine <= 200, `medium mine ${widths.mediumMine}`);
+    assert.ok(widths.mediumTheirs > 0 && widths.mediumTheirs <= 200, `medium theirs ${widths.mediumTheirs}`);
     assert.ok(widths.shortMine <= 120, `short mine ${widths.shortMine}`);
     assert.ok(widths.shortTheirs <= 120, `short theirs ${widths.shortTheirs}`);
     console.log("bubble-widths-375", JSON.stringify(widths));
