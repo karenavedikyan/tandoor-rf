@@ -66,9 +66,28 @@ function actorForClaimIntakeCheck(row: {
   };
 }
 
-function primaryOrkRoleLabel(orkRole: OrkRole | null, orkRoles: OrkRole[]): string {
-  const primary = orkRoles[0] ?? orkRole;
-  return primary ? (ORK_ROLE_LABELS[primary] ?? primary) : "";
+const LK_ROLE_LABELS: Record<string, string> = {
+  admin: "администратор",
+  manager: "менеджер",
+  coordinator: "координатор",
+  director: "директор",
+  rop: "РОП",
+  assistant: "ассистент",
+};
+
+function userCandidateRoleLabel(row: {
+  role: string;
+  ork_role: OrkRole | null;
+  ork_roles: string[] | null;
+  profile_active: boolean | null;
+}): string {
+  const orkRoles = row.profile_active ? normalizeOrkRoles(row.ork_role, row.ork_roles) : [];
+  if (orkRoles.length) {
+    const primary = orkRoles[0] ?? row.ork_role;
+    return primary ? (ORK_ROLE_LABELS[primary] ?? primary) : "";
+  }
+  if (row.role === "admin") return "администратор";
+  return LK_ROLE_LABELS[row.role] ?? row.role;
 }
 
 async function assertGroupKeepsExtraParticipant(db: Db, threadId: number, creatorId: string | null): Promise<void> {
@@ -463,7 +482,7 @@ export async function listClaimChatGroupCandidates(pool: Pool, claimId: string, 
     profile_active: boolean | null;
   }>(
     `SELECT u.id::text AS user_id, u.full_name, u.role,
-            (c.responsible_user_id = u.id) AS responsible,
+            COALESCE(c.responsible_user_id = u.id, FALSE) AS responsible,
             p.ork_role, p.ork_roles, p.active AS profile_active
        FROM users u
        CROSS JOIN ork_claims c
@@ -491,8 +510,8 @@ export async function listClaimChatGroupCandidates(pool: Pool, claimId: string, 
     users.push({
       user_id: row.user_id,
       full_name: row.full_name,
-      role_label: primaryOrkRoleLabel(target.orkRole, target.orkRoles),
-      is_responsible: row.responsible,
+      role_label: userCandidateRoleLabel(row),
+      is_responsible: Boolean(row.responsible),
     });
   }
   return { agents, users };
@@ -660,7 +679,7 @@ export async function createClaimChatGroup(
         await ensureAgentMember(db, threadId, fromAgent, actor.userId);
         for (const c of toAddAgents) await ensureAgentMember(db, threadId, c, actor.userId);
         for (const uid of userIds) if (uid !== actor.userId) await ensureHumanMember(db, threadId, uid, actor.userId);
-        const addedText = await formatMemberListForSystem(db, titleAgents, addedUsersForMsg);
+        const addedText = await formatMemberListForSystem(db, toAddAgents, addedUsersForMsg);
         await insertSystemMessage(db, {
           claimId,
           threadId,
@@ -683,7 +702,7 @@ export async function createClaimChatGroup(
         await ensureAgentMember(db, threadId, fromAgent, actor.userId);
         for (const c of toAddAgents) await ensureAgentMember(db, threadId, c, actor.userId);
         for (const uid of userIds) if (uid !== actor.userId) await ensureHumanMember(db, threadId, uid, actor.userId);
-        const addedText = await formatMemberListForSystem(db, titleAgents, addedUsersForMsg);
+        const addedText = await formatMemberListForSystem(db, toAddAgents, addedUsersForMsg);
         await insertSystemMessage(db, {
           claimId,
           threadId,
@@ -784,16 +803,6 @@ export async function patchClaimChatGroup(
     const stage = claim.stage ?? "P1";
     const beforeTitle = access.thread.title;
 
-    if (title !== undefined) {
-      let nextTitle = title;
-      if (nextTitle === "") {
-        nextTitle = await autoTitleFromThreadMembers(db, threadId, createdBy);
-      }
-      if (nextTitle !== beforeTitle) {
-        await db.query(`UPDATE ork_claim_chat_threads SET title = $2 WHERE id = $1`, [threadId, nextTitle]);
-      }
-    }
-
     const addedAgents: string[] = [];
     for (const c of addAgents) {
       const was = await isActiveGroupAgentMember(db, threadId, c);
@@ -848,6 +857,15 @@ export async function patchClaimChatGroup(
         actor,
         text: `Убраны: ${text}`,
       });
+    }
+    if (title !== undefined) {
+      let nextTitle = title;
+      if (nextTitle === "") {
+        nextTitle = await autoTitleFromThreadMembers(db, threadId, createdBy);
+      }
+      if (nextTitle !== beforeTitle) {
+        await db.query(`UPDATE ork_claim_chat_threads SET title = $2 WHERE id = $1`, [threadId, nextTitle]);
+      }
     }
     await assertGroupKeepsExtraParticipant(db, threadId, createdBy);
     return { ok: true as const };

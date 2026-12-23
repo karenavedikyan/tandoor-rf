@@ -28,6 +28,7 @@ let otherId = "";
 let thirdId = "";
 let orkAdminId = "";
 let noProfileId = "";
+let lkAdminId = "";
 const cookies: Record<string, string> = {};
 
 function agent(method: "put" | "post" | "get", p: string) {
@@ -59,11 +60,15 @@ function claimBody(taskId: number) {
   };
 }
 
-async function newClaim(taskId: number, responsible = ownerId) {
+async function newClaim(taskId: number, responsible: string | null = ownerId) {
   await agent("put", `/claims/${taskId}`).send(claimBody(taskId));
   const claimId = (await db.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId])).rows[0]!
     .id;
-  await db.query(`UPDATE ork_claims SET responsible_user_id = $1::uuid WHERE id = $2::uuid`, [responsible, claimId]);
+  if (responsible) {
+    await db.query(`UPDATE ork_claims SET responsible_user_id = $1::uuid WHERE id = $2::uuid`, [responsible, claimId]);
+  } else {
+    await db.query(`UPDATE ork_claims SET responsible_user_id = NULL WHERE id = $1::uuid`, [claimId]);
+  }
   return claimId;
 }
 
@@ -126,6 +131,15 @@ describe("ork claim chat groups acceptance fixes", { concurrency: false }, () =>
         password: PASSWORD,
         fullName: "Без ОРК",
         role: "manager",
+      })
+    ).id;
+    lkAdminId = (
+      await createTestUser({
+        databaseUrl,
+        email: "grp-acc-lkadmin@test.local",
+        password: PASSWORD,
+        fullName: "Админ ЛК",
+        role: "admin",
       })
     ).id;
     await db.query(
@@ -517,5 +531,60 @@ describe("ork claim chat groups acceptance fixes", { concurrency: false }, () =>
     assert.deepEqual(after.rows, snap.rows);
     const groups = await db.query(`SELECT 1 FROM ork_claim_chat_threads WHERE claim_id = $1::uuid AND kind = 'group'`, [claimId]);
     assert.equal(groups.rowCount, 0);
+  });
+
+  it("fixR1 patch empty title after membership swap", async () => {
+    const claimId = await newClaim(8810032);
+    const created = await lk("post", `/claims/${claimId}/chat/groups`, "owner").send({
+      agent_codes: ["coordinator"],
+      user_ids: [otherId],
+    });
+    const threadId = Number(created.body.thread_id);
+    await lk("patch", `/claims/${claimId}/chat/groups/${threadId}`, "owner").send({
+      title: "",
+      add_user_ids: [thirdId],
+      remove_user_ids: [otherId],
+    });
+    const title = (await db.query<{ title: string }>(`SELECT title FROM ork_claim_chat_threads WHERE id = $1`, [threadId]))
+      .rows[0]!.title;
+    assert.match(title, /Третий/);
+    assert.doesNotMatch(title, /Другой/);
+  });
+
+  it("fixR2 convert system line lists only newly added members", async () => {
+    const claimId = await newClaim(8810033);
+    await lk("post", `/claims/${claimId}/chat`, "owner", "?agent=coordinator").send({ text: "лс" });
+    await lk("post", `/claims/${claimId}/chat/groups`, "owner").send({
+      from_agent: "coordinator",
+      user_ids: [otherId],
+    });
+    const threadId = (
+      await db.query<{ id: string }>(`SELECT id::text FROM ork_claim_chat_threads WHERE claim_id = $1::uuid AND kind = 'group'`, [
+        claimId,
+      ])
+    ).rows[0]!.id;
+    const sys = await db.query<{ text: string }>(
+      `SELECT text FROM ork_claim_chat_messages WHERE thread_id = $1 AND message_kind = 'system' ORDER BY id LIMIT 1`,
+      [threadId],
+    );
+    const text = sys.rows[0]!.text;
+    assert.ok(text.includes("Добавлены: Другой ОРК"));
+    assert.ok(!text.includes("Координатор"));
+  });
+
+  it("fixR3 candidates role_label for lk admin and responsible without ork profile", async () => {
+    const claimId = await newClaim(8810034, noProfileId);
+    const cand = await lk("get", `/claims/${claimId}/chat/candidates`, "owner");
+    const adm = cand.body.users.find((u: { user_id: string }) => u.user_id === lkAdminId);
+    assert.equal(adm?.role_label, "администратор");
+    const resp = cand.body.users.find((u: { user_id: string }) => u.user_id === noProfileId);
+    assert.equal(resp?.role_label, "менеджер");
+  });
+
+  it("fixR4 candidates is_responsible false when responsible not set", async () => {
+    const claimId = await newClaim(8810035, null);
+    const cand = await lk("get", `/claims/${claimId}/chat/candidates`, "owner");
+    assert.ok(cand.body.users.length > 0);
+    assert.ok(cand.body.users.every((u: { is_responsible: boolean | null }) => u.is_responsible === false));
   });
 });
