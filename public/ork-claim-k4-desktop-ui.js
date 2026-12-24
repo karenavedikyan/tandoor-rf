@@ -119,6 +119,14 @@
     return "pending";
   }
 
+  function currentStepAccentTone(ctx, step) {
+    if (!step || step.state !== "current" || ctx.claimClosed) return "";
+    var tone = ctx.summary && ctx.summary.tone;
+    if (tone === "mine") return "mine";
+    if (tone === "wait") return "wait";
+    return "";
+  }
+
   function renderHorizontalStages(ctx, esc) {
     ctx = ctx || {};
     esc =
@@ -145,14 +153,18 @@
           if (badge === "approved") apprHtml = stUi.approvalIconHtml(badge, esc);
         }
         var caption = "";
+        var accentTone = currentStepAccentTone(ctx, step);
         if (state === "current" && !ctx.claimClosed) caption = "сейчас";
         else if (state === "done" && scUi) caption = scUi.stepCaption(step, ctx.history || [], { long: false });
         else if (step.kind === "branch" && step.branch && step.branch.variant === "none" && step.state === "done") {
           caption = "не понадобилась";
         } else if (step.kind === "branch" && state === "pending") caption = "если понадобится";
+        var capCls = accentTone && caption === "сейчас" ? " ork-hstage__cap--" + accentTone : "";
         return (
           '<button type="button" class="ork-hstage__step' +
           (state === "done" ? " ork-hstage__step--done" : "") +
+          (state === "current" ? " ork-hstage__step--current" : "") +
+          (accentTone ? " ork-hstage__step--accent-" + accentTone : "") +
           (pressed ? " ork-hstage__step--selected" : "") +
           '" data-testid="ork-stage-' +
           esc(code) +
@@ -163,12 +175,13 @@
           '">' +
           '<span class="ork-hstage__dot ork-hstage__dot--' +
           esc(state) +
+          (accentTone && state === "current" ? " ork-hstage__dot--accent-" + accentTone : "") +
           '" aria-hidden="true"></span>' +
           '<span class="ork-hstage__label">' +
           esc(title) +
           apprHtml +
           "</span>" +
-          (caption ? '<span class="ork-hstage__cap">' + esc(caption) + "</span>" : "") +
+          (caption ? '<span class="ork-hstage__cap' + capCls + '">' + esc(caption) + "</span>" : "") +
           "</button>"
         );
       })

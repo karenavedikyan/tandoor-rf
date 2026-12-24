@@ -344,6 +344,19 @@
     return Boolean(chat.can_write);
   }
 
+  function renderStageChatFullLink(claimId, esc) {
+    esc =
+      esc ||
+      function (x) {
+        return String(x ?? "");
+      };
+    return (
+      '<a class="ork-sc-full" href="/ork/chats?claim=' +
+      esc(claimId) +
+      '"><span class="ork-sc-full__icon" aria-hidden="true"></span>Весь чат</a>'
+    );
+  }
+
   function textNeedsClamp(text) {
     var s = String(text || "");
     if (s.length > 170) return true;
@@ -454,6 +467,7 @@
     defaultStepCode: defaultStepCode,
     canWriteOnStep: canWriteOnStep,
     renderStageChatList: renderStageChatList,
+    renderStageChatFullLink: renderStageChatFullLink,
     textNeedsClamp: textNeedsClamp,
     formatDayMoscow: formatDayMoscow,
   };

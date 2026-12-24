@@ -319,13 +319,19 @@
             '" aria-controls="ork-detail-body-' +
             esc(row.id) +
             '"';
+        var icon =
+          '<span class="ork-detail-row__icon-wrap" aria-hidden="true"><span class="' +
+          detailTileGlyphClass(row.id) +
+          '"></span></span>';
         var head =
           "<" +
           tag +
           attrs +
           ' data-testid="ork-detail-' +
           esc(row.id) +
-          '"><span class="ork-detail-row__text"><span class="ork-detail-row__title">' +
+          '">' +
+          icon +
+          '<span class="ork-detail-row__text"><span class="ork-detail-row__title">' +
           esc(row.title) +
           '</span><span class="ork-detail-row__sub' +
           subCls +

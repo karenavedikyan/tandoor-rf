@@ -50,6 +50,14 @@
     return "pending";
   }
 
+  function currentStepAccentTone(ctx, step) {
+    if (!step || step.state !== "current" || ctx.claimClosed) return "";
+    var tone = ctx.summary && ctx.summary.tone;
+    if (tone === "mine") return "mine";
+    if (tone === "wait") return "wait";
+    return "";
+  }
+
   /**
    * @param {object} ctx
    * @param {function} esc
@@ -75,6 +83,7 @@
         var state = dotState(step);
         var open = openCode === code;
         var title = stepTitleShort(step, nowUi);
+        var accentTone = currentStepAccentTone(ctx, step);
         var caption = "";
         if (state === "current" && !ctx.claimClosed) caption = "сейчас";
         else if (state === "done" && scUi) caption = scUi.stepCaption(step, ctx.history || [], { long: true });
@@ -108,9 +117,11 @@
         if (sub) subHtml = '<span class="ork-vstage__sub">' + (state === "current" ? sub : esc(sub)) + "</span>";
         var bodyId = "ork-stage-body-" + code;
         var body = open ? (ctx.stepBodyHtml && ctx.stepBodyHtml[code] ? ctx.stepBodyHtml[code] : "") : "";
+        var capCls = accentTone && caption === "сейчас" ? " ork-vstage__cap--" + accentTone : "";
         return (
           '<li class="ork-vstage__item ork-vstage__item--' +
           esc(state) +
+          (accentTone ? " ork-vstage__item--accent-" + accentTone : "") +
           (open ? " ork-vstage__item--open" : "") +
           '">' +
           '<button type="button" class="ork-vstage__btn" data-testid="ork-stage-' +
@@ -124,6 +135,7 @@
           '">' +
           '<span class="ork-vstage__rail"><span class="ork-vstage__dot ork-vstage__dot--' +
           esc(state) +
+          (accentTone && state === "current" ? " ork-vstage__dot--accent-" + accentTone : "") +
           '" aria-hidden="true"></span></span>' +
           '<span class="ork-vstage__main">' +
           '<span class="ork-vstage__title">' +
@@ -132,7 +144,7 @@
           "</span>" +
           subHtml +
           "</span>" +
-          (caption ? '<span class="ork-vstage__cap">' + esc(caption) + "</span>" : "") +
+          (caption ? '<span class="ork-vstage__cap' + capCls + '">' + esc(caption) + "</span>" : "") +
           '<span class="ork-vstage__chev" aria-hidden="true"></span></button>' +
           (open
             ? '<div class="ork-vstage__body" id="' +

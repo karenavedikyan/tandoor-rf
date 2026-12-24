@@ -410,8 +410,8 @@
         headline: "Ждём: клиент",
         whatLine: wait.note || null,
         noteLine: since
-          ? "Запрос отправлен " + since.trim() + ". Когда клиент ответит, агент заполнит данные и продолжит."
-          : "Когда клиент ответит, агент заполнит данные и продолжит.",
+          ? "Запрос отправлен " + since.trim() + ". От вас ничего не требуется."
+          : "От вас ничего не требуется.",
         idleNote: true,
       });
     }
@@ -734,7 +734,6 @@
       whatLabel = "Чего ждём";
       what = pres.whatLine || "Ждём ответа клиента.";
       if (pres.noteLine) notes.push(pres.noteLine);
-      pushNothingRequired();
     } else if (state === "agent" || state === "idle") {
       who = "Агента";
       tone = "agent";
