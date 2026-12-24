@@ -123,6 +123,124 @@
     return rows;
   }
 
+  function detailTileIconClass(id) {
+    var map = {
+      intake: "data",
+      chat: "chat",
+      expert: "expert",
+      drafts: "drafts",
+      approvals: "approvals",
+      documents: "documents",
+      timeline: "timeline",
+      analysis: "analysis",
+      meta: "meta",
+    };
+    return "ork-dtile__icon ork-dtile__icon--" + (map[id] || "data");
+  }
+
+  function renderDetailsTilesCard(rows, esc, opts) {
+    opts = opts || {};
+    esc =
+      esc ||
+      function (x) {
+        return String(x ?? "");
+      };
+    var openMap = opts.openMap || {};
+    var claimId = opts.claimId || "";
+    var list = rows || [];
+    var count = list.length;
+    var perRow = count <= 7 ? count : Math.ceil(count / 2);
+    var row1 = list.slice(0, perRow);
+    var row2 = list.length > 7 ? list.slice(perRow) : [];
+
+    function tileHtml(row) {
+      var open = Boolean(openMap[row.id]);
+      var subCls = row.attention ? " ork-dtile__sub--attention" : "";
+      if (row.link) {
+        return (
+          '<a class="ork-dtile ork-dtile--link" data-testid="ork-detail-' +
+          esc(row.id) +
+          '" href="/ork/chats?claim=' +
+          esc(claimId) +
+          '">' +
+          '<span class="' +
+          detailTileIconClass(row.id) +
+          '" aria-hidden="true"></span>' +
+          '<span class="ork-dtile__text"><span class="ork-dtile__title">' +
+          esc(row.title) +
+          '</span><span class="ork-dtile__sub' +
+          subCls +
+          '">' +
+          esc(row.subtitle) +
+          '</span></span><span class="ork-dtile__chev" aria-hidden="true"></span></a>'
+        );
+      }
+      return (
+        '<button type="button" class="ork-dtile' +
+        (open ? " ork-dtile--open" : "") +
+        '" data-testid="ork-detail-' +
+        esc(row.id) +
+        '" data-claim-detail-toggle="' +
+        esc(row.id) +
+        '" aria-expanded="' +
+        (open ? "true" : "false") +
+        '" aria-controls="ork-detail-body-' +
+        esc(row.id) +
+        '">' +
+        '<span class="' +
+        detailTileIconClass(row.id) +
+        '" aria-hidden="true"></span>' +
+        '<span class="ork-dtile__text"><span class="ork-dtile__title">' +
+        esc(row.title) +
+        '</span><span class="ork-dtile__sub' +
+        subCls +
+        '">' +
+        esc(row.subtitle) +
+        '</span></span><span class="ork-dtile__chev" aria-hidden="true"></span></button>'
+      );
+    }
+
+    function rowHtml(cells) {
+      return (
+        '<div class="ork-dtiles__row" style="--ork-dtiles-cols:' +
+        cells.length +
+        '">' +
+        cells.map(tileHtml).join("") +
+        "</div>"
+      );
+    }
+
+    var panels = "";
+    list.forEach(function (row) {
+      if (row.link) return;
+      var open = Boolean(openMap[row.id]);
+      panels +=
+        '<div class="ork-dtile-panel' +
+        (open ? "" : " clients-hidden") +
+        '" id="ork-detail-body-' +
+        esc(row.id) +
+        '"><div class="ork-dtile-panel__head"><span class="ork-dtile-panel__title">' +
+        esc(row.title) +
+        '</span><button type="button" class="pc-link" data-claim-detail-collapse="' +
+        esc(row.id) +
+        '">Свернуть</button></div>' +
+        '<div class="ork-dtile-panel__body">' +
+        (opts.panelHtml && opts.panelHtml[row.id] ? opts.panelHtml[row.id] : "") +
+        "</div></div>";
+    });
+
+    return (
+      '<section class="ork-claim-card ork-dtiles" data-testid="ork-details">' +
+      '<h2 class="ork-details__heading">Подробности</h2>' +
+      '<div class="ork-dtiles__grid">' +
+      rowHtml(row1) +
+      (row2.length ? rowHtml(row2) : "") +
+      "</div>" +
+      panels +
+      "</section>"
+    );
+  }
+
   function renderDetailsCard(rows, esc, opts) {
     opts = opts || {};
     esc =
@@ -193,6 +311,8 @@
     detailRowNeedsAttention: detailRowNeedsAttention,
     buildDetailRows: buildDetailRows,
     renderDetailsCard: renderDetailsCard,
+    renderDetailsTilesCard: renderDetailsTilesCard,
+    detailTileIconClass: detailTileIconClass,
   };
 
   global.OrkClaimDetailsUi = api;

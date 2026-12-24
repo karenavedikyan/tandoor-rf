@@ -434,12 +434,17 @@
       })
       .join("");
 
-    return (
+    var list =
       '<ul class="ork-sc-list" data-testid="ork-stage-chat">' +
       rows +
-      "</ul>" +
-      footer
-    );
+      "</ul>";
+    if (opts.scrollWrap) {
+      list =
+        '<div class="ork-sc-list-wrap" tabindex="0" aria-label="Чат по этапу: сообщения">' +
+        list +
+        "</div>";
+    }
+    return list + footer;
   }
 
   var api = {
