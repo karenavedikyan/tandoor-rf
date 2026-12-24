@@ -327,7 +327,8 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
   it("1366px light: block screenshot and status chips", async () => {
     const { page, assertClean } = await openPage(cookieOrk, 1366, "light");
     await page.goto(claimUrl, { waitUntil: "networkidle" });
-    await page.waitForSelector("#ork-claim-agents");
+    await page.locator('[data-claim-detail-toggle="timeline"]').click();
+    await page.waitForSelector("#ork-claim-agents", { timeout: 15_000 });
     await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
     const doneChip = page.locator('.ork-agent-work-row[data-agent-code="expert"] .ork-chip--ok');
     assert.equal(await doneChip.count(), 1);
@@ -339,7 +340,8 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
   it("1366px dark ORK view with needs", async () => {
     const { page, assertClean } = await openPage(cookieOrk, 1366, "dark");
     await page.goto(claimUrl, { waitUntil: "networkidle" });
-    await page.waitForSelector("#ork-claim-agents");
+    await page.locator('[data-claim-detail-toggle="timeline"]').click();
+    await page.waitForSelector("#ork-claim-agents", { timeout: 15_000 });
     await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
     await screenshotBlock(page, `${ARTIFACTS}/claim-agent-work-ork-1366-dark.png`);
     await assertClean();
@@ -349,7 +351,8 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
   it("375px light ORK view with needs", async () => {
     const { page, assertClean } = await openPage(cookieOrk, 375, "light");
     await page.goto(claimUrl, { waitUntil: "networkidle" });
-    await page.waitForSelector("#ork-claim-agents");
+    await page.locator('[data-claim-detail-toggle="timeline"]').click();
+    await page.waitForSelector("#ork-claim-agents", { timeout: 15_000 });
     await screenshotBlock(page, `${ARTIFACTS}/claim-agent-work-ork-375-light.png`);
     await assertClean();
     await page.close();
@@ -401,7 +404,8 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
   it("manager_only shows agent work under appeal", async () => {
     const { page, assertClean } = await openPage(cookieMgr, 1366, "light");
     await page.goto(claimUrl, { waitUntil: "networkidle" });
-    await page.waitForSelector("#ork-claim-agents");
+    await page.locator('[data-claim-detail-toggle="timeline"]').click();
+    await page.waitForSelector("#ork-claim-agents", { timeout: 15_000 });
     assert.equal(await page.locator("#ork-claim-drafts").count(), 0);
     const widths = await page.evaluate(() => {
       const appeal = document.querySelector(".ork-claim-layout--manager .ork-claim-card");
@@ -424,7 +428,8 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
   it("manager_only 375px block screenshot", async () => {
     const { page, assertClean } = await openPage(cookieMgr, 375, "light");
     await page.goto(claimUrl, { waitUntil: "networkidle" });
-    await page.waitForSelector("#ork-claim-agents");
+    await page.locator('[data-claim-detail-toggle="timeline"]').click();
+    await page.waitForSelector("#ork-claim-agents", { timeout: 15_000 });
     await assertNeedLineLayout(page);
     await screenshotBlock(page, `${ARTIFACTS}/claim-agent-work-manager-375-light.png`);
     await assertClean();
@@ -434,8 +439,8 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
   it("approver view shows agent work under now", async () => {
   const { page, assertClean } = await openPage(cookieApprover, 1366, "light");
     await page.goto(claimUrl, { waitUntil: "networkidle" });
-    await page.waitForSelector("#ork-claim-agents");
-    await page.waitForSelector(".ork-now, .ork-need-you", { timeout: 10_000 });
+    await page.waitForSelector("#ork-claim-agents", { timeout: 15_000 });
+    await page.waitForSelector('[data-testid="ork-turn"], .ork-need-you', { timeout: 10_000 });
     assert.equal(await page.locator(".ork-claim-tabs").count(), 0);
     await screenshotBlock(page, `${ARTIFACTS}/claim-agent-work-approver-1366-light.png`);
     await assertClean();
@@ -445,6 +450,8 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
   it("draft mine line for coordinator with pending draft", async () => {
     const { page, assertClean } = await openPage(cookieOrk, 1366, "light");
     await page.goto(claimUrl, { waitUntil: "networkidle" });
+    await page.locator('[data-claim-detail-toggle="timeline"]').click();
+    await page.waitForSelector("#ork-claim-agents", { timeout: 15_000 });
     const need = page.locator('.ork-agent-work-row[data-agent-code="coordinator"]');
     assert.match(await need.innerText(), /Нужно от: вас/);
     await assertClean();
@@ -454,10 +461,12 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
   it("closed and archived claims keep agent work block", async () => {
     const { page, assertClean } = await openPage(cookieOrk, 1366, "light");
     await page.goto(closedUrl, { waitUntil: "networkidle" });
-    await page.waitForSelector("#ork-claim-agents");
+    await page.locator('[data-claim-detail-toggle="timeline"]').click();
+    await page.waitForSelector("#ork-claim-agents", { timeout: 15_000 });
     assert.match(await page.locator("#ork-claim-agents").innerText(), /Готово/);
     await page.goto(archivedUrl, { waitUntil: "networkidle" });
-    await page.waitForSelector("#ork-claim-agents");
+    await page.locator('[data-claim-detail-toggle="timeline"]').click();
+    await page.waitForSelector("#ork-claim-agents", { timeout: 15_000 });
     assert.match(await page.locator("#ork-claim-agents").innerText(), /Остановлен/);
     await screenshotBlock(page, `${ARTIFACTS}/claim-agent-work-archived.png`);
     await assertClean();
@@ -469,12 +478,12 @@ describe("ORK claim agent work block (browser)", { concurrency: false }, () => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto(claimUrl, { waitUntil: "networkidle" });
     const scrollBefore = await page.evaluate(() => window.scrollY);
-    await page.locator(".ork-stage-scale__step--current .ork-stage-scale__btn").click();
-    await page.waitForSelector("#ork-stage-panel");
+    await page.locator(".ork-vstage__item--current .ork-vstage__btn").click();
+    await page.waitForSelector('[data-testid="ork-stage-body"]');
     const recordsBtn = page.locator('.ork-stage-panel__link[data-stage-nav^="records:"]');
     await recordsBtn.waitFor({ timeout: 10_000 });
     await recordsBtn.click();
-    assert.ok(await page.locator("#ork-stage-panel").isVisible());
+    assert.ok(await page.locator('[data-testid="ork-stage-body"]').isVisible());
     await page.waitForFunction(
       () => document.querySelectorAll(".ork-timeline-item.ork-timeline-flash").length >= 1,
       { timeout: 8000 },

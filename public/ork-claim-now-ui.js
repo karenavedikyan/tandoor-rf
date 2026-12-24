@@ -351,8 +351,8 @@
         return base({
           state: clientText ? "your_turn_client_text" : "your_turn_agent_question",
           icon: "hourglass",
-          headline: "Ждём ответа: " + waitName,
-          headlineHint: "ждём ответа: " + waitName,
+          headline: "Ждём: " + waitName,
+          headlineHint: "ждём: " + waitName,
           whatLine: null,
         });
       }
@@ -550,6 +550,270 @@
     return names.map(function (name) { return name + " · согласование"; });
   }
 
+  var NEXT_BY_STAGE = {
+    P1: "классификация, Координатор определит направление и тип",
+    P2: "проверка у эксперта по направлению",
+    P3: "решение по претензии; ветка M или F открывается, только если без неё решить нельзя",
+    P4: "исполнение: ответ клиенту и задача менеджеру",
+    P5: "контроль сроков исполнения",
+    P6: "закрытие претензии",
+    P7: "рекламация закрывается",
+    M: "после ветки механики решение по претензии",
+    F: "после ответа фабрики решение по претензии",
+  };
+
+  function nextStageTableKey(stage) {
+    var code = String(stage || "");
+    if (/^P[1-7]$/.test(code)) return code;
+    if (/^M[1-5]$/.test(code)) return "M";
+    if (/^F[1-5]$/.test(code)) return "F";
+    return "";
+  }
+
+  function capitalizeFirstChar(text) {
+    var s = String(text || "").trim();
+    if (!s) return "";
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+
+  function stageNextTableText(input) {
+    var key = nextStageTableKey((input.claim || {}).stage);
+    return key ? NEXT_BY_STAGE[key] || "" : "";
+  }
+
+  function collapseWhitespace(text) {
+    return String(text || "").replace(/\s+/g, " ").trim();
+  }
+
+  function truncateAnswerNote(text, maxLen) {
+    var s = collapseWhitespace(text);
+    var lim = typeof maxLen === "number" ? maxLen : 160;
+    if (s.length <= lim) return s;
+    var cut = s.slice(0, lim);
+    var sp = cut.lastIndexOf(" ");
+    if (sp > 0) cut = cut.slice(0, sp);
+    return cut + "\u2026";
+  }
+
+  function headlineWithoutPrefix(headline, prefix) {
+    var h = String(headline || "");
+    if (h.indexOf(prefix) === 0) return h.slice(prefix.length).trim();
+    return h;
+  }
+
+  function filterSummaryDetailLines(detailLines, what, notes) {
+    var out = [];
+    var seen = {};
+    var whatStr = String(what || "");
+    (detailLines || []).forEach(function (line) {
+      var s = String(line || "").trim();
+      if (!s || seen[s]) return;
+      if (whatStr.indexOf(s) >= 0) return;
+      for (var i = 0; i < notes.length; i++) {
+        if (notes[i].indexOf(s) >= 0 || s.indexOf(notes[i]) >= 0) return;
+      }
+      seen[s] = true;
+      out.push(s);
+    });
+    return out;
+  }
+
+  function buildNextLine(input, pres) {
+    input = input || {};
+    pres = pres || {};
+    var state = pres.state;
+
+    if (state === "closed") return "Работа по рекламации завершена.";
+    if (state === "archived") return "Только для просмотра.";
+    if (state === "deleted") return pres.noteLine || "";
+
+    var aq = input.agentQuestion;
+    if (aq && aq.status === "open") {
+      if (aq.kind === "client_text") {
+        return "Клиент увидит текст в ЛК, агент запишет его в задачу Б24 и продолжит этап.";
+      }
+      var tableRaw = stageNextTableText(input);
+      var lead = "Агент получит ответ и продолжит этап.";
+      if (!tableRaw) return lead;
+      var thenText = tableRaw.trim();
+      if (!/[.!?]$/.test(thenText)) thenText += ".";
+      return lead + " Затем: " + thenText;
+    }
+
+    var tableRaw = stageNextTableText(input);
+    if (!tableRaw) return "";
+    return dotSentence(capitalizeFirstChar(tableRaw));
+  }
+
+  function buildNowSummary(input, pres, opts) {
+    input = input || {};
+    pres = pres || {};
+    opts = opts || {};
+    var claim = input.claim || {};
+    var aq = input.agentQuestion;
+    var ex = input.openExpertRequest;
+    var wait = input.waitingOn || {};
+    var notes = [];
+    var whoLabel = "Кого ждём";
+    var who = "";
+    var tone = "calm";
+    var whatLabel = "Что происходит";
+    var what = pres.whatLine || "";
+    var icon = pres.icon || "bot";
+    var state = pres.state;
+
+    function pushNothingRequired() {
+      notes.push("От вас ничего не требуется.");
+    }
+
+    function applyMineYourTurn() {
+      whoLabel = "Кого ждём";
+      who = "Вас";
+      tone = "mine";
+      whatLabel = "Что нужно сделать";
+      what = pres.whatLine || "";
+    }
+
+    if (
+      state === "your_turn_expert" ||
+      state === "your_turn_draft" ||
+      state === "your_turn_approval"
+    ) {
+      applyMineYourTurn();
+    } else if (state === "your_turn_agent_question" || state === "your_turn_client_text") {
+      if (aq && aq.is_addressee === false) {
+        who = trimTrailingDots((aq.addressee && aq.addressee.name) || "");
+        tone = "wait";
+        var clientTextKind = state === "your_turn_client_text" || aq.kind === "client_text";
+        if (opts.answerSelf) {
+          whatLabel = "Что происходит";
+          what = "Вы отвечаете сами. У сотрудника вопрос закроется.";
+        } else {
+          whatLabel = "Чего ждём";
+          what = clientTextKind
+            ? "Нужно выбрать текст для клиента."
+            : "Нужно ответить на вопрос агента.";
+          if (aq.created_at && input.formatTimeShort) {
+            what += " Ждём с " + input.formatTimeShort(aq.created_at) + ".";
+          }
+          pushNothingRequired();
+        }
+      } else {
+        applyMineYourTurn();
+      }
+    } else if (state === "wait_agent_question") {
+      who = firstNameFromList(wait.label);
+      tone = "wait";
+      whatLabel = "Чего ждём";
+      var waitClientText = aq && aq.kind === "client_text";
+      what = waitClientText
+        ? "Нужно выбрать текст для клиента."
+        : "Нужно ответить на вопрос агента.";
+      if (aq && aq.created_at && input.formatTimeShort) {
+        what += " Ждём с " + input.formatTimeShort(aq.created_at) + ".";
+      }
+      pushNothingRequired();
+    } else if (state === "wait_expert") {
+      who = headlineWithoutPrefix(pres.headline, "Ждём: ");
+      tone = "wait";
+      whatLabel = "Чего ждём";
+      what = pres.whatLine || "";
+      if (ex && ex.requested_at && input.formatTimeShort) {
+        what = (what ? what + " " : "") + "Ждём с " + input.formatTimeShort(ex.requested_at) + ".";
+      }
+      pushNothingRequired();
+    } else if (state === "wait_approval") {
+      who = headlineWithoutPrefix(pres.headline, "Ждём: ");
+      tone = "wait";
+      whatLabel = "Чего ждём";
+      what = "Ждём согласования.";
+      pushNothingRequired();
+    } else if (state === "wait_client") {
+      who = "Клиента";
+      tone = "wait";
+      whatLabel = "Чего ждём";
+      what = pres.whatLine || "Ждём ответа клиента.";
+      if (pres.noteLine) notes.push(pres.noteLine);
+      pushNothingRequired();
+    } else if (state === "agent" || state === "idle") {
+      who = "Агента";
+      tone = "agent";
+      what = pres.whatLine || "Агент работает над этапом.";
+      pushNothingRequired();
+    } else if (state === "agent_question_answered") {
+      who = "Агента";
+      tone = "agent";
+      what = "Агент получил ответ и продолжает этап.";
+      if (aq && aq.answer_text) {
+        notes.push("Ответ: " + truncateAnswerNote(aq.answer_text));
+      }
+    } else if (state === "agent_stalled") {
+      whoLabel = "Состояние";
+      who = "Агент не отвечает";
+      tone = "bad";
+      what = pres.whatLine || "";
+    } else if (state === "manual_self") {
+      whoLabel = "Состояние";
+      who = "Вы ведёте вручную";
+      tone = "calm";
+      what = claim.status_label ? dotSentence(claim.status_label) : "";
+    } else if (state === "manual_other") {
+      whoLabel = "Ведёт вручную";
+      who = headlineWithoutPrefix(pres.headline, "Ведёт вручную: ");
+      tone = "calm";
+      what = claim.status_label ? dotSentence(claim.status_label) : "";
+    } else if (state === "closed") {
+      whoLabel = "Состояние";
+      who = "Рекламация закрыта";
+      tone = "calm";
+      whatLabel = "Итог";
+      what = pres.whatLine || "";
+    } else if (state === "archived") {
+      whoLabel = "Состояние";
+      who = "Рекламация в архиве";
+      tone = "calm";
+      what = pres.whatLine || "";
+    } else if (state === "deleted") {
+      whoLabel = "Состояние";
+      who = "Рекламация удалена";
+      tone = "calm";
+      what = pres.whatLine || "";
+    } else {
+      whoLabel = "Состояние";
+      who = pres.headline || "";
+      tone = "calm";
+      what = pres.whatLine || "";
+    }
+
+    var next = buildNextLine(input, pres);
+    var details = filterSummaryDetailLines(opts.detailLines, what, notes);
+    var actionTitle = tone === "mine" ? "Ваше действие" : "Что можно сделать";
+
+    return {
+      whoLabel: whoLabel,
+      who: who,
+      tone: tone,
+      icon: icon,
+      whatLabel: whatLabel,
+      what: what,
+      notes: notes,
+      details: details,
+      next: next,
+      actionTitle: actionTitle,
+    };
+  }
+
+  function actionCardMode(parts) {
+    parts = parts || {};
+    var buttons = parts.buttons;
+    var count = Array.isArray(buttons) ? buttons.length : typeof buttons === "number" ? buttons : 0;
+    if (parts.hasFields) return "card";
+    if (count >= 2) return "card";
+    if (count === 1 && parts.hasQuote) return "card";
+    if (count === 1) return "inline";
+    return "none";
+  }
+
   var api = {
     STAGE_MAIN_SHORT: STAGE_MAIN_SHORT,
     STAGE_SUB_SHORT: STAGE_SUB_SHORT,
@@ -568,6 +832,10 @@
     buildClaimDueHeadLabels: buildClaimDueHeadLabels,
     approvalWaitingAlsoNames: approvalWaitingAlsoNames,
     closedWhatLine: closedWhatLine,
+    NEXT_BY_STAGE: NEXT_BY_STAGE,
+    buildNextLine: buildNextLine,
+    buildNowSummary: buildNowSummary,
+    actionCardMode: actionCardMode,
   };
 
   global.OrkClaimNowUi = api;

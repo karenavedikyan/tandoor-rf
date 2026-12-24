@@ -2598,16 +2598,29 @@
   var claimTimelineNavMap = {};
   var claimTimelineUiClaimId = null;
   var claimStagePanelOpen = null;
+  var claimStagePanelInitedFor = null;
+  var claimStagePanelUserTouched = false;
+  var claimStageChatFocusPending = false;
   var claimStagePanelTextExpanded = {};
   var claimStageNavMap = {};
   var claimLastCardData = null;
   var claimStageEscBound = false;
   var claimStageFocusCode = null;
+  var claimUiFocusSelector = null;
+
+  function formatClaimChatCannotWrite(reason) {
+    if (!reason) return "";
+    var logic = window.OrkChatsLogic;
+    if (logic && typeof logic.readOnlyBanner === "function") return logic.readOnlyBanner(reason);
+    if (reason === "manual") return "Рекламацию ведут вручную, агент не подключён.";
+    return String(reason);
+  }
   var claimActionPanel = null;
   var claimLifecycleModal = null;
   var claimFlashMessage = "";
   var claimDraftEdit = null;
   var claimNowMoreExpanded = false;
+  var claimNowMoreCollapsed = false;
   var claimNowTextExpanded = {};
   var claimAgentWorkTextExpanded = {};
   var claimAqUi = {
@@ -2624,12 +2637,39 @@
   var claimAqAssigneesCache = null;
   var claimDetailsExpanded = null;
   var claimSectionOpen = {};
+  var claimDetailOpen = {};
+  var claimAqAnswerSelf = false;
+  var claimStageChatShowAll = {};
+  var claimStageChatMsgExpanded = {};
+  var claimStageMoreOpen = {};
+  var claimChatLoadFailed = false;
   var claimChatPollTimer = null;
   var claimChatAfterId = 0;
   var claimChatLoadedFor = null;
   var claimChatCache = { claimId: null, messages: [], afterId: 0, responder: null, responderKey: null };
   var claimUiDraftState = { claimId: null, chatDraft: "", intakeEdits: [] };
   var claimUploadFeedback = { attach: "", intakeKey: "", message: "", isError: false };
+
+  function isLocalChatMessageId(id) {
+    return String(id == null ? "" : id).indexOf("local-") === 0;
+  }
+
+  function withoutLocalChatMessages(msgs) {
+    return (msgs || []).filter(function (m) {
+      return !isLocalChatMessageId(m.id);
+    });
+  }
+
+  function compareChatMessageId(a, b) {
+    var sa = String(a.id);
+    var sb = String(b.id);
+    var na = /^\d+$/.test(sa) ? parseInt(sa, 10) : NaN;
+    var nb = /^\d+$/.test(sb) ? parseInt(sb, 10) : NaN;
+    if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+    if (Number.isFinite(na)) return -1;
+    if (Number.isFinite(nb)) return 1;
+    return sa.localeCompare(sb);
+  }
 
   function mergeChatMessages(base, add) {
     var map = {};
@@ -2643,13 +2683,29 @@
       .map(function (k) {
         return map[k];
       })
-      .sort(function (a, b) {
-        return a.id - b.id;
+      .sort(compareChatMessageId);
+  }
+
+  function reconcileAfterServerChatMessages(existing, incoming) {
+    var pending = (existing || []).filter(function (m) {
+      return isLocalChatMessageId(m.id);
+    });
+    var server = withoutLocalChatMessages(mergeChatMessages(existing, incoming));
+    if (!pending.length) return server;
+    pending.forEach(function (loc) {
+      var text = String(loc.text || "").trim();
+      var matched = server.some(function (s) {
+        return (
+          (s.mine || loc.mine) && String(s.text || "").trim() === text && (s.author_kind === "human" || loc.author_kind === "human")
+        );
       });
+      if (!matched) server.push(loc);
+    });
+    return server.sort(compareChatMessageId);
   }
 
   function syncChatSummaryFromMessages(data) {
-    var msgs = data.chat_messages || [];
+    var msgs = withoutLocalChatMessages(data.chat_messages || []);
     data.chat = data.chat || {};
     data.chat.count = msgs.length;
     if (msgs.length) {
@@ -2673,7 +2729,7 @@
       }
     }
     if (!claimChatCache.messages.length) return;
-    data.chat_messages = mergeChatMessages(data.chat_messages, claimChatCache.messages);
+    data.chat_messages = mergeChatMessages(data.chat_messages, withoutLocalChatMessages(claimChatCache.messages));
     if (claimChatCache.afterId > claimChatAfterId) claimChatAfterId = claimChatCache.afterId;
     syncChatSummaryFromMessages(data);
   }
@@ -2685,13 +2741,18 @@
     return Boolean(window.matchMedia && window.matchMedia("(max-width:600px)").matches);
   }
 
+  function isClaimK4DesktopLayout() {
+    return Boolean(window.matchMedia && window.matchMedia("(min-width: 1100px)").matches);
+  }
+
   function ensureClaimLayoutListener() {
     if (claimLayoutMqBound || !window.matchMedia) return;
     claimLayoutMqBound = true;
-    var mq = window.matchMedia("(max-width:600px)");
-    mq.addEventListener("change", function () {
+    function onLayoutChange() {
       if (claimLastCardData) renderClaim(claimLastCardData);
-    });
+    }
+    window.matchMedia("(max-width:600px)").addEventListener("change", onLayoutChange);
+    window.matchMedia("(min-width: 1100px)").addEventListener("change", onLayoutChange);
   }
 
   function captureClaimUiState(root) {
@@ -2724,6 +2785,17 @@
     if (st && st.textContent) snap.manualStatus = st.textContent;
     var chatIn = root.querySelector("#ork-chat-input");
     if (chatIn && "value" in chatIn) snap.chatDraft = chatIn.value;
+    var stageChatIn = root.querySelector("#ork-stage-chat-input");
+    if (stageChatIn && "value" in stageChatIn && claimStagePanelOpen) {
+      snap.stageChatDraft = { code: claimStagePanelOpen, value: stageChatIn.value };
+      if (document.activeElement === stageChatIn) {
+        snap.stageChatFocus = {
+          code: claimStagePanelOpen,
+          start: stageChatIn.selectionStart,
+          end: stageChatIn.selectionEnd,
+        };
+      }
+    }
     snap.intakeEdits = [];
     root.querySelectorAll(".ork-intake-edit").forEach(function (ed) {
       var row = ed.closest(".ork-intake-row");
@@ -2742,6 +2814,10 @@
       claimUiDraftState.claimId = claimLastCardData.claim.id;
       claimUiDraftState.chatDraft = snap.chatDraft || "";
       claimUiDraftState.intakeEdits = (snap.intakeEdits || []).slice();
+      if (snap.stageChatDraft && snap.stageChatDraft.code) {
+        claimUiDraftState.stageChatDrafts = claimUiDraftState.stageChatDrafts || {};
+        claimUiDraftState.stageChatDrafts[snap.stageChatDraft.code] = snap.stageChatDraft.value || "";
+      }
     }
     return snap;
   }
@@ -2789,6 +2865,10 @@
     if (!root) return;
     var cin = root.querySelector("#ork-chat-input");
     if (cin && claimUiDraftState.chatDraft) cin.value = claimUiDraftState.chatDraft;
+    var sin = root.querySelector("#ork-stage-chat-input");
+    if (sin && claimStagePanelOpen && claimUiDraftState.stageChatDrafts) {
+      sin.value = claimUiDraftState.stageChatDrafts[claimStagePanelOpen] || "";
+    }
     (claimUiDraftState.intakeEdits || []).forEach(function (ed) {
       if (!ed || !ed.key) return;
       if (ed.kind === "nodata") {
@@ -3526,16 +3606,27 @@
     return Boolean(d && data.canEditClaimActions && !d.linked_approval_id);
   }
 
-  function renderManualFailureBanner(data, c) {
+  function claimTakeManualShownInNow(data, c, mine) {
+    var ui = window.OrkClaimNowUi;
+    if (!ui) return false;
+    var ml = data.manual_lead;
+    if (!ml || !ml.can_take || c.closed_at) return false;
+    var pres = ui.resolveNowPresentation(buildNowPresentationInput(data, c, mine));
+    return pres.state === "agent_stalled";
+  }
+
+  function renderManualFailureBanner(data, c, mine) {
+    mine = mine || [];
     var ml = data.manual_lead;
     if (!ml || data.lifecycle_mode !== "active" || !ml.failure_agent_lead) return "";
     var closed = Boolean(c.closed_at);
+    var takeInNow = claimTakeManualShownInNow(data, c, mine);
     return (
       '<div class="ork-manual-failure-banner" id="ork-manual-failure-banner" role="status"><p class="ork-manual-failure-banner__text">' +
       esc((c.agent_title || "Агент") + " остановился на этапе «" + (ml.agent_stopped_stage || c.stage_name || c.stage || "—") +
         "». Возьмите рекламацию в работу, чтобы продолжить вручную.") +
       "</p>" +
-      (ml.can_take && !closed
+      (ml.can_take && !closed && !takeInNow
         ? '<button type="button" class="workspace-button workspace-button--primary" data-claim-take-manual>Взять в работу</button>'
         : "") +
       "</div>"
@@ -3771,8 +3862,40 @@
   function renderAgentQuestionActionsHtml(data, aq, pres, mobile) {
     if (!aq) return "";
     var busy = claimAqUi.busy ? " disabled" : "";
+    var isClient = pres.state === "your_turn_client_text" || aq.kind === "client_text";
+    var waitingOnOther =
+      (pres.state === "your_turn_agent_question" || pres.state === "your_turn_client_text") &&
+      aq.is_addressee === false &&
+      aq.can_answer &&
+      !claimAqAnswerSelf;
+    if (waitingOnOther) {
+      var selfLabel = isClient ? "Выбрать самому" : "Ответить самому";
+      var remindBtnWait = aq.can_remind
+        ? '<button type="button" class="workspace-button workspace-button--secondary" data-aq-remind' +
+          (claimAqUi.remindDone ? " disabled" : "") +
+          ">" +
+          (claimAqUi.remindDone ? "Напоминание отправлено" : "Напомнить") +
+          "</button>"
+        : "";
+      var reassignWait = aq.can_reassign
+        ? '<button type="button" class="workspace-button workspace-button--secondary" data-aq-reassign-open>Передать другому</button>'
+        : "";
+      return (
+        '<div class="ork-now__actions ork-aq__actions">' +
+        remindBtnWait +
+        reassignWait +
+        '<button type="button" class="pc-link ork-aq__self" data-aq-self data-testid="ork-aq-self">' +
+        esc(selfLabel) +
+        "</button></div>" +
+        renderAgentQuestionReassignPanel(aq)
+      );
+    }
     if (pres.state === "your_turn_agent_question" || pres.state === "your_turn_client_text") {
       var primary = pres.state === "your_turn_client_text" ? "Отправить клиенту" : "Ответить агенту";
+      var cancelSelf =
+        claimAqAnswerSelf && aq.is_addressee === false
+          ? '<button type="button" class="workspace-button workspace-button--secondary" data-aq-self-cancel>Отмена</button>'
+          : "";
       return (
         '<div class="ork-now__actions ork-aq__actions">' +
         '<button type="button" class="workspace-button workspace-button--primary" data-aq-submit' +
@@ -3783,6 +3906,7 @@
         '<button type="button" class="workspace-button workspace-button--secondary" data-aq-reassign-open' +
         busy +
         ">Передать другому</button>" +
+        cancelSelf +
         "</div>" +
         renderAgentQuestionReassignPanel(aq)
       );
@@ -4076,47 +4200,72 @@
     });
   }
 
+  function turnHeadlineToneClass(summary, pres) {
+    if (!summary || !pres) return "";
+    if (pres.state === "closed" || pres.state === "archived" || pres.state === "deleted") return "";
+    if (summary.tone === "mine") return "ork-turn__headline--mine";
+    if (summary.tone === "wait") return "ork-turn__headline--wait";
+    if (summary.tone === "agent") return "ork-turn__headline--agent";
+    if (summary.tone === "bad") return "ork-turn__headline--bad";
+    return "";
+  }
+
   function renderNowBlock(data, c, mine) {
     var ui = window.OrkClaimNowUi;
     if (!ui) return renderNeedYouBlockLegacy(data, c, mine);
     var mobile = isClaimMobileLayout();
-    var pres = ui.resolveNowPresentation(buildNowPresentationInput(data, c, mine));
-    var accentCls = pres.accent ? " ork-claim-card--accent ork-now--accent" : "";
-    var iconCls = "ork-now__icon ork-now__icon--" + String(pres.icon || "bot").replace(/[^a-z0-9_-]/gi, "");
-    var sectionTitle =
-      ui.buildNowSectionTitle && data.stage_scale
-        ? ui.buildNowSectionTitle(data.stage_scale, c.stage)
-        : pres.stageLine
-          ? "Сейчас · " + pres.stageLine
-          : "Сейчас";
-    var headlineHtml = mobile
-      ? '<h2 class="ork-now__title"><span class="' + iconCls + '" aria-hidden="true"></span><span>' +
-        esc(sectionTitle) +
-        (pres.headline && pres.headline !== sectionTitle ? '<span class="ork-now__title-hint"> · ' + esc(pres.headline) + "</span>" : "") +
-        "</span></h2>"
-      : '<h2 class="ork-now__title"><span class="' + iconCls + '" aria-hidden="true"></span><span>' +
-        esc(sectionTitle) +
-        (pres.headlineHint ? '<span class="ork-now__title-hint"> · ' + esc(pres.headlineHint) + "</span>" : "") +
-        "</span></h2>";
-    var showWhat = pres.whatLine && (mobile || !pres.headlineHint);
-    var whatHtml = showWhat ? '<p class="ork-now__what">' + esc(pres.whatLine) + "</p>" : "";
-    var noteHtml = pres.noteLine
-      ? '<p class="ork-now__note' + (pres.idleNote ? " ork-now__note--idle" : "") + '">' + esc(pres.noteLine) + "</p>"
-      : pres.idleNote
-        ? '<p class="ork-now__note ork-now__note--idle">От вас ничего не требуется.</p>'
+    var presInput = buildNowPresentationInput(data, c, mine);
+    var pres = ui.resolveNowPresentation(presInput);
+    var detailLines = buildNowDetailLines(data, c, pres, mobile);
+    var summary = ui.buildNowSummary(presInput, pres, {
+      answerSelf: claimAqAnswerSelf,
+      detailLines: detailLines,
+    });
+    var iconCls = "ork-turn__icon ork-now__icon ork-now__icon--" + String(pres.icon || summary.icon || "bot").replace(/[^a-z0-9_-]/gi, "");
+    var toneCls = turnHeadlineToneClass(summary, pres);
+    var stageHtml = pres.stageLine ? '<p class="ork-turn__stage">' + esc(pres.stageLine) + "</p>" : "";
+    var headlineHtml =
+      '<h2 class="ork-turn__headline ' +
+      toneCls +
+      '"><span class="' +
+      iconCls +
+      '" aria-hidden="true"></span><span>' +
+      esc(pres.headline || summary.who || "") +
+      "</span></h2>";
+    var whatHtml = summary.what
+      ? '<p class="ork-turn__what ork-now__what" data-testid="ork-turn-what">' + esc(summary.what) + "</p>"
+      : "";
+    var notesHtml = (summary.notes || [])
+      .map(function (n) {
+        return '<p class="ork-turn__note ork-now__note">' + esc(n) + "</p>";
+      })
+      .join("");
+    var nextHtml =
+      summary.next && pres.state !== "closed"
+        ? '<p class="ork-turn__next" data-testid="ork-turn-next">→ Дальше: ' + esc(summary.next) + "</p>"
         : "";
 
     var aq = data.agent_question;
+    var aqWaitingOther =
+      aq &&
+      (pres.state === "your_turn_agent_question" || pres.state === "your_turn_client_text") &&
+      aq.is_addressee === false &&
+      aq.can_answer &&
+      !claimAqAnswerSelf;
+    var showAqOptions =
+      aq &&
+      (pres.state === "your_turn_agent_question" || pres.state === "your_turn_client_text") &&
+      !aqWaitingOther;
     var bodyMain = "";
-    if (pres.state === "your_turn_agent_question" || pres.state === "your_turn_client_text") {
-      if (aq) {
-        bodyMain =
-          renderNowQuoteHtml(aq.question, "aq-q", mobile) + renderAgentQuestionOptions(aq, mobile);
-      }
-    } else if (pres.state === "wait_agent_question" && aq) {
+    if (showAqOptions) {
+      bodyMain = renderNowQuoteHtml(aq.question, "aq-q", mobile) + renderAgentQuestionOptions(aq, mobile);
+    } else if (
+      (pres.state === "wait_agent_question" || aqWaitingOther) &&
+      aq
+    ) {
       bodyMain = renderNowQuoteHtml(aq.question, "aq-q", mobile);
-    } else if (pres.state === "agent_question_answered" && aq) {
-      bodyMain = renderAgentQuestionAnsweredBody(aq, c, mobile);
+    } else if (pres.state === "agent_question_answered" && aq && aq.answer_text) {
+      bodyMain = renderNowQuoteHtml(aq.answer_text, "aq-ans", mobile);
     } else if (pres.state === "your_turn_expert" && data.open_expert_request) {
       bodyMain = renderNowQuoteHtml(data.open_expert_request.question_text, "expert", mobile);
     } else if (pres.state === "your_turn_draft" && hasPendingDraftForNeedYou(data)) {
@@ -4147,14 +4296,10 @@
           );
         })
         .join("");
-    } else if (pres.state === "wait_approval" && data.waiting_on && data.waiting_on.label) {
-      /* optional quote from pending - not available in waiting_on */
     }
 
     var actions = renderNowActionsHtml(data, c, pres, mobile);
-    if (pres.state === "your_turn_approval") {
-      actions = "";
-    }
+    if (pres.state === "your_turn_approval") actions = "";
     if (
       aq &&
       (pres.state === "your_turn_agent_question" ||
@@ -4176,47 +4321,325 @@
           ) +
           "</p>"
         : "";
-    var details = buildNowDetailLines(data, c, pres, mobile);
+    var moreDetails = summary.details || [];
+    var showDetails = claimNowMoreExpanded;
+    var moreHtml = moreDetails.length
+      ? '<button type="button" class="ork-now__more ork-turn__more' +
+        (showDetails ? " ork-now__more--open" : "") +
+        '" data-claim-now-more aria-expanded="' +
+        (showDetails ? "true" : "false") +
+        '"><span>Подробнее</span><span class="ork-now__more-chev" aria-hidden="true"></span></button>' +
+        '<ul class="ork-now__details ork-turn__details' +
+        (showDetails ? "" : " clients-hidden") +
+        '">' +
+        moreDetails.map(function (l) { return "<li>" + esc(l) + "</li>"; }).join("") +
+        "</ul>"
+      : "";
+
+    var handoffHtml = renderHandoffSection(data, c, mine, pres);
+    var layoutCls = mobile ? " ork-now--mobile ork-turn--mobile" : " ork-now--desktop ork-turn--desktop";
+    var actionsHtml = actions ? '<div class="ork-turn__actions ork-now__actions">' + actions + "</div>" : "";
+    return (
+      '<section class="ork-claim-card ork-turn ork-now' +
+      layoutCls +
+      '" data-testid="ork-turn" aria-label="Чей ход">' +
+      stageHtml +
+      headlineHtml +
+      whatHtml +
+      notesHtml +
+      nextHtml +
+      bodyMain +
+      approvalBlocks +
+      handoffHtml +
+      intakeMissingHtml +
+      actionsHtml +
+      moreHtml +
+      "</section>"
+    );
+  }
+
+  function buildNowActionCardParts(data, c, mine, pres, summary) {
+    var mobile = false;
+    var aq = data.agent_question;
+    var aqWaitingOther =
+      aq &&
+      (pres.state === "your_turn_agent_question" || pres.state === "your_turn_client_text") &&
+      aq.is_addressee === false &&
+      aq.can_answer &&
+      !claimAqAnswerSelf;
+    var showAqOptions =
+      aq &&
+      (pres.state === "your_turn_agent_question" || pres.state === "your_turn_client_text") &&
+      !aqWaitingOther;
+    var bodyMain = "";
+    if (showAqOptions) {
+      bodyMain = renderNowQuoteHtml(aq.question, "aq-q", mobile) + renderAgentQuestionOptions(aq, mobile);
+    } else if ((pres.state === "wait_agent_question" || aqWaitingOther) && aq) {
+      bodyMain = renderNowQuoteHtml(aq.question, "aq-q", mobile);
+    } else if (pres.state === "agent_question_answered" && aq && aq.answer_text) {
+      bodyMain = renderNowQuoteHtml(aq.answer_text, "aq-ans", mobile);
+    } else if (pres.state === "your_turn_expert" && data.open_expert_request) {
+      bodyMain = renderNowQuoteHtml(data.open_expert_request.question_text, "expert", mobile);
+    } else if (pres.state === "your_turn_draft" && hasPendingDraftForNeedYou(data)) {
+      var d = data.pending_draft_action;
+      var editing = claimDraftEdit && claimDraftEdit.kind === d.kind && claimDraftEdit.place === "need";
+      bodyMain = editing
+        ? '<textarea class="ork-textarea ork-now__edit" id="ork-draft-edit-text" rows="5">' + esc(d.text || "") + "</textarea>"
+        : renderNowQuoteHtml(d.text, "draft", mobile);
+    }
+    var approvalBlocks = "";
+    if (pres.state === "your_turn_approval" && mine.length) {
+      approvalBlocks = mine
+        .map(function (a) {
+          var drafts = c.drafts || [];
+          var mgr = drafts.find(function (dd) { return dd.kind === "manager_task"; });
+          var clientDraft = a.draft_text || (drafts.find(function (dd) { return dd.kind === "client_reply"; }) || {}).text;
+          var controls = decisionControls(Object.assign({}, a, { draft_text: clientDraft, draft_kind: "client_reply" }), true);
+          return (
+            '<div class="ork-now__approval">' +
+            renderNowQuoteHtml(a.question, "appr-" + a.id, mobile) +
+            '<p class="ork-muted ork-row__meta">' + esc(approvalMetaLine(a)) + "</p>" +
+            (mgr
+              ? '<div class="ork-draft-readonly"><div class="ork-draft-readonly__kind">Задача менеджеру</div><div class="ork-pre">' +
+                esc(mgr.text) + "</div></div>"
+              : "") +
+            '<div class="ork-now__decision-aside">' + controls + "</div></div>"
+          );
+        })
+        .join("");
+    }
+    var actions = renderNowActionsHtml(data, c, pres, mobile);
+    if (pres.state === "your_turn_approval") actions = "";
     if (
       aq &&
       (pres.state === "your_turn_agent_question" ||
         pres.state === "your_turn_client_text" ||
         pres.state === "wait_agent_question")
     ) {
-      formatAgentQuestionDetailLines(aq, mobile).forEach(function (line) {
-        details.push(line);
-      });
+      actions = renderAgentQuestionActionsHtml(data, aq, pres, mobile);
     }
-    var showDetails = claimNowMoreExpanded;
-    var moreHtml = details.length
-      ? '<button type="button" class="ork-now__more' + (showDetails ? " ork-now__more--open" : "") +
-        '" data-claim-now-more aria-expanded="' + (showDetails ? "true" : "false") +
+    var intakeMissingHtml =
+      c.stage === "P1" && data.intake && data.intake.missing && data.intake.missing.length
+        ? '<p class="ork-now__intake-missing">' +
+          esc(
+            "Не хватает: " +
+              data.intake.missing
+                .map(function (m) {
+                  return String(m.label || "").toLowerCase();
+                })
+                .join(", "),
+          ) +
+          "</p>"
+        : "";
+    var moreDetails = summary.details || [];
+    var showDetails =
+      summary.tone !== "mine" ? !claimNowMoreCollapsed : claimNowMoreExpanded;
+    var moreHtml = moreDetails.length
+      ? '<button type="button" class="ork-now__more ork-turn__more' +
+        (showDetails ? " ork-now__more--open" : "") +
+        '" data-claim-now-more aria-expanded="' +
+        (showDetails ? "true" : "false") +
         '"><span>Подробнее</span><span class="ork-now__more-chev" aria-hidden="true"></span></button>' +
-        '<ul class="ork-now__details' + (showDetails ? "" : " clients-hidden") + '">' +
-        details.map(function (l) { return "<li>" + esc(l) + "</li>"; }).join("") + "</ul>"
+        '<ul class="ork-now__details ork-turn__details' +
+        (showDetails ? "" : " clients-hidden") +
+        '">' +
+        moreDetails.map(function (l) { return "<li>" + esc(l) + "</li>"; }).join("") +
+        "</ul>"
       : "";
-
     var handoffHtml = renderHandoffSection(data, c, mine, pres);
-    var layoutCls = mobile ? " ork-now--mobile" : " ork-now--desktop";
-    var asideHtml = actions ? '<div class="ork-now__aside">' + actions + "</div>" : "";
+    var hasFields =
+      Boolean(approvalBlocks) ||
+      Boolean(intakeMissingHtml) ||
+      Boolean(showAqOptions) ||
+      (pres.state === "your_turn_draft" && hasPendingDraftForNeedYou(data)) ||
+      (pres.state === "your_turn_expert" && data.open_expert_request);
+    var hasQuote = Boolean(bodyMain) && bodyMain.indexOf("ork-now__quote") >= 0;
+    var actionBtnCount = 0;
+    if (actions) {
+      var m = actions.match(/<button\b/gi);
+      actionBtnCount = m ? m.length : 0;
+    }
+    var ui = window.OrkClaimNowUi;
+    var mode = ui ? ui.actionCardMode({ hasFields: hasFields, buttons: actionBtnCount, hasQuote: hasQuote }) : "none";
+    if (pres.state === "wait_expert") mode = "none";
+    var mainBlock = bodyMain + approvalBlocks + handoffHtml + intakeMissingHtml;
+    var actionsBlock = actions
+      ? '<div class="ork-k4-act__actions ork-turn__actions ork-now__actions">' + actions + "</div>"
+      : "";
+    var innerHtml = mainBlock + actionsBlock + moreHtml;
+    if (isClaimK4DesktopLayout() && mode === "card") {
+      innerHtml =
+        '<div class="ork-k4-act__scroll">' +
+        mainBlock +
+        "</div>" +
+        actionsBlock +
+        moreHtml;
+    }
+    return {
+      mode: mode,
+      innerHtml: innerHtml,
+      actionsHtml: actions,
+      hasQuote: hasQuote,
+      bodyMain: bodyMain,
+    };
+  }
+
+  function ensureK4StageSelection(scale, c) {
+    var scUi = window.OrkClaimStageChatUi;
+    if (!scale || !scale.length) return;
+    if (claimStagePanelOpen) return;
+    if (c.closed_at) {
+      claimStagePanelOpen = scale[scale.length - 1].code;
+      return;
+    }
+    if (scUi) claimStagePanelOpen = scUi.defaultStepCode(scale);
+  }
+
+  function renderK4StageCardInner(data, c, mine, step, bucket, pres) {
+    var scUi = window.OrkClaimStageChatUi;
+    var stUi = window.OrkClaimStageUi;
+    var k3 = window.OrkClaimK3StagesUi;
+    if (!step) return "";
+    var code = step.code;
+    var moreOpenDesktop = Boolean(claimStageMoreOpen[code]);
+    var panel = renderStagePanel(data, c, step);
+    if (step.state !== "done" && step.state !== "current") {
+      var desc = stUi && stUi.STAGE_DESCRIPTIONS ? stUi.STAGE_DESCRIPTIONS[code] || "" : "";
+      return (
+        '<div class="ork-k4-stage-future">' +
+        '<h3 class="ork-sc-heading">Что будет</h3><p class="ork-vstage__desc">' +
+        esc(desc) +
+        "</p>" +
+        '<button type="button" class="ork-k4-stage-more-btn" data-stage-more="' +
+        esc(code) +
+        '" aria-expanded="' +
+        (moreOpenDesktop ? "true" : "false") +
+        '" aria-controls="ork-stage-more">' +
+        'Подробнее об этапе<span class="ork-now__more-chev" aria-hidden="true"></span></button></div>'
+      );
+    }
+    var chatPart = "";
+    if (scUi) {
+      if (claimChatLoadFailed && claimChatLoadedFor !== c.id) {
+        chatPart =
+          '<p class="ork-muted">Не удалось загрузить переписку.</p>' +
+          '<button type="button" class="workspace-button workspace-button--secondary" data-stage-chat-retry>Повторить</button>';
+      } else if (claimChatLoadedFor !== c.id && !(data.chat_messages && data.chat_messages.length)) {
+        chatPart = '<p class="ork-muted">Загружаем переписку…</p>';
+      } else {
+        chatPart =
+          '<div class="ork-k4-sc-head">' +
+          '<h3 class="ork-sc-heading">Чат по этапу</h3>' +
+          '<a class="pc-link ork-sc-full" href="/ork/chats?claim=' + esc(c.id) + '">Весь чат</a></div>' +
+          scUi.renderStageChatList(bucket, {
+            esc: esc,
+            formatStamp: function (iso) {
+              return fmtTimeShort(iso) || "";
+            },
+            limit: 0,
+            showAll: true,
+            scrollWrap: true,
+            expandedIds: claimStageChatMsgExpanded,
+            stepState: step.state,
+          });
+        if (scUi.canWriteOnStep(step, data.chat)) {
+          var draftVal = (claimUiDraftState.stageChatDrafts && claimUiDraftState.stageChatDrafts[code]) || "";
+          chatPart +=
+            '<div class="ork-sc-compose">' +
+            '<textarea class="ork-textarea ork-sc-input" id="ork-stage-chat-input" data-testid="ork-stage-chat-input" rows="2" placeholder="Написать агенту">' +
+            esc(draftVal) +
+            "</textarea>" +
+            '<button type="button" class="ork-sc-send" data-testid="ork-stage-chat-send" aria-label="Отправить"></button></div>' +
+            '<p class="ork-sc-compose-hint">Сообщение увидят все участники рекламации. Отвечает ' +
+            esc((data.chat_responder && data.chat_responder.title) || "агент") +
+            ".</p>";
+        } else if (step.state === "current" && data.chat && data.chat.cannot_write_reason) {
+          chatPart +=
+            '<p class="ork-muted">' + esc(formatClaimChatCannotWrite(data.chat.cannot_write_reason)) + "</p>";
+        }
+      }
+    }
     return (
-      '<section class="ork-claim-card ork-now' + layoutCls + accentCls + '" aria-label="Сейчас">' +
-      '<div class="ork-now__grid">' +
-      '<div class="ork-now__main">' +
-      headlineHtml +
-      whatHtml +
-      bodyMain +
-      approvalBlocks +
-      handoffHtml +
-      intakeMissingHtml +
-      noteHtml +
-      (mobile && actions ? actions : "") +
-      "</div>" +
-      (mobile ? "" : asideHtml) +
-      "</div>" +
-      moreHtml +
-      "</section>"
+      chatPart +
+      '<button type="button" class="ork-k4-stage-more-btn" data-stage-more="' +
+      esc(code) +
+      '" aria-expanded="' +
+      (moreOpenDesktop ? "true" : "false") +
+      '" aria-controls="ork-stage-more">' +
+      'Подробнее об этапе<span class="ork-now__more-chev" aria-hidden="true"></span></button>'
     );
+  }
+
+  function renderK4DesktopBlock(data, c, mine) {
+    var k4 = window.OrkClaimK4DesktopUi;
+    var ui = window.OrkClaimNowUi;
+    var k3 = window.OrkClaimK3StagesUi;
+    var scUi = window.OrkClaimStageChatUi;
+    if (!k4 || !ui) return renderNowBlock(data, c, mine) + renderK3StagesBlock(data, c, mine) + renderK3DetailsBlock(data, c, mine);
+    var scale = data.stage_scale;
+    if (!scale || !scale.length) return renderNowBlock(data, c, mine) + renderK3DetailsBlock(data, c, mine);
+    var presInput = buildNowPresentationInput(data, c, mine);
+    var pres = ui.resolveNowPresentation(presInput);
+    var summary = ui.buildNowSummary(presInput, pres, {
+      answerSelf: claimAqAnswerSelf,
+      detailLines: buildNowDetailLines(data, c, pres, false),
+    });
+    var parts = buildNowActionCardParts(data, c, mine, pres, summary);
+    ensureK4StageSelection(scale, c);
+    if (!claimStagePanelUserTouched && c.closed_at) claimStagePanelOpen = scale[scale.length - 1].code;
+    var buckets = buildK3StageChatBuckets(data, scale);
+    var selected =
+      scale.find(function (s) { return s.code === claimStagePanelOpen; }) ||
+      scale.find(function (s) { return s.state === "current"; }) ||
+      scale[scale.length - 1];
+    var selectedCode = selected ? selected.code : scale[0].code;
+    if (claimStagePanelOpen !== selectedCode) claimStagePanelOpen = selectedCode;
+    var stageTitle = k3 ? k3.stepTitleShort(selected, ui) : selected.title || selected.code;
+    var stageCap = "";
+    if (scUi) stageCap = scUi.stepCaption(selected, data.stage_history || [], { long: true });
+    var stageBody = renderK4StageCardInner(data, c, mine, selected, buckets[selectedCode] || [], pres);
+    var actionHtml = "";
+    var inlineActionHtml = "";
+    var inlineQuoteHtml = "";
+    if (parts.mode === "card") {
+      actionHtml = k4.renderActionCard(summary.actionTitle, parts.innerHtml, esc);
+    } else if (parts.mode === "inline") {
+      inlineActionHtml = parts.actionsHtml
+        ? '<div class="ork-sum__inline-action">' + parts.actionsHtml + "</div>"
+        : "";
+    } else if (parts.mode === "none" && parts.hasQuote && parts.bodyMain) {
+      inlineQuoteHtml = '<div class="ork-sum__quote ork-sum__quote--clamp">' + parts.bodyMain + "</div>";
+    }
+    var summaryHtml = k4.renderSummaryBar(summary, esc, {
+      inlineActionHtml: inlineActionHtml,
+      inlineQuoteHtml: inlineQuoteHtml,
+    });
+    var stagesHtml = k4.renderHorizontalStages(
+      {
+        scale: scale,
+        openStepCode: selectedCode,
+        history: data.stage_history,
+        claimClosed: Boolean(c.closed_at),
+      },
+      esc,
+    );
+    var stageCard = k4.renderStageCard(stageTitle, stageCap, stageBody, esc);
+    var cardsHtml = k4.renderCardsRow(actionHtml, stageCard, { singleColumn: parts.mode !== "card" });
+    var stageMoreHtml = "";
+    if (claimStageMoreOpen[selectedCode]) {
+      var panelHtml = renderStagePanel(data, c, selected);
+      stageMoreHtml = k4.renderStageMoreStrip(selectedCode, stageTitle, panelHtml, esc);
+    }
+    var detailsHtml = renderK3DetailsBlock(data, c, mine);
+    return k4.renderDesktopStack({ summaryHtml: summaryHtml, stagesHtml: stagesHtml, cardsHtml: cardsHtml, stageMoreHtml: stageMoreHtml, detailsHtml: detailsHtml }, esc);
+  }
+
+  function scrollK4StageChatToEnd(root) {
+    if (!root || !isClaimK4DesktopLayout()) return;
+    var list = root.querySelector(".ork-k4-stage-card .ork-sc-list");
+    if (list && "scrollTop" in list) {
+      list.scrollTop = list.scrollHeight;
+    }
   }
 
   function renderNeedYouBlockLegacy(data, c, mine) {
@@ -4984,7 +5407,7 @@
     }
     function persistChatCache() {
       claimChatCache.claimId = c.id;
-      claimChatCache.messages = (data.chat_messages || []).slice();
+      claimChatCache.messages = withoutLocalChatMessages(data.chat_messages || []);
       claimChatCache.afterId = claimChatAfterId;
       if (data.chat_responder && (data.chat_responder.title || data.chat_responder.stage_title)) {
         claimChatCache.responder = data.chat_responder;
@@ -5003,15 +5426,16 @@
       scrollChatToBottom();
     }
     function ingestChatMessages(messages) {
-      if (!messages || !messages.length) return;
-      data.chat_messages = mergeChatMessages(data.chat_messages, messages);
+      if (!messages || !messages.length) return false;
+      data.chat_messages = reconcileAfterServerChatMessages(data.chat_messages, messages);
       messages.forEach(function (m) {
-        if (m.id > claimChatAfterId) claimChatAfterId = m.id;
+        if (!isLocalChatMessageId(m.id) && m.id > claimChatAfterId) claimChatAfterId = m.id;
       });
       syncChatSummaryFromMessages(data);
       persistChatCache();
       refreshChatThreadDom();
       updateChatSectionHead();
+      return true;
     }
     function updateChatSectionHead() {
       syncChatSummaryFromMessages(data);
@@ -5033,12 +5457,14 @@
       scrollChatToBottom();
     }
     function pollChatAppend() {
-      if (!claimSectionOpen.chat) return;
       return request("/api/ork/claims/" + encodeURIComponent(c.id) + "/chat?after_id=" + claimChatAfterId)
         .then(function (r) {
-          if (r.messages && r.messages.length) ingestChatMessages(r.messages);
+          if (r.messages && r.messages.length) return ingestChatMessages(r.messages);
+          return false;
         })
-        .catch(function () { /* ignore poll errors */ });
+        .catch(function () {
+          return false;
+        });
     }
     function loadChatInitial() {
       if (claimChatLoadedFor === c.id) return;
@@ -5047,19 +5473,93 @@
         .then(function (r) {
           data.chat_messages = r.messages || [];
           data.chat_responder = r.responder || data.chat_responder;
-          if (data.chat) data.chat.can_write = r.can_write;
+          if (!data.chat) data.chat = {};
+          data.chat.can_write = r.can_write;
+          data.chat.cannot_write_reason = r.cannot_write_reason;
+          if (r.feed) data.chat.feed = r.feed;
+          if (r.stages) data.chat.stages = r.stages;
           claimChatAfterId = 0;
           (data.chat_messages || []).forEach(function (m) {
             if (m.id > claimChatAfterId) claimChatAfterId = m.id;
           });
           persistChatCache();
           syncClaimUiDraftFromDom(root);
+          claimChatLoadFailed = false;
           paintChatPanel();
+          renderClaim(data);
+        })
+        .catch(function () {
+          claimChatLoadedFor = null;
+          claimChatLoadFailed = true;
+          renderClaim(data);
+        });
+    }
+    function updateDetailsChatRow() {
+      syncChatSummaryFromMessages(data);
+      var dui = window.OrkClaimDetailsUi;
+      if (!dui) return;
+      var row = root.querySelector('[data-testid="ork-detail-chat"] .ork-detail-row__sub');
+      if (row) row.textContent = dui.chatDetailSubtitle(data.chat);
+    }
+    function sendStageChatMessage() {
+      var chatInput = root.querySelector("#ork-stage-chat-input");
+      var chatSend = root.querySelector('[data-testid="ork-stage-chat-send"]');
+      var errBox = root.querySelector(".ork-sc-compose-error");
+      if (!chatInput || !chatSend) return;
+      var text = String(chatInput.value || "").trim();
+      var stepCode = claimStagePanelOpen || "";
+      if (!text) {
+        chatInput.classList.add("ork-field--error");
+        chatInput.setAttribute("aria-invalid", "true");
+        return;
+      }
+      chatInput.classList.remove("ork-field--error");
+      chatInput.removeAttribute("aria-invalid");
+      chatSend.disabled = true;
+      var optimistic = {
+        id: "local-" + Date.now(),
+        text: text,
+        author_name: "Вы",
+        author_kind: "human",
+        created_at: new Date().toISOString(),
+        mine: true,
+        stage: c.stage || stepCode || null,
+      };
+      data.chat_messages = mergeChatMessages(data.chat_messages || [], [optimistic]);
+      chatInput.value = "";
+      if (claimUiDraftState.stageChatDrafts) claimUiDraftState.stageChatDrafts[stepCode] = "";
+      persistChatCache();
+      claimStageChatFocusPending = true;
+      renderClaim(data);
+      request("/api/ork/claims/" + encodeURIComponent(c.id) + "/chat", { method: "POST", body: { text: text } })
+        .then(function () {
+          return request("/api/ork/claims/" + encodeURIComponent(c.id) + "/chat?after_id=" + claimChatAfterId);
+        })
+        .then(function (r) {
+          if (r && r.messages && r.messages.length) ingestChatMessages(r.messages);
+          else pollChatAppend();
+          updateDetailsChatRow();
+          renderClaim(data);
         })
         .catch(function (err) {
-          claimChatLoadedFor = null;
-          var errBox = root.querySelector("#ork-chat-error");
-          if (errBox) errBox.textContent = (err && err.message) || "Не удалось загрузить чат.";
+          data.chat_messages = withoutLocalChatMessages(data.chat_messages || []);
+          syncChatSummaryFromMessages(data);
+          persistChatCache();
+          chatSend.disabled = false;
+          var inp = root.querySelector("#ork-stage-chat-input");
+          if (inp) inp.value = text;
+          if (claimUiDraftState.stageChatDrafts) claimUiDraftState.stageChatDrafts[stepCode] = text;
+          var box = root.querySelector(".ork-sc-compose-error");
+          if (!box) {
+            var comp = root.querySelector(".ork-sc-compose");
+            if (comp) {
+              box = document.createElement("p");
+              box.className = "ork-sc-compose-error ork-muted";
+              comp.insertAdjacentElement("afterend", box);
+            }
+          }
+          if (box) box.textContent = (err && err.message) || "Не удалось отправить.";
+          renderClaim(data);
         });
     }
     function bindChatSendButton() {
@@ -5111,14 +5611,48 @@
           });
       });
     }
-    if (claimSectionOpen.chat) {
-      if (!data.chat_messages || claimChatLoadedFor !== c.id) loadChatInitial();
-      else paintChatPanel();
+    if (!data.chat_messages || claimChatLoadedFor !== c.id) loadChatInitial();
+    if (!claimChatPollTimer) {
+      var pollMs = typeof window.__orkClaimChatPollMs === "number" && window.__orkClaimChatPollMs > 0 ? window.__orkClaimChatPollMs : 12000;
       claimChatPollTimer = setInterval(function () {
-        if (document.visibilityState !== "visible" || !claimSectionOpen.chat) return;
-        pollChatAppend();
-      }, 12000);
+        if (document.visibilityState !== "visible") return;
+        pollChatAppend().then(function (changed) {
+          if (!changed) return;
+          if (claimLastCardData && claimLastCardData.claim && claimLastCardData.claim.id === c.id) {
+            applyChatCacheToClaimData(claimLastCardData);
+            var stageBody = document.querySelector('[data-testid="ork-stage-body"]');
+            if (stageBody && claimStagePanelOpen) renderClaim(claimLastCardData);
+            else updateDetailsChatRow();
+          }
+        });
+      }, pollMs);
     }
+    var stageSend = root.querySelector('[data-testid="ork-stage-chat-send"]');
+    var stageInput = root.querySelector("#ork-stage-chat-input");
+    if (stageSend && stageSend.dataset.bound !== "1") {
+      stageSend.dataset.bound = "1";
+      stageSend.addEventListener("click", sendStageChatMessage);
+    }
+    if (stageInput && stageInput.dataset.bound !== "1") {
+      stageInput.dataset.bound = "1";
+      stageInput.addEventListener("input", function () {
+        var code = claimStagePanelOpen || "";
+        claimUiDraftState.stageChatDrafts = claimUiDraftState.stageChatDrafts || {};
+        claimUiDraftState.stageChatDrafts[code] = stageInput.value;
+      });
+      stageInput.addEventListener("keydown", function (ev) {
+        if (ev.key !== "Enter" || ev.shiftKey || isClaimMobileLayout()) return;
+        ev.preventDefault();
+        sendStageChatMessage();
+      });
+    }
+    root.querySelectorAll("[data-stage-chat-retry]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        claimChatLoadFailed = false;
+        claimChatLoadedFor = null;
+        loadChatInitial();
+      });
+    });
     function uploadAttachment(file, statusEl) {
       if (statusEl) statusEl.textContent = "Загрузка…";
       return fetch(window.location.origin + "/api/ork/claims/" + encodeURIComponent(c.id) + "/attachments", {
@@ -5622,11 +6156,17 @@
     }
     root.querySelectorAll("[data-claim-now-more]").forEach(function (btn) {
       btn.addEventListener("click", function () {
+        var actCard = btn.closest(".ork-k4-act");
         var section = btn.closest(".ork-now");
-        var list = section && section.querySelector(".ork-now__details");
+        var list = btn.parentElement && btn.parentElement.querySelector(".ork-now__details");
+        if (!list && section) list = section.querySelector(".ork-now__details");
         var open = list && list.classList.contains("clients-hidden");
         if (list) list.classList.toggle("clients-hidden", !open);
-        claimNowMoreExpanded = Boolean(open);
+        if (actCard) {
+          claimNowMoreCollapsed = !open;
+        } else {
+          claimNowMoreExpanded = Boolean(open);
+        }
         btn.setAttribute("aria-expanded", open ? "true" : "false");
         btn.classList.toggle("ork-now__more--open", Boolean(open));
       });
@@ -5792,6 +6332,25 @@
         });
         ensureAssignees(paintAssignees);
       }
+      root.querySelectorAll("[data-aq-self]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          claimAqAnswerSelf = true;
+          claimAqUi.choice = null;
+          claimAqUi.ownText = "";
+          claimAqUi.error = "";
+          rerender();
+        });
+      });
+      root.querySelectorAll("[data-aq-self-cancel]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          claimAqAnswerSelf = false;
+          claimAqUi.choice = null;
+          claimAqUi.ownText = "";
+          claimAqUi.remember = false;
+          claimAqUi.error = "";
+          rerender();
+        });
+      });
       root.querySelectorAll("[data-aq-remind]").forEach(function (btn) {
         btn.addEventListener("click", function () {
           if (claimAqUi.remindDone || claimAqUi.busy) return;
@@ -6102,6 +6661,28 @@
         renderClaim(data);
       });
     });
+    root.querySelectorAll("[data-claim-detail-toggle]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var id = btn.getAttribute("data-claim-detail-toggle") || "";
+        claimUiFocusSelector = '[data-claim-detail-toggle="' + id + '"]';
+        if (isClaimK4DesktopLayout()) {
+          var wasOpen = Boolean(claimDetailOpen[id]);
+          claimDetailOpen = {};
+          if (!wasOpen) claimDetailOpen[id] = true;
+        } else {
+          claimDetailOpen[id] = !claimDetailOpen[id];
+        }
+        renderClaim(data);
+      });
+    });
+    root.querySelectorAll("[data-claim-detail-collapse]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var id = btn.getAttribute("data-claim-detail-collapse") || "";
+        claimUiFocusSelector = '[data-claim-detail-toggle="' + id + '"]';
+        claimDetailOpen[id] = false;
+        renderClaim(data);
+      });
+    });
     root.querySelectorAll("[data-claim-timeline-mode]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         claimTimelineMode = btn.getAttribute("data-claim-timeline-mode") || "work";
@@ -6138,11 +6719,73 @@
         applyTimelineNav(data, claimTimelineNavMap[key]);
       });
     });
-    root.querySelectorAll(".ork-stage-scale__btn[data-stage-code]").forEach(function (btn) {
+    root.querySelectorAll(
+      ".ork-stage-scale__btn[data-stage-code], .ork-vstage__btn[data-stage-code], .ork-hstage__step[data-stage-code]",
+    ).forEach(function (btn) {
+      var code = btn.getAttribute("data-stage-code") || "";
       btn.addEventListener("click", function () {
-        var code = btn.getAttribute("data-stage-code") || "";
+        claimStagePanelUserTouched = true;
         claimStageFocusCode = code;
-        claimStagePanelOpen = claimStagePanelOpen === code ? null : code;
+        if (isClaimK4DesktopLayout()) {
+          if (claimStagePanelOpen !== code) {
+            claimStagePanelOpen = code;
+            claimStageMoreOpen = {};
+          }
+        } else {
+          claimStagePanelOpen = claimStagePanelOpen === code ? null : code;
+        }
+        renderClaim(data);
+      });
+      btn.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape" && btn.getAttribute("aria-expanded") === "true") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          claimStagePanelUserTouched = true;
+          claimStageFocusCode = code;
+          claimStagePanelOpen = null;
+          renderClaim(data);
+          return;
+        }
+        if (ev.key !== "Enter" && ev.key !== " ") return;
+        ev.preventDefault();
+        btn.click();
+      });
+    });
+    root.querySelectorAll("[data-stage-more]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var code = btn.getAttribute("data-stage-more") || "";
+        claimUiFocusSelector = '[data-stage-more="' + code + '"]';
+        if (isClaimK4DesktopLayout()) {
+          var open = !claimStageMoreOpen[code];
+          claimStageMoreOpen = {};
+          if (open) claimStageMoreOpen[code] = true;
+        } else {
+          claimStageMoreOpen[code] = !claimStageMoreOpen[code];
+        }
+        renderClaim(data);
+      });
+    });
+    root.querySelectorAll("[data-stage-more-close]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var code = btn.getAttribute("data-stage-more-close") || "";
+        claimUiFocusSelector = code ? '[data-stage-more="' + code + '"]' : ".ork-k4-stage-more-btn";
+        if (code) delete claimStageMoreOpen[code];
+        else claimStageMoreOpen = {};
+        renderClaim(data);
+      });
+    });
+    root.querySelectorAll("[data-sc-all]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var code = claimStagePanelOpen;
+        if (!code) return;
+        claimStageChatShowAll[code] = !claimStageChatShowAll[code];
+        renderClaim(data);
+      });
+    });
+    root.querySelectorAll("[data-sc-expand]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var id = btn.getAttribute("data-sc-expand") || "";
+        claimStageChatMsgExpanded[id] = !claimStageChatMsgExpanded[id];
         renderClaim(data);
       });
     });
@@ -6150,6 +6793,7 @@
     if (stageClose) {
       stageClose.addEventListener("click", function () {
         var focusCode = claimStagePanelOpen;
+        claimStagePanelUserTouched = true;
         if (focusCode) claimStageFocusCode = focusCode;
         claimStagePanelOpen = null;
         renderClaim(data);
@@ -6171,19 +6815,40 @@
     if (!claimStageEscBound) {
       claimStageEscBound = true;
       document.addEventListener("keydown", function (ev) {
-        if (ev.key !== "Escape" || !claimStagePanelOpen || !claimLastCardData) return;
+        if (ev.key !== "Escape" || !claimLastCardData) return;
+        if (isClaimK4DesktopLayout()) {
+          var anyMore = Object.keys(claimStageMoreOpen).some(function (k) { return claimStageMoreOpen[k]; });
+          if (anyMore) {
+            ev.preventDefault();
+            claimStageMoreOpen = {};
+            renderClaim(claimLastCardData);
+          }
+          return;
+        }
+        if (!claimStagePanelOpen) return;
         ev.preventDefault();
         var code = claimStagePanelOpen;
+        claimStagePanelUserTouched = true;
         claimStageFocusCode = code;
         claimStagePanelOpen = null;
         renderClaim(claimLastCardData);
       });
     }
-    if (claimStageFocusCode) {
+    if (claimUiFocusSelector) {
+      var restoreSel = claimUiFocusSelector;
+      claimUiFocusSelector = null;
+      requestAnimationFrame(function () {
+        var el = root.querySelector(restoreSel);
+        if (el && typeof el.focus === "function") el.focus();
+      });
+    } else if (claimStageFocusCode) {
       var restoreCode = claimStageFocusCode;
       claimStageFocusCode = null;
       requestAnimationFrame(function () {
-        var back = root.querySelector('.ork-stage-scale__btn[data-stage-code="' + restoreCode + '"]');
+        var back =
+          root.querySelector('.ork-hstage__step[data-stage-code="' + restoreCode + '"]') ||
+          root.querySelector('.ork-vstage__btn[data-stage-code="' + restoreCode + '"]') ||
+          root.querySelector('.ork-stage-scale__btn[data-stage-code="' + restoreCode + '"]');
         if (back) back.focus();
       });
     }
@@ -6577,6 +7242,236 @@
     );
   }
 
+  function renderClaimSectionInner(id, data, c, mine, agentWorkHtml) {
+    agentWorkHtml = agentWorkHtml || "";
+    if (id === "intake" && window.OrkClaimIntakeUi) {
+      return window.OrkClaimIntakeUi.renderIntakeSection(data, esc);
+    }
+    if (id === "chat" && window.OrkClaimChatUi) {
+      data.chat_messages = data.chat_messages || [];
+      data.chat_responder = data.chat_responder || {};
+      return window.OrkClaimChatUi.renderChatSection(data, esc);
+    }
+    if (id === "agents") return agentWorkHtml || '<p class="ork-muted">Нет данных агентов.</p>';
+    if (id === "drafts") return renderDraftsSection(data);
+    if (id === "approvals") return renderApprovalsSection(data);
+    if (id === "timeline") {
+      var head =
+        agentWorkHtml
+          ? '<div class="ork-detail-agents"><h3 class="ork-detail-subhead">Работа агентов</h3>' + agentWorkHtml + "</div>"
+          : "";
+      return head + renderTimelineSection(data, c);
+    }
+    if (id === "analysis") return renderAnalysisPane(data, c);
+    if (id === "documents") {
+      return (
+        '<div class="ork-claim-cols"><div class="ork-claim-pane">' +
+        renderAppealKv(c) +
+        '</div><div class="ork-claim-pane">' +
+        renderClaimAttachmentsBlock(data, c) +
+        renderSrvSection(data, c) +
+        "</div></div>"
+      );
+    }
+    if (id === "meta") {
+      return (
+        '<dl class="ork-claim-details__dl">' +
+        renderClaimDetailsKv(data, c, data.claim_badges, isClaimMobileLayout()) +
+        '</dl><p class="ork-status ork-manual-lead-status" id="ork-manual-lead-status" role="status"></p>'
+      );
+    }
+    if (id === "expert") return renderExpertRequestCard(data);
+    return "";
+  }
+
+  function renderK3StageStepBody(data, c, mine, step, bucket, pres, summary) {
+    var scUi = window.OrkClaimStageChatUi;
+    var stUi = window.OrkClaimStageUi;
+    if (!step) return "";
+    var code = step.code;
+    if (step.state !== "done" && step.state !== "current") {
+      var future = "";
+      if (stUi && step.kind === "branch" && step.branch && step.branch.variant === "none" && step.state === "done") {
+        future = '<p class="ork-muted">Ветка не понадобилась: решение принято без неё.</p>';
+      }
+      var desc = stUi && stUi.STAGE_DESCRIPTIONS ? stUi.STAGE_DESCRIPTIONS[code] || "" : "";
+      var moreOpen = Boolean(claimStageMoreOpen[code]);
+      var panel = renderStagePanel(data, c, step);
+      return (
+        future +
+        '<h3 class="ork-sc-heading">Что будет</h3><p class="ork-vstage__desc">' +
+        esc(desc) +
+        '</p><button type="button" class="ork-vstage__more-btn" data-stage-more="' +
+        esc(code) +
+        '" aria-expanded="' +
+        (moreOpen ? "true" : "false") +
+        '">Подробнее об этапе<span class="ork-now__more-chev" aria-hidden="true"></span></button>' +
+        '<div class="ork-vstage__more-panel' +
+        (moreOpen ? "" : " clients-hidden") +
+        '" id="ork-stage-more-' +
+        esc(code) +
+        '">' +
+        panel +
+        "</div>"
+      );
+    }
+    var chatPart = "";
+    if (scUi) {
+      if (claimChatLoadFailed && claimChatLoadedFor !== c.id) {
+        chatPart =
+          '<p class="ork-muted">Не удалось загрузить переписку.</p>' +
+          '<button type="button" class="workspace-button workspace-button--secondary" data-stage-chat-retry>Повторить</button>';
+      } else if (claimChatLoadedFor !== c.id && !(data.chat_messages && data.chat_messages.length)) {
+        chatPart = '<p class="ork-muted">Загружаем переписку…</p>';
+      } else {
+        chatPart = scUi.renderStageChatList(bucket, {
+          esc: esc,
+          formatStamp: function (iso) {
+            return fmtTimeShort(iso) || "";
+          },
+          limit: 3,
+          showAll: Boolean(claimStageChatShowAll[code]),
+          expandedIds: claimStageChatMsgExpanded,
+          stepState: step.state,
+        });
+        if (scUi.canWriteOnStep(step, data.chat)) {
+          var draftVal = (claimUiDraftState.stageChatDrafts && claimUiDraftState.stageChatDrafts[code]) || "";
+          chatPart +=
+            '<div class="ork-sc-compose">' +
+            '<textarea class="ork-textarea ork-sc-input" id="ork-stage-chat-input" data-testid="ork-stage-chat-input" rows="2" placeholder="Написать агенту">' +
+            esc(draftVal) +
+            "</textarea>" +
+            '<button type="button" class="ork-sc-send" data-testid="ork-stage-chat-send" aria-label="Отправить"></button></div>' +
+            '<p class="ork-sc-compose-hint">Сообщение увидят все участники рекламации. Отвечает ' +
+            esc((data.chat_responder && data.chat_responder.title) || "агент") +
+            ".</p>";
+        } else if (step.state === "current" && data.chat && data.chat.cannot_write_reason) {
+          chatPart +=
+            '<p class="ork-muted">' + esc(formatClaimChatCannotWrite(data.chat.cannot_write_reason)) + "</p>";
+        }
+        chatPart +=
+          '<a class="pc-link ork-sc-full" href="/ork/chats?claim=' + esc(c.id) + '">Весь чат</a>';
+      }
+    }
+    var moreOpenCur = Boolean(claimStageMoreOpen[code]);
+    var panelCur = renderStagePanel(data, c, step);
+    return (
+      '<h3 class="ork-sc-heading">Чат по этапу</h3>' +
+      chatPart +
+      '<button type="button" class="ork-vstage__more-btn" data-stage-more="' +
+      esc(code) +
+      '" aria-expanded="' +
+      (moreOpenCur ? "true" : "false") +
+      '">Подробнее об этапе<span class="ork-now__more-chev" aria-hidden="true"></span></button>' +
+      '<div class="ork-vstage__more-panel' +
+      (moreOpenCur ? "" : " clients-hidden") +
+      '" id="ork-stage-more-' +
+      esc(code) +
+      '">' +
+      panelCur +
+      "</div>"
+    );
+  }
+
+  function buildK3StageChatBuckets(data, scale) {
+    var scUi = window.OrkClaimStageChatUi;
+    if (!scUi || !scale || !scale.length) return {};
+    var chatMeta = data.chat || {};
+    return scUi.groupByScaleStep({
+      scale: scale,
+      history: data.stage_history || [],
+      chat: {
+        messages: data.chat_messages || [],
+        feed: chatMeta.feed || [],
+        stages: chatMeta.stages || [],
+        can_write: chatMeta.can_write,
+        cannot_write_reason: chatMeta.cannot_write_reason,
+      },
+      viewerName: "Вы",
+    });
+  }
+
+  function renderK3StagesBlock(data, c, mine) {
+    var k3 = window.OrkClaimK3StagesUi;
+    var scUi = window.OrkClaimStageChatUi;
+    var ui = window.OrkClaimNowUi;
+    var scale = data.stage_scale;
+    if (!k3 || !scale || !scale.length) return renderStageScale(scale, data, c);
+    var presInput = buildNowPresentationInput(data, c, mine);
+    var pres = ui ? ui.resolveNowPresentation(presInput) : {};
+    var summary = ui
+      ? ui.buildNowSummary(presInput, pres, { answerSelf: claimAqAnswerSelf, detailLines: buildNowDetailLines(data, c, pres, isClaimMobileLayout()) })
+      : {};
+    var buckets = buildK3StageChatBuckets(data, scale);
+    if (claimStagePanelInitedFor !== c.id) {
+      claimStagePanelInitedFor = c.id;
+      claimStagePanelUserTouched = false;
+      if (c.closed_at) {
+        claimStagePanelOpen = null;
+      } else if (scUi) {
+        claimStagePanelOpen = scUi.defaultStepCode(scale);
+      } else {
+        claimStagePanelOpen = null;
+      }
+    } else if (!c.closed_at && !claimStagePanelUserTouched && claimStagePanelOpen === null && scUi) {
+      claimStagePanelOpen = scUi.defaultStepCode(scale);
+    }
+    var bodies = {};
+    scale.forEach(function (step) {
+      if (claimStagePanelOpen === step.code) {
+        bodies[step.code] = renderK3StageStepBody(data, c, mine, step, buckets[step.code] || [], pres, summary);
+      }
+    });
+    return k3.renderVerticalStages(
+      {
+        scale: scale,
+        openStepCode: claimStagePanelOpen,
+        history: data.stage_history,
+        chatBuckets: buckets,
+        pres: pres,
+        summary: summary,
+        stepBodyHtml: bodies,
+        claimClosed: Boolean(c.closed_at),
+      },
+      esc,
+    );
+  }
+
+  function renderK3DetailsBlock(data, c, mine) {
+    var dui = window.OrkClaimDetailsUi;
+    if (!dui) return renderClaimSectionsBody(data, c, mine);
+    var pane = claimPaneFromUrl();
+    if (pane === "analysis") claimDetailOpen.analysis = true;
+    if (pane === "docs") claimDetailOpen.documents = true;
+    var agentWorkHtml = renderAgentWorkBlock(data);
+    var mediaCount =
+      ((data.claim_attachments && data.claim_attachments.length) || 0) + (((c.fields && c.fields.media) || []).length);
+    var rows = dui.buildDetailRows({
+      intake: data.intake,
+      chat: data.chat,
+      agent_work: data.agent_work,
+      approvals: data.approvals,
+      events: data.events,
+      mediaCount: mediaCount,
+      claim: c,
+      openExpertRequest: data.open_expert_request,
+      enriched_drafts: data.enriched_drafts,
+      hasApprovals: data.can_view_approval_route || (data.approvals && data.approvals.length),
+      hasAgentWork: Boolean(agentWorkHtml),
+      viewerUserId: window.__orkViewerUserId,
+      mineApprovalsCount: (mine || []).filter(function (a) { return a.mine; }).length,
+    });
+    var panels = {};
+    rows.forEach(function (row) {
+      if (row.link) return;
+      panels[row.id] = renderClaimSectionInner(row.id, data, c, mine, row.id === "timeline" ? agentWorkHtml : "");
+    });
+    if (isClaimK4DesktopLayout() && dui.renderDetailsTilesCard) {
+      return dui.renderDetailsTilesCard(rows, esc, { openMap: claimDetailOpen, claimId: c.id, panelHtml: panels });
+    }
+    return dui.renderDetailsCard(rows, esc, { openMap: claimDetailOpen, claimId: c.id, panelHtml: panels });
+  }
+
   function renderClaimSectionsBody(data, c, mine) {
     var sui = window.OrkClaimSectionsUi;
     var pane = claimPaneFromUrl();
@@ -6609,26 +7504,7 @@
       return '<div class="ork-claim-section__panel" id="' + esc(extraId || "ork-section-" + id) + '">' + inner + "</div>";
     }
     function innerFor(id) {
-      if (id === "intake" && window.OrkClaimIntakeUi) {
-        return window.OrkClaimIntakeUi.renderIntakeSection(data, esc);
-      }
-      if (id === "chat" && window.OrkClaimChatUi) {
-        data.chat_messages = data.chat_messages || [];
-        data.chat_responder = data.chat_responder || {};
-        return window.OrkClaimChatUi.renderChatSection(data, esc);
-      }
-      if (id === "agents") return agentWorkHtml || '<p class="ork-muted">Нет данных агентов.</p>';
-      if (id === "drafts") return draftsInner;
-      if (id === "approvals") return approvalsInner;
-      if (id === "timeline") return renderTimelineSection(data, c);
-      if (id === "analysis") return renderAnalysisPane(data, c);
-      if (id === "documents") {
-        return '<div class="ork-claim-cols"><div class="ork-claim-pane">' + renderAppealKv(c) +
-          '</div><div class="ork-claim-pane">' + renderClaimAttachmentsBlock(data, c) + renderSrvSection(data, c) + "</div></div>";
-      }
-      if (id === "meta") return renderClaimDetailsSection(data, c, data.claim_badges);
-      if (id === "expert") return renderExpertRequestCard(data);
-      return "";
+      return renderClaimSectionInner(id, data, c, mine, agentWorkHtml);
     }
     return (
       '<div class="ork-claim-sections">' +
@@ -6696,20 +7572,30 @@
       claimChatAfterId = 0;
       claimChatLoadedFor = null;
       claimChatCache = { claimId: null, messages: [], afterId: 0, responder: null, responderKey: null };
-      claimUiDraftState = { claimId: null, chatDraft: "", intakeEdits: [] };
+      claimUiDraftState = { claimId: null, chatDraft: "", intakeEdits: [], stageChatDrafts: {} };
       claimUploadFeedback = { attach: "", intakeKey: "", message: "", isError: false };
       claimAttachmentsCache = { claimId: null, items: [] };
       claimTimelineTextExpanded = {};
       claimTimelineRouteGroupExpanded = {};
       claimStagePanelOpen = null;
+      claimStagePanelInitedFor = null;
+      claimStagePanelUserTouched = false;
+      claimStageChatFocusPending = false;
       claimStagePanelTextExpanded = {};
       claimNowMoreExpanded = false;
+      claimNowMoreCollapsed = false;
       claimNowTextExpanded = {};
       claimAgentWorkTextExpanded = {};
       resetClaimAqUi();
+      claimAqAnswerSelf = false;
       claimAqAssigneesCache = null;
       claimDetailsExpanded = null;
       claimSectionOpen = {};
+      claimDetailOpen = {};
+      claimStageChatShowAll = {};
+      claimStageChatMsgExpanded = {};
+      claimStageMoreOpen = {};
+      claimChatLoadFailed = false;
       claimHandoffUi = window.OrkClaimHandoffUi ? window.OrkClaimHandoffUi.initialState() : { step: "idle" };
       claimHandoffAssigneesCache = null;
       claimStageRoutePicker = null;
@@ -6738,7 +7624,7 @@
       '<div class="ork-claim-shell-card ork-claim-shell-card--head">' +
       renderClaimHead(data, c, data.claim_badges, mine) +
       renderSrvPaymentBanner(data.payment_hint, data.payment_hint_text, mobileLayout) +
-      renderManualFailureBanner(data, c) +
+      renderManualFailureBanner(data, c, mine) +
       "</div>";
     var actionCard = claimActionPanel
       ? '<div class="ork-claim-shell-card ork-claim-action-card"><h2 class="ork-h2">' +
@@ -6747,18 +7633,13 @@
         renderClaimActionForm(data, c) +
         "</div>"
       : "";
-    var nowBlock = renderNowBlock(data, c, mine);
-    var scaleShell = showFull
-      ? '<div class="ork-claim-shell-card ork-claim-shell-card--scale">' +
-        renderStageScale(data.stage_scale, data, c) +
-        (!mobileLayout ? renderClaimMetaStrip(data, c) : "") +
-        "</div>"
-      : "";
-    var detailsBlock = showFull ? renderClaimDetailsSection(data, c, data.claim_badges) : "";
+    var k4Desktop = showFull && isClaimK4DesktopLayout();
+    var nowBlock = k4Desktop ? "" : renderNowBlock(data, c, mine);
+    var k4Block = k4Desktop ? renderK4DesktopBlock(data, c, mine) : "";
+    var scaleShell = showFull && !k4Desktop ? renderK3StagesBlock(data, c, mine) : "";
+    var detailsBlock = showFull && !k4Desktop ? renderK3DetailsBlock(data, c, mine) : "";
     var body = "";
-    if (showFull) {
-      body = renderClaimSectionsBody(data, c, mine);
-    } else {
+    if (!showFull) {
       body = '<div class="ork-claim-layout ork-claim-layout--manager">' + managerViewCard(mv, data) + "</div>";
     }
     var agentWorkBelowNow = !showFull ? renderAgentWorkBlock(data) : "";
@@ -6766,22 +7647,53 @@
       ? window.OrkClaimLifecycleUi.renderModalHtml(esc, claimLifecycleModal, meCache)
       : "";
     root.classList.toggle("ork-claim-root--mobile", mobileLayout);
+    root.classList.toggle("ork-claim-root--k4", k4Desktop);
     document.body.classList.toggle("ork-claim-page--mobile", mobileLayout);
+    document.body.classList.toggle("ork-claim-page--k4", k4Desktop);
     root.innerHTML =
       renderClaimFlash() + testBanner + titleBlock + headShell + actionCard + nowBlock +
-      agentWorkBelowNow + scaleShell + detailsBlock + body + lcModal;
+      agentWorkBelowNow + k4Block + scaleShell + detailsBlock + body + lcModal;
     bindClaimInteractions(root, data, mine);
     applyClaimUiDraftState(root);
     bindClaimUiDraftInputs(root);
     restoreClaimUiState(root, uiSnap);
     if (claimPaneFromUrl() === "chat") {
-      var chatSec = root.querySelector('[data-claim-section="chat"]');
-      if (chatSec) chatSec.scrollIntoView({ block: "start", behavior: "smooth" });
+      var stageChat = root.querySelector('[data-testid="ork-stage-chat-input"], [data-testid="ork-stage-chat"]');
+      if (stageChat) stageChat.scrollIntoView({ block: "center", behavior: "smooth" });
     }
     if (root.querySelector(".ork-decision")) {
       bindDecisions(root, function () { setTimeout(loadClaim, 800); });
     }
     scrollStageScaleToCurrent(root);
+    function restoreStageChatFocusFromSnap(snap) {
+      if (!snap || !snap.stageChatFocus || snap.stageChatFocus.code !== claimStagePanelOpen) {
+        if (claimStageChatFocusPending) {
+          claimStageChatFocusPending = false;
+          requestAnimationFrame(function () {
+            var chatInp = root.querySelector('[data-testid="ork-stage-chat-input"]');
+            if (chatInp && "focus" in chatInp) chatInp.focus();
+          });
+        }
+        return;
+      }
+      claimStageChatFocusPending = false;
+      requestAnimationFrame(function () {
+        var chatInp = root.querySelector('[data-testid="ork-stage-chat-input"]');
+        if (!chatInp || !("focus" in chatInp)) return;
+        chatInp.focus();
+        var start = snap.stageChatFocus.start;
+        var end = snap.stageChatFocus.end;
+        if (typeof start === "number" && typeof end === "number" && "setSelectionRange" in chatInp) {
+          try {
+            chatInp.setSelectionRange(start, end);
+          } catch (_e) { /* ignore */ }
+        }
+      });
+    }
+    restoreStageChatFocusFromSnap(uiSnap);
+    requestAnimationFrame(function () {
+      scrollK4StageChatToEnd(root);
+    });
   }
 
   function loadClaim() {
