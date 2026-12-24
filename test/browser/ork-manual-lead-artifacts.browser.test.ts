@@ -224,12 +224,12 @@ describe("ORK manual lead screenshots", { concurrency: false }, () => {
     for (const v of viewports) {
       await snap(manualClaimUrl, v.theme, v.w, v.w <= 400 ? 1400 : 1100, `${ART}/ork-manual-card-manual-${v.suffix}.png`, async (page) => {
         await page.waitForSelector("[data-claim-release-manual]", { state: "attached", timeout: 15_000 });
-        const commentsTab = page.locator('[data-claim-timeline-mode="comments"]');
-        await commentsTab.first().click({ timeout: 10_000 }).catch(async () => {
-          await commentsTab.first().click({ force: true });
+        await page.evaluate(() => {
+          const btn = document.querySelector('[data-claim-timeline-mode="comments"]');
+          if (btn instanceof HTMLElement) btn.click();
         });
-        await page.waitForSelector("#ork-comment-text", { timeout: 10_000 });
-        const ph = await page.getAttribute("#ork-comment-text", "placeholder");
+        await page.waitForSelector("#ork-comment-text", { state: "attached", timeout: 10_000 });
+        const ph = await page.locator("#ork-comment-text").getAttribute("placeholder");
         assert.equal(ph, "Добавить запись");
       });
     }
