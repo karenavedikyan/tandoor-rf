@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
 import { after, before, describe, it } from "node:test";
 import { Pool } from "pg";
 import { createTestUser } from "../helpers/test-db";
@@ -7,7 +8,7 @@ import { startBrowserHttpFixture, stopBrowserHttpFixture, type BrowserHttpFixtur
 const AGENT_KEY = "test-agent-key-0123456789abcdef-XYZ";
 const ART = "/opt/cursor/artifacts";
 
-function claimBody(taskId: number, stage = "P1") {
+function claimBody(taskId: number, over: Record<string, unknown> = {}) {
   return {
     b24_task_id: taskId,
     claim_no: String(taskId).slice(-4),
@@ -16,10 +17,11 @@ function claimBody(taskId: number, stage = "P1") {
     client: { name: "ООО «Дом и сад»", inn: "231234567890", phone: "+7 918 000-00-00", is_top: false, is_key: false },
     manager: { name: "Морозов", b24_id: 501102 },
     fields: { product: "Дверь", defect_reason: "Брак", client_requirement: "Замена" },
-    category: "SRV",
-    type: "delivery",
-    stage,
+    category: "VH",
+    type: "defect",
+    stage: "P4",
     test_mode: true,
+    ...over,
   };
 }
 
@@ -30,8 +32,11 @@ describe("ORK claim card K3 screen", { concurrency: false }, () => {
   let expertCookie = "";
   let claimIdAddr = "";
   let claimIdOther = "";
+  let claimIdChat = "";
+  let claimIdClosed = "";
 
   before(async () => {
+    mkdirSync(ART, { recursive: true });
     fx = await startBrowserHttpFixture({
       attachmentsDir: "test/browser/.attachments-ork-k3-screen",
       extraEnv: {
@@ -75,19 +80,22 @@ describe("ORK claim card K3 screen", { concurrency: false }, () => {
       [addr.id],
     );
     await pool.query(
-      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active) VALUES ($1::uuid,'expert',501103,TRUE) ON CONFLICT DO NOTHING`,
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active, expert_categories)
+       VALUES ($1::uuid,'project_expert',501103,TRUE, ARRAY['VH']::text[])
+       ON CONFLICT (user_id) DO UPDATE SET ork_role='project_expert', expert_categories=ARRAY['VH']::text[], active=TRUE`,
       [expert.id],
     );
     await pool.query(`UPDATE users SET b24_user_id = 501102 WHERE id = $1::uuid`, [addr.id]);
     const headers = { Authorization: `Bearer ${AGENT_KEY}`, "Content-Type": "application/json" };
     const task = 1096301;
-    await fetch(`${fx.baseUrl}/api/ork/v1/claims/${task}`, { method: "PUT", headers, body: JSON.stringify(claimBody(task)) });
-    await fetch(`${fx.baseUrl}/api/ork/v1/questions`, {
+    const put1 = await fetch(`${fx.baseUrl}/api/ork/v1/claims/${task}`, { method: "PUT", headers, body: JSON.stringify(claimBody(task)) });
+    assert.ok(put1.status === 200 || put1.status === 201, await put1.text());
+    const q1 = await fetch(`${fx.baseUrl}/api/ork/v1/questions`, {
       method: "POST",
       headers,
       body: JSON.stringify({
         claim_b24_task_id: task,
-        stage: "P1",
+        stage: "P4",
         kind: "decision",
         question: "Клиент просит компенсацию за простой. Как поступить?",
         options: [
@@ -97,24 +105,51 @@ describe("ORK claim card K3 screen", { concurrency: false }, () => {
         addressee_b24_id: 501102,
       }),
     });
+    assert.equal(q1.status, 201, await q1.text());
     const row = await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id=$1`, [task]);
     claimIdAddr = row.rows[0]!.id;
 
     const task2 = 1096302;
-    await fetch(`${fx.baseUrl}/api/ork/v1/claims/${task2}`, { method: "PUT", headers, body: JSON.stringify(claimBody(task2)) });
-    await fetch(`${fx.baseUrl}/api/ork/v1/questions`, {
+    const put2 = await fetch(`${fx.baseUrl}/api/ork/v1/claims/${task2}`, { method: "PUT", headers, body: JSON.stringify(claimBody(task2)) });
+    assert.ok(put2.status === 200 || put2.status === 201, await put2.text());
+    const q2a = await fetch(`${fx.baseUrl}/api/ork/v1/questions`, {
       method: "POST",
       headers,
       body: JSON.stringify({
         claim_b24_task_id: task2,
-        stage: "P1",
+        stage: "P4",
         kind: "decision",
         question: "Вопрос на адресата",
-        options: [{ key: "o1", label: "Да" }],
+        options: [
+          { key: "o1", label: "Да" },
+          { key: "o2", label: "Нет" },
+        ],
         addressee_b24_id: 501102,
       }),
     });
+    assert.equal(q2a.status, 201, await q2a.text());
     claimIdOther = (await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id=$1`, [task2])).rows[0]!.id;
+
+    const task3 = 1096303;
+    const put3 = await fetch(`${fx.baseUrl}/api/ork/v1/claims/${task3}`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify(claimBody(task3, { stage: "P2" })),
+    });
+    assert.ok(put3.status === 200 || put3.status === 201, await put3.text());
+    claimIdChat = (await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id=$1`, [task3])).rows[0]!.id;
+
+    const taskClosed = 1096304;
+    const put4 = await fetch(`${fx.baseUrl}/api/ork/v1/claims/${taskClosed}`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify(
+        claimBody(taskClosed, { stage: "P7", closed_at: "2026-12-20T12:00:00+03:00", current_agent_code: "coordinator" }),
+      ),
+    });
+    assert.ok(put4.status === 200 || put4.status === 201, await put4.text());
+    claimIdClosed = (await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id=$1`, [taskClosed])).rows[0]!
+      .id;
 
     async function login(email: string) {
       const r = await fetch(`${fx.baseUrl}/api/auth/login`, {
@@ -128,6 +163,20 @@ describe("ORK claim card K3 screen", { concurrency: false }, () => {
     adminCookie = await login("ork-k3-admin@test.local");
     addrCookie = await login("ork-k3-addr@test.local");
     expertCookie = await login("ork-k3-expert@test.local");
+
+    const seedChat = await fetch(`${fx.baseUrl}/api/ork/claims/${claimIdChat}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: fx.baseUrl, Cookie: addrCookie },
+      body: JSON.stringify({ text: "Сообщение для этапа P2 — одно" }),
+    });
+    assert.ok(seedChat.status === 200 || seedChat.status === 201, await seedChat.text());
+    const seedChat2 = await fetch(`${fx.baseUrl}/api/ork/claims/${claimIdChat}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: fx.baseUrl, Cookie: addrCookie },
+      body: JSON.stringify({ text: "Второе сообщение этапа" }),
+    });
+    assert.ok(seedChat2.status === 200 || seedChat2.status === 201, await seedChat2.text());
+
     await pool.end();
   });
 
@@ -154,6 +203,8 @@ describe("ORK claim card K3 screen", { concurrency: false }, () => {
     assert.match(turn, /Ответьте на вопрос агента/);
     assert.match(turn, /Дальше:/);
     assert.equal(await page.locator('[data-claim-detail-toggle][aria-expanded="true"]').count(), 0);
+    const cap = await page.locator(".ork-vstage__item--current .ork-vstage__cap").first().innerText();
+    assert.equal(cap.trim(), "сейчас");
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
     assert.ok(overflow);
     await page.close();
@@ -182,6 +233,43 @@ describe("ORK claim card K3 screen", { concurrency: false }, () => {
     await page.close();
   });
 
+  it("stage chat shows server messages and send keeps focus in field", async () => {
+    const page = await page375(addrCookie);
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdChat}`, { waitUntil: "networkidle" });
+    await page.waitForSelector('[data-testid="ork-stage-chat"]', { timeout: 25_000 });
+    const chatText = await page.locator('[data-testid="ork-stage-chat"]').innerText();
+    assert.match(chatText, /Сообщение для этапа P2/);
+    assert.match(chatText, /Второе сообщение этапа/);
+    const outgoing = "К3 отправка " + Date.now();
+    await page.locator('[data-testid="ork-stage-chat-input"]').fill(outgoing);
+    await page.locator('[data-testid="ork-stage-chat-send"]').click();
+    await page.waitForSelector(`[data-testid="ork-stage-chat-msg"]:has-text("${outgoing}")`, { timeout: 15_000 });
+    const msgText = await page.locator(`[data-testid="ork-stage-chat-msg"]:has-text("${outgoing}")`).first().innerText();
+    assert.match(msgText, /Вы/);
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-testid="ork-stage-chat-input"]');
+        return el === document.activeElement;
+      },
+      undefined,
+      { timeout: 5000 },
+    );
+    await page.close();
+  });
+
+  it("closed claim: user can expand a stage; Escape closes open step", async () => {
+    const page = await page375(adminCookie);
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdClosed}`, { waitUntil: "networkidle" });
+    await page.waitForSelector('[data-testid="ork-stages"]', { timeout: 25_000 });
+    const btn = page.locator('[data-testid="ork-stage-P1"]');
+    await btn.click();
+    await page.waitForSelector('[data-testid="ork-stage-P1"][aria-expanded="true"]');
+    await btn.focus();
+    await page.keyboard.press("Escape");
+    await page.waitForSelector('[data-testid="ork-stage-P1"][aria-expanded="false"]');
+    await page.close();
+  });
+
   it("chat link in details", async () => {
     const page = await page375(addrCookie);
     await page.goto(`${fx.baseUrl}/ork/claims/${claimIdAddr}`, { waitUntil: "networkidle" });
@@ -190,7 +278,7 @@ describe("ORK claim card K3 screen", { concurrency: false }, () => {
     await page.close();
   });
 
-  it("screenshots turn light/dark 375", async () => {
+  it("screenshots turn and stages 375 light/dark", async () => {
     for (const theme of ["light", "dark"] as const) {
       const page = await page375(addrCookie);
       await page.goto(`${fx.baseUrl}/ork/claims/${claimIdAddr}`, { waitUntil: "networkidle" });
@@ -198,6 +286,7 @@ describe("ORK claim card K3 screen", { concurrency: false }, () => {
       await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
       await page.waitForTimeout(300);
       await page.screenshot({ path: `${ART}/ork-k3-turn-375-${theme}.png`, fullPage: true });
+      await page.screenshot({ path: `${ART}/ork-k3-stages-375-${theme}.png`, fullPage: false });
       await page.close();
     }
   });

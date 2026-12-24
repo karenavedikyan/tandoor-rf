@@ -4,9 +4,7 @@
   function stepTitleShort(step, nowUi) {
     if (!step) return "";
     if (step.kind === "branch") {
-      if (step.branch && step.branch.variant === "none") return step.title || "Ветка M / F";
-      var branchName = step.branch && step.branch.variant === "F" ? "Фабрика" : "Механика";
-      return branchName;
+      return "Ветка M / F";
     }
     if (nowUi && nowUi.STAGE_MAIN_SHORT && nowUi.STAGE_MAIN_SHORT[step.code]) {
       return nowUi.STAGE_MAIN_SHORT[step.code];
@@ -74,16 +72,19 @@
         var state = dotState(step);
         var open = openCode === code;
         var title = stepTitleShort(step, nowUi);
-        var caption = scUi ? scUi.stepCaption(step, ctx.history || [], { long: false }) : "";
+        var caption = "";
+        if (state === "current") caption = "сейчас";
+        else if (state === "done" && scUi) caption = scUi.stepCaption(step, ctx.history || [], { long: true });
         var sub = "";
         if (state === "done" && scUi) {
           var bucket = (ctx.chatBuckets && ctx.chatBuckets[code]) || [];
           sub = scUi.stageSummaryLine(step, bucket);
         } else if (state === "current") {
           sub = turnSublineForCurrent(ctx.pres, ctx.summary, step, nowUi, esc);
-        } else if (state === "pending" && step.kind === "branch") {
-          if (step.branch && step.branch.variant === "none" && step.state === "done") sub = "не понадобилась";
-          else sub = "если понадобится";
+        } else if (step.kind === "branch" && state === "done" && step.branch && step.branch.variant === "none") {
+          sub = "не понадобилась";
+        } else if (step.kind === "branch" && state === "pending") {
+          sub = "если понадобится";
         }
         var bodyId = "ork-stage-body-" + code;
         var body = open ? (ctx.stepBodyHtml && ctx.stepBodyHtml[code] ? ctx.stepBodyHtml[code] : "") : "";
@@ -108,7 +109,9 @@
           '<span class="ork-vstage__title">' +
           esc(title) +
           "</span>" +
-          (sub ? '<span class="ork-vstage__sub">' + sub + "</span>" : "") +
+          (sub
+            ? '<span class="ork-vstage__sub">' + (state === "current" ? sub : esc(sub)) + "</span>"
+            : "") +
           "</span>" +
           (caption ? '<span class="ork-vstage__cap">' + esc(caption) + "</span>" : "") +
           '<span class="ork-vstage__chev" aria-hidden="true"></span></button>' +

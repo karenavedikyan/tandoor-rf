@@ -155,9 +155,7 @@
           attrs +
           ' data-testid="ork-detail-' +
           esc(row.id) +
-          '"><span class="ork-detail-row__icon ork-detail-row__icon--' +
-          esc(row.id) +
-          '" aria-hidden="true"></span><span class="ork-detail-row__text"><span class="ork-detail-row__title">' +
+          '"><span class="ork-detail-row__text"><span class="ork-detail-row__title">' +
           esc(row.title) +
           '</span><span class="ork-detail-row__sub' +
           subCls +

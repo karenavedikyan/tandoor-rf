@@ -2598,6 +2598,9 @@
   var claimTimelineNavMap = {};
   var claimTimelineUiClaimId = null;
   var claimStagePanelOpen = null;
+  var claimStagePanelInitedFor = null;
+  var claimStagePanelUserTouched = false;
+  var claimStageChatFocusPending = false;
   var claimStagePanelTextExpanded = {};
   var claimStageNavMap = {};
   var claimLastCardData = null;
@@ -5112,7 +5115,11 @@
         .then(function (r) {
           data.chat_messages = r.messages || [];
           data.chat_responder = r.responder || data.chat_responder;
-          if (data.chat) data.chat.can_write = r.can_write;
+          if (!data.chat) data.chat = {};
+          data.chat.can_write = r.can_write;
+          data.chat.cannot_write_reason = r.cannot_write_reason;
+          if (r.feed) data.chat.feed = r.feed;
+          if (r.stages) data.chat.stages = r.stages;
           claimChatAfterId = 0;
           (data.chat_messages || []).forEach(function (m) {
             if (m.id > claimChatAfterId) claimChatAfterId = m.id;
@@ -5163,6 +5170,7 @@
       chatInput.value = "";
       if (claimUiDraftState.stageChatDrafts) claimUiDraftState.stageChatDrafts[stepCode] = "";
       persistChatCache();
+      claimStageChatFocusPending = true;
       renderClaim(data);
       request("/api/ork/claims/" + encodeURIComponent(c.id) + "/chat", { method: "POST", body: { text: text } })
         .then(function () {
@@ -6325,13 +6333,23 @@
       });
     });
     root.querySelectorAll(".ork-stage-scale__btn[data-stage-code], .ork-vstage__btn[data-stage-code]").forEach(function (btn) {
+      var code = btn.getAttribute("data-stage-code") || "";
       btn.addEventListener("click", function () {
-        var code = btn.getAttribute("data-stage-code") || "";
+        claimStagePanelUserTouched = true;
         claimStageFocusCode = code;
         claimStagePanelOpen = claimStagePanelOpen === code ? null : code;
         renderClaim(data);
       });
       btn.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape" && btn.getAttribute("aria-expanded") === "true") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          claimStagePanelUserTouched = true;
+          claimStageFocusCode = code;
+          claimStagePanelOpen = null;
+          renderClaim(data);
+          return;
+        }
         if (ev.key !== "Enter" && ev.key !== " ") return;
         ev.preventDefault();
         btn.click();
@@ -6363,6 +6381,7 @@
     if (stageClose) {
       stageClose.addEventListener("click", function () {
         var focusCode = claimStagePanelOpen;
+        claimStagePanelUserTouched = true;
         if (focusCode) claimStageFocusCode = focusCode;
         claimStagePanelOpen = null;
         renderClaim(data);
@@ -6387,6 +6406,7 @@
         if (ev.key !== "Escape" || !claimStagePanelOpen || !claimLastCardData) return;
         ev.preventDefault();
         var code = claimStagePanelOpen;
+        claimStagePanelUserTouched = true;
         claimStageFocusCode = code;
         claimStagePanelOpen = null;
         renderClaim(claimLastCardData);
@@ -6922,6 +6942,24 @@
     );
   }
 
+  function buildK3StageChatBuckets(data, scale) {
+    var scUi = window.OrkClaimStageChatUi;
+    if (!scUi || !scale || !scale.length) return {};
+    var chatMeta = data.chat || {};
+    return scUi.groupByScaleStep({
+      scale: scale,
+      history: data.stage_history || [],
+      chat: {
+        messages: data.chat_messages || [],
+        feed: chatMeta.feed || [],
+        stages: chatMeta.stages || [],
+        can_write: chatMeta.can_write,
+        cannot_write_reason: chatMeta.cannot_write_reason,
+      },
+      viewerName: "Вы",
+    });
+  }
+
   function renderK3StagesBlock(data, c, mine) {
     var k3 = window.OrkClaimK3StagesUi;
     var scUi = window.OrkClaimStageChatUi;
@@ -6933,16 +6971,19 @@
     var summary = ui
       ? ui.buildNowSummary(presInput, pres, { answerSelf: claimAqAnswerSelf, detailLines: buildNowDetailLines(data, c, pres, isClaimMobileLayout()) })
       : {};
-    var buckets = scUi
-      ? scUi.groupByScaleStep(scale, data.chat_messages || [], data.stage_history || [], data.chat || {}, Date.now())
-      : {};
-    if (!c.closed_at && claimStagePanelOpen === null) {
-      claimStagePanelOpen = scUi ? scUi.defaultStepCode(scale) : null;
-    }
-    if (c.closed_at) claimStagePanelOpen = null;
-    var pane = claimPaneFromUrl();
-    if (pane === "chat" && !c.closed_at) {
-      claimStagePanelOpen = scUi ? scUi.defaultStepCode(scale) : claimStagePanelOpen;
+    var buckets = buildK3StageChatBuckets(data, scale);
+    if (claimStagePanelInitedFor !== c.id) {
+      claimStagePanelInitedFor = c.id;
+      claimStagePanelUserTouched = false;
+      if (c.closed_at) {
+        claimStagePanelOpen = null;
+      } else if (scUi) {
+        claimStagePanelOpen = scUi.defaultStepCode(scale);
+      } else {
+        claimStagePanelOpen = null;
+      }
+    } else if (!c.closed_at && !claimStagePanelUserTouched && claimStagePanelOpen === null && scUi) {
+      claimStagePanelOpen = scUi.defaultStepCode(scale);
     }
     var bodies = {};
     scale.forEach(function (step) {
@@ -7102,6 +7143,9 @@
       claimTimelineTextExpanded = {};
       claimTimelineRouteGroupExpanded = {};
       claimStagePanelOpen = null;
+      claimStagePanelInitedFor = null;
+      claimStagePanelUserTouched = false;
+      claimStageChatFocusPending = false;
       claimStagePanelTextExpanded = {};
       claimNowMoreExpanded = false;
       claimNowTextExpanded = {};
@@ -7181,6 +7225,13 @@
       bindDecisions(root, function () { setTimeout(loadClaim, 800); });
     }
     scrollStageScaleToCurrent(root);
+    if (claimStageChatFocusPending) {
+      claimStageChatFocusPending = false;
+      requestAnimationFrame(function () {
+        var chatInp = root.querySelector('[data-testid="ork-stage-chat-input"]');
+        if (chatInp && "focus" in chatInp) chatInp.focus();
+      });
+    }
   }
 
   function loadClaim() {

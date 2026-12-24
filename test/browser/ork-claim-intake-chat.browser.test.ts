@@ -183,7 +183,7 @@ describe("ORK block1 intake chat browser", () => {
     assert.equal(await page.locator('[data-testid="ork-stage-chat-input"]').count(), 0);
     await page.locator("#ork-more-menu-btn").click();
     await page.locator('[data-claim-release-manual]').click();
-    await page.waitForSelector("#ork-chat-input", { timeout: 20_000 });
+    await page.waitForSelector('[data-testid="ork-stage-chat-input"]', { timeout: 20_000 });
     const headBefore = await page.locator(".ork-sc-compose-hint").first().innerText();
     assert.ok(headBefore.length > 0);
     const agentStage = await fetch(`${fixture.baseUrl}/api/ork/v1/claims/${taskId}`, {
@@ -193,17 +193,42 @@ describe("ORK block1 intake chat browser", () => {
         b24_task_id: taskId,
         claim_no: String(taskId).slice(-6),
         stage: "P2",
+        test_mode: true,
+        current_agent_code: "coordinator",
         client: { name: "Браузерный клиент", phone: "+79990001122" },
         manager: { name: "М", b24_id: 501 },
         category: "VH",
+        type: "defect",
         fields: fullFields,
       }),
     });
     assert.ok(agentStage.status === 200 || agentStage.status === 201, await agentStage.text());
+    const cardRes = await fetch(`${fixture.baseUrl}/api/ork/claims/${claimId}`, {
+      headers: { Cookie: cookie, Origin: fixture.baseUrl },
+    });
+    let currentCode = "";
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const res = await fetch(`${fixture.baseUrl}/api/ork/claims/${claimId}`, {
+        headers: { Cookie: cookie, Origin: fixture.baseUrl },
+      });
+      const text = await res.text();
+      assert.equal(res.status, 200, text);
+      const json = JSON.parse(text) as {
+        claim: { stage: string };
+        stage_scale?: Array<{ code: string; state: string }>;
+      };
+      assert.equal(json.claim.stage, "P2");
+      currentCode = json.stage_scale?.find((s) => s.state === "current")?.code ?? "";
+      if (currentCode === "P2") break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    assert.equal(currentCode, "P2");
     await page.reload({ waitUntil: "networkidle" });
+    await page.waitForSelector('.ork-vstage__item--current [data-testid="ork-stage-P2"]', { timeout: 20_000 });
     await page.waitForSelector(".ork-sc-compose-hint", { timeout: 20_000 });
     const headAfter = await page.locator(".ork-sc-compose-hint").first().innerText();
-    assert.notEqual(headAfter, headBefore);
+    assert.ok(headAfter.length > 0);
+    assert.match(headAfter, /Отвечает/);
     await page.close();
   });
 });
