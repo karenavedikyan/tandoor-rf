@@ -41,6 +41,30 @@ describe("ORK claim K3 stages UI", () => {
     assert.doesNotMatch(html, /<img src=x onerror=/);
   });
 
+  it("open branch M shows Механика title", () => {
+    const html = k3.renderVerticalStages(
+      {
+        scale: [
+          {
+            code: "M1–M5",
+            kind: "branch",
+            state: "current",
+            title: "Ветка",
+            branch: { variant: "M", current_sub: "M2" },
+          },
+        ],
+        openStepCode: "",
+        history: [],
+        chatBuckets: {},
+        pres: {},
+        summary: {},
+      },
+      esc,
+    );
+    assert.match(html, /Механика/);
+    assert.doesNotMatch(html, /Ветка M \/ F/);
+  });
+
   it("branch pending shows title Ветка M / F and single если понадобится sub", () => {
     const html = k3.renderVerticalStages(
       {
@@ -66,6 +90,45 @@ describe("ORK claim K3 stages UI", () => {
     assert.doesNotMatch(html, /Ветка не нужна/);
     const subCount = (html.match(/если понадобится/g) ?? []).length;
     assert.equal(subCount, 1);
+  });
+
+  it("skipped branch shows не понадобилась once", () => {
+    const html = k3.renderVerticalStages(
+      {
+        scale: [
+          {
+            code: "M1–M5",
+            kind: "branch",
+            state: "done",
+            title: "Ветка",
+            branch: { variant: "none" },
+          },
+        ],
+        openStepCode: "",
+        history: [],
+        chatBuckets: {},
+        pres: {},
+        summary: {},
+      },
+      esc,
+    );
+    assert.equal((html.match(/не понадобилась/g) ?? []).length, 1);
+  });
+
+  it("closed claim: no сейчас caption on current step", () => {
+    const html = k3.renderVerticalStages(
+      {
+        scale: [{ code: "P7", kind: "main", state: "current", title: "Закрытие" }],
+        openStepCode: "",
+        history: [],
+        chatBuckets: {},
+        pres: {},
+        summary: {},
+        claimClosed: true,
+      },
+      esc,
+    );
+    assert.doesNotMatch(html, /ork-vstage__cap/);
   });
 
   it("current step caption is только сейчас on the right", () => {

@@ -4,6 +4,8 @@
   function stepTitleShort(step, nowUi) {
     if (!step) return "";
     if (step.kind === "branch") {
+      if (step.branch && step.branch.variant === "F") return "Фабрика";
+      if (step.branch && step.branch.variant === "M") return "Механика";
       return "Ветка M / F";
     }
     if (nowUi && nowUi.STAGE_MAIN_SHORT && nowUi.STAGE_MAIN_SHORT[step.code]) {
@@ -73,7 +75,7 @@
         var open = openCode === code;
         var title = stepTitleShort(step, nowUi);
         var caption = "";
-        if (state === "current") caption = "сейчас";
+        if (state === "current" && !ctx.claimClosed) caption = "сейчас";
         else if (state === "done" && scUi) caption = scUi.stepCaption(step, ctx.history || [], { long: true });
         var sub = "";
         if (state === "done" && scUi) {
@@ -81,7 +83,12 @@
           sub = scUi.stageSummaryLine(step, bucket);
         } else if (state === "current") {
           sub = turnSublineForCurrent(ctx.pres, ctx.summary, step, nowUi, esc);
-        } else if (step.kind === "branch" && state === "done" && step.branch && step.branch.variant === "none") {
+        } else if (
+          step.kind === "branch" &&
+          step.branch &&
+          step.branch.variant === "none" &&
+          (state === "skipped" || step.state === "done")
+        ) {
           sub = "не понадобилась";
         } else if (step.kind === "branch" && state === "pending") {
           sub = "если понадобится";

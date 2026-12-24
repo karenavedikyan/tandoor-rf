@@ -2640,6 +2640,27 @@
   var claimUiDraftState = { claimId: null, chatDraft: "", intakeEdits: [] };
   var claimUploadFeedback = { attach: "", intakeKey: "", message: "", isError: false };
 
+  function isLocalChatMessageId(id) {
+    return String(id == null ? "" : id).indexOf("local-") === 0;
+  }
+
+  function withoutLocalChatMessages(msgs) {
+    return (msgs || []).filter(function (m) {
+      return !isLocalChatMessageId(m.id);
+    });
+  }
+
+  function compareChatMessageId(a, b) {
+    var sa = String(a.id);
+    var sb = String(b.id);
+    var na = /^\d+$/.test(sa) ? parseInt(sa, 10) : NaN;
+    var nb = /^\d+$/.test(sb) ? parseInt(sb, 10) : NaN;
+    if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+    if (Number.isFinite(na)) return -1;
+    if (Number.isFinite(nb)) return 1;
+    return sa.localeCompare(sb);
+  }
+
   function mergeChatMessages(base, add) {
     var map = {};
     (base || []).forEach(function (m) {
@@ -2652,13 +2673,29 @@
       .map(function (k) {
         return map[k];
       })
-      .sort(function (a, b) {
-        return a.id - b.id;
+      .sort(compareChatMessageId);
+  }
+
+  function reconcileAfterServerChatMessages(existing, incoming) {
+    var pending = (existing || []).filter(function (m) {
+      return isLocalChatMessageId(m.id);
+    });
+    var server = withoutLocalChatMessages(mergeChatMessages(existing, incoming));
+    if (!pending.length) return server;
+    pending.forEach(function (loc) {
+      var text = String(loc.text || "").trim();
+      var matched = server.some(function (s) {
+        return (
+          (s.mine || loc.mine) && String(s.text || "").trim() === text && (s.author_kind === "human" || loc.author_kind === "human")
+        );
       });
+      if (!matched) server.push(loc);
+    });
+    return server.sort(compareChatMessageId);
   }
 
   function syncChatSummaryFromMessages(data) {
-    var msgs = data.chat_messages || [];
+    var msgs = withoutLocalChatMessages(data.chat_messages || []);
     data.chat = data.chat || {};
     data.chat.count = msgs.length;
     if (msgs.length) {
@@ -2682,7 +2719,7 @@
       }
     }
     if (!claimChatCache.messages.length) return;
-    data.chat_messages = mergeChatMessages(data.chat_messages, claimChatCache.messages);
+    data.chat_messages = mergeChatMessages(data.chat_messages, withoutLocalChatMessages(claimChatCache.messages));
     if (claimChatCache.afterId > claimChatAfterId) claimChatAfterId = claimChatCache.afterId;
     syncChatSummaryFromMessages(data);
   }
@@ -2736,6 +2773,13 @@
     var stageChatIn = root.querySelector("#ork-stage-chat-input");
     if (stageChatIn && "value" in stageChatIn && claimStagePanelOpen) {
       snap.stageChatDraft = { code: claimStagePanelOpen, value: stageChatIn.value };
+      if (document.activeElement === stageChatIn) {
+        snap.stageChatFocus = {
+          code: claimStagePanelOpen,
+          start: stageChatIn.selectionStart,
+          end: stageChatIn.selectionEnd,
+        };
+      }
     }
     snap.intakeEdits = [];
     root.querySelectorAll(".ork-intake-edit").forEach(function (ed) {
@@ -5053,7 +5097,7 @@
     }
     function persistChatCache() {
       claimChatCache.claimId = c.id;
-      claimChatCache.messages = (data.chat_messages || []).slice();
+      claimChatCache.messages = withoutLocalChatMessages(data.chat_messages || []);
       claimChatCache.afterId = claimChatAfterId;
       if (data.chat_responder && (data.chat_responder.title || data.chat_responder.stage_title)) {
         claimChatCache.responder = data.chat_responder;
@@ -5072,15 +5116,16 @@
       scrollChatToBottom();
     }
     function ingestChatMessages(messages) {
-      if (!messages || !messages.length) return;
-      data.chat_messages = mergeChatMessages(data.chat_messages, messages);
+      if (!messages || !messages.length) return false;
+      data.chat_messages = reconcileAfterServerChatMessages(data.chat_messages, messages);
       messages.forEach(function (m) {
-        if (m.id > claimChatAfterId) claimChatAfterId = m.id;
+        if (!isLocalChatMessageId(m.id) && m.id > claimChatAfterId) claimChatAfterId = m.id;
       });
       syncChatSummaryFromMessages(data);
       persistChatCache();
       refreshChatThreadDom();
       updateChatSectionHead();
+      return true;
     }
     function updateChatSectionHead() {
       syncChatSummaryFromMessages(data);
@@ -5104,9 +5149,12 @@
     function pollChatAppend() {
       return request("/api/ork/claims/" + encodeURIComponent(c.id) + "/chat?after_id=" + claimChatAfterId)
         .then(function (r) {
-          if (r.messages && r.messages.length) ingestChatMessages(r.messages);
+          if (r.messages && r.messages.length) return ingestChatMessages(r.messages);
+          return false;
         })
-        .catch(function () { /* ignore poll errors */ });
+        .catch(function () {
+          return false;
+        });
     }
     function loadChatInitial() {
       if (claimChatLoadedFor === c.id) return;
@@ -5165,6 +5213,7 @@
         author_kind: "human",
         created_at: new Date().toISOString(),
         mine: true,
+        stage: c.stage || stepCode || null,
       };
       data.chat_messages = mergeChatMessages(data.chat_messages || [], [optimistic]);
       chatInput.value = "";
@@ -5180,8 +5229,12 @@
           if (r && r.messages && r.messages.length) ingestChatMessages(r.messages);
           else pollChatAppend();
           updateDetailsChatRow();
+          renderClaim(data);
         })
         .catch(function (err) {
+          data.chat_messages = withoutLocalChatMessages(data.chat_messages || []);
+          syncChatSummaryFromMessages(data);
+          persistChatCache();
           chatSend.disabled = false;
           var inp = root.querySelector("#ork-stage-chat-input");
           if (inp) inp.value = text;
@@ -5250,16 +5303,19 @@
     }
     if (!data.chat_messages || claimChatLoadedFor !== c.id) loadChatInitial();
     if (!claimChatPollTimer) {
+      var pollMs = typeof window.__orkClaimChatPollMs === "number" && window.__orkClaimChatPollMs > 0 ? window.__orkClaimChatPollMs : 12000;
       claimChatPollTimer = setInterval(function () {
         if (document.visibilityState !== "visible") return;
-        pollChatAppend().then(function () {
+        pollChatAppend().then(function (changed) {
+          if (!changed) return;
           if (claimLastCardData && claimLastCardData.claim && claimLastCardData.claim.id === c.id) {
             applyChatCacheToClaimData(claimLastCardData);
             var stageBody = document.querySelector('[data-testid="ork-stage-body"]');
             if (stageBody && claimStagePanelOpen) renderClaim(claimLastCardData);
+            else updateDetailsChatRow();
           }
         });
-      }, 12000);
+      }, pollMs);
     }
     var stageSend = root.querySelector('[data-testid="ork-stage-chat-send"]');
     var stageInput = root.querySelector("#ork-stage-chat-input");
@@ -7000,6 +7056,7 @@
         pres: pres,
         summary: summary,
         stepBodyHtml: bodies,
+        claimClosed: Boolean(c.closed_at),
       },
       esc,
     );
@@ -7225,13 +7282,32 @@
       bindDecisions(root, function () { setTimeout(loadClaim, 800); });
     }
     scrollStageScaleToCurrent(root);
-    if (claimStageChatFocusPending) {
+    function restoreStageChatFocusFromSnap(snap) {
+      if (!snap || !snap.stageChatFocus || snap.stageChatFocus.code !== claimStagePanelOpen) {
+        if (claimStageChatFocusPending) {
+          claimStageChatFocusPending = false;
+          requestAnimationFrame(function () {
+            var chatInp = root.querySelector('[data-testid="ork-stage-chat-input"]');
+            if (chatInp && "focus" in chatInp) chatInp.focus();
+          });
+        }
+        return;
+      }
       claimStageChatFocusPending = false;
       requestAnimationFrame(function () {
         var chatInp = root.querySelector('[data-testid="ork-stage-chat-input"]');
-        if (chatInp && "focus" in chatInp) chatInp.focus();
+        if (!chatInp || !("focus" in chatInp)) return;
+        chatInp.focus();
+        var start = snap.stageChatFocus.start;
+        var end = snap.stageChatFocus.end;
+        if (typeof start === "number" && typeof end === "number" && "setSelectionRange" in chatInp) {
+          try {
+            chatInp.setSelectionRange(start, end);
+          } catch (_e) { /* ignore */ }
+        }
       });
     }
+    restoreStageChatFocusFromSnap(uiSnap);
   }
 
   function loadClaim() {

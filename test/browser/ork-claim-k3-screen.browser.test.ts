@@ -34,6 +34,7 @@ describe("ORK claim card K3 screen", { concurrency: false }, () => {
   let claimIdOther = "";
   let claimIdChat = "";
   let claimIdClosed = "";
+  let claimIdEmptyHist = "";
 
   before(async () => {
     mkdirSync(ART, { recursive: true });
@@ -151,6 +152,16 @@ describe("ORK claim card K3 screen", { concurrency: false }, () => {
     claimIdClosed = (await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id=$1`, [taskClosed])).rows[0]!
       .id;
 
+    const taskEmpty = 1096305;
+    const putEmpty = await fetch(`${fx.baseUrl}/api/ork/v1/claims/${taskEmpty}`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify(claimBody(taskEmpty, { stage: "P1" })),
+    });
+    assert.ok(putEmpty.status === 200 || putEmpty.status === 201, await putEmpty.text());
+    claimIdEmptyHist = (await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id=$1`, [taskEmpty]))
+      .rows[0]!.id;
+
     async function login(email: string) {
       const r = await fetch(`${fx.baseUrl}/api/auth/login`, {
         method: "POST",
@@ -233,8 +244,21 @@ describe("ORK claim card K3 screen", { concurrency: false }, () => {
     await page.close();
   });
 
+  async function countStageMsgsWithText(page: import("playwright").Page, text: string): Promise<number> {
+    return page.evaluate((needle) => {
+      let n = 0;
+      document.querySelectorAll('[data-testid="ork-stage-chat-msg"]').forEach((el) => {
+        if ((el.textContent || "").includes(needle)) n += 1;
+      });
+      return n;
+    }, text);
+  }
+
   it("stage chat shows server messages and send keeps focus in field", async () => {
     const page = await page375(addrCookie);
+    await page.addInitScript(() => {
+      (window as unknown as { __orkClaimChatPollMs: number }).__orkClaimChatPollMs = 700;
+    });
     await page.goto(`${fx.baseUrl}/ork/claims/${claimIdChat}`, { waitUntil: "networkidle" });
     await page.waitForSelector('[data-testid="ork-stage-chat"]', { timeout: 25_000 });
     const chatText = await page.locator('[data-testid="ork-stage-chat"]').innerText();
@@ -257,10 +281,91 @@ describe("ORK claim card K3 screen", { concurrency: false }, () => {
     await page.close();
   });
 
+  it("empty stage history: message stays on current stage only", async () => {
+    const page = await page375(addrCookie);
+    await page.addInitScript(() => {
+      (window as unknown as { __orkClaimChatPollMs: number }).__orkClaimChatPollMs = 700;
+    });
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdEmptyHist}`, { waitUntil: "networkidle" });
+    await page.waitForSelector('[data-testid="ork-stage-chat-input"]', { timeout: 25_000 });
+    const msg = "empty-hist-" + Date.now();
+    await page.locator('[data-testid="ork-stage-chat-input"]').fill(msg);
+    await page.locator('[data-testid="ork-stage-chat-send"]').click();
+    await page.waitForFunction(() => !document.querySelector('[data-sc-msg-id^="local-"]'), undefined, { timeout: 20_000 });
+    await page.waitForTimeout(1800);
+    assert.equal(await countStageMsgsWithText(page, msg), 1);
+    await page.locator('[data-testid="ork-stage-P2"]').click();
+    await page.waitForSelector('[data-testid="ork-stage-P2"][aria-expanded="true"]', { timeout: 15_000 });
+    assert.equal(await countStageMsgsWithText(page, msg), 0);
+    await page.close();
+  });
+
+  it("after send one visible copy per stage and details count matches server", async () => {
+    const page = await page375(addrCookie);
+    await page.addInitScript(() => {
+      (window as unknown as { __orkClaimChatPollMs: number }).__orkClaimChatPollMs = 700;
+    });
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdChat}`, { waitUntil: "networkidle" });
+    await page.waitForSelector('[data-testid="ork-stage-chat-input"]', { timeout: 25_000 });
+    const outgoing = "dedupe-k3-" + Date.now();
+    await page.locator('[data-testid="ork-stage-chat-input"]').fill(outgoing);
+    await page.locator('[data-testid="ork-stage-chat-send"]').click();
+    await page.waitForFunction(() => !document.querySelector('[data-sc-msg-id^="local-"]'), undefined, { timeout: 20_000 });
+    await page.waitForTimeout(1800);
+    assert.equal(await countStageMsgsWithText(page, outgoing), 1);
+    await page.waitForTimeout(1800);
+    assert.equal(await countStageMsgsWithText(page, outgoing), 1);
+    const chatApi = await fetch(`${fx.baseUrl}/api/ork/claims/${claimIdChat}/chat?after_id=0`, {
+      headers: { Cookie: addrCookie, Origin: fx.baseUrl },
+    });
+    const chatJson = (await chatApi.json()) as { messages: unknown[] };
+    assert.equal(chatApi.status, 200);
+    const sub = await page.locator('[data-testid="ork-detail-chat"] .ork-detail-row__sub').innerText();
+    assert.match(sub, new RegExp(`сообщений: ${chatJson.messages.length}`));
+    await page.close();
+  });
+
+  it("stage chat input focus and selection survive chat poll", async () => {
+    const page = await page375(addrCookie);
+    await page.addInitScript(() => {
+      (window as unknown as { __orkClaimChatPollMs: number }).__orkClaimChatPollMs = 600;
+    });
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdChat}`, { waitUntil: "networkidle" });
+    const input = page.locator('[data-testid="ork-stage-chat-input"]');
+    await input.waitFor({ timeout: 25_000 });
+    await input.click();
+    await input.fill("черновик к3");
+    await input.evaluate((el) => el.setSelectionRange(3, 8));
+    await page.waitForTimeout(1400);
+    let focused = await page.evaluate(
+      () => document.activeElement?.getAttribute("data-testid") === "ork-stage-chat-input",
+    );
+    assert.ok(focused);
+    let sel = await input.evaluate((el) => ({ s: el.selectionStart, e: el.selectionEnd }));
+    assert.equal(sel.s, 3);
+    assert.equal(sel.e, 8);
+    const bump = await fetch(`${fx.baseUrl}/api/ork/claims/${claimIdChat}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: fx.baseUrl, Cookie: addrCookie },
+      body: JSON.stringify({ text: "poll bump " + Date.now() }),
+    });
+    assert.ok(bump.status === 200 || bump.status === 201, await bump.text());
+    await page.waitForTimeout(1400);
+    focused = await page.evaluate(() => document.activeElement?.getAttribute("data-testid") === "ork-stage-chat-input");
+    assert.ok(focused);
+    sel = await input.evaluate((el) => ({ s: el.selectionStart, e: el.selectionEnd, v: el.value }));
+    assert.equal(sel.v, "черновик к3");
+    assert.equal(sel.s, 3);
+    assert.equal(sel.e, 8);
+    await page.close();
+  });
+
   it("closed claim: user can expand a stage; Escape closes open step", async () => {
     const page = await page375(adminCookie);
     await page.goto(`${fx.baseUrl}/ork/claims/${claimIdClosed}`, { waitUntil: "networkidle" });
     await page.waitForSelector('[data-testid="ork-stages"]', { timeout: 25_000 });
+    const closingCap = page.locator('.ork-vstage__item:has([data-testid="ork-stage-P7"]) .ork-vstage__cap');
+    assert.equal(await closingCap.count(), 0);
     const btn = page.locator('[data-testid="ork-stage-P1"]');
     await btn.click();
     await page.waitForSelector('[data-testid="ork-stage-P1"][aria-expanded="true"]');
