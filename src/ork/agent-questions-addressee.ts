@@ -123,6 +123,11 @@ export async function resolveAgentQuestionAddressee(
   claim: ClaimBrief,
   input: { amount: number | null; addresseeB24Id: number | null; agentPickedB24: boolean },
 ): Promise<ResolvedAddressee> {
+  // На приёме вопросы агента всегда идут руководителю ОРК, кого бы агент ни указал.
+  if (claim.stage === "P1") {
+    const head = await firstOrkHead(db);
+    if (head) return { userId: head, source: "stage_role" };
+  }
   if (input.addresseeB24Id) {
     const uid = await activeUserByB24Id(db, input.addresseeB24Id);
     if (!uid) throw new OrkError(422, "ADDRESSEE_NOT_FOUND", "Адресат не найден.");

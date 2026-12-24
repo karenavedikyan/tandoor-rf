@@ -211,6 +211,18 @@ describe("ORK agent questions", { concurrency: false }, () => {
     assert.equal(created.body.addressee.b24_user_id, 501102);
   });
 
+  it("P1 question goes to ORK head even if agent names someone else", async () => {
+    const task = 880190;
+    await agent("put", `/claims/${task}`).send({ ...claimBody(task), stage: "P1" }).expect(201);
+    const p1 = await agent("post", "/questions").send(questionBody(task, { stage: "P1" })).expect(201);
+    assert.equal(p1.body.addressee.name, "Координатор ОРК");
+    const row = await db.query<{ addressee_user_id: string; addressee_source: string }>(
+      `SELECT addressee_user_id::text, addressee_source FROM ork_agent_questions WHERE id = $1`,
+      [p1.body.question_id],
+    );
+    assert.deepEqual(row.rows[0], { addressee_user_id: coordinatorId, addressee_source: "stage_role" });
+  });
+
   it("end-to-end: create, LK answer, cancel on archive", async () => {
     const taskId = 1096102;
     hookBodies.length = 0;
