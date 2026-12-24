@@ -92,6 +92,28 @@ describe("ork claim now ui", () => {
     assert.equal(pres.state, "wait_agent_question");
   });
 
+  it("names the addressee when admin views another person's question", () => {
+    const pres = ui.resolveNowPresentation({
+      lifecycleMode: "active",
+      claim: { stage: "P1" },
+      stageScale: scale,
+      waitingOn: { kind: "agent_question", label: "Иван Иванов" },
+      agentQuestion: {
+        status: "open",
+        kind: "decision",
+        can_answer: true,
+        is_addressee: false,
+        addressee: { name: "Иван Иванов" },
+      },
+      formatDayShort: () => "11.12",
+      formatTimeShort: () => "12:00",
+      draftLabelForKind: () => "",
+    });
+    assert.equal(pres.state, "your_turn_agent_question");
+    assert.equal(pres.headline, "Ждём ответа: Иван Иванов");
+    assert.ok(!pres.accent);
+  });
+
   it("detects viewer draft turn", () => {
     const pres = ui.resolveNowPresentation({
       lifecycleMode: "active",

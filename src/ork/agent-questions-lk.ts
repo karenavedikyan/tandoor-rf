@@ -245,6 +245,7 @@ export async function loadClaimAgentQuestionForCard(
     answered_at: row.answered_at,
     remember: row.remember,
     can_answer: canAnswer,
+    is_addressee: Boolean(isAddressee),
     can_reassign: canReassign,
     can_remind: canRemind,
     ...timing,

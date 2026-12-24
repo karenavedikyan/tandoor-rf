@@ -345,6 +345,17 @@
     var aq = input.agentQuestion;
     if (aq && aq.status === "open" && aq.can_answer) {
       var clientText = aq.kind === "client_text";
+      // Админ может ответить за другого: показываем, на ком вопрос.
+      if (aq.is_addressee === false && aq.addressee && aq.addressee.name) {
+        var waitName = trimTrailingDots(aq.addressee.name);
+        return base({
+          state: clientText ? "your_turn_client_text" : "your_turn_agent_question",
+          icon: "hourglass",
+          headline: "Ждём ответа: " + waitName,
+          headlineHint: "ждём ответа: " + waitName,
+          whatLine: null,
+        });
+      }
       return base({
         state: clientText ? "your_turn_client_text" : "your_turn_agent_question",
         accent: true,
