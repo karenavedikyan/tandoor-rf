@@ -1,0 +1,204 @@
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import { Pool } from "pg";
+import { createTestUser } from "../helpers/test-db";
+import { startBrowserHttpFixture, stopBrowserHttpFixture, type BrowserHttpFixture } from "./helpers/http-integration-browser";
+
+const AGENT_KEY = "test-agent-key-0123456789abcdef-XYZ";
+const ART = "/opt/cursor/artifacts";
+
+function claimBody(taskId: number, stage = "P1") {
+  return {
+    b24_task_id: taskId,
+    claim_no: String(taskId).slice(-4),
+    b24_url: `https://optovik.bitrix24.ru/company/personal/user/1/tasks/task/view/${taskId}/`,
+    created_at: "2026-12-10T11:51:00+03:00",
+    client: { name: "ООО «Дом и сад»", inn: "231234567890", phone: "+7 918 000-00-00", is_top: false, is_key: false },
+    manager: { name: "Морозов", b24_id: 501102 },
+    fields: { product: "Дверь", defect_reason: "Брак", client_requirement: "Замена" },
+    category: "SRV",
+    type: "delivery",
+    stage,
+    test_mode: true,
+  };
+}
+
+describe("ORK claim card K3 screen", { concurrency: false }, () => {
+  let fx: BrowserHttpFixture;
+  let adminCookie = "";
+  let addrCookie = "";
+  let expertCookie = "";
+  let claimIdAddr = "";
+  let claimIdOther = "";
+
+  before(async () => {
+    fx = await startBrowserHttpFixture({
+      attachmentsDir: "test/browser/.attachments-ork-k3-screen",
+      extraEnv: {
+        ORK_ENABLED: "true",
+        ORK_AGENT_API_KEY: AGENT_KEY,
+        AGENT_WEBHOOK_URL: "http://127.0.0.1:9/hook",
+        AGENT_WEBHOOK_TOKEN: "test-webhook-token-01",
+        ORK_MESSENGER_DELIVERY_ENABLED: "false",
+        TANBOT_MAX_ENABLED: "false",
+        TANBOT_TELEGRAM_ENABLED: "false",
+      },
+    });
+    const pool = new Pool({ connectionString: fx.databaseUrl, max: 4 });
+    const admin = await createTestUser({
+      databaseUrl: fx.databaseUrl,
+      email: "ork-k3-admin@test.local",
+      password: fx.password,
+      fullName: "Админ К3",
+      role: "admin",
+    });
+    const addr = await createTestUser({
+      databaseUrl: fx.databaseUrl,
+      email: "ork-k3-addr@test.local",
+      password: fx.password,
+      fullName: "Адресат К3",
+      role: "manager",
+    });
+    const expert = await createTestUser({
+      databaseUrl: fx.databaseUrl,
+      email: "ork-k3-expert@test.local",
+      password: fx.password,
+      fullName: "Эксперт К3",
+      role: "manager",
+    });
+    await pool.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active) VALUES ($1::uuid,'ork_head',501101,TRUE) ON CONFLICT DO NOTHING`,
+      [admin.id],
+    );
+    await pool.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active) VALUES ($1::uuid,'ork_executor',501102,TRUE) ON CONFLICT DO NOTHING`,
+      [addr.id],
+    );
+    await pool.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active) VALUES ($1::uuid,'expert',501103,TRUE) ON CONFLICT DO NOTHING`,
+      [expert.id],
+    );
+    await pool.query(`UPDATE users SET b24_user_id = 501102 WHERE id = $1::uuid`, [addr.id]);
+    const headers = { Authorization: `Bearer ${AGENT_KEY}`, "Content-Type": "application/json" };
+    const task = 1096301;
+    await fetch(`${fx.baseUrl}/api/ork/v1/claims/${task}`, { method: "PUT", headers, body: JSON.stringify(claimBody(task)) });
+    await fetch(`${fx.baseUrl}/api/ork/v1/questions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        claim_b24_task_id: task,
+        stage: "P1",
+        kind: "decision",
+        question: "Клиент просит компенсацию за простой. Как поступить?",
+        options: [
+          { key: "o1", label: "Предложить новую дату" },
+          { key: "o2", label: "Передать эксперту" },
+        ],
+        addressee_b24_id: 501102,
+      }),
+    });
+    const row = await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id=$1`, [task]);
+    claimIdAddr = row.rows[0]!.id;
+
+    const task2 = 1096302;
+    await fetch(`${fx.baseUrl}/api/ork/v1/claims/${task2}`, { method: "PUT", headers, body: JSON.stringify(claimBody(task2)) });
+    await fetch(`${fx.baseUrl}/api/ork/v1/questions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        claim_b24_task_id: task2,
+        stage: "P1",
+        kind: "decision",
+        question: "Вопрос на адресата",
+        options: [{ key: "o1", label: "Да" }],
+        addressee_b24_id: 501102,
+      }),
+    });
+    claimIdOther = (await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id=$1`, [task2])).rows[0]!.id;
+
+    async function login(email: string) {
+      const r = await fetch(`${fx.baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: fx.baseUrl },
+        body: JSON.stringify({ email, password: fx.password }),
+      });
+      assert.equal(r.status, 200);
+      return r.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+    }
+    adminCookie = await login("ork-k3-admin@test.local");
+    addrCookie = await login("ork-k3-addr@test.local");
+    expertCookie = await login("ork-k3-expert@test.local");
+    await pool.end();
+  });
+
+  after(async () => {
+    await stopBrowserHttpFixture(fx);
+  });
+
+  async function page375(cookie: string) {
+    const page = await fx.browser.newPage({
+      viewport: { width: 375, height: 812 },
+      extraHTTPHeaders: { Cookie: cookie },
+    });
+    return page;
+  }
+
+  it("layout: turn, stages, details on 375px", async () => {
+    const page = await page375(addrCookie);
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdAddr}`, { waitUntil: "networkidle" });
+    await page.waitForSelector('[data-testid="ork-turn"]', { timeout: 25_000 });
+    await page.waitForSelector('[data-testid="ork-stages"]');
+    await page.waitForSelector('[data-testid="ork-details"]');
+    const turn = await page.locator('[data-testid="ork-turn"]').innerText();
+    assert.match(turn, /Ход за вами/);
+    assert.match(turn, /Ответьте на вопрос агента/);
+    assert.match(turn, /Дальше:/);
+    assert.equal(await page.locator('[data-claim-detail-toggle][aria-expanded="true"]').count(), 0);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
+    assert.ok(overflow);
+    await page.close();
+  });
+
+  it("admin sees waiting state and answer-self flow", async () => {
+    const page = await page375(adminCookie);
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdOther}`, { waitUntil: "networkidle" });
+    await page.waitForSelector('[data-testid="ork-turn"]', { timeout: 25_000 });
+    const turn = await page.locator('[data-testid="ork-turn"]').innerText();
+    assert.match(turn, /Ждём:/);
+    assert.equal(await page.locator(".ork-aq__radio").count(), 0);
+    await page.locator('[data-testid="ork-aq-self"]').click();
+    assert.ok((await page.locator(".ork-aq__radio").count()) > 0);
+    await page.locator("[data-aq-self-cancel]").click();
+    assert.equal(await page.locator(".ork-aq__radio").count(), 0);
+    await page.close();
+  });
+
+  it("expert without right: no answer buttons", async () => {
+    const page = await page375(expertCookie);
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdOther}`, { waitUntil: "networkidle" });
+    await page.waitForSelector('[data-testid="ork-turn"]', { timeout: 25_000 });
+    assert.equal(await page.locator("[data-aq-submit]").count(), 0);
+    assert.equal(await page.locator('[data-testid="ork-aq-self"]').count(), 0);
+    await page.close();
+  });
+
+  it("chat link in details", async () => {
+    const page = await page375(addrCookie);
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdAddr}`, { waitUntil: "networkidle" });
+    const href = await page.locator('[data-testid="ork-detail-chat"]').getAttribute("href");
+    assert.match(href ?? "", new RegExp(`/ork/chats\\?claim=${claimIdAddr}`));
+    await page.close();
+  });
+
+  it("screenshots turn light/dark 375", async () => {
+    for (const theme of ["light", "dark"] as const) {
+      const page = await page375(addrCookie);
+      await page.goto(`${fx.baseUrl}/ork/claims/${claimIdAddr}`, { waitUntil: "networkidle" });
+      await page.waitForSelector('[data-testid="ork-turn"]', { timeout: 25_000 });
+      await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: `${ART}/ork-k3-turn-375-${theme}.png`, fullPage: true });
+      await page.close();
+    }
+  });
+});

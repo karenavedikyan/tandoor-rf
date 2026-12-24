@@ -351,8 +351,8 @@
         return base({
           state: clientText ? "your_turn_client_text" : "your_turn_agent_question",
           icon: "hourglass",
-          headline: "Ждём ответа: " + waitName,
-          headlineHint: "ждём ответа: " + waitName,
+          headline: "Ждём: " + waitName,
+          headlineHint: "ждём: " + waitName,
           whatLine: null,
         });
       }

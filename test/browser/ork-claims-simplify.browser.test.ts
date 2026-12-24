@@ -292,14 +292,14 @@ describe("ORK claims simplify (A–Г)", { concurrency: false }, () => {
     const page = await newAuthedPage(headCookie, 1366, 900);
     const w = watchPage(page);
     await page.goto(claimHandoffUrl, { waitUntil: "networkidle" });
-    await page.waitForSelector(".ork-claim-section", { timeout: 20_000 });
-    const openSections = await page.locator(".ork-claim-section--open").count();
-    assert.equal(openSections, 0, "sections should start collapsed");
+    await page.waitForSelector('[data-testid="ork-details"]', { timeout: 20_000 });
+    const openSections = await page.locator('[data-claim-detail-toggle][aria-expanded="true"]').count();
+    assert.equal(openSections, 0, "details sections should start collapsed");
     await setTheme(page, "light");
     await page.screenshot({ path: `${ART}/ork-simplify-card-collapsed-1366-light.png`, fullPage: true });
     await setTheme(page, "dark");
     await page.screenshot({ path: `${ART}/ork-simplify-card-collapsed-1366-dark.png`, fullPage: true });
-    await page.locator(".ork-stage-scale__step--current, .ork-stage-scale__step--open").first().click();
+    await page.locator('.ork-vstage__item--current .ork-vstage__btn, .ork-vstage__item--open .ork-vstage__btn').first().click();
     await page.waitForSelector("#ork-stage-decision-taker .ork-stage-route, #ork-stage-decision-taker .ork-muted");
     await page.waitForTimeout(600);
     await setTheme(page, "light");
@@ -307,17 +307,17 @@ describe("ORK claims simplify (A–Г)", { concurrency: false }, () => {
     await setTheme(page, "dark");
     await page.screenshot({ path: `${ART}/ork-simplify-stage-panel-1366-dark.png`, fullPage: true });
     await assertNoHorizontalOverflow(page, "claim 1366");
-    await page.locator('[data-claim-section-toggle="timeline"]').click();
-    await page.waitForSelector(".ork-claim-section--open");
+    await page.locator('[data-claim-detail-toggle="timeline"]').click();
+    await page.waitForSelector('[data-claim-detail-toggle="timeline"][aria-expanded="true"]');
     await page.setViewportSize({ width: 375, height: 812 });
-    await page.locator(".ork-stage-scale__step--current, .ork-stage-scale__step--open").first().click();
+    await page.locator('.ork-vstage__item--current .ork-vstage__btn, .ork-vstage__item--open .ork-vstage__btn').first().click();
     await page.waitForTimeout(400);
     await setTheme(page, "light");
     await page.screenshot({ path: `${ART}/ork-simplify-stage-panel-375-light.png`, fullPage: true });
     await setTheme(page, "dark");
     await page.screenshot({ path: `${ART}/ork-simplify-stage-panel-375-dark.png`, fullPage: true });
     await page.locator('[data-claim-section-toggle="timeline"]').click();
-    await page.waitForFunction(() => !document.querySelector(".ork-claim-section--open"));
+    await page.waitForFunction(() => !document.querySelector('[data-claim-detail-toggle][aria-expanded="true"]'));
     await setTheme(page, "light");
     await assertNoHorizontalOverflow(page, "claim 375");
     await page.screenshot({ path: `${ART}/ork-simplify-card-collapsed-375-light.png`, fullPage: true });
@@ -327,7 +327,7 @@ describe("ORK claims simplify (A–Г)", { concurrency: false }, () => {
     await page.close();
   });
 
-  it("Б: три шага передачи согласования в «Сейчас»", async () => {
+  it("Б: три шага передачи согласования в «Чей ход»", async () => {
     const page = await newAuthedPage(headCookie, 375, 812);
     const w = watchPage(page);
     await page.goto(claimHandoffUrl, { waitUntil: "networkidle" });

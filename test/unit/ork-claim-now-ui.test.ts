@@ -133,7 +133,7 @@ describe("ork claim now ui", () => {
       draftLabelForKind: () => "",
     });
     assert.equal(pres.state, "your_turn_agent_question");
-    assert.equal(pres.headline, "Ждём ответа: Иван Иванов");
+    assert.equal(pres.headline, "Ждём: Иван Иванов");
     assert.ok(!pres.accent);
   });
 
