@@ -177,6 +177,7 @@ function resetBitrixHandlersToDefaults(): void {
             DESCRIPTION: "Текст задачи из Б24: петли скрипят после монтажа.",
             RESPONSIBLE_ID: String(globalThis.__testResponsible ?? COORD_B24_ID),
             CREATED_DATE: "2026-12-10T12:00:00+03:00",
+            ...globalThis.__testParticipants,
             chatId: 1489,
           },
         },
@@ -1019,6 +1020,34 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     assert.equal(hookBodies.filter((b) => b.event === "claim.created").length, 1);
   });
 
+  for (const [role, taskId, field] of [
+    ["co-executor", 910240, "accomplices"],
+    ["observer", 910241, "auditors"],
+  ] as const) {
+    it(`creates claim when coordinator is ${role}`, async () => {
+      globalThis.__testResponsible = 77001;
+      globalThis.__testParticipants = { [field]: ["77001", String(COORD_B24_ID)] };
+      try {
+        await b24Post(B24_EVENTS_SECRET, { event: "ONTASKADD", "data[FIELDS_AFTER][ID]": String(taskId) });
+        await waitFor(async () => {
+          const row = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [taskId]);
+          return row.rows[0] ? true : null;
+        });
+      } finally {
+        globalThis.__testParticipants = undefined;
+      }
+    });
+  }
+
+  it("never recreates a claim the owner purged, without reading Bitrix", async () => {
+    const taskId = 1058571;
+    globalThis.__testResponsible = COORD_B24_ID;
+    await b24Post(B24_EVENTS_SECRET, { event: "ONTASKUPDATE", "data[FIELDS_AFTER][ID]": String(taskId) });
+    await waitForB24InboundDone(taskId, { expectTaskGet: false });
+    assert.equal(taskGetCalls.get(taskId) ?? 0, 0);
+    assert.equal((await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id=$1`, [taskId])).rows.length, 0);
+  });
+
   it("E3.10: legacy intake paths do not open review queue or ork_review admin tasks", async () => {
     const staffTaskId = 910220;
     globalThis.__testTaskTitle = "претензия на дверь";
@@ -1188,4 +1217,5 @@ declare global {
   var __testTaskTitle: string | undefined;
   // eslint-disable-next-line no-var
   var __testResponsible: number | undefined;
+  var __testParticipants: Record<string, string[]> | undefined;
 }
