@@ -26,7 +26,8 @@
       };
     summary = summary || {};
     var icon = String(summary.icon || "bot").replace(/[^a-z0-9_-]/gi, "");
-    var iconCls = "ork-sum__icon ork-now__icon ork-now__icon--" + icon;
+    var glyphCls = "ork-sum__glyph ork-now__icon ork-now__icon--" + icon;
+    var ringTone = summary.tone === "mine" ? " ork-sum__icon-ring--mine" : summary.tone === "wait" ? " ork-sum__icon-ring--wait" : summary.tone === "agent" ? " ork-sum__icon-ring--agent" : summary.tone === "bad" ? " ork-sum__icon-ring--bad" : "";
     var whoTone = summaryToneClass(summary.tone);
     var notes = (summary.notes || [])
       .map(function (n) {
@@ -47,9 +48,11 @@
       "</span>" +
       '<h2 class="ork-sum__who ' +
       whoTone +
+      '"><span class="ork-sum__icon-ring' +
+      ringTone +
       '"><span class="' +
-      iconCls +
-      '" aria-hidden="true"></span><span class="ork-sum__who-val ' +
+      glyphCls +
+      '" aria-hidden="true"></span></span><span class="ork-sum__who-val ' +
       whoTone +
       '">' +
       esc(summary.who || "—") +
@@ -145,7 +148,7 @@
     if (!innerHtml) return "";
     return (
       '<section class="ork-claim-card ork-k4-act" data-testid="ork-act">' +
-      '<header class="ork-k4-card__head"><span class="ork-k4-card__icon ork-k4-card__icon--hand" aria-hidden="true"></span>' +
+      '<header class="ork-k4-card__head"><span class="ork-k4-card__icon ork-k4-card__icon--hand"><span class="ork-k4-card__glyph ork-now__icon ork-now__icon--hand" aria-hidden="true"></span></span>' +
       '<h2 class="ork-k4-card__title">' +
       esc(title || "") +
       "</h2></header>" +
@@ -163,7 +166,7 @@
       };
     return (
       '<section class="ork-claim-card ork-k4-stage-card" data-testid="ork-stage-card">' +
-      '<header class="ork-k4-card__head"><span class="ork-k4-card__icon ork-k4-card__icon--stage" aria-hidden="true"></span>' +
+      '<header class="ork-k4-card__head"><span class="ork-k4-card__icon ork-k4-card__icon--stage"><span class="ork-k4-card__glyph ork-k4-card__glyph--stage" aria-hidden="true"></span></span>' +
       '<h2 class="ork-k4-card__title">' +
       esc(title || "") +
       '</h2><span class="ork-k4-card__cap">' +

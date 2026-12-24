@@ -2606,6 +2606,15 @@
   var claimLastCardData = null;
   var claimStageEscBound = false;
   var claimStageFocusCode = null;
+  var claimUiFocusSelector = null;
+
+  function formatClaimChatCannotWrite(reason) {
+    if (!reason) return "";
+    var logic = window.OrkChatsLogic;
+    if (logic && typeof logic.readOnlyBanner === "function") return logic.readOnlyBanner(reason);
+    if (reason === "manual") return "Рекламацию ведут вручную, агент не подключён.";
+    return String(reason);
+  }
   var claimActionPanel = null;
   var claimLifecycleModal = null;
   var claimFlashMessage = "";
@@ -4453,15 +4462,22 @@
     var ui = window.OrkClaimNowUi;
     var mode = ui ? ui.actionCardMode({ hasFields: hasFields, buttons: actionBtnCount, hasQuote: hasQuote }) : "none";
     if (pres.state === "wait_expert") mode = "none";
+    var mainBlock = bodyMain + approvalBlocks + handoffHtml + intakeMissingHtml;
+    var actionsBlock = actions
+      ? '<div class="ork-k4-act__actions ork-turn__actions ork-now__actions">' + actions + "</div>"
+      : "";
+    var innerHtml = mainBlock + actionsBlock + moreHtml;
+    if (isClaimK4DesktopLayout() && mode === "card") {
+      innerHtml =
+        '<div class="ork-k4-act__scroll">' +
+        mainBlock +
+        "</div>" +
+        actionsBlock +
+        moreHtml;
+    }
     return {
       mode: mode,
-      innerHtml:
-        bodyMain +
-        approvalBlocks +
-        handoffHtml +
-        intakeMissingHtml +
-        (actions ? '<div class="ork-k4-act__actions ork-turn__actions ork-now__actions">' + actions + "</div>" : "") +
-        moreHtml,
+      innerHtml: innerHtml,
       actionsHtml: actions,
       hasQuote: hasQuote,
       bodyMain: bodyMain,
@@ -4538,7 +4554,8 @@
             esc((data.chat_responder && data.chat_responder.title) || "агент") +
             ".</p>";
         } else if (step.state === "current" && data.chat && data.chat.cannot_write_reason) {
-          chatPart += '<p class="ork-muted">' + esc(data.chat.cannot_write_reason) + "</p>";
+          chatPart +=
+            '<p class="ork-muted">' + esc(formatClaimChatCannotWrite(data.chat.cannot_write_reason)) + "</p>";
         }
       }
     }
@@ -6647,6 +6664,7 @@
     root.querySelectorAll("[data-claim-detail-toggle]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         var id = btn.getAttribute("data-claim-detail-toggle") || "";
+        claimUiFocusSelector = '[data-claim-detail-toggle="' + id + '"]';
         if (isClaimK4DesktopLayout()) {
           var wasOpen = Boolean(claimDetailOpen[id]);
           claimDetailOpen = {};
@@ -6660,6 +6678,7 @@
     root.querySelectorAll("[data-claim-detail-collapse]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         var id = btn.getAttribute("data-claim-detail-collapse") || "";
+        claimUiFocusSelector = '[data-claim-detail-toggle="' + id + '"]';
         claimDetailOpen[id] = false;
         renderClaim(data);
       });
@@ -6735,6 +6754,7 @@
     root.querySelectorAll("[data-stage-more]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         var code = btn.getAttribute("data-stage-more") || "";
+        claimUiFocusSelector = '[data-stage-more="' + code + '"]';
         if (isClaimK4DesktopLayout()) {
           var open = !claimStageMoreOpen[code];
           claimStageMoreOpen = {};
@@ -6748,6 +6768,7 @@
     root.querySelectorAll("[data-stage-more-close]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         var code = btn.getAttribute("data-stage-more-close") || "";
+        claimUiFocusSelector = code ? '[data-stage-more="' + code + '"]' : ".ork-k4-stage-more-btn";
         if (code) delete claimStageMoreOpen[code];
         else claimStageMoreOpen = {};
         renderClaim(data);
@@ -6813,7 +6834,14 @@
         renderClaim(claimLastCardData);
       });
     }
-    if (claimStageFocusCode) {
+    if (claimUiFocusSelector) {
+      var restoreSel = claimUiFocusSelector;
+      claimUiFocusSelector = null;
+      requestAnimationFrame(function () {
+        var el = root.querySelector(restoreSel);
+        if (el && typeof el.focus === "function") el.focus();
+      });
+    } else if (claimStageFocusCode) {
       var restoreCode = claimStageFocusCode;
       claimStageFocusCode = null;
       requestAnimationFrame(function () {
@@ -7318,7 +7346,8 @@
             esc((data.chat_responder && data.chat_responder.title) || "агент") +
             ".</p>";
         } else if (step.state === "current" && data.chat && data.chat.cannot_write_reason) {
-          chatPart += '<p class="ork-muted">' + esc(data.chat.cannot_write_reason) + "</p>";
+          chatPart +=
+            '<p class="ork-muted">' + esc(formatClaimChatCannotWrite(data.chat.cannot_write_reason)) + "</p>";
         }
         chatPart +=
           '<a class="pc-link ork-sc-full" href="/ork/chats?claim=' + esc(c.id) + '">Весь чат</a>';

@@ -289,7 +289,7 @@ describe("ORK claims simplify (A–Г)", { concurrency: false }, () => {
   });
 
   it("В+A: карточка — свёрнутые разделы, панель этапа с выбором", async () => {
-    const page = await newAuthedPage(headCookie, 1366, 900);
+    const page = await newAuthedPage(headCookie, 1099, 900);
     const w = watchPage(page);
     await page.goto(claimHandoffUrl, { waitUntil: "networkidle" });
     await page.waitForSelector('[data-testid="ork-details"]', { timeout: 20_000 });

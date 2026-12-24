@@ -43,6 +43,37 @@ function assertClose(a: number, b: number, label: string, tol = 1) {
   assert.ok(Math.abs(a - b) <= tol, `${label}: ${a} vs ${b} (tol ${tol})`);
 }
 
+function rectsOverlap(a: Rect, b: Rect) {
+  return !(a.right <= b.left + 0.5 || a.left >= b.right - 0.5 || a.bottom <= b.top + 0.5 || a.top >= b.bottom - 0.5);
+}
+
+async function assertDetailTilesContained(page: Page) {
+  const errors = await page.locator('[data-testid="ork-details"]').evaluate((root) => {
+    const out: string[] = [];
+    const tiles = [...root.querySelectorAll(".ork-dtile")];
+    for (let t = 0; t < tiles.length; t += 1) {
+      const tile = tiles[t]!;
+      const tr = tile.getBoundingClientRect();
+      const parts = [...tile.querySelectorAll(".ork-dtile__icon-wrap, .ork-dtile__chev, .ork-dtile__title, .ork-dtile__sub")];
+      for (let i = 0; i < parts.length; i += 1) {
+        const ri = parts[i]!.getBoundingClientRect();
+        const cls = parts[i]!.className;
+        if (ri.left < tr.left - 1 || ri.right > tr.right + 1 || ri.top < tr.top - 1 || ri.bottom > tr.bottom + 1) {
+          out.push("outside:" + t + ":" + cls);
+        }
+        for (let j = i + 1; j < parts.length; j += 1) {
+          const rj = parts[j]!.getBoundingClientRect();
+          const overlap =
+            !(ri.right <= rj.left + 0.5 || ri.left >= rj.right - 0.5 || ri.bottom <= rj.top + 0.5 || ri.top >= rj.bottom - 0.5);
+          if (overlap) out.push("overlap:" + t + ":" + cls + ":" + parts[j]!.className);
+        }
+      }
+    }
+    return out;
+  });
+  assert.deepEqual(errors, []);
+}
+
 describe("ORK claim card K4 desktop", { concurrency: false }, () => {
   let fx: BrowserHttpFixture;
   let adminCookie = "";
@@ -55,6 +86,7 @@ describe("ORK claim card K4 desktop", { concurrency: false }, () => {
   let claimIdExpert = "";
   let claimIdDraft = "";
   let claimIdChat = "";
+  let claimIdP1 = "";
   let expertUserId = "";
 
   before(async () => {
@@ -217,6 +249,19 @@ describe("ORK claim card K4 desktop", { concurrency: false }, () => {
       body: JSON.stringify(claimBody(taskChat, { stage: "P2" })),
     });
     claimIdChat = (await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id=$1`, [taskChat])).rows[0]!.id;
+
+    const taskP1 = 1096407;
+    await fetch(`${fx.baseUrl}/api/ork/v1/claims/${taskP1}`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify(
+        claimBody(taskP1, {
+          stage: "P1",
+          fields: { product: "Дверь", defect_reason: "Брак", client_requirement: "Замена", client_contact: "k4@local" },
+        }),
+      ),
+    });
+    claimIdP1 = (await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id=$1`, [taskP1])).rows[0]!.id;
 
     async function login(email: string) {
       const r = await fetch(`${fx.baseUrl}/api/auth/login`, {
@@ -415,6 +460,62 @@ describe("ORK claim card K4 desktop", { concurrency: false }, () => {
     assert.ok(scrollable);
     const lastVisible = await page.locator('[data-testid="ork-stage-chat-msg"]').last().isVisible();
     assert.ok(lastVisible);
+    await page.close();
+  });
+
+  it("7: detail tiles containment, focus, classification label", async () => {
+    for (const w of [1100, 1366, 1920] as const) {
+      const page = await desktopPage(adminCookie, w);
+      await page.goto(`${fx.baseUrl}/ork/claims/${claimIdOther}`, { waitUntil: "networkidle" });
+      await page.waitForSelector('[data-testid="ork-details"] .ork-dtile', { timeout: 25_000 });
+      await assertDetailTilesContained(page);
+      if (w === 1100) {
+        const label = await page.locator('[data-testid="ork-stage-P2"] .ork-hstage__label').innerText();
+        assert.match(label.replace(/\s+/g, " "), /Классификация/);
+        assert.ok(!/Классификаци\s*\n\s*я/.test(label), `broken label: ${JSON.stringify(label)}`);
+        assert.ok(!/Классификаци\s*\/\s*я/.test(label), `broken label: ${JSON.stringify(label)}`);
+      }
+      await page.close();
+    }
+    const page = await desktopPage(adminCookie, 1366);
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdOther}`, { waitUntil: "networkidle" });
+    await page.waitForSelector('[data-claim-detail-toggle="timeline"]', { timeout: 20_000 });
+    await page.locator('[data-claim-detail-toggle="timeline"]').click();
+    await page.waitForSelector('[data-claim-detail-toggle="timeline"][aria-expanded="true"]');
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute("data-claim-detail-toggle") === "timeline",
+      undefined,
+      { timeout: 5000 },
+    );
+    await page.locator('[data-claim-detail-collapse="timeline"]').click();
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute("data-claim-detail-toggle") === "timeline",
+      undefined,
+      { timeout: 5000 },
+    );
+    await page.close();
+  });
+
+  it("7b: intake-style checks at 1366 desktop", async () => {
+    const page = await desktopPage(adminCookie, 1366);
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdP1}`, { waitUntil: "networkidle" });
+    await page.waitForSelector('[data-testid="ork-sum"]', { timeout: 25_000 });
+    await page.waitForSelector('[data-testid="ork-detail-intake"] .ork-detail-row__title', { timeout: 15_000 });
+    assert.equal(await page.locator('[data-claim-detail-toggle][aria-expanded="true"]').count(), 0);
+    await page.locator('[data-testid="ork-stage-P1"]').click();
+    await page.waitForFunction(() => document.activeElement?.getAttribute("data-stage-code") === "P1", undefined, {
+      timeout: 5000,
+    });
+    const more = page.locator('[data-stage-more]').first();
+    if ((await more.count()) > 0) {
+      await more.click();
+      await page.waitForSelector('[data-testid="ork-stage-more"]', { timeout: 15_000 });
+      await page.waitForFunction(
+        () => document.activeElement?.getAttribute("data-stage-more") != null,
+        undefined,
+        { timeout: 5000 },
+      );
+    }
     await page.close();
   });
 

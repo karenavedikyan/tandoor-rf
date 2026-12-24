@@ -123,7 +123,7 @@
     return rows;
   }
 
-  function detailTileIconClass(id) {
+  function detailTileGlyphClass(id) {
     var map = {
       intake: "data",
       chat: "chat",
@@ -135,7 +135,7 @@
       analysis: "analysis",
       meta: "meta",
     };
-    return "ork-dtile__icon ork-dtile__icon--" + (map[id] || "data");
+    return "ork-dtile__glyph ork-dtile__glyph--" + (map[id] || "data");
   }
 
   function renderDetailsTilesCard(rows, esc, opts) {
@@ -156,6 +156,23 @@
     function tileHtml(row) {
       var open = Boolean(openMap[row.id]);
       var subCls = row.attention ? " ork-dtile__sub--attention" : "";
+      var chevCls = row.link ? "ork-dtile__chev ork-dtile__chev--link" : "ork-dtile__chev";
+      var top =
+        '<span class="ork-dtile__top">' +
+        '<span class="ork-dtile__icon-wrap"><span class="' +
+        detailTileGlyphClass(row.id) +
+        '" aria-hidden="true"></span></span>' +
+        '<span class="' +
+        chevCls +
+        '" aria-hidden="true"></span></span>';
+      var textBlock =
+        '<span class="ork-dtile__title ork-detail-row__title">' +
+        esc(row.title) +
+        '</span><span class="ork-dtile__sub ork-detail-row__sub' +
+        subCls +
+        '">' +
+        esc(row.subtitle) +
+        "</span>";
       if (row.link) {
         return (
           '<a class="ork-dtile ork-dtile--link" data-testid="ork-detail-' +
@@ -163,16 +180,9 @@
           '" href="/ork/chats?claim=' +
           esc(claimId) +
           '">' +
-          '<span class="' +
-          detailTileIconClass(row.id) +
-          '" aria-hidden="true"></span>' +
-          '<span class="ork-dtile__text"><span class="ork-dtile__title">' +
-          esc(row.title) +
-          '</span><span class="ork-dtile__sub' +
-          subCls +
-          '">' +
-          esc(row.subtitle) +
-          '</span></span><span class="ork-dtile__chev" aria-hidden="true"></span></a>'
+          top +
+          textBlock +
+          "</a>"
         );
       }
       return (
@@ -187,16 +197,9 @@
         '" aria-controls="ork-detail-body-' +
         esc(row.id) +
         '">' +
-        '<span class="' +
-        detailTileIconClass(row.id) +
-        '" aria-hidden="true"></span>' +
-        '<span class="ork-dtile__text"><span class="ork-dtile__title">' +
-        esc(row.title) +
-        '</span><span class="ork-dtile__sub' +
-        subCls +
-        '">' +
-        esc(row.subtitle) +
-        '</span></span><span class="ork-dtile__chev" aria-hidden="true"></span></button>'
+        top +
+        textBlock +
+        "</button>"
       );
     }
 
@@ -312,7 +315,7 @@
     buildDetailRows: buildDetailRows,
     renderDetailsCard: renderDetailsCard,
     renderDetailsTilesCard: renderDetailsTilesCard,
-    detailTileIconClass: detailTileIconClass,
+    detailTileGlyphClass: detailTileGlyphClass,
   };
 
   global.OrkClaimDetailsUi = api;

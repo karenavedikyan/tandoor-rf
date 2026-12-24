@@ -87,7 +87,7 @@ describe("ORK block1 intake chat browser", () => {
   it("card P1 shows intake section and b24 agents settings page loads", async () => {
     const { claimId } = await seedClaim(pool, fixture, 7766001);
     const page = await fixture.browser.newPage({
-      viewport: { width: 1366, height: 768 },
+      viewport: { width: 1099, height: 768 },
       extraHTTPHeaders: { Cookie: cookie },
     });
     const pageErrors: string[] = [];
@@ -175,7 +175,7 @@ describe("ORK block1 intake chat browser", () => {
     });
     assert.ok(take.status === 200 || take.status === 201, await take.text());
     const page = await fixture.browser.newPage({
-      viewport: { width: 1366, height: 768 },
+      viewport: { width: 1099, height: 768 },
       extraHTTPHeaders: { Cookie: cookie },
     });
     await page.goto(`${fixture.baseUrl}/ork/claims/${claimId}`, { waitUntil: "networkidle" });
