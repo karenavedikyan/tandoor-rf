@@ -386,6 +386,52 @@ describe("ORK claim card K4 desktop", { concurrency: false }, () => {
     await page.close();
   });
 
+  it("4/6: enter sends stage chat; list scroll cap", async () => {
+    const page = await desktopPage(addrCookie);
+    await page.addInitScript(() => {
+      (window as unknown as { __orkClaimChatPollMs: number }).__orkClaimChatPollMs = 800;
+    });
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdChat}`, { waitUntil: "networkidle" });
+    await page.waitForSelector('[data-testid="ork-stage-chat-input"]', { timeout: 25_000 });
+    const outgoing = "k4-enter-" + Date.now();
+    await page.locator('[data-testid="ork-stage-chat-input"]').fill(outgoing);
+  await page.locator('[data-testid="ork-stage-chat-input"]').press("Enter");
+    await page.waitForSelector(`[data-testid="ork-stage-chat-msg"]:has-text("${outgoing}")`, { timeout: 15_000 });
+    const pool = new Pool({ connectionString: fx.databaseUrl, max: 2 });
+    for (let i = 0; i < 12; i += 1) {
+      await fetch(`${fx.baseUrl}/api/ork/claims/${claimIdChat}/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: fx.baseUrl, Cookie: addrCookie },
+        body: JSON.stringify({ text: `bulk-${i}-${Date.now()}` }),
+      });
+    }
+    await pool.end();
+    await page.reload({ waitUntil: "networkidle" });
+    await page.waitForSelector('[data-testid="ork-stage-chat-input"]', { timeout: 25_000 });
+    const cardH = await page.locator('[data-testid="ork-stage-card"]').evaluate((el) => el.getBoundingClientRect().height);
+    assert.ok(cardH <= 704, `stage card height ${cardH}`);
+    const list = page.locator(".ork-sc-list-wrap");
+    const scrollable = await list.evaluate((el) => el.scrollHeight > el.clientHeight + 4);
+    assert.ok(scrollable);
+    const lastVisible = await page.locator('[data-testid="ork-stage-chat-msg"]').last().isVisible();
+    assert.ok(lastVisible);
+    await page.close();
+  });
+
+  it("8: no horizontal scroll on key widths", async () => {
+    for (const w of [1099, 1100, 1366, 1920] as const) {
+      const page = await desktopPage(addrCookie, w);
+      const errs: string[] = [];
+      page.on("pageerror", (e) => errs.push(String(e)));
+      await page.goto(`${fx.baseUrl}/ork/claims/${claimIdShot2a}`, { waitUntil: "networkidle" });
+      await page.waitForSelector(w >= 1100 ? '[data-testid="ork-sum"]' : '[data-testid="ork-turn"]', { timeout: 25_000 });
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
+      assert.ok(overflow, `overflow at ${w}px`);
+      assert.equal(errs.length, 0, `console errors at ${w}: ${errs.join("; ")}`);
+      await page.close();
+    }
+  });
+
   it("screenshots 2a–2d and widths", async () => {
     const shots: Array<{ id: string; claimId: string; cookie: string }> = [
       { id: "2a", claimId: claimIdShot2a, cookie: addrCookie },
