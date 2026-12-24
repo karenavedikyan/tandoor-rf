@@ -45,6 +45,9 @@ describe("ORK claim card K5 polish", { concurrency: false }, () => {
   let claimIdP1Question = "";
   let claimIdStallApproval = "";
   let claimIdStallApprovalB = "";
+  let claimIdClosed = "";
+  let claimIdNoRight = "";
+  let salesHeadCookie = "";
 
   before(async () => {
     mkdirSync(ART, { recursive: true });
@@ -208,6 +211,45 @@ describe("ORK claim card K5 polish", { concurrency: false }, () => {
       [ap2Body.approval_id, orkHeadId],
     );
 
+    const sales = await createTestUser({
+      databaseUrl: fx.databaseUrl,
+      email: "ork-k5-sales@test.local",
+      password: fx.password,
+      fullName: "РОП Только просмотр",
+      role: "manager",
+    });
+    await pool.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, b24_user_id, active) VALUES ($1::uuid, 'sales_head', 501302, TRUE)
+       ON CONFLICT (user_id) DO UPDATE SET ork_role='sales_head', b24_user_id=501302, active=TRUE`,
+      [sales.id],
+    );
+    const loginSales = await fetch(`${fx.baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: fx.baseUrl },
+      body: JSON.stringify({ email: "ork-k5-sales@test.local", password: fx.password }),
+    });
+    assert.equal(loginSales.status, 200);
+    salesHeadCookie = loginSales.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+
+    const taskClosed = 1096506;
+    await fetch(`${fx.baseUrl}/api/ork/v1/claims/${taskClosed}`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify(claimBody(taskClosed, { stage: "P4" })),
+    });
+    claimIdClosed = (await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id=$1`, [taskClosed])).rows[0]!
+      .id;
+    await pool.query(`UPDATE ork_claims SET closed_at = NOW() WHERE id = $1::uuid`, [claimIdClosed]);
+
+    const taskNoRight = 1096507;
+    await fetch(`${fx.baseUrl}/api/ork/v1/claims/${taskNoRight}`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify(claimBody(taskNoRight, { stage: "P4" })),
+    });
+    claimIdNoRight = (await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id=$1`, [taskNoRight])).rows[0]!
+      .id;
+
     await pool.end();
   });
 
@@ -283,6 +325,45 @@ describe("ORK claim card K5 polish", { concurrency: false }, () => {
     await assertTakeManualCount(page, 1);
     assert.equal(await page.locator("#ork-manual-failure-banner [data-claim-take-manual]").count(), 0);
     await assertNoHorizontalScroll(page);
+    await page.close();
+  });
+
+  it("5: closed claim shows Russian chat hint, not raw codes", async () => {
+    const page = await desktopPage(fx, adminCookie, 1366);
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdClosed}`, { waitUntil: "networkidle" });
+    await page.waitForSelector(".ork-k4-stage-card, .ork-sc-chat", { timeout: 25_000 });
+    const body = await page.locator("#ork-claim").innerText();
+    assert.match(body, /Рекламация закрыта/);
+    assert.doesNotMatch(body, /\bclosed\b/i);
+    await page.close();
+  });
+
+  it("5: viewer without chat write right sees Russian hint", async () => {
+    const page = await desktopPage(fx, salesHeadCookie, 1366);
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdNoRight}`, { waitUntil: "networkidle" });
+    await page.waitForSelector(".ork-k4-stage-card, .ork-sc-chat", { timeout: 25_000 });
+    const body = await page.locator("#ork-claim").innerText();
+    assert.match(body, /Писать могут ответственный этапа/);
+    assert.doesNotMatch(body, /\bno_right\b/i);
+    await page.close();
+  });
+
+  it("6: agent stall without approval — summary shows stall, no duplicate red banner", async () => {
+    const page = await desktopPage(fx, adminCookie, 1366);
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdNoRight}`, { waitUntil: "networkidle" });
+    await page.waitForSelector('[data-testid="ork-sum-who"]', { timeout: 25_000 });
+    assert.match(await page.locator('[data-testid="ork-sum-who"]').innerText(), /Агент не отвечает/i);
+    assert.equal(await page.locator(".ork-manual-failure-banner").count(), 0);
+    await page.close();
+  });
+
+  it("7: primary action buttons use linear SVG icons, not checkmark chars", async () => {
+    const page = await desktopPage(fx, adminCookie, 1366);
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdP1Question}`, { waitUntil: "networkidle" });
+    await page.waitForSelector("[data-aq-submit]", { timeout: 25_000 });
+    assert.ok((await page.locator("[data-aq-submit] .ork-act-btn-ico--check").count()) >= 1);
+    const btnText = await page.locator("[data-aq-submit]").innerText();
+    assert.doesNotMatch(btnText, /✓/);
     await page.close();
   });
 

@@ -38,6 +38,13 @@
     return shell.escapeHtml(v === null || v === undefined ? "" : String(v));
   }
 
+  function orkActBtnInner(icon, label) {
+    var ico = icon
+      ? '<span class="ork-act-btn-ico ork-act-btn-ico--' + icon + '" aria-hidden="true"></span>'
+      : "";
+    return '<span class="ork-act-btn__inner">' + ico + "<span>" + esc(label) + "</span></span>";
+  }
+
   function fmtDate(v) {
     if (!v) return "—";
     var d = new Date(v);
@@ -165,8 +172,16 @@
       '<div class="ork-decision" data-approval="' + esc(a.id) + '">' +
       draft +
       '<div class="ork-actions ork-actions--decision">' +
-      (opts.indexOf("ok") >= 0 ? '<button type="button" class="workspace-button workspace-button--primary" data-decision="ok">✓ Ок</button>' : "") +
-      (opts.indexOf("edit") >= 0 ? '<button type="button" class="workspace-button workspace-button--secondary" data-decision="edit">Правка</button>' : "") +
+      (opts.indexOf("ok") >= 0
+        ? '<button type="button" class="workspace-button workspace-button--primary" data-decision="ok">' +
+          orkActBtnInner("check", "Ок") +
+          "</button>"
+        : "") +
+      (opts.indexOf("edit") >= 0
+        ? '<button type="button" class="workspace-button workspace-button--secondary" data-decision="edit">' +
+          orkActBtnInner("pencil", "Правка") +
+          "</button>"
+        : "") +
       (opts.indexOf("no") >= 0 ? '<button type="button" class="workspace-button workspace-button--secondary" data-decision="no">Нет</button>' : "") +
       "</div>" +
       '<div class="ork-comment" hidden>' +
@@ -2610,8 +2625,11 @@
     if (!reason) return "";
     var logic = window.OrkChatsLogic;
     if (logic && typeof logic.readOnlyBanner === "function") return logic.readOnlyBanner(reason);
-    if (reason === "manual") return "Рекламацию ведут вручную, агент не подключён.";
-    return String(reason);
+    var code = String(reason).trim();
+    if (code === "manual") return "Рекламацию ведут вручную, агент не подключён.";
+    if (code === "no_right") return "Писать могут ответственный этапа, координатор и администратор.";
+    if (code === "closed") return "Рекламация закрыта. Переписка сохранена.";
+    return "Сейчас нельзя писать в чат этого этапа.";
   }
   var claimActionPanel = null;
   var claimLifecycleModal = null;
@@ -3582,10 +3600,22 @@
       ? '<textarea class="ork-textarea" id="ork-draft-edit-text" rows="4">' + esc(d.text || "") + "</textarea>"
       : '<div class="ork-pre">' + esc(d.text || "") + "</div>";
     var btns = editing
-      ? '<button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' + esc(d.kind) + '" data-draft-mode="edited">Согласовать с правкой</button>' +
+      ? '<button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' +
+        esc(d.kind) +
+        '" data-draft-mode="edited">' +
+        orkActBtnInner("pencil", "Согласовать с правкой") +
+        "</button>" +
         '<button type="button" class="workspace-button workspace-button--secondary" data-draft-cancel-edit>Отмена</button>'
-      : '<button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' + esc(d.kind) + '" data-draft-mode="agreed">Согласовать как есть</button>' +
-        '<button type="button" class="workspace-button workspace-button--secondary" data-draft-edit="' + esc(d.kind) + '" data-draft-edit-place="need">Править</button>';
+      : '<button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' +
+        esc(d.kind) +
+        '" data-draft-mode="agreed">' +
+        orkActBtnInner("check", "Согласовать как есть") +
+        "</button>" +
+        '<button type="button" class="workspace-button workspace-button--secondary" data-draft-edit="' +
+        esc(d.kind) +
+        '" data-draft-edit-place="need">' +
+        orkActBtnInner("pencil", "Править") +
+        "</button>";
     return (
       '<div class="ork-need-you__decision">' +
       '<div class="ork-need-you__decision-main">' +
@@ -3609,10 +3639,19 @@
     return Boolean(ml && ml.can_take && !c.closed_at && ml.failure_agent_lead);
   }
 
+  function manualFailureShownInPrimaryUi(data, c, mine) {
+    if (data.card_mode !== "full") return false;
+    var ui = window.OrkClaimNowUi;
+    if (!ui) return false;
+    var pres = ui.resolveNowPresentation(buildNowPresentationInput(data, c, mine || []));
+    return pres.state === "agent_stalled";
+  }
+
   function renderManualFailureBanner(data, c, mine) {
     mine = mine || [];
     var ml = data.manual_lead;
     if (!ml || data.lifecycle_mode !== "active" || !ml.failure_agent_lead) return "";
+    if (manualFailureShownInPrimaryUi(data, c, mine)) return "";
     return (
       '<div class="ork-manual-failure-banner" id="ork-manual-failure-banner" role="status"><p class="ork-manual-failure-banner__text">' +
       esc((c.agent_title || "Агент") + " остановился на этапе «" + (ml.agent_stopped_stage || c.stage_name || c.stage || "—") +
@@ -3862,11 +3901,13 @@
         ? '<button type="button" class="workspace-button workspace-button--secondary" data-aq-remind' +
           (claimAqUi.remindDone ? " disabled" : "") +
           ">" +
-          (claimAqUi.remindDone ? "Напоминание отправлено" : "Напомнить") +
+          (claimAqUi.remindDone ? "Напоминание отправлено" : orkActBtnInner("bell", "Напомнить")) +
           "</button>"
         : "";
       var reassignWait = aq.can_reassign
-        ? '<button type="button" class="workspace-button workspace-button--secondary" data-aq-reassign-open>Передать другому</button>'
+        ? '<button type="button" class="workspace-button workspace-button--secondary" data-aq-reassign-open>' +
+          orkActBtnInner("user-plus", "Передать другому") +
+          "</button>"
         : "";
       return (
         '<div class="ork-now__actions ork-aq__actions">' +
@@ -3884,16 +3925,22 @@
         claimAqAnswerSelf && aq.is_addressee === false
           ? '<button type="button" class="workspace-button workspace-button--secondary" data-aq-self-cancel>Отмена</button>'
           : "";
+      var primaryInner =
+        pres.state === "your_turn_client_text"
+          ? esc(primary)
+          : orkActBtnInner("check", primary);
       return (
         '<div class="ork-now__actions ork-aq__actions">' +
         '<button type="button" class="workspace-button workspace-button--primary" data-aq-submit' +
         busy +
         ">" +
-        esc(primary) +
+        primaryInner +
         "</button>" +
         '<button type="button" class="workspace-button workspace-button--secondary" data-aq-reassign-open' +
         busy +
-        ">Передать другому</button>" +
+        ">" +
+        orkActBtnInner("user-plus", "Передать другому") +
+        "</button>" +
         cancelSelf +
         "</div>" +
         renderAgentQuestionReassignPanel(aq)
@@ -3904,12 +3951,14 @@
         ? '<button type="button" class="workspace-button workspace-button--secondary" data-aq-remind' +
           (claimAqUi.remindDone ? " disabled" : "") +
           ">" +
-          (claimAqUi.remindDone ? "Напоминание отправлено" : "Напомнить") +
+          (claimAqUi.remindDone ? "Напоминание отправлено" : orkActBtnInner("bell", "Напомнить")) +
           "</button>"
         : "";
       var reassign =
         aq.can_reassign
-          ? '<button type="button" class="workspace-button workspace-button--secondary" data-aq-reassign-open>Передать другому</button>'
+          ? '<button type="button" class="workspace-button workspace-button--secondary" data-aq-reassign-open>' +
+            orkActBtnInner("user-plus", "Передать другому") +
+            "</button>"
           : "";
       return (
         '<div class="ork-now__actions ork-aq__actions">' +
@@ -4012,16 +4061,25 @@
       var editing = claimDraftEdit && claimDraftEdit.kind === d.kind && claimDraftEdit.place === "need";
       if (editing) {
         parts.push(
-          '<button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' + esc(d.kind) +
-            '" data-draft-mode="edited">Согласовать с правкой</button>',
+          '<button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' +
+            esc(d.kind) +
+            '" data-draft-mode="edited">' +
+            orkActBtnInner("pencil", "Согласовать с правкой") +
+            "</button>",
           '<button type="button" class="workspace-button workspace-button--secondary" data-draft-cancel-edit>Отмена</button>',
         );
       } else {
         parts.push(
-          '<button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' + esc(d.kind) +
-            '" data-draft-mode="agreed">Согласовать как есть</button>',
-          '<button type="button" class="workspace-button workspace-button--secondary" data-draft-edit="' + esc(d.kind) +
-            '" data-draft-edit-place="need">Править</button>',
+          '<button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' +
+            esc(d.kind) +
+            '" data-draft-mode="agreed">' +
+            orkActBtnInner("check", "Согласовать как есть") +
+            "</button>",
+          '<button type="button" class="workspace-button workspace-button--secondary" data-draft-edit="' +
+            esc(d.kind) +
+            '" data-draft-edit-place="need">' +
+            orkActBtnInner("pencil", "Править") +
+            "</button>",
         );
       }
     }
@@ -4787,16 +4845,22 @@
           btns =
             '<div class="ork-action-form__btns"><button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' +
             esc(d.kind) +
-            '" data-draft-mode="edited">Согласовать с правкой</button>' +
+            '" data-draft-mode="edited">' +
+            orkActBtnInner("pencil", "Согласовать с правкой") +
+            "</button>" +
             '<button type="button" class="workspace-button workspace-button--secondary" data-draft-cancel-edit>Отмена</button></div>';
         } else {
           btns =
             '<div class="ork-action-form__btns"><button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' +
             esc(d.kind) +
-            '" data-draft-mode="agreed">Согласовать как есть</button>' +
+            '" data-draft-mode="agreed">' +
+            orkActBtnInner("check", "Согласовать как есть") +
+            "</button>" +
             '<button type="button" class="workspace-button workspace-button--secondary" data-draft-edit="' +
             esc(d.kind) +
-            '" data-draft-edit-place="card">Править</button></div>';
+            '" data-draft-edit-place="card">' +
+            orkActBtnInner("pencil", "Править") +
+            "</button></div>";
         }
       }
       return '<div class="ork-draft-readonly"><div class="ork-draft-readonly__head"><div class="ork-draft-readonly__kind">' +

@@ -7,9 +7,21 @@ require("../../public/ork-chats-logic.js");
 const logic = (globalThis as { OrkChatsLogic?: {
   formatFeedTime: (iso: string) => string;
   messagesFingerprint: (msgs: Array<{ id: number; text: string }>) => string;
+  readOnlyBanner: (reason: string | null | undefined) => string;
 } }).OrkChatsLogic!;
 
 describe("ork chats logic", () => {
+  it("readOnlyBanner: known codes and safe fallback", () => {
+    assert.equal(logic.readOnlyBanner("closed"), "Рекламация закрыта. Переписка сохранена.");
+    assert.equal(
+      logic.readOnlyBanner("no_right"),
+      "Писать могут ответственный этапа, координатор и администратор.",
+    );
+    assert.match(logic.readOnlyBanner("manual"), /вручную/);
+    assert.match(logic.readOnlyBanner("mystery_code"), /нельзя писать/);
+    assert.doesNotMatch(logic.readOnlyBanner("closed"), /closed/);
+  });
+
   it("formatFeedTime: today is hh:mm only", () => {
     const now = new Date();
     const iso = now.toISOString();

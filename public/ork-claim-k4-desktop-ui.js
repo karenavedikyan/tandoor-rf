@@ -114,6 +114,7 @@
         } else if (step.kind === "branch" && state === "pending") caption = "если понадобится";
         return (
           '<button type="button" class="ork-hstage__step' +
+          (state === "done" ? " ork-hstage__step--done" : "") +
           (pressed ? " ork-hstage__step--selected" : "") +
           '" data-testid="ork-stage-' +
           esc(code) +
