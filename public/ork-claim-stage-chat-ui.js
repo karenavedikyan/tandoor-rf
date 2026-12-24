@@ -273,6 +273,17 @@
     return false;
   }
 
+  /** Номер подшага ветки 1–5 из branch.current_sub (код этапа, например M3). */
+  function branchSubStepIndex(currentSub) {
+    if (currentSub == null || currentSub === "") return null;
+    var s = String(currentSub);
+    var m = s.match(/(\d+)/);
+    if (!m) return null;
+    var n = parseInt(m[1], 10);
+    if (!Number.isFinite(n) || n < 1 || n > 5) return null;
+    return n;
+  }
+
   function stepCaption(step, history, opts) {
     opts = opts || {};
     var long = Boolean(opts.long);
@@ -290,8 +301,8 @@
         step.branch.variant &&
         step.branch.variant !== "none"
       ) {
-        var n = step.branch.current_sub;
-        if (n != null && n !== "") {
+        var n = branchSubStepIndex(step.branch.current_sub);
+        if (n != null) {
           return "сейчас · шаг " + n + " из 5";
         }
       }

@@ -30,7 +30,7 @@ function baseScale(): Array<Record<string, unknown>> {
       state: "done",
       title: "Ветка",
       agent_title: "Логист",
-      branch: { variant: "M", sub_codes: ["M1", "M2", "M3", "M4", "M5"], current_sub: 3 },
+      branch: { variant: "M", sub_codes: ["M1", "M2", "M3", "M4", "M5"], current_sub: "M3" },
     },
     { code: "P4", kind: "main", state: "current", title: "Решение", agent_title: "Координатор" },
     { code: "P5", kind: "main", state: "pending", title: "Исполнение", agent_title: "Координатор" },
@@ -220,26 +220,36 @@ describe("ork claim stage chat ui", () => {
   it("step captions short and long for all states", () => {
     const hist = historyMain;
     assert.equal(ui.stepCaption({ code: "P4", kind: "main", state: "current" }, hist), "сейчас");
-    assert.equal(
-      ui.stepCaption(
-        {
-          code: "M1–M5",
-          kind: "branch",
-          state: "current",
-          branch: { variant: "M", current_sub: 2 },
-        },
-        hist,
-      ),
-      "сейчас · шаг 2 из 5",
+    const branchCurrent = {
+      code: "M1–M5",
+      kind: "branch",
+      state: "current",
+      branch: { variant: "M", current_sub: "M3" },
+    };
+    const capM3 = ui.stepCaption(branchCurrent, hist);
+    assert.equal(capM3, "сейчас · шаг 3 из 5");
+    assert.doesNotMatch(capM3, /[MF]/);
+    const capF2 = ui.stepCaption(
+      { code: "F1–F5", kind: "branch", state: "current", branch: { variant: "F", current_sub: "F2" } },
+      hist,
     );
+    assert.equal(capF2, "сейчас · шаг 2 из 5");
+    assert.doesNotMatch(capF2, /[MF]/);
     assert.equal(
       ui.stepCaption(
-        { code: "M1–M5", kind: "branch", state: "current", branch: { variant: "M", current_sub: 2 } },
+        { code: "M1–M5", kind: "branch", state: "current", branch: { variant: "M", current_sub: null } },
         hist,
-        { long: true },
       ),
       "сейчас",
     );
+    assert.equal(
+      ui.stepCaption(
+        { code: "M1–M5", kind: "branch", state: "current", branch: { variant: "M", current_sub: "" } },
+        hist,
+      ),
+      "сейчас",
+    );
+    assert.equal(ui.stepCaption({ ...branchCurrent, branch: { variant: "M", current_sub: "M3" } }, hist, { long: true }), "сейчас");
     assert.equal(
       ui.stepCaption({ code: "P2", kind: "main", state: "done", reached_at: t("2026-12-01T10:00:00.000Z") }, hist),
       "01.12",
