@@ -4490,20 +4490,25 @@
           "</p>"
         : "";
     var moreDetails = summary.details || [];
-    var showDetails =
-      summary.tone !== "mine" ? !claimNowMoreCollapsed : claimNowMoreExpanded;
-    var moreHtml = moreDetails.length
-      ? '<button type="button" class="ork-now__more ork-turn__more' +
-        (showDetails ? " ork-now__more--open" : "") +
+    function buildMoreDetailsHtml(details, expanded) {
+      if (!details.length) return "";
+      return (
+        '<button type="button" class="ork-now__more ork-turn__more' +
+        (expanded ? " ork-now__more--open" : "") +
         '" data-claim-now-more aria-expanded="' +
-        (showDetails ? "true" : "false") +
+        (expanded ? "true" : "false") +
         '"><span>Подробнее</span><span class="ork-now__more-chev" aria-hidden="true"></span></button>' +
         '<ul class="ork-now__details ork-turn__details' +
-        (showDetails ? "" : " clients-hidden") +
+        (expanded ? "" : " clients-hidden") +
         '">' +
-        moreDetails.map(function (l) { return "<li>" + esc(l) + "</li>"; }).join("") +
+        details.map(function (l) { return "<li>" + esc(l) + "</li>"; }).join("") +
         "</ul>"
-      : "";
+      );
+    }
+    var showDetailsAction =
+      summary.tone !== "mine" ? !claimNowMoreCollapsed : claimNowMoreExpanded;
+    var moreHtmlSummary = buildMoreDetailsHtml(moreDetails, claimNowMoreExpanded);
+    var moreHtmlAction = buildMoreDetailsHtml(moreDetails, showDetailsAction);
     var handoffHtml = renderHandoffSection(data, c, mine, pres);
     var hasHandoffCard =
       Boolean(handoffHtml) &&
@@ -4536,15 +4541,15 @@
       ? ""
       : (intakeMissingHtml
           ? intakeMissingHtml.replace("ork-now__intake-missing", "ork-sum__intake-missing ork-now__intake-missing")
-          : "") + moreHtml;
-    var innerHtml = mainBlock + actionsBlock + (inActionCard ? moreHtml : "");
+          : "") + moreHtmlSummary;
+    var innerHtml = mainBlock + actionsBlock + (inActionCard ? moreHtmlAction : "");
     if (isClaimK4DesktopLayout() && inActionCard) {
       innerHtml =
         '<div class="ork-k4-act__scroll">' +
         mainBlock +
         "</div>" +
         actionsBlock +
-        moreHtml;
+        moreHtmlAction;
     }
     return {
       mode: mode,
@@ -4738,28 +4743,8 @@
 
   function fitK4SummaryWhoNames(root) {
     if (!root || !isClaimK4DesktopLayout()) return;
-    var minPx = 14;
-    var maxPx = 17;
-    root.querySelectorAll(".ork-sum__who-val").forEach(function (el) {
-      el.style.fontSize = "";
-      el.style.whiteSpace = "nowrap";
-      el.style.overflow = "hidden";
-      el.style.textOverflow = "";
-      var size = maxPx;
-      el.style.fontSize = size + "px";
-      for (var guard = 0; guard < 24 && el.scrollWidth > el.clientWidth + 1 && size > minPx; guard += 1) {
-        size -= 0.5;
-        el.style.fontSize = size + "px";
-      }
-      if (el.scrollWidth > el.clientWidth + 1) {
-        el.style.whiteSpace = "normal";
-        el.style.overflowWrap = "break-word";
-        el.style.wordBreak = "normal";
-        el.style.overflow = "hidden";
-      } else {
-        el.style.textOverflow = "ellipsis";
-      }
-    });
+    var k4 = window.OrkClaimK4DesktopUi;
+    if (k4 && typeof k4.fitSummaryWhoNames === "function") k4.fitSummaryWhoNames(root);
   }
 
   function renderNeedYouBlockLegacy(data, c, mine) {
@@ -6293,6 +6278,8 @@
         if (list) list.classList.toggle("clients-hidden", !open);
         if (actCard) {
           claimNowMoreCollapsed = !open;
+        } else if (btn.closest(".ork-sum")) {
+          claimNowMoreExpanded = Boolean(open);
         } else {
           claimNowMoreExpanded = Boolean(open);
         }

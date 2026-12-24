@@ -321,7 +321,19 @@ describe("ORK claim card K3 screen", { concurrency: false }, () => {
     const chatJson = (await chatApi.json()) as { messages: unknown[] };
     assert.equal(chatApi.status, 200);
     const sub = await page.locator('[data-testid="ork-detail-chat"] .ork-detail-row__sub').innerText();
-    assert.match(sub, new RegExp(`сообщений: ${chatJson.messages.length}`));
+    const n = chatJson.messages.length;
+    const mod10 = n % 10;
+    const mod100 = n % 100;
+    const word =
+      mod100 >= 11 && mod100 <= 14
+        ? "сообщений"
+        : mod10 === 1
+          ? "сообщение"
+          : mod10 >= 2 && mod10 <= 4
+            ? "сообщения"
+            : "сообщений";
+    assert.match(sub, new RegExp(`В общем чате: ${n} ${word}`));
+    assert.match(sub, /последним писал человек/i);
     await page.close();
   });
 

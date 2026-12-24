@@ -266,6 +266,19 @@ describe("ORK claim card K5 polish", { concurrency: false }, () => {
     assert.equal(await page.locator("[data-claim-take-manual]:visible").count(), n, "take-manual visible count");
   }
 
+  async function assertSummaryWhoPhrase(width: number, claimId: string, pattern: RegExp) {
+    const page = await desktopPage(fx, adminCookie, width);
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimId}`, { waitUntil: "networkidle" });
+    await page.waitForSelector(".ork-sum__who-val", { timeout: 25_000 });
+    const who = page.locator(".ork-sum__who-val");
+    const text = await who.innerText();
+    assert.match(text, pattern);
+    const overflow = await who.evaluate((el) => getComputedStyle(el).textOverflow);
+    assert.notEqual(overflow, "ellipsis");
+    assert.doesNotMatch(text, /…/);
+    await page.close();
+  }
+
   for (const width of [1100, 1366] as const) {
     it(`2a @${width}: P1 intake missing — no action card, missing line and actions in summary`, async () => {
       const page = await desktopPage(fx, adminCookie, width);
@@ -357,6 +370,47 @@ describe("ORK claim card K5 polish", { concurrency: false }, () => {
     await page.close();
   });
 
+  for (const width of [1100, 1366, 1920] as const) {
+    it(`acceptance: summary who @${width}px — «Агент не отвечает» without ellipsis`, async () => {
+      await assertSummaryWhoPhrase(width, claimIdNoRight, /Агент не отвечает/);
+    });
+    it(`acceptance: summary who @${width}px — «Рекламация закрыта» without ellipsis`, async () => {
+      await assertSummaryWhoPhrase(width, claimIdClosed, /Рекламация закрыта/);
+    });
+  }
+
+  it("acceptance: summary who fits long surname without ellipsis", async () => {
+    const page = await desktopPage(fx, adminCookie, 1366);
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdNoRight}`, { waitUntil: "networkidle" });
+    await page.waitForSelector(".ork-sum__who-val", { timeout: 25_000 });
+    await page.evaluate(() => {
+      const el = document.querySelector(".ork-sum__who-val");
+      const root = document.getElementById("ork-claim");
+      if (!(el instanceof HTMLElement) || !root) return;
+      el.textContent = "Константинопольский";
+      const k4 = (window as unknown as { OrkClaimK4DesktopUi?: { fitSummaryWhoNames: (r: HTMLElement) => void } })
+        .OrkClaimK4DesktopUi;
+      k4?.fitSummaryWhoNames(root);
+    });
+    const who = page.locator(".ork-sum__who-val");
+    assert.equal(await who.innerText(), "Константинопольский");
+    const overflow = await who.evaluate((el) => getComputedStyle(el).textOverflow);
+    assert.notEqual(overflow, "ellipsis");
+    await page.close();
+  });
+
+  it("acceptance: summary «Подробнее» collapsed by default on desktop", async () => {
+    const page = await desktopPage(fx, adminCookie, 1366);
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdNoRight}`, { waitUntil: "networkidle" });
+    await page.waitForSelector('[data-testid="ork-sum"]', { timeout: 25_000 });
+    const more = page.locator('[data-testid="ork-sum"] [data-claim-now-more]');
+    if ((await more.count()) > 0) {
+      assert.equal(await more.getAttribute("aria-expanded"), "false");
+      assert.ok((await page.locator('[data-testid="ork-sum"] .ork-now__details.clients-hidden').count()) >= 1);
+    }
+    await page.close();
+  });
+
   it("9: desktop stage chat opens scrolled to latest messages", async () => {
     const page = await desktopPage(fx, adminCookie, 1100);
     await page.goto(`${fx.baseUrl}/ork/claims/${claimIdP1Missing}`, { waitUntil: "networkidle" });
@@ -395,8 +449,9 @@ describe("ORK claim card K5 polish", { concurrency: false }, () => {
     await page.goto(`${fx.baseUrl}/ork/claims/${claimIdP1Missing}`, { waitUntil: "networkidle" });
     await page.waitForSelector('[data-testid="ork-detail-chat"]', { timeout: 25_000 });
     const sub = await page.locator('[data-testid="ork-detail-chat"] .ork-dtile__sub').innerText();
-    assert.match(sub, /в общем чате/i);
-    assert.doesNotMatch(sub, /агент ответил.*9|9.*агент/i);
+    assert.match(sub, /В общем чате:/);
+    assert.match(sub, /сообщени/i);
+    assert.doesNotMatch(sub, /сообщ\./);
     await page.close();
   });
 

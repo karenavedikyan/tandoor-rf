@@ -9,6 +9,37 @@
     return "";
   }
 
+  function fitSummaryWhoNames(root) {
+    if (!root) return;
+    var minPx = 14;
+    var maxPx = 17;
+    root.querySelectorAll(".ork-sum__who-val").forEach(function (el) {
+      el.style.fontSize = maxPx + "px";
+      el.style.whiteSpace = "normal";
+      el.style.overflow = "visible";
+      el.style.textOverflow = "clip";
+      el.style.wordBreak = "normal";
+      el.style.overflowWrap = "break-word";
+
+      var text = (el.textContent || "").trim();
+      var singleToken = text.length > 0 && text.indexOf(" ") < 0;
+      if (!singleToken) return;
+
+      var size = maxPx;
+      el.style.whiteSpace = "nowrap";
+      el.style.overflowWrap = "normal";
+      for (var guard = 0; guard < 24 && el.scrollWidth > el.clientWidth + 1 && size > minPx; guard += 1) {
+        size -= 0.5;
+        el.style.fontSize = size + "px";
+      }
+      if (el.scrollWidth > el.clientWidth + 1) {
+        el.style.whiteSpace = "normal";
+        el.style.wordBreak = "break-word";
+        el.style.overflowWrap = "anywhere";
+      }
+    });
+  }
+
   function summaryStripeClass(tone) {
     if (tone === "mine") return "ork-sum--stripe-mine";
     if (tone === "wait") return "ork-sum--stripe-wait";
@@ -254,6 +285,7 @@
     renderDesktopStack: renderDesktopStack,
     summaryToneClass: summaryToneClass,
     dotState: dotState,
+    fitSummaryWhoNames: fitSummaryWhoNames,
   };
 
   global.OrkClaimK4DesktopUi = api;

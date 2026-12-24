@@ -8,14 +8,27 @@
     return { name: t.slice(0, i), subtitle: t.slice(i + 3) };
   }
 
+  function pluralChatMessages(n) {
+    var num = Number(n) || 0;
+    var mod10 = num % 10;
+    var mod100 = num % 100;
+    if (mod100 >= 11 && mod100 <= 14) return num + " сообщений";
+    if (mod10 === 1) return num + " сообщение";
+    if (mod10 >= 2 && mod10 <= 4) return num + " сообщения";
+    return num + " сообщений";
+  }
+
   function chatDetailSubtitle(chat) {
     chat = chat || {};
     var n = chat.count || 0;
     if (!n) return "В общем чате пока нет сообщений";
-    var parts = ["в общем чате: " + n + " сообщ."];
-    if (chat.last_author_kind === "agent") parts.push("последним писал агент");
-    else if (chat.last_author_kind === "human") parts.push("последним писал человек");
-    return parts.join(" · ");
+    var tail =
+      chat.last_author_kind === "agent"
+        ? "последним писал агент"
+        : chat.last_author_kind === "human"
+          ? "последним писал человек"
+          : "";
+    return "В общем чате: " + pluralChatMessages(n) + (tail ? " · " + tail : "");
   }
 
   function approvalsDetailSubtitle(approvals, hasApprovals) {
@@ -129,15 +142,6 @@
         attention: detailRowNeedsAttention("approvals", input),
       });
     }
-    if (!rows.some(function (r) { return r.id === "drafts"; })) {
-      rows.push({
-        id: "drafts",
-        title: "Черновики агентов",
-        subtitle: draftsDetailSubtitle(input.enriched_drafts),
-        attention: false,
-      });
-    }
-
     var metaTitle = sui.metaSummary(input.claim);
     var metaSplit = splitSectionTitle(metaTitle);
     rows.push({
@@ -194,6 +198,10 @@
     var claimId = opts.claimId || "";
     var list = rows || [];
     var count = list.length;
+    var perRow = count <= 7 ? count : Math.ceil(count / 2);
+    var row1 = list.slice(0, perRow);
+    var row2 = list.slice(perRow);
+
     function tileHtml(row) {
       var open = Boolean(openMap[row.id]);
       var subCls = row.attention ? " ork-dtile__sub--attention" : "";
@@ -263,11 +271,22 @@
         "</div></div>";
     });
 
+    function rowHtml(cells) {
+      return (
+        '<div class="ork-dtiles__row" style="--ork-dtiles-cols:' +
+        cells.length +
+        '">' +
+        cells.map(tileHtml).join("") +
+        "</div>"
+      );
+    }
+
     return (
       '<section class="ork-claim-card ork-dtiles" data-testid="ork-details">' +
       '<h2 class="ork-details__heading">Подробности</h2>' +
-      '<div class="ork-dtiles__bar">' +
-      list.map(tileHtml).join("") +
+      '<div class="ork-dtiles__grid">' +
+      rowHtml(row1) +
+      (row2.length ? rowHtml(row2) : "") +
       "</div>" +
       panels +
       "</section>"
@@ -346,6 +365,7 @@
     renderDetailsCard: renderDetailsCard,
     renderDetailsTilesCard: renderDetailsTilesCard,
     detailTileGlyphClass: detailTileGlyphClass,
+    pluralChatMessages: pluralChatMessages,
   };
 
   global.OrkClaimDetailsUi = api;
