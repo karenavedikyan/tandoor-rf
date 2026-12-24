@@ -38,6 +38,16 @@
     return shell.escapeHtml(v === null || v === undefined ? "" : String(v));
   }
 
+  /** HTML escape for read-only claim-card text; keeps surname + initials on one line. */
+  function escDisp(v) {
+    var s = v === null || v === undefined ? "" : String(v);
+    var pn = window.OrkPersonNameDisplay;
+    if (pn && typeof pn.gluePersonNamesInDisplayText === "function") {
+      s = pn.gluePersonNamesInDisplayText(s);
+    }
+    return esc(s);
+  }
+
   function orkActBtnInner(icon, label) {
     var ico = icon
       ? '<span class="ork-act-btn-ico ork-act-btn-ico--' + icon + '" aria-hidden="true"></span>'
@@ -3376,7 +3386,7 @@
       .map(function (r) {
         return (
           '<div class="ork-stage-who__row"><div class="ork-stage-who__main"><span class="ork-stage-who__name">' +
-          esc(r.name) +
+          escDisp(r.name) +
           '</span><span class="ork-stage-who__role">' +
           esc(r.role) +
           '</span><span class="ork-stage-who__what">' +
@@ -4284,19 +4294,19 @@
       '"><span class="' +
       iconCls +
       '" aria-hidden="true"></span><span>' +
-      esc(pres.headline || summary.who || "") +
+      escDisp(pres.headline || summary.who || "") +
       "</span></h2>";
     var whatHtml = summary.what
-      ? '<p class="ork-turn__what ork-now__what" data-testid="ork-turn-what">' + esc(summary.what) + "</p>"
+      ? '<p class="ork-turn__what ork-now__what" data-testid="ork-turn-what">' + escDisp(summary.what) + "</p>"
       : "";
     var notesHtml = (summary.notes || [])
       .map(function (n) {
-        return '<p class="ork-turn__note ork-now__note">' + esc(n) + "</p>";
+        return '<p class="ork-turn__note ork-now__note">' + escDisp(n) + "</p>";
       })
       .join("");
     var nextHtml =
       summary.next && pres.state !== "closed"
-        ? '<p class="ork-turn__next" data-testid="ork-turn-next">→ Дальше: ' + esc(summary.next) + "</p>"
+        ? '<p class="ork-turn__next" data-testid="ork-turn-next">→ Дальше: ' + escDisp(summary.next) + "</p>"
         : "";
 
     var aq = data.agent_question;
@@ -4388,7 +4398,7 @@
         '<ul class="ork-now__details ork-turn__details' +
         (showDetails ? "" : " clients-hidden") +
         '">' +
-        moreDetails.map(function (l) { return "<li>" + esc(l) + "</li>"; }).join("") +
+        moreDetails.map(function (l) { return "<li>" + escDisp(l) + "</li>"; }).join("") +
         "</ul>"
       : "";
 
@@ -4501,7 +4511,7 @@
         '<ul class="ork-now__details ork-turn__details' +
         (expanded ? "" : " clients-hidden") +
         '">' +
-        details.map(function (l) { return "<li>" + esc(l) + "</li>"; }).join("") +
+        details.map(function (l) { return "<li>" + escDisp(l) + "</li>"; }).join("") +
         "</ul>"
       );
     }
@@ -4609,7 +4619,7 @@
           '<h3 class="ork-sc-heading">Чат по этапу</h3>' +
           '<a class="pc-link ork-sc-full" href="/ork/chats?claim=' + esc(c.id) + '">Весь чат</a></div>' +
           scUi.renderStageChatList(bucket, {
-            esc: esc,
+            esc: escDisp,
             formatStamp: function (iso) {
               return fmtTimeShort(iso) || "";
             },
@@ -4687,7 +4697,7 @@
     } else if (parts.mode === "none" && parts.hasQuote && parts.bodyMain) {
       inlineQuoteHtml = '<div class="ork-sum__quote ork-sum__quote--clamp">' + parts.bodyMain + "</div>";
     }
-    var summaryHtml = k4.renderSummaryBar(summary, esc, {
+    var summaryHtml = k4.renderSummaryBar(summary, escDisp, {
       inlineActionHtml: inlineActionHtml,
       inlineQuoteHtml: inlineQuoteHtml,
       inlineTailHtml: parts.summaryTailHtml || "",
@@ -7441,7 +7451,7 @@
         chatPart = '<p class="ork-muted">Загружаем переписку…</p>';
       } else {
         chatPart = scUi.renderStageChatList(bucket, {
-          esc: esc,
+          esc: escDisp,
           formatStamp: function (iso) {
             return fmtTimeShort(iso) || "";
           },
@@ -7550,7 +7560,7 @@
         claimClosed: Boolean(c.closed_at),
         approvals: data.approvals || [],
       },
-      esc,
+      escDisp,
     );
   }
 
@@ -7584,9 +7594,9 @@
       panels[row.id] = renderClaimSectionInner(row.id, data, c, mine, row.id === "timeline" ? agentWorkHtml : "");
     });
     if (isClaimK4DesktopLayout() && dui.renderDetailsTilesCard) {
-      return dui.renderDetailsTilesCard(rows, esc, { openMap: claimDetailOpen, claimId: c.id, panelHtml: panels });
+      return dui.renderDetailsTilesCard(rows, escDisp, { openMap: claimDetailOpen, claimId: c.id, panelHtml: panels });
     }
-    return dui.renderDetailsCard(rows, esc, { openMap: claimDetailOpen, claimId: c.id, panelHtml: panels });
+    return dui.renderDetailsCard(rows, escDisp, { openMap: claimDetailOpen, claimId: c.id, panelHtml: panels });
   }
 
   function renderClaimSectionsBody(data, c, mine) {
