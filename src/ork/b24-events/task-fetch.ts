@@ -23,6 +23,8 @@ export type FetchedB24Task = {
   taskId: number;
   title: string;
   responsibleId: number | null;
+  accompliceIds: number[];
+  auditorIds: number[];
   createdAt: string | null;
   b24Url: string | null;
   description: string;
@@ -47,6 +49,19 @@ function parseResponsible(record: Record<string, unknown>): number | null {
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
+function parseUserIdList(record: Record<string, unknown>, keys: string[]): number[] {
+  const raw = readField(record, keys);
+  if (!raw || typeof raw !== "object") return [];
+  return Object.values(raw as Record<string, unknown>)
+    .map((v) => Number(String(v).trim()))
+    .filter((n) => Number.isSafeInteger(n) && n > 0);
+}
+
+/** Coordinator takes part in the task: responsible, co-executor or observer (task author does not count). */
+export function isCoordinatorInTask(task: FetchedB24Task, coordId: number): boolean {
+  return task.responsibleId === coordId || task.accompliceIds.includes(coordId) || task.auditorIds.includes(coordId);
+}
+
 function descriptionFromRecord(record: Record<string, unknown>): string {
   const descRaw = readField(record, ["description", "DESCRIPTION"]);
   return typeof descRaw === "string" ? descRaw : String(descRaw ?? "");
@@ -68,6 +83,8 @@ function buildTaskFromRecord(taskId: number, record: Record<string, unknown>): F
     taskId,
     title,
     responsibleId,
+    accompliceIds: parseUserIdList(record, ["accomplices", "ACCOMPLICES"]),
+    auditorIds: parseUserIdList(record, ["auditors", "AUDITORS"]),
     createdAt,
     b24Url,
     description: descriptionFromRecord(record),
@@ -150,7 +167,7 @@ export async function fetchB24Task(
 
   const res = await b24Call("tasks.task.get", {
     taskId,
-    select: ["ID", "TITLE", "RESPONSIBLE_ID", "CREATED_DATE", "DESCRIPTION", "CREATED_BY", "UF_CRM_TASK", "UF_TASK_WEBDAV_FILES"],
+    select: ["ID", "TITLE", "RESPONSIBLE_ID", "ACCOMPLICES", "AUDITORS", "CREATED_DATE", "DESCRIPTION", "CREATED_BY", "UF_CRM_TASK", "UF_TASK_WEBDAV_FILES"],
   });
   if (!res.ok) {
     await reportTaskGetFailure(db, taskId, claimId, res.code, failureMode);
@@ -164,7 +181,7 @@ export async function fetchB24Task(
 
   const base = buildTaskFromRecord(taskId, record);
   const coordId = opts?.intakeCoordinatorId;
-  if (coordId !== undefined && base.responsibleId !== coordId) {
+  if (coordId !== undefined && !isCoordinatorInTask(base, coordId)) {
     return base;
   }
 

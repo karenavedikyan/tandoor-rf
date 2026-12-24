@@ -5,7 +5,7 @@ import { toMskIso } from "../format";
 import { writeOrkAudit } from "../audit";
 import type { ParsedB24Webhook } from "./parse";
 import { buildDedupKey } from "./parse";
-import { fetchB24Task } from "./task-fetch";
+import { fetchB24Task, isCoordinatorInTask } from "./task-fetch";
 import { fetchB24TaskComment } from "./comments";
 import type { FetchedB24Task } from "./task-fetch";
 import { loadIntakeCoordinatorB24UserId, isOrkAgentB24User } from "../agents-b24-catalog";
@@ -26,6 +26,13 @@ export async function tryClaimInboundDedup(pool: Pool, parsed: ParsedB24Webhook)
   return Boolean(ins.rows[0]);
 }
 
+/** Claims the owner deleted for good on 24.12.2026: never create them again from Bitrix events. */
+const PURGED_B24_TASK_IDS: ReadonlySet<number> = new Set([
+  1057481, 1057967, 1057975, 1058015, 1058027, 1058029, 1058047, 1058053, 1058095, 1058097, 1058105, 1058107,
+  1058109, 1058111, 1058157, 1058187, 1058191, 1058243, 1058259, 1058291, 1058305, 1058385, 1058571, 1058999,
+  1059001,
+]);
+
 async function claimExistsForB24Task(pool: Pool, taskId: number): Promise<boolean> {
   const existing = await pool.query(`SELECT 1 FROM ork_claims WHERE b24_task_id = $1 LIMIT 1`, [taskId]);
   return (existing.rowCount ?? 0) > 0;
@@ -35,7 +42,7 @@ async function tryCreateCoordinatorClaim(
   pool: Pool,
   taskId: number,
   task: FetchedB24Task,
-  via: "coordinator_responsible",
+  via: "coordinator_in_task",
 ): Promise<AutoClaimFromB24Result | null> {
   const result = await createAutoClaimFromB24Task(pool, taskId, task);
   if (result?.outboxId) deliverSoon(pool, result.outboxId);
@@ -51,6 +58,7 @@ async function tryCreateCoordinatorClaim(
 }
 
 export async function processB24TaskAdded(pool: Pool, taskId: number): Promise<void> {
+  if (PURGED_B24_TASK_IDS.has(taskId)) return;
   if (await claimExistsForB24Task(pool, taskId)) return;
 
   const coordId = await loadIntakeCoordinatorB24UserId(pool);
@@ -59,7 +67,7 @@ export async function processB24TaskAdded(pool: Pool, taskId: number): Promise<v
   const task = await fetchB24Task(pool, taskId, null, { intakeCoordinatorId: coordId });
   if (!task) return;
 
-  if (task.responsibleId !== coordId) return;
+  if (!isCoordinatorInTask(task, coordId)) return;
 
   const dedupParsed: ParsedB24Webhook = {
     kind: "ONTASKADD",
@@ -74,10 +82,11 @@ export async function processB24TaskAdded(pool: Pool, taskId: number): Promise<v
 
   if (await claimExistsForB24Task(pool, taskId)) return;
 
-  await tryCreateCoordinatorClaim(pool, taskId, task, "coordinator_responsible");
+  await tryCreateCoordinatorClaim(pool, taskId, task, "coordinator_in_task");
 }
 
 export async function processB24TaskUpdated(pool: Pool, taskId: number): Promise<void> {
+  if (PURGED_B24_TASK_IDS.has(taskId)) return;
   if (await claimExistsForB24Task(pool, taskId)) return;
 
   const coordId = await loadIntakeCoordinatorB24UserId(pool);
@@ -91,11 +100,11 @@ export async function processB24TaskUpdated(pool: Pool, taskId: number): Promise
   });
   if (!task) return;
 
-  if (task.responsibleId !== coordId) return;
+  if (!isCoordinatorInTask(task, coordId)) return;
 
   if (await claimExistsForB24Task(pool, taskId)) return;
 
-  await tryCreateCoordinatorClaim(pool, taskId, task, "coordinator_responsible");
+  await tryCreateCoordinatorClaim(pool, taskId, task, "coordinator_in_task");
 }
 
 export type AutoClaimFromB24Result = { claimId: string; outboxId: number | null };
