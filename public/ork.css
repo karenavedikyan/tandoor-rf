@@ -112,9 +112,24 @@
   margin-left: 3px; vertical-align: middle; flex-shrink: 0;
 }
 .ork-stage-scale__appr-dot {
-  width: 15px; height: 15px; border-radius: 50%; font-size: 9px; line-height: 15px; text-align: center;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 15px; height: 15px; border-radius: 50%; font-size: 9px; line-height: 1;
   font-weight: 700;
 }
+.ork-stage-scale__appr-mark {
+  display: block; width: 9px; height: 9px; background-color: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 12l4 4L19 6' fill='none' stroke='black' stroke-width='3'/%3E%3C/svg%3E") center / contain no-repeat;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 12l4 4L19 6' fill='none' stroke='black' stroke-width='3'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.ork-stage-scale__appr-mark--pending {
+  width: 7px; height: 7px; border-radius: 50%; background: currentColor; mask: none; -webkit-mask: none;
+}
+.ork-stage-scale__appr-mark--no {
+  width: 8px; height: 8px; mask: none; -webkit-mask: none; background: transparent;
+  border-left: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg) translateY(-1px);
+}
+.ork-hstage__label .ork-stage-scale__appr { margin-left: 4px; vertical-align: -2px; }
+.ork-vstage__title .ork-stage-scale__appr { margin-left: 6px; vertical-align: middle; }
 .ork-stage-scale__appr--pending .ork-stage-scale__appr-dot {
   background: #fef3c7; color: #b45309; border: 1px solid #fcd34d;
 }
@@ -2363,8 +2378,15 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
 .ork-now__edit { width: 100%; margin-top: 8px; font-size: 14px; }
 .ork-now__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .ork-aq { display: grid; gap: 8px; margin-top: 10px; max-width: 680px; }
-.ork-aq__opt { display: flex; align-items: flex-start; gap: 10px; min-height: 44px; padding: 8px 10px; border: 1px solid var(--rf-border); border-radius: 10px; cursor: pointer; background: var(--rf-surface); }
-.ork-aq__opt--on { border-color: var(--rf-primary); box-shadow: 0 0 0 1px var(--rf-primary); }
+.ork-aq__opts {
+  border: 1px solid var(--rf-border); border-radius: 10px; overflow: hidden; background: var(--rf-surface);
+}
+.ork-aq__opts .ork-aq__opt {
+  display: flex; align-items: flex-start; gap: 10px; min-height: 44px; padding: 8px 12px;
+  border: 0; border-radius: 0; border-bottom: 1px solid var(--rf-border); cursor: pointer; background: var(--rf-surface);
+}
+.ork-aq__opts .ork-aq__opt:last-child { border-bottom: 0; }
+.ork-aq__opt--on { background: color-mix(in srgb, var(--rf-primary-hover, #507f22) 6%, var(--rf-surface)); box-shadow: inset 3px 0 0 var(--rf-primary-hover, #507f22); }
 .ork-aq__radio { width: 20px; height: 20px; flex: 0 0 20px; margin: 2px 0 0; accent-color: var(--rf-primary); }
 .ork-aq__opt-body { flex: 1; min-width: 0; font-size: 15px; line-height: 1.45; }
 .ork-aq__opt-text { white-space: pre-wrap; overflow-wrap: anywhere; display: block; }
@@ -2812,13 +2834,18 @@ body.ork-claims-fs .ork-cl-fs-scroll .ork-cl-table--wide thead .ork-th--pin {
   .ork-k4-stage-more { padding: 14px 16px; }
   .ork-k4-stage-more__head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
   .ork-k4-stage-more__title { margin: 0; font-size: 15px; font-weight: 650; }
-  .ork-dtiles__grid { display: flex; flex-direction: column; gap: 10px; }
-  .ork-dtiles__row { display: grid; grid-template-columns: repeat(var(--ork-dtiles-cols, 7), minmax(0, 1fr)); gap: 10px; }
+  .ork-dtiles__bar {
+    display: flex; flex-wrap: wrap; align-items: stretch; border: 1px solid var(--rf-border); border-radius: 12px;
+    background: var(--rf-surface); overflow: hidden;
+  }
   .ork-dtile {
     display: flex; flex-direction: column; align-items: stretch; gap: 8px; min-height: 108px; padding: 10px 10px 12px;
-    border: 1px solid var(--rf-border); border-radius: 12px; background: var(--rf-surface); text-align: left; font: inherit;
-    color: inherit; cursor: pointer; text-decoration: none; width: 100%; box-sizing: border-box; min-width: 0;
+    border: 0; border-radius: 0; border-right: 1px solid var(--rf-border); border-bottom: 1px solid var(--rf-border);
+    background: var(--rf-surface); text-align: left; font: inherit;
+    color: inherit; cursor: pointer; text-decoration: none; box-sizing: border-box; min-width: 0;
+    flex: 1 1 calc(100% / 7); max-width: 100%;
   }
+  .ork-dtile:focus-visible { outline: 2px solid var(--green, #507f22); outline-offset: -2px; z-index: 1; }
   .ork-dtile--open { border-color: var(--rf-primary-hover, #507f22); background: color-mix(in srgb, var(--rf-primary-hover, #507f22) 6%, var(--rf-surface)); }
   .ork-dtile__top {
     display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; width: 100%; min-height: 28px;

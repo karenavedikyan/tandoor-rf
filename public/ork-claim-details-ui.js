@@ -11,9 +11,29 @@
   function chatDetailSubtitle(chat) {
     chat = chat || {};
     var n = chat.count || 0;
-    var parts = ["сообщений: " + n];
-    if (n && chat.last_author_kind === "agent") parts.push("агент ответил");
+    if (!n) return "В общем чате пока нет сообщений";
+    var parts = ["в общем чате: " + n + " сообщ."];
+    if (chat.last_author_kind === "agent") parts.push("последним писал агент");
+    else if (chat.last_author_kind === "human") parts.push("последним писал человек");
     return parts.join(" · ");
+  }
+
+  function approvalsDetailSubtitle(approvals, hasApprovals) {
+    var list = approvals || [];
+    if (!list.length) return hasApprovals ? "пока не было" : "";
+    var sui = global.OrkClaimSectionsUi;
+    var full = sui ? sui.approvalsSummary(list) : "Согласования";
+    return full.replace(/^Согласования · /, "") || "пока не было";
+  }
+
+  function documentsDetailSubtitle(mediaCount) {
+    var n = mediaCount || 0;
+    return n ? "файлов: " + n : "пока не было";
+  }
+
+  function draftsDetailSubtitle(drafts) {
+    var list = drafts || [];
+    return list.length ? "черновиков: " + list.length : "пока не было";
   }
 
   function detailRowNeedsAttention(id, input) {
@@ -62,11 +82,28 @@
         return;
       }
       if (sec.id === "documents") {
-        var parts = splitSectionTitle(title);
         rows.push({
           id: "documents",
-          title: parts.name || "Документы",
-          subtitle: parts.subtitle || (input.mediaCount ? "файлов: " + input.mediaCount : ""),
+          title: "Документы",
+          subtitle: documentsDetailSubtitle(input.mediaCount),
+          attention: attention,
+        });
+        return;
+      }
+      if (sec.id === "drafts") {
+        rows.push({
+          id: "drafts",
+          title: "Черновики агентов",
+          subtitle: draftsDetailSubtitle(input.enriched_drafts),
+          attention: attention,
+        });
+        return;
+      }
+      if (sec.id === "approvals") {
+        rows.push({
+          id: "approvals",
+          title: "Согласования",
+          subtitle: approvalsDetailSubtitle(input.approvals, input.hasApprovals),
           attention: attention,
         });
         return;
@@ -88,8 +125,16 @@
       rows.push({
         id: "approvals",
         title: "Согласования",
-        subtitle: sui.approvalsSummary(input.approvals).replace(/^Согласования · /, ""),
+        subtitle: approvalsDetailSubtitle(input.approvals, input.hasApprovals),
         attention: detailRowNeedsAttention("approvals", input),
+      });
+    }
+    if (!rows.some(function (r) { return r.id === "drafts"; })) {
+      rows.push({
+        id: "drafts",
+        title: "Черновики агентов",
+        subtitle: draftsDetailSubtitle(input.enriched_drafts),
+        attention: false,
       });
     }
 
@@ -149,10 +194,6 @@
     var claimId = opts.claimId || "";
     var list = rows || [];
     var count = list.length;
-    var perRow = count <= 7 ? count : Math.ceil(count / 2);
-    var row1 = list.slice(0, perRow);
-    var row2 = list.length > 7 ? list.slice(perRow) : [];
-
     function tileHtml(row) {
       var open = Boolean(openMap[row.id]);
       var subCls = row.attention ? " ork-dtile__sub--attention" : "";
@@ -203,16 +244,6 @@
       );
     }
 
-    function rowHtml(cells) {
-      return (
-        '<div class="ork-dtiles__row" style="--ork-dtiles-cols:' +
-        cells.length +
-        '">' +
-        cells.map(tileHtml).join("") +
-        "</div>"
-      );
-    }
-
     var panels = "";
     list.forEach(function (row) {
       if (row.link) return;
@@ -235,9 +266,8 @@
     return (
       '<section class="ork-claim-card ork-dtiles" data-testid="ork-details">' +
       '<h2 class="ork-details__heading">Подробности</h2>' +
-      '<div class="ork-dtiles__grid">' +
-      rowHtml(row1) +
-      (row2.length ? rowHtml(row2) : "") +
+      '<div class="ork-dtiles__bar">' +
+      list.map(tileHtml).join("") +
       "</div>" +
       panels +
       "</section>"

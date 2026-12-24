@@ -357,6 +357,49 @@ describe("ORK claim card K5 polish", { concurrency: false }, () => {
     await page.close();
   });
 
+  it("9: desktop stage chat opens scrolled to latest messages", async () => {
+    const page = await desktopPage(fx, adminCookie, 1100);
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdP1Missing}`, { waitUntil: "networkidle" });
+    await page.waitForSelector(".ork-k4-stage-card .ork-sc-list-wrap", { timeout: 25_000 });
+    const scroll = await page.evaluate(() => {
+      const w = document.querySelector(".ork-k4-stage-card .ork-sc-list-wrap");
+      if (!w) return null;
+      const max = w.scrollHeight - w.clientHeight;
+      return { top: w.scrollTop, max };
+    });
+    assert.ok(scroll && scroll.max > 20, "expected scrollable stage chat");
+    assert.ok(scroll.max - scroll.top < 4, `wanted bottom, top=${scroll.top} max=${scroll.max}`);
+    await page.close();
+  });
+
+  it("9: user scroll-up is kept after toggling a detail panel", async () => {
+    const page = await desktopPage(fx, adminCookie, 1366);
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdP1Missing}`, { waitUntil: "networkidle" });
+    await page.waitForSelector(".ork-k4-stage-card .ork-sc-list-wrap", { timeout: 25_000 });
+    await page.evaluate(() => {
+      const w = document.querySelector(".ork-k4-stage-card .ork-sc-list-wrap");
+      if (w) {
+        w.scrollTop = 0;
+        w.dispatchEvent(new Event("scroll"));
+      }
+    });
+    await page.locator('[data-testid="ork-detail-intake"]').click();
+    await page.waitForTimeout(200);
+    const top = await page.evaluate(() => document.querySelector(".ork-k4-stage-card .ork-sc-list-wrap")?.scrollTop ?? -1);
+    assert.ok(top >= 0 && top < 8, `scroll should stay near top, got ${top}`);
+    await page.close();
+  });
+
+  it("10: chat detail tile describes general chat, not stage journal", async () => {
+    const page = await desktopPage(fx, adminCookie, 1366);
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdP1Missing}`, { waitUntil: "networkidle" });
+    await page.waitForSelector('[data-testid="ork-detail-chat"]', { timeout: 25_000 });
+    const sub = await page.locator('[data-testid="ork-detail-chat"] .ork-dtile__sub').innerText();
+    assert.match(sub, /в общем чате/i);
+    assert.doesNotMatch(sub, /агент ответил.*9|9.*агент/i);
+    await page.close();
+  });
+
   it("7: primary action buttons use linear SVG icons, not checkmark chars", async () => {
     const page = await desktopPage(fx, adminCookie, 1366);
     await page.goto(`${fx.baseUrl}/ork/claims/${claimIdP1Question}`, { waitUntil: "networkidle" });

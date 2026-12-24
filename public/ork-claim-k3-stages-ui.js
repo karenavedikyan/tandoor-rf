@@ -65,6 +65,7 @@
     var scUi = global.OrkClaimStageChatUi;
     var stageUi = global.OrkClaimStageUi;
     var nowUi = global.OrkClaimNowUi;
+    var approvals = ctx.approvals || [];
     if (!scale.length) return "";
 
     var openCode = ctx.openStepCode || "";
@@ -93,6 +94,18 @@
         } else if (step.kind === "branch" && state === "pending") {
           sub = "если понадобится";
         }
+        var apprHtml = "";
+        if (stageUi && state === "done") {
+          var stageCodes = stageUi.stageCodesForScaleStep(step);
+          var apprBadge = stageUi.approvalBadgeState(approvals, stageCodes);
+          if (apprBadge === "approved") {
+            apprHtml = stageUi.approvalIconHtml(apprBadge, esc);
+            if (!sub) sub = "Согласовано";
+            else if (sub.indexOf("Согласовано") < 0) sub = sub + " · Согласовано";
+          }
+        }
+        var subHtml = "";
+        if (sub) subHtml = '<span class="ork-vstage__sub">' + (state === "current" ? sub : esc(sub)) + "</span>";
         var bodyId = "ork-stage-body-" + code;
         var body = open ? (ctx.stepBodyHtml && ctx.stepBodyHtml[code] ? ctx.stepBodyHtml[code] : "") : "";
         return (
@@ -115,10 +128,9 @@
           '<span class="ork-vstage__main">' +
           '<span class="ork-vstage__title">' +
           esc(title) +
+          apprHtml +
           "</span>" +
-          (sub
-            ? '<span class="ork-vstage__sub">' + (state === "current" ? sub : esc(sub)) + "</span>"
-            : "") +
+          subHtml +
           "</span>" +
           (caption ? '<span class="ork-vstage__cap">' + esc(caption) + "</span>" : "") +
           '<span class="ork-vstage__chev" aria-hidden="true"></span></button>' +

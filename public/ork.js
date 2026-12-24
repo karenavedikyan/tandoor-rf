@@ -2613,6 +2613,7 @@
   var claimStagePanelOpen = null;
   var claimStagePanelInitedFor = null;
   var claimStagePanelUserTouched = false;
+  var claimStageChatScrollPinned = true;
   var claimStageChatFocusPending = false;
   var claimStagePanelTextExpanded = {};
   var claimStageNavMap = {};
@@ -3833,7 +3834,9 @@
     var err = claimAqUi.error ? '<p class="ork-aq__error" role="alert">' + esc(claimAqUi.error) + "</p>" : "";
     return (
       '<div class="ork-aq">' +
+      '<div class="ork-aq__opts" role="radiogroup" aria-label="Варианты ответа">' +
       rows +
+      "</div>" +
       ownBlock +
       remember +
       clientNote +
@@ -3948,7 +3951,7 @@
     }
     if (pres.state === "wait_agent_question") {
       var remindBtn = aq.can_remind
-        ? '<button type="button" class="workspace-button workspace-button--secondary" data-aq-remind' +
+        ? '<button type="button" class="workspace-button workspace-button--primary" data-aq-remind' +
           (claimAqUi.remindDone ? " disabled" : "") +
           ">" +
           (claimAqUi.remindDone ? "Напоминание отправлено" : orkActBtnInner("bell", "Напомнить")) +
@@ -4690,6 +4693,7 @@
         openStepCode: selectedCode,
         history: data.stage_history,
         claimClosed: Boolean(c.closed_at),
+        approvals: data.approvals || [],
       },
       esc,
     );
@@ -4704,12 +4708,32 @@
     return k4.renderDesktopStack({ summaryHtml: summaryHtml, stagesHtml: stagesHtml, cardsHtml: cardsHtml, stageMoreHtml: stageMoreHtml, detailsHtml: detailsHtml }, esc);
   }
 
-  function scrollK4StageChatToEnd(root) {
+  function k4StageChatWrap(root) {
+    if (!root) return null;
+    return root.querySelector(".ork-k4-stage-card .ork-sc-list-wrap");
+  }
+
+  function scrollK4StageChatToEnd(root, opts) {
+    opts = opts || {};
     if (!root || !isClaimK4DesktopLayout()) return;
-    var list = root.querySelector(".ork-k4-stage-card .ork-sc-list");
-    if (list && "scrollTop" in list) {
-      list.scrollTop = list.scrollHeight;
-    }
+    if (!opts.force && !claimStageChatScrollPinned) return;
+    var wrap = k4StageChatWrap(root);
+    if (!wrap) return;
+    wrap.scrollTop = wrap.scrollHeight;
+  }
+
+  function bindK4StageChatScroll(root) {
+    var wrap = k4StageChatWrap(root);
+    if (!wrap || wrap.getAttribute("data-k4-scroll-bound") === "1") return;
+    wrap.setAttribute("data-k4-scroll-bound", "1");
+    wrap.addEventListener(
+      "scroll",
+      function () {
+        var atBottom = wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight < 48;
+        claimStageChatScrollPinned = atBottom;
+      },
+      { passive: true },
+    );
   }
 
   function fitK4SummaryWhoNames(root) {
@@ -5600,7 +5624,9 @@
       syncChatSummaryFromMessages(data);
       var dui = window.OrkClaimDetailsUi;
       if (!dui) return;
-      var row = root.querySelector('[data-testid="ork-detail-chat"] .ork-detail-row__sub');
+      var row = root.querySelector(
+        '[data-testid="ork-detail-chat"] .ork-dtile__sub, [data-testid="ork-detail-chat"] .ork-detail-row__sub',
+      );
       if (row) row.textContent = dui.chatDetailSubtitle(data.chat);
     }
     function sendStageChatMessage() {
@@ -5631,6 +5657,7 @@
       chatInput.value = "";
       if (claimUiDraftState.stageChatDrafts) claimUiDraftState.stageChatDrafts[stepCode] = "";
       persistChatCache();
+      claimStageChatScrollPinned = true;
       claimStageChatFocusPending = true;
       renderClaim(data);
       request("/api/ork/claims/" + encodeURIComponent(c.id) + "/chat", { method: "POST", body: { text: text } })
@@ -7534,6 +7561,7 @@
         summary: summary,
         stepBodyHtml: bodies,
         claimClosed: Boolean(c.closed_at),
+        approvals: data.approvals || [],
       },
       esc,
     );
@@ -7696,6 +7724,7 @@
       claimDetailOpen = {};
       claimStageChatShowAll = {};
       claimStageChatMsgExpanded = {};
+      claimStageChatScrollPinned = true;
       claimStageMoreOpen = {};
       claimChatLoadFailed = false;
       claimHandoffUi = window.OrkClaimHandoffUi ? window.OrkClaimHandoffUi.initialState() : { step: "idle" };
@@ -7794,6 +7823,7 @@
       });
     }
     restoreStageChatFocusFromSnap(uiSnap);
+    bindK4StageChatScroll(root);
     requestAnimationFrame(function () {
       scrollK4StageChatToEnd(root);
     });

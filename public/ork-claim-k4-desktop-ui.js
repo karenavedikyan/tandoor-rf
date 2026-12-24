@@ -99,6 +99,7 @@
     if (!scale.length) return "";
     var k3 = global.OrkClaimK3StagesUi;
     var scUi = global.OrkClaimStageChatUi;
+    var stUi = global.OrkClaimStageUi;
     var openCode = ctx.openStepCode || "";
     var steps = scale
       .map(function (step) {
@@ -106,6 +107,12 @@
         var state = dotState(step);
         var pressed = openCode === code;
         var title = k3 ? k3.stepTitleShort(step, global.OrkClaimNowUi) : step.title || code;
+        var apprHtml = "";
+        if (stUi && state === "done") {
+          var codes = stUi.stageCodesForScaleStep(step);
+          var badge = stUi.approvalBadgeState(ctx.approvals || [], codes);
+          if (badge === "approved") apprHtml = stUi.approvalIconHtml(badge, esc);
+        }
         var caption = "";
         if (state === "current" && !ctx.claimClosed) caption = "сейчас";
         else if (state === "done" && scUi) caption = scUi.stepCaption(step, ctx.history || [], { long: false });
@@ -128,6 +135,7 @@
           '" aria-hidden="true"></span>' +
           '<span class="ork-hstage__label">' +
           esc(title) +
+          apprHtml +
           "</span>" +
           (caption ? '<span class="ork-hstage__cap">' + esc(caption) + "</span>" : "") +
           "</button>"
