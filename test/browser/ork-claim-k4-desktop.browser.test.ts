@@ -110,6 +110,26 @@ describe("ORK claim card K4 desktop", { concurrency: false }, () => {
     );
     await pool.query(`UPDATE users SET b24_user_id = 501202 WHERE id = $1::uuid`, [addr.id]);
     const headers = { Authorization: `Bearer ${AGENT_KEY}`, "Content-Type": "application/json" };
+    const taskShot = 1096400;
+    const putShot = await fetch(`${fx.baseUrl}/api/ork/v1/claims/${taskShot}`, { method: "PUT", headers, body: JSON.stringify(claimBody(taskShot)) });
+    assert.ok(putShot.status === 200 || putShot.status === 201, await putShot.text());
+    await fetch(`${fx.baseUrl}/api/ork/v1/questions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        claim_b24_task_id: taskShot,
+        stage: "P4",
+        kind: "decision",
+        question: "Клиент просит компенсацию за простой 4 часа. Нормы компенсации за простой в базе нет. Как поступить?",
+        options: [
+          { key: "o1", label: "Предложить новую дату" },
+          { key: "o2", label: "Передать эксперту" },
+        ],
+        addressee_b24_id: 501202,
+      }),
+    });
+    claimIdShot2a = (await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id=$1`, [taskShot])).rows[0]!.id;
+
     const task = 1096401;
     const put1 = await fetch(`${fx.baseUrl}/api/ork/v1/claims/${task}`, { method: "PUT", headers, body: JSON.stringify(claimBody(task)) });
     assert.ok(put1.status === 200 || put1.status === 201, await put1.text());
@@ -368,7 +388,7 @@ describe("ORK claim card K4 desktop", { concurrency: false }, () => {
 
   it("screenshots 2a–2d and widths", async () => {
     const shots: Array<{ id: string; claimId: string; cookie: string }> = [
-      { id: "2a", claimId: claimIdAddr, cookie: addrCookie },
+      { id: "2a", claimId: claimIdShot2a, cookie: addrCookie },
       { id: "2b", claimId: claimIdOther, cookie: adminCookie },
       { id: "2c", claimId: claimIdExpert, cookie: adminCookie },
       { id: "2d", claimId: claimIdClosed, cookie: adminCookie },
@@ -386,7 +406,7 @@ describe("ORK claim card K4 desktop", { concurrency: false }, () => {
     }
     for (const w of [1100, 1920] as const) {
       const page = await desktopPage(addrCookie, w);
-      await page.goto(`${fx.baseUrl}/ork/claims/${claimIdAddr}`, { waitUntil: "networkidle" });
+      await page.goto(`${fx.baseUrl}/ork/claims/${claimIdShot2a}`, { waitUntil: "networkidle" });
       await page.waitForSelector('[data-testid="ork-sum"]', { timeout: 25_000 });
       await page.screenshot({ path: `${ART}/ork-k4-2a-${w}-light.png`, fullPage: false });
       await page.close();
