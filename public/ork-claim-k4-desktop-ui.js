@@ -57,7 +57,8 @@
       };
     summary = summary || {};
     var icon = String(summary.icon || "bot").replace(/[^a-z0-9_-]/gi, "");
-    var glyphCls = "ork-sum__glyph ork-now__icon ork-now__icon--" + icon;
+    var icons = global.OrkClaimIconsUi;
+    var iconInner = icons && icons.summaryIcon ? icons.summaryIcon(icon, 15) : "";
     var ringTone = summary.tone === "mine" ? " ork-sum__icon-ring--mine" : summary.tone === "wait" ? " ork-sum__icon-ring--wait" : summary.tone === "agent" ? " ork-sum__icon-ring--agent" : summary.tone === "bad" ? " ork-sum__icon-ring--bad" : "";
     var whoTone = summaryToneClass(summary.tone);
     var notes = (summary.notes || [])
@@ -82,9 +83,9 @@
       whoTone +
       '"><span class="ork-sum__icon-ring' +
       ringTone +
-      '"><span class="' +
-      glyphCls +
-      '" aria-hidden="true"></span></span><span class="ork-sum__who-val ' +
+      '" aria-hidden="true">' +
+      iconInner +
+      '</span><span class="ork-sum__who-val ' +
       whoTone +
       '">' +
       esc(summary.who || "—") +
@@ -117,6 +118,14 @@
     if (step.state === "done") return "done";
     if (step.state === "current") return "current";
     return "pending";
+  }
+
+  function dotInnerSvg(state) {
+    var icons = global.OrkClaimIconsUi;
+    if (!icons || !icons.svg) return "";
+    if (state === "done") return icons.svg("check", 14);
+    if (state === "skipped") return icons.svg("minus", 14);
+    return "";
   }
 
   function currentStepAccentTone(ctx, step) {
@@ -176,7 +185,9 @@
           '<span class="ork-hstage__dot ork-hstage__dot--' +
           esc(state) +
           (accentTone && state === "current" ? " ork-hstage__dot--accent-" + accentTone : "") +
-          '" aria-hidden="true"></span>' +
+          '" aria-hidden="true">' +
+          dotInnerSvg(state) +
+          "</span>" +
           '<span class="ork-hstage__label">' +
           esc(title) +
           apprHtml +
@@ -203,7 +214,9 @@
     if (!innerHtml) return "";
     return (
       '<section class="ork-claim-card ork-k4-act" data-testid="ork-act">' +
-      '<header class="ork-k4-card__head"><span class="ork-k4-card__icon ork-k4-card__icon--hand"><span class="ork-k4-card__glyph ork-now__icon ork-now__icon--hand" aria-hidden="true"></span></span>' +
+      '<header class="ork-k4-card__head"><span class="ork-k4-card__icon ork-k4-card__icon--hand" aria-hidden="true">' +
+      (global.OrkClaimIconsUi ? global.OrkClaimIconsUi.svg("hand", 16) : "") +
+      "</span>" +
       '<h2 class="ork-k4-card__title">' +
       esc(title || "") +
       "</h2></header>" +
@@ -213,20 +226,30 @@
     );
   }
 
-  function renderStageCard(title, cap, innerHtml, esc) {
+  function renderStageCard(title, cap, innerHtml, esc, opts) {
+    opts = opts || {};
     esc =
       esc ||
       function (x) {
         return String(x ?? "");
       };
+    var icons = global.OrkClaimIconsUi;
+    var fullChat = opts.fullChatHtml || "";
     return (
       '<section class="ork-claim-card ork-k4-stage-card" data-testid="ork-stage-card">' +
-      '<header class="ork-k4-card__head"><span class="ork-k4-card__icon ork-k4-card__icon--stage"><span class="ork-k4-card__glyph ork-k4-card__glyph--stage" aria-hidden="true"></span></span>' +
+      '<header class="ork-k4-card__head ork-k4-card__head--stage">' +
+      '<span class="ork-k4-card__icon ork-k4-card__icon--stage" aria-hidden="true">' +
+      (icons ? icons.svg("messages-square", 15) : "") +
+      "</span>" +
+      '<div class="ork-k4-card__head-main">' +
+      '<span class="ork-sc-heading">Чат по этапу</span>' +
       '<h2 class="ork-k4-card__title">' +
       esc(title || "") +
-      '</h2><span class="ork-k4-card__cap">' +
-      esc(cap || "") +
-      "</span></header>" +
+      "</h2>" +
+      (cap ? '<span class="ork-k4-card__cap">' + esc(cap) + "</span>" : "") +
+      "</div>" +
+      fullChat +
+      "</header>" +
       '<div class="ork-k4-stage-card__body" data-testid="ork-stage-body">' +
       (innerHtml || "") +
       "</div></section>"

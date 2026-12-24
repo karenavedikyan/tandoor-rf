@@ -50,6 +50,14 @@
     return "pending";
   }
 
+  function dotInnerSvg(state) {
+    var icons = global.OrkClaimIconsUi;
+    if (!icons || !icons.svg) return "";
+    if (state === "done") return icons.svg("check", 14);
+    if (state === "skipped") return icons.svg("minus", 14);
+    return "";
+  }
+
   function currentStepAccentTone(ctx, step) {
     if (!step || step.state !== "current" || ctx.claimClosed) return "";
     var tone = ctx.summary && ctx.summary.tone;
@@ -136,7 +144,9 @@
           '<span class="ork-vstage__rail"><span class="ork-vstage__dot ork-vstage__dot--' +
           esc(state) +
           (accentTone && state === "current" ? " ork-vstage__dot--accent-" + accentTone : "") +
-          '" aria-hidden="true"></span></span>' +
+          '" aria-hidden="true">' +
+          dotInnerSvg(state) +
+          "</span></span>" +
           '<span class="ork-vstage__main">' +
           '<span class="ork-vstage__title">' +
           esc(title) +

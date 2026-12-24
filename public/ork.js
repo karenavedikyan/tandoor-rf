@@ -48,10 +48,18 @@
     return esc(s);
   }
 
+  function claimIco(name, size) {
+    var ui = window.OrkClaimIconsUi;
+    return ui && ui.svg ? ui.svg(name, size) : "";
+  }
+
   function orkActBtnInner(icon, label) {
-    var ico = icon
-      ? '<span class="ork-act-btn-ico ork-act-btn-ico--' + icon + '" aria-hidden="true"></span>'
-      : "";
+    var ico = "";
+    if (icon) {
+      if (icon === "check") ico = claimIco("check", 16);
+      else if (icon === "user-plus") ico = claimIco("user-plus", 16);
+      else ico = '<span class="ork-act-btn-ico ork-act-btn-ico--' + icon + '" aria-hidden="true"></span>';
+    }
     return '<span class="ork-act-btn__inner">' + ico + "<span>" + esc(label) + "</span></span>";
   }
 
@@ -3063,6 +3071,17 @@
         ? ' title="' + claimDueHeadAttrText(a11yFull) + '" aria-label="' + claimDueHeadAttrText(a11yFull) + '"'
         : "";
       var compactCls = opts.compact ? " ork-due-badge--compact" : "";
+      if (opts.plain) {
+        return (
+          '<span class="ork-claim-due-line"' +
+          a11y +
+          '><span class="ork-claim-due-dot ork-claim-due-dot--' +
+          esc(tone) +
+          '" aria-hidden="true"></span><span class="ork-claim-due-line__text">' +
+          esc(shown) +
+          "</span></span>"
+        );
+      }
       return (
         '<span class="ork-due-badge ork-due-badge--' + tone + compactCls + '"' + a11y + "><span>" + esc(shown) + "</span></span>"
       );
@@ -4285,15 +4304,29 @@
       answerSelf: claimAqAnswerSelf,
       detailLines: detailLines,
     });
-    var iconCls = "ork-turn__icon ork-now__icon ork-now__icon--" + String(pres.icon || summary.icon || "bot").replace(/[^a-z0-9_-]/gi, "");
+    var iconKey = String(pres.icon || summary.icon || "bot").replace(/[^a-z0-9_-]/gi, "");
     var toneCls = turnHeadlineToneClass(summary, pres);
+    var ringTone =
+      summary.tone === "mine"
+        ? " ork-turn__icon-ring--mine"
+        : summary.tone === "wait"
+          ? " ork-turn__icon-ring--wait"
+          : summary.tone === "agent"
+            ? " ork-turn__icon-ring--agent"
+            : summary.tone === "bad"
+              ? " ork-turn__icon-ring--bad"
+              : "";
+    var uiIcons = window.OrkClaimIconsUi;
+    var iconSvg = uiIcons && uiIcons.summaryIcon ? uiIcons.summaryIcon(iconKey, mobile ? 21 : 15) : "";
     var stageHtml = pres.stageLine ? '<p class="ork-turn__stage">' + esc(pres.stageLine) + "</p>" : "";
     var headlineHtml =
       '<h2 class="ork-turn__headline ' +
       toneCls +
-      '"><span class="' +
-      iconCls +
-      '" aria-hidden="true"></span><span>' +
+      '"><span class="ork-turn__icon-ring' +
+      ringTone +
+      '" aria-hidden="true">' +
+      iconSvg +
+      '</span><span class="ork-turn__headline-text">' +
       escDisp(pres.headline || summary.who || "") +
       "</span></h2>";
     var whatHtml = summary.what
@@ -4306,7 +4339,11 @@
       .join("");
     var nextHtml =
       summary.next && pres.state !== "closed"
-        ? '<p class="ork-turn__next" data-testid="ork-turn-next">→ Дальше: ' + escDisp(summary.next) + "</p>"
+        ? '<p class="ork-turn__next" data-testid="ork-turn-next">' +
+          claimIco("arrow-right", 16) +
+          "<span>Дальше: " +
+          escDisp(summary.next) +
+          "</span></p>"
         : "";
 
     var aq = data.agent_question;
@@ -4381,7 +4418,7 @@
         (showDetails ? " ork-now__more--open" : "") +
         '" data-claim-now-more aria-expanded="' +
         (showDetails ? "true" : "false") +
-        '"><span>Подробнее</span><span class="ork-now__more-chev" aria-hidden="true"></span></button>' +
+        '"><span>Подробнее</span>' + claimIco("chevron-down", 16) + "</button>" +
         '<ul class="ork-now__details ork-turn__details' +
         (showDetails ? "" : " clients-hidden") +
         '">' +
@@ -4480,7 +4517,7 @@
         (expanded ? " ork-now__more--open" : "") +
         '" data-claim-now-more aria-expanded="' +
         (expanded ? "true" : "false") +
-        '"><span>Подробнее</span><span class="ork-now__more-chev" aria-hidden="true"></span></button>' +
+        '"><span>Подробнее</span>' + claimIco("chevron-down", 16) + "</button>" +
         '<ul class="ork-now__details ork-turn__details' +
         (expanded ? "" : " clients-hidden") +
         '">' +
@@ -4570,7 +4607,9 @@
         '" aria-expanded="' +
         (moreOpenDesktop ? "true" : "false") +
         '" aria-controls="ork-stage-more">' +
-        'Подробнее об этапе<span class="ork-now__more-chev" aria-hidden="true"></span></button></div>'
+        "Подробнее об этапе" +
+        claimIco("chevron-down", 16) +
+        "</button></div>"
       );
     }
     var chatPart = "";
@@ -4583,12 +4622,6 @@
         chatPart = '<p class="ork-muted">Загружаем переписку…</p>';
       } else {
         chatPart =
-          '<div class="ork-k4-sc-head">' +
-          '<h3 class="ork-sc-heading">Чат по этапу</h3>' +
-          (scUi.renderStageChatFullLink
-            ? scUi.renderStageChatFullLink(c.id, escDisp)
-            : '<a class="ork-sc-full" href="/ork/chats?claim=' + esc(c.id) + '">Весь чат</a>') +
-          "</div>" +
           scUi.renderStageChatList(bucket, {
             esc: escDisp,
             formatStamp: function (iso) {
@@ -4607,7 +4640,9 @@
             '<textarea class="ork-textarea ork-sc-input" id="ork-stage-chat-input" data-testid="ork-stage-chat-input" rows="1" placeholder="Написать агенту">' +
             esc(draftVal) +
             "</textarea>" +
-            '<button type="button" class="ork-sc-send" data-testid="ork-stage-chat-send" aria-label="Отправить"></button></div>' +
+            '<button type="button" class="ork-sc-send" data-testid="ork-stage-chat-send" aria-label="Отправить">' +
+            claimIco("arrow-up", 20) +
+            "</button></div>" +
             '<p class="ork-sc-compose-hint">Сообщение увидят все участники рекламации. Отвечает ' +
             esc((data.chat_responder && data.chat_responder.title) || "агент") +
             ".</p>";
@@ -4623,8 +4658,9 @@
       esc(code) +
       '" aria-expanded="' +
       (moreOpenDesktop ? "true" : "false") +
-      '" aria-controls="ork-stage-more">' +
-      'Подробнее об этапе<span class="ork-now__more-chev" aria-hidden="true"></span></button>'
+      '" aria-controls="ork-stage-more">Подробнее об этапе' +
+      claimIco("chevron-down", 16) +
+      "</button>"
     );
   }
 
@@ -4684,7 +4720,10 @@
       },
       esc,
     );
-    var stageCard = k4.renderStageCard(stageTitle, stageCap, stageBody, esc);
+    var fullChatLink = scUi
+      ? scUi.renderStageChatFullLink(c.id, escDisp)
+      : '<a class="ork-sc-full" href="/ork/chats?claim=' + esc(c.id) + '">Весь чат</a>';
+    var stageCard = k4.renderStageCard(stageTitle, stageCap, stageBody, esc, { fullChatHtml: fullChatLink });
     var cardsHtml = k4.renderCardsRow(actionHtml, stageCard, { singleColumn: parts.mode !== "card" });
     var stageMoreHtml = "";
     if (claimStageMoreOpen[selectedCode]) {
@@ -7195,7 +7234,9 @@
     function moreMenuHtml() {
       var menu = claimMoreMenuItems(data, c, mine, mobile);
       if (!menu) return "";
-      return '<div class="ork-menu-wrap"><button type="button" class="workspace-button workspace-button--secondary ork-more-menu-btn" id="ork-more-menu-btn" aria-expanded="false" aria-haspopup="true">Ещё<span class="ork-more-menu-chev" aria-hidden="true"></span></button>' +
+      return '<div class="ork-menu-wrap"><button type="button" class="workspace-button workspace-button--secondary ork-more-menu-btn" id="ork-more-menu-btn" aria-expanded="false" aria-haspopup="true"><span>Ещё</span>' +
+        claimIco("chevron-down", 16) +
+        "</button>" +
         '<div class="ork-dropdown clients-hidden" id="ork-more-menu" role="menu">' + menu + "</div></div>";
     }
     function wrapActions(inner) {
@@ -7334,6 +7375,7 @@
     var commentOnlyRow = mobile && isMobileClaimHeadCommentOnlyRow(data, c, mine);
     var stateHtml = claimDueHeadHtml(c.sla_due_at, c.sla, data.lifecycle_mode, Boolean(c.closed_at), {
       compact: commentOnlyRow,
+      plain: true,
     });
     var flags = mobile ? "" : renderClaimFlags(badges);
     if (mobile) {
@@ -7342,7 +7384,11 @@
         '<div class="ork-claim-head__row ork-claim-head__row--mobile' +
         (commentOnlyRow ? " ork-claim-head__row--mobile-comment" : "") +
         '">' +
-        '<a class="ork-claim-back-btn" href="' + esc(backHref) + '" aria-label="Все рекламации" title="Все рекламации"></a>' +
+        '<a class="ork-claim-back-btn" href="' +
+        esc(backHref) +
+        '" aria-label="Все рекламации" title="Все рекламации">' +
+        claimIco("arrow-left", 20) +
+        "</a>" +
         '<span class="ork-claim-head__mobile-state">' + stateHtml + "</span>" +
         renderClaimActionBar(data, c, mine || [], true) +
         "</div></header>"
@@ -7352,7 +7398,11 @@
       '<header class="ork-claim-head">' +
       '<div class="ork-claim-head__row ork-claim-head__row--top">' +
       '<div class="ork-claim-head__top-left">' +
-      '<a class="ork-claim-back-link" href="' + esc(backHref) + '">← Все рекламации</a>' +
+      '<a class="ork-claim-back-link" href="' +
+      esc(backHref) +
+      '">' +
+      claimIco("arrow-left", 16) +
+      "<span>Все рекламации</span></a>" +
       stateHtml + flags + "</div>" +
       renderClaimActionBar(data, c, mine || [], false) +
       "</div></header>"
@@ -7422,7 +7472,7 @@
         esc(code) +
         '" aria-expanded="' +
         (moreOpen ? "true" : "false") +
-        '">Подробнее об этапе<span class="ork-now__more-chev" aria-hidden="true"></span></button>' +
+        '">Подробнее об этапе' + claimIco("chevron-down", 16) + "</button>" +
         '<div class="ork-vstage__more-panel' +
         (moreOpen ? "" : " clients-hidden") +
         '" id="ork-stage-more-' +
@@ -7458,7 +7508,9 @@
             '<textarea class="ork-textarea ork-sc-input" id="ork-stage-chat-input" data-testid="ork-stage-chat-input" rows="1" placeholder="Написать агенту">' +
             esc(draftVal) +
             "</textarea>" +
-            '<button type="button" class="ork-sc-send" data-testid="ork-stage-chat-send" aria-label="Отправить"></button></div>' +
+            '<button type="button" class="ork-sc-send" data-testid="ork-stage-chat-send" aria-label="Отправить">' +
+            claimIco("arrow-up", 20) +
+            "</button></div>" +
             '<p class="ork-sc-compose-hint">Сообщение увидят все участники рекламации. Отвечает ' +
             esc((data.chat_responder && data.chat_responder.title) || "агент") +
             ".</p>";
@@ -7473,6 +7525,10 @@
     }
     var moreOpenCur = Boolean(claimStageMoreOpen[code]);
     var panelCur = renderStagePanel(data, c, step);
+    var mobileChat = isClaimMobileLayout();
+    if (mobileChat && chatPart) {
+      chatPart = '<div class="ork-vstage-chat-well">' + chatPart + "</div>";
+    }
     return (
       '<h3 class="ork-sc-heading">Чат по этапу</h3>' +
       chatPart +
@@ -7480,7 +7536,7 @@
       esc(code) +
       '" aria-expanded="' +
       (moreOpenCur ? "true" : "false") +
-      '">Подробнее об этапе<span class="ork-now__more-chev" aria-hidden="true"></span></button>' +
+      '">Подробнее об этапе' + claimIco("chevron-down", 16) + "</button>" +
       '<div class="ork-vstage__more-panel' +
       (moreOpenCur ? "" : " clients-hidden") +
       '" id="ork-stage-more-' +
@@ -7766,6 +7822,7 @@
     var lcModal = claimLifecycleModal && window.OrkClaimLifecycleUi
       ? window.OrkClaimLifecycleUi.renderModalHtml(esc, claimLifecycleModal, meCache)
       : "";
+    root.classList.add("ork-claim-root");
     root.classList.toggle("ork-claim-root--mobile", mobileLayout);
     root.classList.toggle("ork-claim-root--k4", k4Desktop);
     document.body.classList.toggle("ork-claim-page--mobile", mobileLayout);

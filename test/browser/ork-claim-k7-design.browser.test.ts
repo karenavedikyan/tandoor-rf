@@ -97,9 +97,9 @@ describe("ORK claim card K7 design", { concurrency: false }, () => {
     assert.ok(dot && dot.width >= 23 && dot.width <= 25);
     const bg = await page.locator(".ork-k4-stage-card .ork-sc-msg").first().evaluate((el) => getComputedStyle(el).backgroundColor);
     assert.match(bg, /rgba\(0,\s*0,\s*0,\s*0\)|transparent/i);
-    const full = page.locator(".ork-k4-sc-head .ork-sc-full");
+    const full = page.locator(".ork-k4-card__head--stage .ork-sc-full");
     assert.ok((await full.count()) >= 1);
-    assert.ok((await full.locator(".ork-sc-full__icon").count()) >= 1);
+    assert.ok((await full.locator(".ork-claim-ico").count()) >= 1);
     const deco = await full.evaluate((el) => getComputedStyle(el).textDecorationLine);
     assert.notEqual(deco, "underline");
     assert.equal(errors.length, 0, errors.join("\n"));

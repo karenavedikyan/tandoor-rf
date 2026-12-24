@@ -350,10 +350,13 @@
       function (x) {
         return String(x ?? "");
       };
+    var icons = global.OrkClaimIconsUi;
     return (
       '<a class="ork-sc-full" href="/ork/chats?claim=' +
       esc(claimId) +
-      '"><span class="ork-sc-full__icon" aria-hidden="true"></span>Весь чат</a>'
+      '">' +
+      (icons ? icons.svg("messages-square", 14) : "") +
+      "Весь чат</a>"
     );
   }
 
@@ -410,6 +413,9 @@
         var expanded = Boolean(expandedIds[id]);
         var clamp = textNeedsClamp(it.text) && !expanded;
         var kindCls = it.kind === "human" ? "ork-sc-msg--human" : "ork-sc-msg--agent";
+        var icons = global.OrkClaimIconsUi;
+        var msgIcon =
+          it.kind === "agent" && icons ? icons.svg("bot", 14) : "";
         var authorLabel = it.mine ? "Вы" : it.author || "";
         var toggleBtn = "";
         if (textNeedsClamp(it.text)) {
@@ -428,7 +434,9 @@
           '" data-testid="ork-stage-chat-msg" data-sc-msg-id="' +
           esc(id) +
           '">' +
-          '<span class="ork-sc-msg__icon" aria-hidden="true"></span>' +
+          '<span class="ork-sc-msg__icon" aria-hidden="true">' +
+          msgIcon +
+          "</span>" +
           '<div class="ork-sc-msg__body">' +
           '<div class="ork-sc-msg__meta"><strong class="ork-sc-msg__author">' +
           esc(authorLabel) +

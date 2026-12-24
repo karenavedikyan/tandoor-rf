@@ -6,6 +6,7 @@ const require = createRequire(import.meta.url);
 require("../../public/ork-claim-stage-ui.js");
 require("../../public/ork-claim-now-ui.js");
 require("../../public/ork-claim-k3-stages-ui.js");
+require("../../public/ork-claim-icons-ui.js");
 require("../../public/ork-claim-k4-desktop-ui.js");
 const scUi = require("../../public/ork-claim-stage-chat-ui.js") as {
   renderStageChatFullLink: (claimId: string, esc: (x: unknown) => string) => string;
@@ -32,7 +33,8 @@ const scale = [
 describe("ORK claim K7 design UI", () => {
   it("stage chat full link has icon and no pc-link underline class", () => {
     const html = scUi.renderStageChatFullLink("11111111-1111-4111-8111-111111111111", esc);
-    assert.match(html, /ork-sc-full__icon/);
+    assert.match(html, /ork-claim-ico/);
+    assert.match(html, /stroke-width="1\.8"/);
     assert.match(html, /Весь чат/);
     assert.doesNotMatch(html, /pc-link/);
   });
