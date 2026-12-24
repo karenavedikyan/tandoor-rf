@@ -24,6 +24,23 @@
   gap: var(--ork-claim-gap);
 }
 
+/* Единая колонка 1120: баннер, заголовок, shell и карточки */
+#ork-claim.ork-claim-root > .ork-test-banner,
+#ork-claim.ork-claim-root > .clients-page-title.ork-claim-page-title,
+#ork-claim.ork-claim-root > .ork-claim-page-title,
+#ork-claim.ork-claim-root > .ork-claim-page-sub,
+#ork-claim.ork-claim-root > .ork-claim-shell-card,
+#ork-claim.ork-claim-root > .ork-turn,
+#ork-claim.ork-claim-root > .ork-k4-stack,
+#ork-claim.ork-claim-root > .ork-claim-card,
+#ork-claim.ork-claim-root > .ork-claim-sections {
+  max-width: var(--ork-claim-max);
+  width: 100%;
+  margin-left: auto;
+  margin-right: auto;
+  box-sizing: border-box;
+}
+
 #ork-claim.ork-claim-root .ork-claim-card,
 #ork-claim.ork-claim-root .ork-claim-shell-card {
   border-radius: var(--ork-claim-radius);
@@ -253,7 +270,8 @@ body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-more-menu-btn {
 }
 #ork-claim.ork-claim-root .ork-hstages__track .ork-hstage__step:not(:last-child)::after {
   z-index: 0;
-  top: 12px;
+  top: 21px;
+  height: 2px;
 }
 #ork-claim.ork-claim-root .ork-hstage__dot {
   margin-bottom: 3px;
@@ -261,12 +279,20 @@ body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-more-menu-btn {
   z-index: 2;
   background: var(--rf-surface);
 }
+#ork-claim.ork-claim-root .ork-hstage__dot--done {
+  border-color: var(--ork-claim-accent-mine);
+  background: var(--ork-claim-accent-mine);
+}
 #ork-claim.ork-claim-root .ork-hstage__dot--done::after {
   display: none;
 }
 #ork-claim.ork-claim-root .ork-hstage__dot--done .ork-claim-ico {
   color: #fff;
   stroke: #fff;
+}
+#ork-claim.ork-claim-root .ork-hstage__dot--skipped .ork-claim-ico {
+  color: var(--rf-text-muted);
+  stroke: var(--rf-text-muted);
 }
 #ork-claim.ork-claim-root .ork-hstage__dot .ork-claim-ico {
   display: block;
@@ -541,6 +567,9 @@ body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-more-menu-btn {
   font-size: 14px;
   font-weight: 600;
   line-height: 17.5px;
+  overflow-wrap: normal;
+  word-break: normal;
+  hyphens: manual;
 }
 #ork-claim.ork-claim-root .ork-dtile__sub {
   font-size: 12px;
@@ -678,9 +707,9 @@ body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage__list {
 body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage__list::before {
   content: "";
   position: absolute;
-  left: 15px;
-  top: 20px;
-  bottom: 16px;
+  left: 29px;
+  top: 12px;
+  bottom: 12px;
   width: 2px;
   background: var(--rf-border);
   pointer-events: none;
@@ -699,6 +728,13 @@ body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage__dot--done .or
 body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage__dot {
   z-index: 2;
   background: var(--rf-surface);
+}
+body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage__dot--done {
+  border-color: var(--ork-claim-accent-mine);
+  background: var(--ork-claim-accent-mine);
+}
+body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage__rail {
+  z-index: 1;
 }
 body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage__item--current .ork-vstage__title {
   text-decoration: none;
@@ -723,8 +759,17 @@ body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage-chat-well .ork
   font-size: 16px;
   line-height: 24px;
 }
-body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage-chat-well .ork-sc-compose-hint {
-  white-space: normal;
+body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-sc-compose-hint {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  line-height: 16px;
+}
+body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-sc-input {
+  min-height: 44px;
+  line-height: 20px;
+  font-size: 16px;
 }
 body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage-chat-well .ork-sc-input {
   background: var(--ork-claim-page-bg);

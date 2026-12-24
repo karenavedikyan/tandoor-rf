@@ -4772,10 +4772,13 @@
 
   function autoGrowStageChatInput(el) {
     if (!el) return;
+    var empty = !String(el.value || "").trim();
     el.style.height = "auto";
     var maxPx = 112;
     var next = Math.min(el.scrollHeight, maxPx);
-    el.style.height = Math.max(44, next) + "px";
+    var h = Math.max(44, next);
+    if (empty && h > 48) h = 44;
+    el.style.height = h + "px";
     el.style.overflowY = el.scrollHeight > maxPx ? "auto" : "hidden";
   }
 
