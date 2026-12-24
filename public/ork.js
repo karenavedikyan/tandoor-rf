@@ -38,6 +38,13 @@
     return shell.escapeHtml(v === null || v === undefined ? "" : String(v));
   }
 
+  function orkActBtnInner(icon, label) {
+    var ico = icon
+      ? '<span class="ork-act-btn-ico ork-act-btn-ico--' + icon + '" aria-hidden="true"></span>'
+      : "";
+    return '<span class="ork-act-btn__inner">' + ico + "<span>" + esc(label) + "</span></span>";
+  }
+
   function fmtDate(v) {
     if (!v) return "—";
     var d = new Date(v);
@@ -165,8 +172,16 @@
       '<div class="ork-decision" data-approval="' + esc(a.id) + '">' +
       draft +
       '<div class="ork-actions ork-actions--decision">' +
-      (opts.indexOf("ok") >= 0 ? '<button type="button" class="workspace-button workspace-button--primary" data-decision="ok">✓ Ок</button>' : "") +
-      (opts.indexOf("edit") >= 0 ? '<button type="button" class="workspace-button workspace-button--secondary" data-decision="edit">Правка</button>' : "") +
+      (opts.indexOf("ok") >= 0
+        ? '<button type="button" class="workspace-button workspace-button--primary" data-decision="ok">' +
+          orkActBtnInner("check", "Ок") +
+          "</button>"
+        : "") +
+      (opts.indexOf("edit") >= 0
+        ? '<button type="button" class="workspace-button workspace-button--secondary" data-decision="edit">' +
+          orkActBtnInner("pencil", "Правка") +
+          "</button>"
+        : "") +
       (opts.indexOf("no") >= 0 ? '<button type="button" class="workspace-button workspace-button--secondary" data-decision="no">Нет</button>' : "") +
       "</div>" +
       '<div class="ork-comment" hidden>' +
@@ -2476,9 +2491,7 @@
       ? '<div class="ork-manual-failure-banner" role="status"><p class="ork-manual-failure-banner__text">' +
         esc((c.agent_title || "Агент") + " остановился на этапе «" + (ml.agent_stopped_stage || c.stage_name || c.stage || "—") +
         "». Возьмите рекламацию в работу, чтобы продолжить вручную.") +
-        '</p>' + (ml.can_take && !closed
-          ? '<button type="button" class="workspace-button workspace-button--primary" data-claim-take-manual>Взять в работу</button>'
-          : "") + "</div>"
+        "</p></div>"
       : "";
     var dueVal = c.sla_due_at ? String(c.sla_due_at).slice(0, 10) : "";
     function fieldRow(label, valueHtml) {
@@ -2600,6 +2613,7 @@
   var claimStagePanelOpen = null;
   var claimStagePanelInitedFor = null;
   var claimStagePanelUserTouched = false;
+  var claimStageChatScrollPinned = true;
   var claimStageChatFocusPending = false;
   var claimStagePanelTextExpanded = {};
   var claimStageNavMap = {};
@@ -2612,8 +2626,11 @@
     if (!reason) return "";
     var logic = window.OrkChatsLogic;
     if (logic && typeof logic.readOnlyBanner === "function") return logic.readOnlyBanner(reason);
-    if (reason === "manual") return "Рекламацию ведут вручную, агент не подключён.";
-    return String(reason);
+    var code = String(reason).trim();
+    if (code === "manual") return "Рекламацию ведут вручную, агент не подключён.";
+    if (code === "no_right") return "Писать могут ответственный этапа, координатор и администратор.";
+    if (code === "closed") return "Рекламация закрыта. Переписка сохранена.";
+    return "Сейчас нельзя писать в чат этого этапа.";
   }
   var claimActionPanel = null;
   var claimLifecycleModal = null;
@@ -3584,10 +3601,22 @@
       ? '<textarea class="ork-textarea" id="ork-draft-edit-text" rows="4">' + esc(d.text || "") + "</textarea>"
       : '<div class="ork-pre">' + esc(d.text || "") + "</div>";
     var btns = editing
-      ? '<button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' + esc(d.kind) + '" data-draft-mode="edited">Согласовать с правкой</button>' +
+      ? '<button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' +
+        esc(d.kind) +
+        '" data-draft-mode="edited">' +
+        orkActBtnInner("pencil", "Согласовать с правкой") +
+        "</button>" +
         '<button type="button" class="workspace-button workspace-button--secondary" data-draft-cancel-edit>Отмена</button>'
-      : '<button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' + esc(d.kind) + '" data-draft-mode="agreed">Согласовать как есть</button>' +
-        '<button type="button" class="workspace-button workspace-button--secondary" data-draft-edit="' + esc(d.kind) + '" data-draft-edit-place="need">Править</button>';
+      : '<button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' +
+        esc(d.kind) +
+        '" data-draft-mode="agreed">' +
+        orkActBtnInner("check", "Согласовать как есть") +
+        "</button>" +
+        '<button type="button" class="workspace-button workspace-button--secondary" data-draft-edit="' +
+        esc(d.kind) +
+        '" data-draft-edit-place="need">' +
+        orkActBtnInner("pencil", "Править") +
+        "</button>";
     return (
       '<div class="ork-need-you__decision">' +
       '<div class="ork-need-you__decision-main">' +
@@ -3607,11 +3636,15 @@
   }
 
   function claimTakeManualShownInNow(data, c, mine) {
+    var ml = data.manual_lead;
+    return Boolean(ml && ml.can_take && !c.closed_at && ml.failure_agent_lead);
+  }
+
+  function manualFailureShownInPrimaryUi(data, c, mine) {
+    if (data.card_mode !== "full") return false;
     var ui = window.OrkClaimNowUi;
     if (!ui) return false;
-    var ml = data.manual_lead;
-    if (!ml || !ml.can_take || c.closed_at) return false;
-    var pres = ui.resolveNowPresentation(buildNowPresentationInput(data, c, mine));
+    var pres = ui.resolveNowPresentation(buildNowPresentationInput(data, c, mine || []));
     return pres.state === "agent_stalled";
   }
 
@@ -3619,17 +3652,12 @@
     mine = mine || [];
     var ml = data.manual_lead;
     if (!ml || data.lifecycle_mode !== "active" || !ml.failure_agent_lead) return "";
-    var closed = Boolean(c.closed_at);
-    var takeInNow = claimTakeManualShownInNow(data, c, mine);
+    if (manualFailureShownInPrimaryUi(data, c, mine)) return "";
     return (
       '<div class="ork-manual-failure-banner" id="ork-manual-failure-banner" role="status"><p class="ork-manual-failure-banner__text">' +
       esc((c.agent_title || "Агент") + " остановился на этапе «" + (ml.agent_stopped_stage || c.stage_name || c.stage || "—") +
         "». Возьмите рекламацию в работу, чтобы продолжить вручную.") +
-      "</p>" +
-      (ml.can_take && !closed && !takeInNow
-        ? '<button type="button" class="workspace-button workspace-button--primary" data-claim-take-manual>Взять в работу</button>'
-        : "") +
-      "</div>"
+      "</p></div>"
     );
   }
 
@@ -3806,7 +3834,9 @@
     var err = claimAqUi.error ? '<p class="ork-aq__error" role="alert">' + esc(claimAqUi.error) + "</p>" : "";
     return (
       '<div class="ork-aq">' +
+      '<div class="ork-aq__opts" role="radiogroup" aria-label="Варианты ответа">' +
       rows +
+      "</div>" +
       ownBlock +
       remember +
       clientNote +
@@ -3874,11 +3904,13 @@
         ? '<button type="button" class="workspace-button workspace-button--secondary" data-aq-remind' +
           (claimAqUi.remindDone ? " disabled" : "") +
           ">" +
-          (claimAqUi.remindDone ? "Напоминание отправлено" : "Напомнить") +
+          (claimAqUi.remindDone ? "Напоминание отправлено" : orkActBtnInner("bell", "Напомнить")) +
           "</button>"
         : "";
       var reassignWait = aq.can_reassign
-        ? '<button type="button" class="workspace-button workspace-button--secondary" data-aq-reassign-open>Передать другому</button>'
+        ? '<button type="button" class="workspace-button workspace-button--secondary" data-aq-reassign-open>' +
+          orkActBtnInner("user-plus", "Передать другому") +
+          "</button>"
         : "";
       return (
         '<div class="ork-now__actions ork-aq__actions">' +
@@ -3896,16 +3928,22 @@
         claimAqAnswerSelf && aq.is_addressee === false
           ? '<button type="button" class="workspace-button workspace-button--secondary" data-aq-self-cancel>Отмена</button>'
           : "";
+      var primaryInner =
+        pres.state === "your_turn_client_text"
+          ? esc(primary)
+          : orkActBtnInner("check", primary);
       return (
         '<div class="ork-now__actions ork-aq__actions">' +
         '<button type="button" class="workspace-button workspace-button--primary" data-aq-submit' +
         busy +
         ">" +
-        esc(primary) +
+        primaryInner +
         "</button>" +
         '<button type="button" class="workspace-button workspace-button--secondary" data-aq-reassign-open' +
         busy +
-        ">Передать другому</button>" +
+        ">" +
+        orkActBtnInner("user-plus", "Передать другому") +
+        "</button>" +
         cancelSelf +
         "</div>" +
         renderAgentQuestionReassignPanel(aq)
@@ -3913,15 +3951,17 @@
     }
     if (pres.state === "wait_agent_question") {
       var remindBtn = aq.can_remind
-        ? '<button type="button" class="workspace-button workspace-button--secondary" data-aq-remind' +
+        ? '<button type="button" class="workspace-button workspace-button--primary" data-aq-remind' +
           (claimAqUi.remindDone ? " disabled" : "") +
           ">" +
-          (claimAqUi.remindDone ? "Напоминание отправлено" : "Напомнить") +
+          (claimAqUi.remindDone ? "Напоминание отправлено" : orkActBtnInner("bell", "Напомнить")) +
           "</button>"
         : "";
       var reassign =
         aq.can_reassign
-          ? '<button type="button" class="workspace-button workspace-button--secondary" data-aq-reassign-open>Передать другому</button>'
+          ? '<button type="button" class="workspace-button workspace-button--secondary" data-aq-reassign-open>' +
+            orkActBtnInner("user-plus", "Передать другому") +
+            "</button>"
           : "";
       return (
         '<div class="ork-now__actions ork-aq__actions">' +
@@ -4024,20 +4064,34 @@
       var editing = claimDraftEdit && claimDraftEdit.kind === d.kind && claimDraftEdit.place === "need";
       if (editing) {
         parts.push(
-          '<button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' + esc(d.kind) +
-            '" data-draft-mode="edited">Согласовать с правкой</button>',
+          '<button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' +
+            esc(d.kind) +
+            '" data-draft-mode="edited">' +
+            orkActBtnInner("pencil", "Согласовать с правкой") +
+            "</button>",
           '<button type="button" class="workspace-button workspace-button--secondary" data-draft-cancel-edit>Отмена</button>',
         );
       } else {
         parts.push(
-          '<button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' + esc(d.kind) +
-            '" data-draft-mode="agreed">Согласовать как есть</button>',
-          '<button type="button" class="workspace-button workspace-button--secondary" data-draft-edit="' + esc(d.kind) +
-            '" data-draft-edit-place="need">Править</button>',
+          '<button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' +
+            esc(d.kind) +
+            '" data-draft-mode="agreed">' +
+            orkActBtnInner("check", "Согласовать как есть") +
+            "</button>",
+          '<button type="button" class="workspace-button workspace-button--secondary" data-draft-edit="' +
+            esc(d.kind) +
+            '" data-draft-edit-place="need">' +
+            orkActBtnInner("pencil", "Править") +
+            "</button>",
         );
       }
     }
-    if (pres.state === "agent_stalled" && ml.can_take && !closed) {
+    if (
+      ml.can_take &&
+      !closed &&
+      ml.failure_agent_lead &&
+      (pres.state === "agent_stalled" || pres.state === "your_turn_approval")
+    ) {
       parts.push('<button type="button" class="workspace-button workspace-button--primary" data-claim-take-manual>Взять в работу</button>');
     }
     if (parts.length) {
@@ -4299,7 +4353,9 @@
     }
 
     var actions = renderNowActionsHtml(data, c, pres, mobile);
-    if (pres.state === "your_turn_approval") actions = "";
+    if (pres.state === "your_turn_approval") {
+      actions = actions || "";
+    }
     if (
       aq &&
       (pres.state === "your_turn_agent_question" ||
@@ -4409,7 +4465,9 @@
         .join("");
     }
     var actions = renderNowActionsHtml(data, c, pres, mobile);
-    if (pres.state === "your_turn_approval") actions = "";
+    if (pres.state === "your_turn_approval") {
+      actions = actions || "";
+    }
     if (
       aq &&
       (pres.state === "your_turn_agent_question" ||
@@ -4432,25 +4490,36 @@
           "</p>"
         : "";
     var moreDetails = summary.details || [];
-    var showDetails =
-      summary.tone !== "mine" ? !claimNowMoreCollapsed : claimNowMoreExpanded;
-    var moreHtml = moreDetails.length
-      ? '<button type="button" class="ork-now__more ork-turn__more' +
-        (showDetails ? " ork-now__more--open" : "") +
+    function buildMoreDetailsHtml(details, expanded) {
+      if (!details.length) return "";
+      return (
+        '<button type="button" class="ork-now__more ork-turn__more' +
+        (expanded ? " ork-now__more--open" : "") +
         '" data-claim-now-more aria-expanded="' +
-        (showDetails ? "true" : "false") +
+        (expanded ? "true" : "false") +
         '"><span>Подробнее</span><span class="ork-now__more-chev" aria-hidden="true"></span></button>' +
         '<ul class="ork-now__details ork-turn__details' +
-        (showDetails ? "" : " clients-hidden") +
+        (expanded ? "" : " clients-hidden") +
         '">' +
-        moreDetails.map(function (l) { return "<li>" + esc(l) + "</li>"; }).join("") +
+        details.map(function (l) { return "<li>" + esc(l) + "</li>"; }).join("") +
         "</ul>"
-      : "";
+      );
+    }
+    var showDetailsAction =
+      summary.tone !== "mine" ? !claimNowMoreCollapsed : claimNowMoreExpanded;
+    var moreHtmlSummary = buildMoreDetailsHtml(moreDetails, claimNowMoreExpanded);
+    var moreHtmlAction = buildMoreDetailsHtml(moreDetails, showDetailsAction);
     var handoffHtml = renderHandoffSection(data, c, mine, pres);
+    var hasHandoffCard =
+      Boolean(handoffHtml) &&
+      (handoffHtml.indexOf("data-handoff-start") >= 0 ||
+        handoffHtml.indexOf("ork-handoff--pick") >= 0 ||
+        handoffHtml.indexOf("ork-handoff--confirm") >= 0 ||
+        handoffHtml.indexOf("ork-handoff--done") >= 0);
     var hasFields =
       Boolean(approvalBlocks) ||
-      Boolean(intakeMissingHtml) ||
       Boolean(showAqOptions) ||
+      hasHandoffCard ||
       (pres.state === "your_turn_draft" && hasPendingDraftForNeedYou(data)) ||
       (pres.state === "your_turn_expert" && data.open_expert_request);
     var hasQuote = Boolean(bodyMain) && bodyMain.indexOf("ork-now__quote") >= 0;
@@ -4462,18 +4531,25 @@
     var ui = window.OrkClaimNowUi;
     var mode = ui ? ui.actionCardMode({ hasFields: hasFields, buttons: actionBtnCount, hasQuote: hasQuote }) : "none";
     if (pres.state === "wait_expert") mode = "none";
-    var mainBlock = bodyMain + approvalBlocks + handoffHtml + intakeMissingHtml;
+    var inActionCard = mode === "card";
+    var mainBlock =
+      bodyMain + approvalBlocks + handoffHtml + (inActionCard ? intakeMissingHtml : "");
     var actionsBlock = actions
       ? '<div class="ork-k4-act__actions ork-turn__actions ork-now__actions">' + actions + "</div>"
       : "";
-    var innerHtml = mainBlock + actionsBlock + moreHtml;
-    if (isClaimK4DesktopLayout() && mode === "card") {
+    var summaryTailHtml = inActionCard
+      ? ""
+      : (intakeMissingHtml
+          ? intakeMissingHtml.replace("ork-now__intake-missing", "ork-sum__intake-missing ork-now__intake-missing")
+          : "") + moreHtmlSummary;
+    var innerHtml = mainBlock + actionsBlock + (inActionCard ? moreHtmlAction : "");
+    if (isClaimK4DesktopLayout() && inActionCard) {
       innerHtml =
         '<div class="ork-k4-act__scroll">' +
         mainBlock +
         "</div>" +
         actionsBlock +
-        moreHtml;
+        moreHtmlAction;
     }
     return {
       mode: mode,
@@ -4481,6 +4557,7 @@
       actionsHtml: actions,
       hasQuote: hasQuote,
       bodyMain: bodyMain,
+      summaryTailHtml: summaryTailHtml,
     };
   }
 
@@ -4613,6 +4690,7 @@
     var summaryHtml = k4.renderSummaryBar(summary, esc, {
       inlineActionHtml: inlineActionHtml,
       inlineQuoteHtml: inlineQuoteHtml,
+      inlineTailHtml: parts.summaryTailHtml || "",
     });
     var stagesHtml = k4.renderHorizontalStages(
       {
@@ -4620,6 +4698,7 @@
         openStepCode: selectedCode,
         history: data.stage_history,
         claimClosed: Boolean(c.closed_at),
+        approvals: data.approvals || [],
       },
       esc,
     );
@@ -4634,12 +4713,38 @@
     return k4.renderDesktopStack({ summaryHtml: summaryHtml, stagesHtml: stagesHtml, cardsHtml: cardsHtml, stageMoreHtml: stageMoreHtml, detailsHtml: detailsHtml }, esc);
   }
 
-  function scrollK4StageChatToEnd(root) {
+  function k4StageChatWrap(root) {
+    if (!root) return null;
+    return root.querySelector(".ork-k4-stage-card .ork-sc-list-wrap");
+  }
+
+  function scrollK4StageChatToEnd(root, opts) {
+    opts = opts || {};
     if (!root || !isClaimK4DesktopLayout()) return;
-    var list = root.querySelector(".ork-k4-stage-card .ork-sc-list");
-    if (list && "scrollTop" in list) {
-      list.scrollTop = list.scrollHeight;
-    }
+    if (!opts.force && !claimStageChatScrollPinned) return;
+    var wrap = k4StageChatWrap(root);
+    if (!wrap) return;
+    wrap.scrollTop = wrap.scrollHeight;
+  }
+
+  function bindK4StageChatScroll(root) {
+    var wrap = k4StageChatWrap(root);
+    if (!wrap || wrap.getAttribute("data-k4-scroll-bound") === "1") return;
+    wrap.setAttribute("data-k4-scroll-bound", "1");
+    wrap.addEventListener(
+      "scroll",
+      function () {
+        var atBottom = wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight < 48;
+        claimStageChatScrollPinned = atBottom;
+      },
+      { passive: true },
+    );
+  }
+
+  function fitK4SummaryWhoNames(root) {
+    if (!root || !isClaimK4DesktopLayout()) return;
+    var k4 = window.OrkClaimK4DesktopUi;
+    if (k4 && typeof k4.fitSummaryWhoNames === "function") k4.fitSummaryWhoNames(root);
   }
 
   function renderNeedYouBlockLegacy(data, c, mine) {
@@ -4749,16 +4854,22 @@
           btns =
             '<div class="ork-action-form__btns"><button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' +
             esc(d.kind) +
-            '" data-draft-mode="edited">Согласовать с правкой</button>' +
+            '" data-draft-mode="edited">' +
+            orkActBtnInner("pencil", "Согласовать с правкой") +
+            "</button>" +
             '<button type="button" class="workspace-button workspace-button--secondary" data-draft-cancel-edit>Отмена</button></div>';
         } else {
           btns =
             '<div class="ork-action-form__btns"><button type="button" class="workspace-button workspace-button--primary" data-draft-decide="' +
             esc(d.kind) +
-            '" data-draft-mode="agreed">Согласовать как есть</button>' +
+            '" data-draft-mode="agreed">' +
+            orkActBtnInner("check", "Согласовать как есть") +
+            "</button>" +
             '<button type="button" class="workspace-button workspace-button--secondary" data-draft-edit="' +
             esc(d.kind) +
-            '" data-draft-edit-place="card">Править</button></div>';
+            '" data-draft-edit-place="card">' +
+            orkActBtnInner("pencil", "Править") +
+            "</button></div>";
         }
       }
       return '<div class="ork-draft-readonly"><div class="ork-draft-readonly__head"><div class="ork-draft-readonly__kind">' +
@@ -5498,7 +5609,9 @@
       syncChatSummaryFromMessages(data);
       var dui = window.OrkClaimDetailsUi;
       if (!dui) return;
-      var row = root.querySelector('[data-testid="ork-detail-chat"] .ork-detail-row__sub');
+      var row = root.querySelector(
+        '[data-testid="ork-detail-chat"] .ork-dtile__sub, [data-testid="ork-detail-chat"] .ork-detail-row__sub',
+      );
       if (row) row.textContent = dui.chatDetailSubtitle(data.chat);
     }
     function sendStageChatMessage() {
@@ -5529,6 +5642,7 @@
       chatInput.value = "";
       if (claimUiDraftState.stageChatDrafts) claimUiDraftState.stageChatDrafts[stepCode] = "";
       persistChatCache();
+      claimStageChatScrollPinned = true;
       claimStageChatFocusPending = true;
       renderClaim(data);
       request("/api/ork/claims/" + encodeURIComponent(c.id) + "/chat", { method: "POST", body: { text: text } })
@@ -6164,6 +6278,8 @@
         if (list) list.classList.toggle("clients-hidden", !open);
         if (actCard) {
           claimNowMoreCollapsed = !open;
+        } else if (btn.closest(".ork-sum")) {
+          claimNowMoreExpanded = Boolean(open);
         } else {
           claimNowMoreExpanded = Boolean(open);
         }
@@ -7432,6 +7548,7 @@
         summary: summary,
         stepBodyHtml: bodies,
         claimClosed: Boolean(c.closed_at),
+        approvals: data.approvals || [],
       },
       esc,
     );
@@ -7594,6 +7711,7 @@
       claimDetailOpen = {};
       claimStageChatShowAll = {};
       claimStageChatMsgExpanded = {};
+      claimStageChatScrollPinned = true;
       claimStageMoreOpen = {};
       claimChatLoadFailed = false;
       claimHandoffUi = window.OrkClaimHandoffUi ? window.OrkClaimHandoffUi.initialState() : { step: "idle" };
@@ -7657,6 +7775,7 @@
     applyClaimUiDraftState(root);
     bindClaimUiDraftInputs(root);
     restoreClaimUiState(root, uiSnap);
+    fitK4SummaryWhoNames(root);
     if (claimPaneFromUrl() === "chat") {
       var stageChat = root.querySelector('[data-testid="ork-stage-chat-input"], [data-testid="ork-stage-chat"]');
       if (stageChat) stageChat.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -7691,6 +7810,7 @@
       });
     }
     restoreStageChatFocusFromSnap(uiSnap);
+    bindK4StageChatScroll(root);
     requestAnimationFrame(function () {
       scrollK4StageChatToEnd(root);
     });

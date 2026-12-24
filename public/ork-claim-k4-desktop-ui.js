@@ -9,6 +9,37 @@
     return "";
   }
 
+  function fitSummaryWhoNames(root) {
+    if (!root) return;
+    var minPx = 14;
+    var maxPx = 17;
+    root.querySelectorAll(".ork-sum__who-val").forEach(function (el) {
+      el.style.fontSize = maxPx + "px";
+      el.style.whiteSpace = "normal";
+      el.style.overflow = "visible";
+      el.style.textOverflow = "clip";
+      el.style.wordBreak = "normal";
+      el.style.overflowWrap = "break-word";
+
+      var text = (el.textContent || "").trim();
+      var singleToken = text.length > 0 && text.indexOf(" ") < 0;
+      if (!singleToken) return;
+
+      var size = maxPx;
+      el.style.whiteSpace = "nowrap";
+      el.style.overflowWrap = "normal";
+      for (var guard = 0; guard < 24 && el.scrollWidth > el.clientWidth + 1 && size > minPx; guard += 1) {
+        size -= 0.5;
+        el.style.fontSize = size + "px";
+      }
+      if (el.scrollWidth > el.clientWidth + 1) {
+        el.style.whiteSpace = "normal";
+        el.style.wordBreak = "break-word";
+        el.style.overflowWrap = "anywhere";
+      }
+    });
+  }
+
   function summaryStripeClass(tone) {
     if (tone === "mine") return "ork-sum--stripe-mine";
     if (tone === "wait") return "ork-sum--stripe-wait";
@@ -37,6 +68,7 @@
     var nextVal = summary.next ? esc(summary.next) : "—";
     var inlineBtn = opts.inlineActionHtml || "";
     var inlineQuote = opts.inlineQuoteHtml || "";
+    var inlineTail = opts.inlineTailHtml || "";
     return (
       '<section class="ork-claim-card ork-sum ' +
       summaryStripeClass(summary.tone) +
@@ -66,6 +98,7 @@
       "</p>" +
       notes +
       inlineQuote +
+      inlineTail +
       inlineBtn +
       "</div>" +
       '<div class="ork-sum__cell" data-testid="ork-sum-next">' +
@@ -97,6 +130,7 @@
     if (!scale.length) return "";
     var k3 = global.OrkClaimK3StagesUi;
     var scUi = global.OrkClaimStageChatUi;
+    var stUi = global.OrkClaimStageUi;
     var openCode = ctx.openStepCode || "";
     var steps = scale
       .map(function (step) {
@@ -104,6 +138,12 @@
         var state = dotState(step);
         var pressed = openCode === code;
         var title = k3 ? k3.stepTitleShort(step, global.OrkClaimNowUi) : step.title || code;
+        var apprHtml = "";
+        if (stUi && state === "done") {
+          var codes = stUi.stageCodesForScaleStep(step);
+          var badge = stUi.approvalBadgeState(ctx.approvals || [], codes);
+          if (badge === "approved") apprHtml = stUi.approvalIconHtml(badge, esc);
+        }
         var caption = "";
         if (state === "current" && !ctx.claimClosed) caption = "сейчас";
         else if (state === "done" && scUi) caption = scUi.stepCaption(step, ctx.history || [], { long: false });
@@ -112,6 +152,7 @@
         } else if (step.kind === "branch" && state === "pending") caption = "если понадобится";
         return (
           '<button type="button" class="ork-hstage__step' +
+          (state === "done" ? " ork-hstage__step--done" : "") +
           (pressed ? " ork-hstage__step--selected" : "") +
           '" data-testid="ork-stage-' +
           esc(code) +
@@ -125,6 +166,7 @@
           '" aria-hidden="true"></span>' +
           '<span class="ork-hstage__label">' +
           esc(title) +
+          apprHtml +
           "</span>" +
           (caption ? '<span class="ork-hstage__cap">' + esc(caption) + "</span>" : "") +
           "</button>"
@@ -243,6 +285,7 @@
     renderDesktopStack: renderDesktopStack,
     summaryToneClass: summaryToneClass,
     dotState: dotState,
+    fitSummaryWhoNames: fitSummaryWhoNames,
   };
 
   global.OrkClaimK4DesktopUi = api;

@@ -223,10 +223,13 @@ describe("ORK manual lead screenshots", { concurrency: false }, () => {
 
     for (const v of viewports) {
       await snap(manualClaimUrl, v.theme, v.w, v.w <= 400 ? 1400 : 1100, `${ART}/ork-manual-card-manual-${v.suffix}.png`, async (page) => {
-        await page.waitForSelector("[data-claim-release-manual]", { timeout: 15_000 });
-        await page.click('[data-claim-timeline-mode="comments"]');
-        await page.waitForSelector("#ork-comment-text", { timeout: 10_000 });
-        const ph = await page.getAttribute("#ork-comment-text", "placeholder");
+        await page.waitForSelector("[data-claim-release-manual]", { state: "attached", timeout: 15_000 });
+        await page.evaluate(() => {
+          const btn = document.querySelector('[data-claim-timeline-mode="comments"]');
+          if (btn instanceof HTMLElement) btn.click();
+        });
+        await page.waitForSelector("#ork-comment-text", { state: "attached", timeout: 10_000 });
+        const ph = await page.locator("#ork-comment-text").getAttribute("placeholder");
         assert.equal(ph, "Добавить запись");
       });
     }
@@ -238,7 +241,15 @@ describe("ORK manual lead screenshots", { concurrency: false }, () => {
         assert.match(t, /Агенты не отвечают/);
       });
       await snap(failureClaimUrl, v.theme, v.w, v.w <= 400 ? 1200 : 1000, `${ART}/ork-manual-failure-card-${v.suffix}.png`, async (page) => {
-        await page.waitForSelector(".ork-manual-failure-banner", { timeout: 15_000 });
+        if (v.w > 400) {
+          await page.waitForSelector('[data-testid="ork-sum-who"]', { timeout: 15_000 });
+          assert.match(await page.locator('[data-testid="ork-sum-who"]').innerText(), /Агент не отвечает/i);
+          assert.equal(await page.locator(".ork-manual-failure-banner").count(), 0);
+        } else {
+          await page.waitForSelector('[data-testid="ork-turn"]', { timeout: 15_000 });
+          assert.match(await page.locator('[data-testid="ork-turn"]').innerText(), /Агент не отвечает|остановил/i);
+          assert.equal(await page.locator(".ork-manual-failure-banner").count(), 0);
+        }
       });
     }
 

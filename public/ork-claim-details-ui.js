@@ -8,12 +8,45 @@
     return { name: t.slice(0, i), subtitle: t.slice(i + 3) };
   }
 
+  function pluralChatMessages(n) {
+    var num = Number(n) || 0;
+    var mod10 = num % 10;
+    var mod100 = num % 100;
+    if (mod100 >= 11 && mod100 <= 14) return num + " сообщений";
+    if (mod10 === 1) return num + " сообщение";
+    if (mod10 >= 2 && mod10 <= 4) return num + " сообщения";
+    return num + " сообщений";
+  }
+
   function chatDetailSubtitle(chat) {
     chat = chat || {};
     var n = chat.count || 0;
-    var parts = ["сообщений: " + n];
-    if (n && chat.last_author_kind === "agent") parts.push("агент ответил");
-    return parts.join(" · ");
+    if (!n) return "В общем чате пока нет сообщений";
+    var tail =
+      chat.last_author_kind === "agent"
+        ? "последним писал агент"
+        : chat.last_author_kind === "human"
+          ? "последним писал человек"
+          : "";
+    return "В общем чате: " + pluralChatMessages(n) + (tail ? " · " + tail : "");
+  }
+
+  function approvalsDetailSubtitle(approvals, hasApprovals) {
+    var list = approvals || [];
+    if (!list.length) return hasApprovals ? "пока не было" : "";
+    var sui = global.OrkClaimSectionsUi;
+    var full = sui ? sui.approvalsSummary(list) : "Согласования";
+    return full.replace(/^Согласования · /, "") || "пока не было";
+  }
+
+  function documentsDetailSubtitle(mediaCount) {
+    var n = mediaCount || 0;
+    return n ? "файлов: " + n : "пока не было";
+  }
+
+  function draftsDetailSubtitle(drafts) {
+    var list = drafts || [];
+    return list.length ? "черновиков: " + list.length : "пока не было";
   }
 
   function detailRowNeedsAttention(id, input) {
@@ -62,11 +95,28 @@
         return;
       }
       if (sec.id === "documents") {
-        var parts = splitSectionTitle(title);
         rows.push({
           id: "documents",
-          title: parts.name || "Документы",
-          subtitle: parts.subtitle || (input.mediaCount ? "файлов: " + input.mediaCount : ""),
+          title: "Документы",
+          subtitle: documentsDetailSubtitle(input.mediaCount),
+          attention: attention,
+        });
+        return;
+      }
+      if (sec.id === "drafts") {
+        rows.push({
+          id: "drafts",
+          title: "Черновики агентов",
+          subtitle: draftsDetailSubtitle(input.enriched_drafts),
+          attention: attention,
+        });
+        return;
+      }
+      if (sec.id === "approvals") {
+        rows.push({
+          id: "approvals",
+          title: "Согласования",
+          subtitle: approvalsDetailSubtitle(input.approvals, input.hasApprovals),
           attention: attention,
         });
         return;
@@ -88,11 +138,10 @@
       rows.push({
         id: "approvals",
         title: "Согласования",
-        subtitle: sui.approvalsSummary(input.approvals).replace(/^Согласования · /, ""),
+        subtitle: approvalsDetailSubtitle(input.approvals, input.hasApprovals),
         attention: detailRowNeedsAttention("approvals", input),
       });
     }
-
     var metaTitle = sui.metaSummary(input.claim);
     var metaSplit = splitSectionTitle(metaTitle);
     rows.push({
@@ -151,7 +200,7 @@
     var count = list.length;
     var perRow = count <= 7 ? count : Math.ceil(count / 2);
     var row1 = list.slice(0, perRow);
-    var row2 = list.length > 7 ? list.slice(perRow) : [];
+    var row2 = list.slice(perRow);
 
     function tileHtml(row) {
       var open = Boolean(openMap[row.id]);
@@ -203,16 +252,6 @@
       );
     }
 
-    function rowHtml(cells) {
-      return (
-        '<div class="ork-dtiles__row" style="--ork-dtiles-cols:' +
-        cells.length +
-        '">' +
-        cells.map(tileHtml).join("") +
-        "</div>"
-      );
-    }
-
     var panels = "";
     list.forEach(function (row) {
       if (row.link) return;
@@ -231,6 +270,16 @@
         (opts.panelHtml && opts.panelHtml[row.id] ? opts.panelHtml[row.id] : "") +
         "</div></div>";
     });
+
+    function rowHtml(cells) {
+      return (
+        '<div class="ork-dtiles__row" style="--ork-dtiles-cols:' +
+        cells.length +
+        '">' +
+        cells.map(tileHtml).join("") +
+        "</div>"
+      );
+    }
 
     return (
       '<section class="ork-claim-card ork-dtiles" data-testid="ork-details">' +
@@ -316,6 +365,7 @@
     renderDetailsCard: renderDetailsCard,
     renderDetailsTilesCard: renderDetailsTilesCard,
     detailTileGlyphClass: detailTileGlyphClass,
+    pluralChatMessages: pluralChatMessages,
   };
 
   global.OrkClaimDetailsUi = api;

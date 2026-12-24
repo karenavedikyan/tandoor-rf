@@ -406,9 +406,24 @@
       badge === "pending" ? " ork-stage-scale__appr--pending" :
         badge === "rejected" ? " ork-stage-scale__appr--rejected" :
           " ork-stage-scale__appr--approved";
-    var sym = badge === "pending" ? "⏱" : badge === "rejected" ? "✕" : "✓";
-    return '<span class="ork-stage-scale__appr' + cls + '" title="' + esc(label) + '" aria-label="' + esc(label) + '">' +
-      '<span class="ork-stage-scale__appr-dot" aria-hidden="true">' + sym + "</span></span>";
+    var inner =
+      badge === "approved"
+        ? '<span class="ork-stage-scale__appr-mark" aria-hidden="true"></span>'
+        : badge === "pending"
+          ? '<span class="ork-stage-scale__appr-mark ork-stage-scale__appr-mark--pending" aria-hidden="true"></span>'
+          : '<span class="ork-stage-scale__appr-mark ork-stage-scale__appr-mark--no" aria-hidden="true"></span>';
+    return (
+      '<span class="ork-stage-scale__appr' +
+      cls +
+      '" title="' +
+      esc(label) +
+      '" aria-label="' +
+      esc(label) +
+      '">' +
+      '<span class="ork-stage-scale__appr-dot" aria-hidden="true">' +
+      inner +
+      "</span></span>"
+    );
   }
 
   function packedTimelineKeysInStage(packedRows, segments, stageCodes) {

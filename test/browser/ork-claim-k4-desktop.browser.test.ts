@@ -410,7 +410,16 @@ describe("ORK claim card K4 desktop", { concurrency: false }, () => {
     const tiles = await page.locator(".ork-dtile").count();
     assert.ok(tiles >= 7);
     const rows = await page.locator(".ork-dtiles__row").count();
-    assert.equal(rows, 1);
+    if (tiles >= 8) {
+      assert.equal(rows, 2);
+      const top = await page.locator(".ork-dtiles__row").first().locator(".ork-dtile").count();
+      const bottom = await page.locator(".ork-dtiles__row").nth(1).locator(".ork-dtile").count();
+      assert.equal(top, Math.ceil(tiles / 2));
+      assert.equal(bottom, Math.floor(tiles / 2));
+    } else {
+      assert.equal(rows, 1);
+      assert.equal(await page.locator(".ork-dtiles__row").first().locator(".ork-dtile").count(), tiles);
+    }
     await page.locator('[data-stage-more-close]').click();
     await page.waitForFunction(() => !document.querySelector('[data-testid="ork-stage-more"]'));
     await page.close();

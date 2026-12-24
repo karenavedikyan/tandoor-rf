@@ -1,6 +1,13 @@
 (function (global) {
   "use strict";
 
+  function btnInner(icon, label, escFn) {
+    var ico = icon
+      ? '<span class="ork-act-btn-ico ork-act-btn-ico--' + icon + '" aria-hidden="true"></span>'
+      : "";
+    return '<span class="ork-act-btn__inner">' + ico + "<span>" + escFn(label) + "</span></span>";
+  }
+
   function initialState() {
     return {
       step: "idle",
@@ -231,7 +238,7 @@
       var when = state.doneAt ? fmtTimeShort(state.doneAt) : "";
       return (
         '<div class="ork-handoff ork-handoff--done" id="ork-handoff-wizard">' +
-        '<p class="ork-handoff__done"><span class="ork-handoff__done-ico" aria-hidden="true">✓</span> Ждём: <strong>' +
+        '<p class="ork-handoff__done"><span class="ork-handoff__done-ico ork-act-btn-ico ork-act-btn-ico--check" aria-hidden="true"></span> Ждём: <strong>' +
         esc(who) +
         "</strong>" +
         (when ? '<span class="ork-muted"> · ' + esc(when) + "</span>" : "") +
@@ -241,7 +248,7 @@
           ? '<button type="button" class="workspace-button workspace-button--secondary" data-handoff-remind' +
             (state.remindDone || state.busy ? " disabled" : "") +
             ">" +
-            (state.remindDone ? "Напоминание отправлено" : "Напомнить") +
+            (state.remindDone ? "Напоминание отправлено" : btnInner("bell", "Напомнить", esc)) +
             "</button>"
           : "") +
         (ctx.canReturnSelf
@@ -251,7 +258,9 @@
           : "") +
         '<button type="button" class="workspace-button workspace-button--secondary" data-handoff-another' +
         (state.busy ? " disabled" : "") +
-        ">Передать другому</button>" +
+        ">" +
+        btnInner("user-plus", "Передать другому", esc) +
+        "</button>" +
         "</div>" +
         (state.error ? '<p class="ork-handoff__err">' + esc(state.error) + "</p>" : "") +
         "</div>"
@@ -266,7 +275,9 @@
     if (ctx.showButton && state.step === "idle") {
       return (
         '<div class="ork-handoff ork-handoff--idle">' +
-        '<button type="button" class="workspace-button workspace-button--secondary" data-handoff-start>Передать другому</button>' +
+        '<button type="button" class="workspace-button workspace-button--secondary" data-handoff-start>' +
+        btnInner("user-plus", "Передать другому", esc) +
+        "</button>" +
         "</div>"
       );
     }

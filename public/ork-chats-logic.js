@@ -12,9 +12,12 @@
   }
 
   function readOnlyBanner(reason) {
-    if (reason === "manual") return "Рекламацию ведут вручную, агент не подключён.";
-    if (reason === "no_right") return "Писать могут ответственный этапа, координатор и администратор.";
-    return "Рекламация закрыта. Переписка сохранена.";
+    var code = String(reason == null ? "" : reason).trim();
+    if (code === "manual") return "Рекламацию ведут вручную, агент не подключён.";
+    if (code === "no_right") return "Писать могут ответственный этапа, координатор и администратор.";
+    if (code === "closed") return "Рекламация закрыта. Переписка сохранена.";
+    if (!code) return "";
+    return "Сейчас нельзя писать в чат этого этапа.";
   }
 
   function attrEsc(s) {
