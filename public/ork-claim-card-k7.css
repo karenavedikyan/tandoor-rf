@@ -61,7 +61,7 @@
   letter-spacing: -0.4px;
 }
 #ork-claim.ork-claim-root .ork-claim-page-sub {
-  margin: 5px 0 0;
+  margin: 5px auto 0;
   font-size: 14px;
   line-height: 20.3px;
   color: var(--rf-text-muted);
@@ -290,9 +290,16 @@ body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-more-menu-btn {
   color: #fff;
   stroke: #fff;
 }
+#ork-claim.ork-claim-root .ork-hstage__dot--skipped {
+  opacity: 1;
+  background: var(--rf-surface);
+  border-color: color-mix(in srgb, var(--rf-text-muted) 55%, var(--rf-border));
+  border-style: dashed;
+}
 #ork-claim.ork-claim-root .ork-hstage__dot--skipped .ork-claim-ico {
   color: var(--rf-text-muted);
   stroke: var(--rf-text-muted);
+  opacity: 1;
 }
 #ork-claim.ork-claim-root .ork-hstage__dot .ork-claim-ico {
   display: block;
@@ -503,9 +510,6 @@ body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-more-menu-btn {
 #ork-claim.ork-claim-root .ork-sc-compose-hint {
   font-size: 12px;
   line-height: 18px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 #ork-claim.ork-claim-root .ork-k4-stage-more-btn,
 #ork-claim.ork-claim-root .ork-vstage__more-btn {
@@ -706,6 +710,7 @@ body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage__list {
 }
 body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage__list::before {
   content: "";
+  display: block;
   position: absolute;
   left: 29px;
   top: 12px;
@@ -733,6 +738,12 @@ body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage__dot--done {
   border-color: var(--ork-claim-accent-mine);
   background: var(--ork-claim-accent-mine);
 }
+body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage__dot--skipped {
+  opacity: 1;
+  border-color: color-mix(in srgb, var(--rf-text-muted) 55%, var(--rf-border));
+  border-style: dashed;
+  background: var(--rf-surface);
+}
 body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage__rail {
   z-index: 1;
 }
@@ -759,17 +770,21 @@ body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage-chat-well .ork
   font-size: 16px;
   line-height: 24px;
 }
-body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-sc-compose-hint {
+body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-sc-input {
+  min-height: 44px;
+  line-height: 22px;
+  font-size: 15px;
+  padding: 10px 10px;
+  box-sizing: border-box;
+}
+body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-sc-input::placeholder {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 11px;
-  line-height: 16px;
 }
-body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-sc-input {
-  min-height: 44px;
-  line-height: 20px;
-  font-size: 16px;
+body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-sc-compose-hint {
+  font-size: 12px;
+  line-height: 18px;
 }
 body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage-chat-well .ork-sc-input {
   background: var(--ork-claim-page-bg);
