@@ -37,6 +37,7 @@
     var nextVal = summary.next ? esc(summary.next) : "—";
     var inlineBtn = opts.inlineActionHtml || "";
     var inlineQuote = opts.inlineQuoteHtml || "";
+    var inlineTail = opts.inlineTailHtml || "";
     return (
       '<section class="ork-claim-card ork-sum ' +
       summaryStripeClass(summary.tone) +
@@ -66,6 +67,7 @@
       "</p>" +
       notes +
       inlineQuote +
+      inlineTail +
       inlineBtn +
       "</div>" +
       '<div class="ork-sum__cell" data-testid="ork-sum-next">' +

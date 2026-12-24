@@ -2476,9 +2476,7 @@
       ? '<div class="ork-manual-failure-banner" role="status"><p class="ork-manual-failure-banner__text">' +
         esc((c.agent_title || "Агент") + " остановился на этапе «" + (ml.agent_stopped_stage || c.stage_name || c.stage || "—") +
         "». Возьмите рекламацию в работу, чтобы продолжить вручную.") +
-        '</p>' + (ml.can_take && !closed
-          ? '<button type="button" class="workspace-button workspace-button--primary" data-claim-take-manual>Взять в работу</button>'
-          : "") + "</div>"
+        "</p></div>"
       : "";
     var dueVal = c.sla_due_at ? String(c.sla_due_at).slice(0, 10) : "";
     function fieldRow(label, valueHtml) {
@@ -3607,29 +3605,19 @@
   }
 
   function claimTakeManualShownInNow(data, c, mine) {
-    var ui = window.OrkClaimNowUi;
-    if (!ui) return false;
     var ml = data.manual_lead;
-    if (!ml || !ml.can_take || c.closed_at) return false;
-    var pres = ui.resolveNowPresentation(buildNowPresentationInput(data, c, mine));
-    return pres.state === "agent_stalled";
+    return Boolean(ml && ml.can_take && !c.closed_at && ml.failure_agent_lead);
   }
 
   function renderManualFailureBanner(data, c, mine) {
     mine = mine || [];
     var ml = data.manual_lead;
     if (!ml || data.lifecycle_mode !== "active" || !ml.failure_agent_lead) return "";
-    var closed = Boolean(c.closed_at);
-    var takeInNow = claimTakeManualShownInNow(data, c, mine);
     return (
       '<div class="ork-manual-failure-banner" id="ork-manual-failure-banner" role="status"><p class="ork-manual-failure-banner__text">' +
       esc((c.agent_title || "Агент") + " остановился на этапе «" + (ml.agent_stopped_stage || c.stage_name || c.stage || "—") +
         "». Возьмите рекламацию в работу, чтобы продолжить вручную.") +
-      "</p>" +
-      (ml.can_take && !closed && !takeInNow
-        ? '<button type="button" class="workspace-button workspace-button--primary" data-claim-take-manual>Взять в работу</button>'
-        : "") +
-      "</div>"
+      "</p></div>"
     );
   }
 
@@ -4037,7 +4025,12 @@
         );
       }
     }
-    if (pres.state === "agent_stalled" && ml.can_take && !closed) {
+    if (
+      ml.can_take &&
+      !closed &&
+      ml.failure_agent_lead &&
+      (pres.state === "agent_stalled" || pres.state === "your_turn_approval")
+    ) {
       parts.push('<button type="button" class="workspace-button workspace-button--primary" data-claim-take-manual>Взять в работу</button>');
     }
     if (parts.length) {
@@ -4299,7 +4292,9 @@
     }
 
     var actions = renderNowActionsHtml(data, c, pres, mobile);
-    if (pres.state === "your_turn_approval") actions = "";
+    if (pres.state === "your_turn_approval") {
+      actions = actions || "";
+    }
     if (
       aq &&
       (pres.state === "your_turn_agent_question" ||
@@ -4409,7 +4404,9 @@
         .join("");
     }
     var actions = renderNowActionsHtml(data, c, pres, mobile);
-    if (pres.state === "your_turn_approval") actions = "";
+    if (pres.state === "your_turn_approval") {
+      actions = actions || "";
+    }
     if (
       aq &&
       (pres.state === "your_turn_agent_question" ||
@@ -4447,10 +4444,16 @@
         "</ul>"
       : "";
     var handoffHtml = renderHandoffSection(data, c, mine, pres);
+    var hasHandoffCard =
+      Boolean(handoffHtml) &&
+      (handoffHtml.indexOf("data-handoff-start") >= 0 ||
+        handoffHtml.indexOf("ork-handoff--pick") >= 0 ||
+        handoffHtml.indexOf("ork-handoff--confirm") >= 0 ||
+        handoffHtml.indexOf("ork-handoff--done") >= 0);
     var hasFields =
       Boolean(approvalBlocks) ||
-      Boolean(intakeMissingHtml) ||
       Boolean(showAqOptions) ||
+      hasHandoffCard ||
       (pres.state === "your_turn_draft" && hasPendingDraftForNeedYou(data)) ||
       (pres.state === "your_turn_expert" && data.open_expert_request);
     var hasQuote = Boolean(bodyMain) && bodyMain.indexOf("ork-now__quote") >= 0;
@@ -4462,12 +4465,19 @@
     var ui = window.OrkClaimNowUi;
     var mode = ui ? ui.actionCardMode({ hasFields: hasFields, buttons: actionBtnCount, hasQuote: hasQuote }) : "none";
     if (pres.state === "wait_expert") mode = "none";
-    var mainBlock = bodyMain + approvalBlocks + handoffHtml + intakeMissingHtml;
+    var inActionCard = mode === "card";
+    var mainBlock =
+      bodyMain + approvalBlocks + handoffHtml + (inActionCard ? intakeMissingHtml : "");
     var actionsBlock = actions
       ? '<div class="ork-k4-act__actions ork-turn__actions ork-now__actions">' + actions + "</div>"
       : "";
-    var innerHtml = mainBlock + actionsBlock + moreHtml;
-    if (isClaimK4DesktopLayout() && mode === "card") {
+    var summaryTailHtml = inActionCard
+      ? ""
+      : (intakeMissingHtml
+          ? intakeMissingHtml.replace("ork-now__intake-missing", "ork-sum__intake-missing ork-now__intake-missing")
+          : "") + moreHtml;
+    var innerHtml = mainBlock + actionsBlock + (inActionCard ? moreHtml : "");
+    if (isClaimK4DesktopLayout() && inActionCard) {
       innerHtml =
         '<div class="ork-k4-act__scroll">' +
         mainBlock +
@@ -4481,6 +4491,7 @@
       actionsHtml: actions,
       hasQuote: hasQuote,
       bodyMain: bodyMain,
+      summaryTailHtml: summaryTailHtml,
     };
   }
 
@@ -4613,6 +4624,7 @@
     var summaryHtml = k4.renderSummaryBar(summary, esc, {
       inlineActionHtml: inlineActionHtml,
       inlineQuoteHtml: inlineQuoteHtml,
+      inlineTailHtml: parts.summaryTailHtml || "",
     });
     var stagesHtml = k4.renderHorizontalStages(
       {
@@ -4640,6 +4652,32 @@
     if (list && "scrollTop" in list) {
       list.scrollTop = list.scrollHeight;
     }
+  }
+
+  function fitK4SummaryWhoNames(root) {
+    if (!root || !isClaimK4DesktopLayout()) return;
+    var minPx = 14;
+    var maxPx = 17;
+    root.querySelectorAll(".ork-sum__who-val").forEach(function (el) {
+      el.style.fontSize = "";
+      el.style.whiteSpace = "nowrap";
+      el.style.overflow = "hidden";
+      el.style.textOverflow = "";
+      var size = maxPx;
+      el.style.fontSize = size + "px";
+      for (var guard = 0; guard < 24 && el.scrollWidth > el.clientWidth + 1 && size > minPx; guard += 1) {
+        size -= 0.5;
+        el.style.fontSize = size + "px";
+      }
+      if (el.scrollWidth > el.clientWidth + 1) {
+        el.style.whiteSpace = "normal";
+        el.style.overflowWrap = "break-word";
+        el.style.wordBreak = "normal";
+        el.style.overflow = "hidden";
+      } else {
+        el.style.textOverflow = "ellipsis";
+      }
+    });
   }
 
   function renderNeedYouBlockLegacy(data, c, mine) {
@@ -7657,6 +7695,7 @@
     applyClaimUiDraftState(root);
     bindClaimUiDraftInputs(root);
     restoreClaimUiState(root, uiSnap);
+    fitK4SummaryWhoNames(root);
     if (claimPaneFromUrl() === "chat") {
       var stageChat = root.querySelector('[data-testid="ork-stage-chat-input"], [data-testid="ork-stage-chat"]');
       if (stageChat) stageChat.scrollIntoView({ block: "center", behavior: "smooth" });
