@@ -117,19 +117,25 @@ describe("ORK claim card K7 design", { concurrency: false }, () => {
     await page.close();
   });
 
-  it("screenshots 375 and 1366 light theme", async () => {
-    for (const spec of [
-      { w: 375, h: 900, name: "375" },
-      { w: 1366, h: 900, name: "1366" },
-    ] as const) {
-      const page = await fx.browser.newPage({
-        viewport: { width: spec.w, height: spec.h },
-        extraHTTPHeaders: { Cookie: adminCookie },
-      });
-      await page.goto(`${fx.baseUrl}/ork/claims/${claimId}`, { waitUntil: "networkidle" });
-      await page.waitForSelector('[data-testid="ork-stages"], [data-testid="ork-sum"]', { timeout: 25_000 });
-      await page.screenshot({ path: `${ART}/ork-k7-claim-${spec.name}-light.png`, fullPage: true });
-      await page.close();
+  it("screenshots 375 and 1366 light and dark themes", async () => {
+    for (const theme of ["light", "dark"] as const) {
+      for (const spec of [
+        { w: 375, h: 900, name: "375" },
+        { w: 1366, h: 900, name: "1366" },
+      ] as const) {
+        const page = await fx.browser.newPage({
+          viewport: { width: spec.w, height: spec.h },
+          extraHTTPHeaders: { Cookie: adminCookie },
+        });
+        await page.goto(`${fx.baseUrl}/ork/claims/${claimId}`, { waitUntil: "networkidle" });
+        await page.waitForSelector(".ork-k4-stage-card .ork-sc-list, .ork-vstage-chat-well .ork-sc-list", {
+          timeout: 25_000,
+        });
+        await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+        await page.waitForTimeout(200);
+        await page.screenshot({ path: `${ART}/ork-k7-claim-${spec.name}-${theme}.png`, fullPage: true });
+        await page.close();
+      }
     }
   });
 });

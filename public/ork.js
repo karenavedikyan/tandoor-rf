@@ -2845,6 +2845,10 @@
         });
       }
     });
+    var k4ChatWrap = root.querySelector(".ork-k4-stage-card .ork-sc-list-wrap");
+    if (k4ChatWrap) {
+      snap.stageChatScroll = { top: k4ChatWrap.scrollTop, pinned: claimStageChatScrollPinned };
+    }
     if (claimLastCardData && claimLastCardData.claim) {
       claimUiDraftState.claimId = claimLastCardData.claim.id;
       claimUiDraftState.chatDraft = snap.chatDraft || "";
@@ -4690,7 +4694,15 @@
     if (claimStagePanelOpen !== selectedCode) claimStagePanelOpen = selectedCode;
     var stageTitle = k3 ? k3.stepTitleShort(selected, ui) : selected.title || selected.code;
     var stageCap = "";
-    if (scUi) stageCap = scUi.stepCaption(selected, data.stage_history || [], { long: true });
+    var stageHeadCap = "";
+    var stageHeadCapTone = "";
+    if (selected.state === "current" && !c.closed_at) {
+      stageHeadCap = "сейчас";
+      if (summary.tone === "mine") stageHeadCapTone = "mine";
+      else if (summary.tone === "wait") stageHeadCapTone = "wait";
+    } else if (scUi) {
+      stageCap = scUi.stepCaption(selected, data.stage_history || [], { long: true });
+    }
     var stageBody = renderK4StageCardInner(data, c, mine, selected, buckets[selectedCode] || [], pres);
     var actionHtml = "";
     var inlineActionHtml = "";
@@ -4723,7 +4735,11 @@
     var fullChatLink = scUi
       ? scUi.renderStageChatFullLink(c.id, escDisp)
       : '<a class="ork-sc-full" href="/ork/chats?claim=' + esc(c.id) + '">Весь чат</a>';
-    var stageCard = k4.renderStageCard(stageTitle, stageCap, stageBody, esc, { fullChatHtml: fullChatLink });
+    var stageCard = k4.renderStageCard(stageTitle, stageCap, stageBody, esc, {
+      fullChatHtml: fullChatLink,
+      headCap: stageHeadCap,
+      headCapTone: stageHeadCapTone,
+    });
     var cardsHtml = k4.renderCardsRow(actionHtml, stageCard, { singleColumn: parts.mode !== "card" });
     var stageMoreHtml = "";
     if (claimStageMoreOpen[selectedCode]) {
@@ -4770,7 +4786,8 @@
     wrap.addEventListener(
       "scroll",
       function () {
-        var atBottom = wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight < 48;
+        var maxScroll = wrap.scrollHeight - wrap.clientHeight;
+        var atBottom = maxScroll <= 4 || wrap.scrollTop >= maxScroll - 4;
         claimStageChatScrollPinned = atBottom;
         syncStageChatScrollFade(wrap);
       },
@@ -7871,8 +7888,14 @@
     restoreStageChatFocusFromSnap(uiSnap);
     bindK4StageChatScroll(root);
     requestAnimationFrame(function () {
-      scrollK4StageChatToEnd(root);
-      syncStageChatScrollFade(k4StageChatWrap(root));
+      var wrap = k4StageChatWrap(root);
+      if (uiSnap && uiSnap.stageChatScroll && uiSnap.stageChatScroll.pinned === false && wrap) {
+        wrap.scrollTop = uiSnap.stageChatScroll.top;
+        claimStageChatScrollPinned = false;
+      } else {
+        scrollK4StageChatToEnd(root);
+      }
+      syncStageChatScrollFade(wrap);
     });
   }
 

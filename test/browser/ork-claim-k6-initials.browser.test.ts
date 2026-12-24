@@ -24,7 +24,7 @@ function claimBody(taskId: number) {
 
 async function assertNameOnOneLine(page: Page) {
   const metrics = await page.evaluate(() => {
-    const span = document.querySelector(".ork-turn__headline span:last-child");
+    const span = document.querySelector(".ork-turn__headline .ork-turn__headline-text");
     if (!span) return { err: "no headline span" };
     const full = span.textContent || "";
     const match = full.match(/Лушникова[\s\u00a0]+Г\.[\s\u00a0]*Р\./);
@@ -122,7 +122,7 @@ describe("ORK claim card K6 person initials", { concurrency: false }, () => {
     claimUrl = `${fx.baseUrl}/ork/claims/${claimId}`;
     const login = await fetch(`${fx.baseUrl}/api/auth/login`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", Origin: fx.baseUrl },
       body: JSON.stringify({ email: "ork-k6-admin@test.local", password: fx.password }),
     });
     assert.equal(login.status, 200, await login.text());
@@ -142,8 +142,11 @@ describe("ORK claim card K6 person initials", { concurrency: false }, () => {
     });
     await page.goto(claimUrl, { waitUntil: "networkidle" });
     await page.waitForSelector('[data-testid="ork-turn"]', { timeout: 20_000 });
-    const headlineHtml = await page.locator(".ork-turn__headline span:last-child").innerHTML();
-    assert.ok(headlineHtml.includes("Лушникова") && headlineHtml.includes("\u00a0"), headlineHtml);
+    const headlineHtml = await page.locator(".ork-turn__headline .ork-turn__headline-text").innerHTML();
+    assert.ok(
+      headlineHtml.includes("Лушникова") && (headlineHtml.includes("&nbsp;") || headlineHtml.includes("\u00a0")),
+      headlineHtml,
+    );
     const inner = await page.locator(".ork-turn__headline span:last-child").innerText();
     assert.match(inner, /Ждём:\s*Лушникова/);
     assert.ok(inner.includes("Р."), inner);

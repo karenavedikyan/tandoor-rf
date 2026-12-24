@@ -235,21 +235,29 @@
       };
     var icons = global.OrkClaimIconsUi;
     var fullChat = opts.fullChatHtml || "";
+    var headCap = opts.headCap || "";
+    var headCapTone = opts.headCapTone ? " ork-k4-card__now--" + opts.headCapTone : "";
+    var headIcon = icons ? icons.svg("messages-square", 15) : "";
     return (
       '<section class="ork-claim-card ork-k4-stage-card" data-testid="ork-stage-card">' +
       '<header class="ork-k4-card__head ork-k4-card__head--stage">' +
+      '<div class="ork-k4-stage-head__row">' +
       '<span class="ork-k4-card__icon ork-k4-card__icon--stage" aria-hidden="true">' +
-      (icons ? icons.svg("messages-square", 15) : "") +
+      headIcon +
       "</span>" +
-      '<div class="ork-k4-card__head-main">' +
-      '<span class="ork-sc-heading">Чат по этапу</span>' +
       '<h2 class="ork-k4-card__title">' +
       esc(title || "") +
       "</h2>" +
-      (cap ? '<span class="ork-k4-card__cap">' + esc(cap) + "</span>" : "") +
+      (headCap
+        ? '<span class="ork-k4-card__now' + headCapTone + '">' + esc(headCap) + "</span>"
+        : cap
+          ? '<span class="ork-k4-card__cap">' + esc(cap) + "</span>"
+          : "") +
       "</div>" +
+      '<div class="ork-k4-stage-head__sub">' +
+      '<span class="ork-sc-heading">Чат по этапу</span>' +
       fullChat +
-      "</header>" +
+      "</div></header>" +
       '<div class="ork-k4-stage-card__body" data-testid="ork-stage-body">' +
       (innerHtml || "") +
       "</div></section>"
