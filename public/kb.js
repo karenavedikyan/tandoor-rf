@@ -59,6 +59,68 @@
       .replace(/"/g, "&quot;");
   }
 
+  function safeHttpUrl(url) {
+    var t = String(url || "").trim();
+    if (!/^https?:\/\//i.test(t)) return null;
+    return t;
+  }
+
+  function uploadFileExt(name) {
+    var parts = String(name || "").split(".");
+    return parts.length > 1 ? parts.pop().toLowerCase() : "";
+  }
+
+  function uploadFileActionLabel(name) {
+    var ext = uploadFileExt(name);
+    return ext === "pdf" || ext === "jpg" || ext === "jpeg" || ext === "png" ? "Открыть" : "Скачать";
+  }
+
+  function renderUploadRow(u) {
+    var kindLabel = u.kind === "file" ? "Файл" : u.kind === "link" ? "Ссылка" : "Заметка";
+    var dt = fmtKbDate(u.created_at);
+    var actionHtml = "";
+    if (u.kind === "file") {
+      actionHtml =
+        '<a class="workspace-button workspace-button--secondary kb-upload-action" href="/api/kb/mine/uploads/' +
+        encodeURIComponent(u.id) +
+        '/file">' +
+        esc(uploadFileActionLabel(u.name)) +
+        "</a>";
+    } else if (u.kind === "note") {
+      actionHtml =
+        '<button type="button" class="workspace-button workspace-button--secondary kb-upload-action" data-kb-note-toggle>Показать</button>';
+    } else if (u.kind === "link") {
+      var linkUrl = safeHttpUrl(u.url);
+      if (linkUrl) {
+        actionHtml =
+          '<a class="workspace-button workspace-button--secondary kb-upload-action" href="' +
+          esc(linkUrl) +
+          '" target="_blank" rel="noopener noreferrer">Открыть</a>';
+      }
+    }
+    var noteBody =
+      u.kind === "note"
+        ? '<p class="kb-upload-note-text kb-body-text clients-hidden" data-kb-note-body>' + esc(u.note_text || "") + "</p>"
+        : "";
+    var actions = actionHtml ? '<div class="kb-upload-actions">' + actionHtml + "</div>" : "";
+    return (
+      '<li class="kb-upload-item"><div class="kb-upload-item-head"><strong class="kb-upload-name">' +
+      esc(u.name) +
+      "</strong>" +
+      actions +
+      '</div><div class="kb-entry-meta">' +
+      kindLabel +
+      " · " +
+      dt +
+      (u.result_text ? " · " + esc(u.result_text) : "") +
+      ' <span class="ork-tag">' +
+      esc(UPLOAD_STATE_LABELS[u.state] || u.state) +
+      "</span></div>" +
+      noteBody +
+      "</li>"
+    );
+  }
+
   function viewFromPath() {
     var p = window.location.pathname;
     if (p.indexOf("/kb/mine") === 0) return "mine";
@@ -335,26 +397,30 @@
         el.classList.remove("clients-hidden");
       }
 
+      var uploadsList = document.getElementById("kb-uploads");
+      if (!uploadsList.dataset.kbActionsBound) {
+        uploadsList.dataset.kbActionsBound = "1";
+        uploadsList.addEventListener("click", function (ev) {
+          var btn = ev.target.closest("[data-kb-note-toggle]");
+          if (!btn) return;
+          var row = btn.closest(".kb-upload-item");
+          if (!row) return;
+          var body = row.querySelector("[data-kb-note-body]");
+          if (!body) return;
+          var hidden = body.classList.contains("clients-hidden");
+          if (hidden) {
+            body.classList.remove("clients-hidden");
+            btn.textContent = "Скрыть";
+          } else {
+            body.classList.add("clients-hidden");
+            btn.textContent = "Показать";
+          }
+        });
+      }
+
       function reloadUploads() {
         request("/api/kb/mine/uploads").then(function (data) {
-          document.getElementById("kb-uploads").innerHTML = (data.items || [])
-            .map(function (u) {
-              var kindLabel = u.kind === "file" ? "Файл" : u.kind === "link" ? "Ссылка" : "Заметка";
-              var dt = fmtKbDate(u.created_at);
-              return (
-                "<li><strong>" +
-                esc(u.name) +
-                "</strong><div class=\"kb-entry-meta\">" +
-                kindLabel +
-                " · " +
-                dt +
-                (u.result_text ? " · " + esc(u.result_text) : "") +
-                ' <span class="ork-tag">' +
-                esc(UPLOAD_STATE_LABELS[u.state] || u.state) +
-                "</span></div></li>"
-              );
-            })
-            .join("");
+          uploadsList.innerHTML = (data.items || []).map(renderUploadRow).join("");
         });
       }
       reloadUploads();

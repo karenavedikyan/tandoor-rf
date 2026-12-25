@@ -25,12 +25,18 @@ import {
   listEntries,
   listQuestions,
   listRelatedEntries,
+  kbUploadContentDisposition,
+  kbUploadContentType,
   listUploadsForAuthor,
   loadMineStats,
+  loadUploadBlob,
+  loadUploadForOwnerAccess,
   patchEntry,
   serializeEntry,
   submitEntryForReview,
 } from "./service";
+import { contentDispositionFilename } from "../tan-tracker/attachments";
+import { isUuid } from "../tan-tracker/phone-normalize";
 import { notifyKbAgent } from "./webhook";
 import { KB_ENTRY_TYPE_LABELS } from "./constants";
 
@@ -140,6 +146,30 @@ export function createKbLkRouter(): express.Router {
       return { status: 201, body: { id, message: "Добавлено в очередь Библиотекаря." } };
     }),
   );
+
+  router.get("/mine/uploads/:id/file", (req, res, next) => {
+    void (async () => {
+      const pool = getPool();
+      if (!pool) return fail(res, 503, "SERVICE_UNAVAILABLE", "База данных недоступна.");
+      const accessReq = req as AccessRequest;
+      const userId = accessReq.authUser?.id;
+      if (!userId) return fail(res, 401, "UNAUTHORIZED", "Требуется вход.");
+      const uploadId = String(req.params.id ?? "");
+      if (!isUuid(uploadId)) return fail(res, 404, "NOT_FOUND", "Не найдено.");
+      const upload = await loadUploadForOwnerAccess(pool, uploadId, userId, isAdmin(accessReq));
+      if (!upload || upload.kind !== "file") return fail(res, 404, "NOT_FOUND", "Не найдено.");
+      const contentType = kbUploadContentType(String(upload.name));
+      if (!contentType) return fail(res, 404, "NOT_FOUND", "Не найдено.");
+      const buf = await loadUploadBlob(pool, uploadId);
+      if (!buf) return fail(res, 404, "NOT_FOUND", "Не найдено.");
+      const disposition = kbUploadContentDisposition(String(upload.name));
+      setNoStore(res);
+      res.set("X-Content-Type-Options", "nosniff");
+      res.set("Content-Type", contentType);
+      res.set("Content-Disposition", contentDispositionFilename(String(upload.name), disposition));
+      res.status(200).send(buf);
+    })().catch(next);
+  });
 
   router.get(
     "/entries",

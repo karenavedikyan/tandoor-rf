@@ -8,6 +8,7 @@ import { startBrowserHttpFixture, stopBrowserHttpFixture, type BrowserHttpFixtur
 describe("KB LK screens (browser)", { concurrency: false }, () => {
   let fx: BrowserHttpFixture;
   let adminCookie: string;
+  let staffCookie: string;
   let entryId: string;
 
   before(async () => {
@@ -39,6 +40,13 @@ describe("KB LK screens (browser)", { concurrency: false }, () => {
     });
     assert.equal(login.status, 200);
     adminCookie = login.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+    const staffLogin = await fetch(`${fx.baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: fx.baseUrl },
+      body: JSON.stringify({ email: "kb-browser-staff@test.local", password: fx.password }),
+    });
+    assert.equal(staffLogin.status, 200);
+    staffCookie = staffLogin.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
   });
 
   after(async () => {
@@ -55,6 +63,28 @@ describe("KB LK screens (browser)", { concurrency: false }, () => {
     await page.waitForSelector("#kb-app:not(.clients-hidden) #kb-list li", { timeout: 15_000 });
     const count = await page.locator("#kb-list li").count();
     assert.ok(count >= 2);
+    await page.close();
+  });
+
+  it("renders mine uploads with actions at 375px without horizontal scroll", async () => {
+    const page = await fx.browser.newPage({
+      viewport: { width: 375, height: 740 },
+      extraHTTPHeaders: { Cookie: staffCookie },
+    });
+    await page.goto(`${fx.baseUrl}/kb/mine`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#kb-app:not(.clients-hidden) #kb-uploads .kb-upload-item", { timeout: 15_000 });
+    const openBtn = page.locator('#kb-uploads a.kb-upload-action[href*="/file"]');
+    assert.ok((await openBtn.count()) >= 1);
+    const noteBtn = page.locator("#kb-uploads [data-kb-note-toggle]").first();
+    await noteBtn.click();
+    await page.waitForSelector("#kb-uploads .kb-upload-note-text:not(.clients-hidden)", { timeout: 5000 });
+    const layout = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+    }));
+    assert.ok(layout.scrollWidth <= layout.clientWidth + 1);
+    const actionBox = await page.locator("#kb-uploads .kb-upload-action").first().boundingBox();
+    assert.ok(actionBox && actionBox.height >= 44);
     await page.close();
   });
 

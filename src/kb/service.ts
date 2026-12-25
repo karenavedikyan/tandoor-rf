@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import { onKbDraftEntry, onKbDraftResolved, onKbQuestionCreated, onKbQuestionDecided } from "../admin-tasks/hooks";
+import { isUuid } from "../tan-tracker/phone-normalize";
 import { KB_LIBRARIAN_AUTHOR, KB_FILE_EXT_ALLOWED, KB_UPLOAD_MAX_BYTES } from "./config";
 import { allEntryTypes } from "./constants";
 import { KbError, KbValidationError } from "./errors";
@@ -141,11 +142,56 @@ export async function listUploadsForAuthor(db: Db, userId: string, isAdmin: bool
     params.push(userId);
   }
   const r = await db.query(
-    `SELECT u.id::text, u.kind, u.name, u.url, u.state, u.result_text, u.created_at, u.updated_at
+    `SELECT u.id::text, u.kind, u.name, u.url, u.note_text, u.state, u.result_text, u.created_at, u.updated_at
        FROM kb_uploads u WHERE ${where} ORDER BY u.created_at DESC LIMIT 500`,
     params,
   );
   return r.rows;
+}
+
+const KB_EXT_MIME: Record<string, string> = {
+  pdf: "application/pdf",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+};
+
+const KB_UPLOAD_INLINE_EXT = new Set(["pdf", "jpg", "jpeg", "png"]);
+
+function uploadFileExt(filename: string): string {
+  return filename.split(".").pop()?.toLowerCase() ?? "";
+}
+
+export function kbUploadContentType(filename: string): string | null {
+  const ext = uploadFileExt(filename);
+  if (!KB_FILE_EXT_ALLOWED.has(ext)) return null;
+  return KB_EXT_MIME[ext] ?? null;
+}
+
+export function kbUploadContentDisposition(filename: string): "inline" | "attachment" {
+  const ext = uploadFileExt(filename);
+  return KB_UPLOAD_INLINE_EXT.has(ext) ? "inline" : "attachment";
+}
+
+export async function loadUploadForOwnerAccess(
+  db: Db,
+  uploadId: string,
+  userId: string,
+  asAdmin: boolean,
+): Promise<{ kind: string; name: string; author_user_id: string } | null> {
+  if (!isUuid(uploadId)) return null;
+  const r = await db.query<{ kind: string; name: string; author_user_id: string }>(
+    `SELECT kind, name, author_user_id::text FROM kb_uploads WHERE id = $1::uuid`,
+    [uploadId],
+  );
+  const row = r.rows[0];
+  if (!row) return null;
+  if (!asAdmin && row.author_user_id !== userId) return null;
+  return row;
 }
 
 export function assertUploadFileAllowed(filename: string, mime: string | null, size: number): void {

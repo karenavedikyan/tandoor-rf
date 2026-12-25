@@ -54,12 +54,21 @@ export async function seedKbDemo(pool: Pool, adminId: string, staffId: string): 
   const uploads = await pool.query<{ id: string }>(
     `INSERT INTO kb_uploads (author_user_id, kind, name, state, result_text, note_text, url) VALUES
      ($1::uuid, 'note', 'Заметка о встрече', 'queue', NULL, 'Клиент просил перезвонить', NULL),
-     ($1::uuid, 'link', 'Ссылка на регламент', 'done', 'Добавлено в запись', NULL, 'https://example.com/reg'),
+     ($1::uuid, 'link', 'Ссылка на регламент-очень-длинное-название-для-проверки-переноса', 'done', 'Добавлено в запись', NULL, 'https://example.com/reg/очень-длинный-путь-для-проверки-переноса'),
      ($1::uuid, 'file', 'photo-defect.jpg', 'ask', 'Нужно уточнение', NULL, NULL),
      ($1::uuid, 'note', 'Конфиденциальное письмо', 'conf', 'Ждёт админа', 'Данные по зарплате', NULL)
      RETURNING id::text`,
     [staffId],
   );
+
+  const jpgBytes = Buffer.from(
+    "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAAAf/EABUBAQEAAAAAAAAAAAAAAAAAAAAB/9oADAMBAAIQAxAAAAGf/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9k=",
+    "base64",
+  );
+  await pool.query(`INSERT INTO kb_upload_blobs (upload_id, content) VALUES ($1::uuid, $2)`, [
+    uploads.rows[2]!.id,
+    jpgBytes,
+  ]);
 
   await pool.query(
     `INSERT INTO kb_questions (kind, title, entry_id, upload_id, variant_a, variant_b, url, hint_text, state) VALUES

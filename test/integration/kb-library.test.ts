@@ -135,6 +135,104 @@ describe("KB library", { concurrency: false }, () => {
     assert.match(String(msg), /Аудио и видео/);
   });
 
+  it("mine upload file: owner, admin, strangers; note text in list", async () => {
+    await createTestUser({
+      databaseUrl: getIntegrationDatabaseUrl(),
+      email: "kb-staff2@test.local",
+      fullName: "Сотрудник KB 2",
+      role: "manager",
+      password: PASSWORD,
+    });
+    await login("kb-staff2@test.local", "staff2");
+
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const uploaded = await request(app)
+      .post("/api/kb/mine/uploads/file")
+      .set({
+        Origin: ORIGIN,
+        Cookie: cookies.staff!,
+        "Content-Type": "image/png",
+        "X-Filename": encodeURIComponent("pixel.png"),
+      })
+      .send(png);
+    assert.equal(uploaded.status, 201);
+    const fileId = String(uploaded.body.id);
+
+    const ownFile = await request(app)
+      .get(`/api/kb/mine/uploads/${fileId}/file`)
+      .set({ Origin: ORIGIN, Cookie: cookies.staff! });
+    assert.equal(ownFile.status, 200);
+    assert.equal(ownFile.headers["content-type"], "image/png");
+    assert.match(String(ownFile.headers["content-disposition"]), /inline/i);
+    assert.equal(ownFile.headers["x-content-type-options"], "nosniff");
+    assert.match(String(ownFile.headers["cache-control"] ?? ""), /no-store/i);
+
+    const docUploaded = await request(app)
+      .post("/api/kb/mine/uploads/file")
+      .set({
+        Origin: ORIGIN,
+        Cookie: cookies.staff!,
+        "Content-Type": "application/octet-stream",
+        "X-Filename": encodeURIComponent("report.docx"),
+      })
+      .send(Buffer.from("PK\x03\x04"));
+    assert.equal(docUploaded.status, 201);
+    const docId = String(docUploaded.body.id);
+    const docFile = await request(app)
+      .get(`/api/kb/mine/uploads/${docId}/file`)
+      .set({ Origin: ORIGIN, Cookie: cookies.staff! });
+    assert.equal(docFile.status, 200);
+    assert.equal(
+      docFile.headers["content-type"],
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    );
+    assert.match(String(docFile.headers["content-disposition"]), /attachment/i);
+
+    const stranger = await request(app)
+      .get(`/api/kb/mine/uploads/${fileId}/file`)
+      .set({ Origin: ORIGIN, Cookie: cookies.staff2! });
+    assert.equal(stranger.status, 404);
+
+    const adminFile = await request(app)
+      .get(`/api/kb/mine/uploads/${fileId}/file`)
+      .set({ Origin: ORIGIN, Cookie: cookies.admin! });
+    assert.equal(adminFile.status, 200);
+
+    const guest = await request(app).get(`/api/kb/mine/uploads/${fileId}/file`).set({ Origin: ORIGIN });
+    assert.equal(guest.status, 401);
+
+    const badId = await request(app)
+      .get("/api/kb/mine/uploads/not-a-uuid/file")
+      .set({ Origin: ORIGIN, Cookie: cookies.staff! });
+    assert.equal(badId.status, 404);
+
+    const noteOnFile = await lk("POST", "/mine/uploads/note", "staff", { text: "только заметка" });
+    assert.equal(noteOnFile.status, 201);
+    const noteAsFile = await request(app)
+      .get(`/api/kb/mine/uploads/${noteOnFile.body.id}/file`)
+      .set({ Origin: ORIGIN, Cookie: cookies.staff! });
+    assert.equal(noteAsFile.status, 404);
+
+    const secretNote = await lk("POST", "/mine/uploads/note", "staff", {
+      text: "Секретная\nстрока",
+    });
+    assert.equal(secretNote.status, 201);
+    const mine = await lk("GET", "/mine/uploads", "staff");
+    const noteRow = (mine.body.items as { id: string; note_text?: string }[]).find((r) => r.id === secretNote.body.id);
+    assert.ok(noteRow);
+    assert.equal(noteRow!.note_text, "Секретная\nстрока");
+    for (const row of mine.body.items as { result_text?: unknown }[]) {
+      assert.equal("result_text" in row, false);
+    }
+    const otherList = await lk("GET", "/mine/uploads", "staff2");
+    assert.ok(
+      !(otherList.body.items as { note_text?: string }[]).some((r) => r.note_text?.includes("Секретная")),
+    );
+  });
+
   it("uploads note and link; staff sees only own uploads", async () => {
     const note = await lk("POST", "/mine/uploads/note", "staff", { text: "Факт для базы" });
     assert.equal(note.status, 201);
