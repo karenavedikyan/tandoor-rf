@@ -825,10 +825,6 @@ body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-sc-input::placeholder
 body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-sc-compose-hint {
   font-size: 12px;
   line-height: 18px;
-  white-space: nowrap;
-  overflow: visible;
-  text-overflow: clip;
-  max-width: 100%;
 }
 body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage-chat-well .ork-sc-input {
   background: var(--ork-claim-page-bg);

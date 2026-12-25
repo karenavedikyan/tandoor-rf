@@ -319,23 +319,45 @@ describe("ORK claim card K7 design", { concurrency: false }, () => {
     await page.waitForSelector("#ork-stage-chat-input", { timeout: 25_000 });
     const area = await page.locator("#ork-stage-chat-input").evaluate((el) => {
       const ta = el as HTMLTextAreaElement;
-      const hint = ta.closest(".ork-sc-compose")?.querySelector(".ork-sc-compose-hint");
-      const hintRect = hint?.getBoundingClientRect();
       return {
         h: ta.getBoundingClientRect().height,
         scrollH: ta.scrollHeight,
         clientH: ta.clientHeight,
         fontSize: parseFloat(getComputedStyle(ta).fontSize),
         value: ta.value,
-        hintLines: hintRect ? (hint as HTMLElement).scrollHeight / parseFloat(getComputedStyle(hint!).lineHeight || "18") : 0,
-        hintClipped: hint ? (hint as HTMLElement).scrollWidth > (hint as HTMLElement).clientWidth + 1 : false,
       };
     });
     assert.equal(area.value, "");
     assert.ok(area.h >= 43 && area.h <= 46, `height=${area.h}`);
     assert.ok(area.scrollH <= area.clientH + 1, JSON.stringify(area));
     assert.ok(area.fontSize >= 15.5 && area.fontSize <= 16.5, `font-size=${area.fontSize}`);
-    assert.ok(area.hintLines <= 1.2, JSON.stringify(area));
+    await page.close();
+  });
+
+  it("@375 compose hint wraps inside card (scrollWidth <= clientWidth)", async () => {
+    const page = await fx.browser.newPage({ viewport: { width: 375, height: 900 }, extraHTTPHeaders: { Cookie: adminCookie } });
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimId}`, { waitUntil: "networkidle" });
+    await page.waitForSelector(".ork-sc-compose-hint", { timeout: 25_000 });
+    const hint = await page.evaluate(() => {
+      const el = document.querySelector(".ork-vstage-chat-well .ork-sc-compose-hint, .ork-sc-compose .ork-sc-compose-hint");
+      if (!el) return { err: "no hint" };
+      const h = el as HTMLElement;
+      const card = el.closest(".ork-claim-card, .ork-vstage-chat-well");
+      const cardRect = card?.getBoundingClientRect();
+      const hintRect = h.getBoundingClientRect();
+      const overflowCard =
+        cardRect && hintRect.right > cardRect.right + 1 ? hintRect.right - cardRect.right : 0;
+      return {
+        scrollW: h.scrollWidth,
+        clientW: h.clientWidth,
+        text: (h.textContent || "").slice(0, 80),
+        overflowCard,
+      };
+    });
+    assert.ifError("err" in hint && hint.err ? new Error(String(hint.err)) : null);
+    const hi = hint as { scrollW: number; clientW: number; overflowCard: number };
+    assert.ok(hi.scrollW <= hi.clientW + 1, JSON.stringify(hint));
+    assert.ok(hi.overflowCard < 2, JSON.stringify(hint));
     await page.close();
   });
 
