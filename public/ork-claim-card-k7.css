@@ -182,9 +182,22 @@ body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-more-menu-btn {
 #ork-claim.ork-claim-root .ork-sum {
   padding: 0;
   min-height: 0;
+  position: relative;
+  overflow: hidden;
 }
 #ork-claim.ork-claim-root .ork-sum::before {
   display: none;
+}
+#ork-claim.ork-claim-root .ork-sum--stripe-wait::before {
+  display: block;
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--ork-claim-wait-fg);
+  border-radius: var(--ork-claim-radius) 0 0 var(--ork-claim-radius);
 }
 #ork-claim.ork-claim-root .ork-sum__grid {
   align-items: stretch;
@@ -588,6 +601,16 @@ body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-more-menu-btn {
   margin: 0;
   color: var(--rf-text-muted);
 }
+#ork-claim.ork-claim-root .ork-dtile--pad {
+  min-height: 96px;
+  padding: 0;
+  border-right: 1px solid var(--rf-border);
+  pointer-events: none;
+  background: var(--rf-surface);
+}
+#ork-claim.ork-claim-root .ork-dtiles__row .ork-dtile--pad:last-child {
+  border-right: 0;
+}
 
 /* Ваше действие */
 #ork-claim.ork-claim-root .ork-k4-act {
@@ -713,12 +736,29 @@ body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage__list::before 
   display: block;
   position: absolute;
   left: 29px;
-  top: 12px;
-  bottom: 12px;
+  top: var(--ork-vstage-spine-top, 12px);
+  height: var(--ork-vstage-spine-height, 0px);
   width: 2px;
   background: var(--rf-border);
   pointer-events: none;
   z-index: 0;
+}
+body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-turn {
+  border-left: none;
+}
+body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-turn:has(.ork-turn__headline--wait) {
+  position: relative;
+  overflow: hidden;
+}
+body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-turn:has(.ork-turn__headline--wait)::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--ork-claim-wait-fg);
+  border-radius: var(--ork-claim-radius) 0 0 var(--ork-claim-radius);
 }
 body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage__rail::after {
   display: none;
@@ -773,7 +813,7 @@ body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-vstage-chat-well .ork
 body.ork-claim-page--mobile #ork-claim.ork-claim-root .ork-sc-input {
   min-height: 44px;
   line-height: 22px;
-  font-size: 15px;
+  font-size: 16px;
   padding: 10px 10px;
   box-sizing: border-box;
 }
