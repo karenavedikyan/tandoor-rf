@@ -152,7 +152,7 @@ describe("ORK claim K3 stages UI", () => {
       esc,
     );
     assert.match(html, /ork-vstage__cap/);
-    const capMatch = html.match(/<span class="ork-vstage__cap">([^<]*)<\/span>/);
+    const capMatch = html.match(/<span class="ork-vstage__cap[^"]*">([^<]*)<\/span>/);
     assert.ok(capMatch);
     assert.equal(capMatch![1], "сейчас");
   });

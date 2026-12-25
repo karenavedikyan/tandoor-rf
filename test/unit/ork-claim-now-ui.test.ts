@@ -458,7 +458,9 @@ describe("ork claim now ui", () => {
       assert.equal(sum.who, "Клиента");
       assert.equal(sum.what, "ждём документы");
       assert.ok(sum.notes.some((n) => n.includes("Запрос отправлен")));
-      assert.ok(sum.notes.some((n) => /\.$/.test(n.trim())));
+      assert.ok(sum.notes.some((n) => n.includes("От вас ничего не требуется")));
+      const waitNote = sum.notes.find((n) => n.includes("Запрос отправлен"));
+      assert.ok(waitNote && waitNote.includes("От вас ничего не требуется"));
     });
 
     it("summary ж) agent working", () => {

@@ -344,10 +344,42 @@
     return Boolean(chat.can_write);
   }
 
+  function renderStageChatFullLink(claimId, esc) {
+    esc =
+      esc ||
+      function (x) {
+        return String(x ?? "");
+      };
+    var icons = global.OrkClaimIconsUi;
+    return (
+      '<a class="ork-sc-full" href="/ork/chats?claim=' +
+      esc(claimId) +
+      '">' +
+      (icons ? icons.svg("messages-square", 14) : "") +
+      "Весь чат</a>"
+    );
+  }
+
   function textNeedsClamp(text) {
     var s = String(text || "");
     if (s.length > 170) return true;
     return s.split(/\n/).length > 3;
+  }
+
+  function authorAvatarHtml(it) {
+    var icons = global.OrkClaimIconsUi;
+    if (it.kind === "agent" && icons) return icons.svg("bot", 14);
+    var label = it.mine ? "Вы" : String(it.author || "").trim();
+  if (!label) return icons ? icons.svg("bot", 14) : "";
+    if (label === "Вы") return '<span class="ork-sc-msg__initials">В</span>';
+    var parts = label.split(/\s+/).filter(Boolean);
+    var initials = "";
+    if (parts.length >= 2) {
+      initials = (parts[0].charAt(0) + parts[1].charAt(0)).toUpperCase();
+    } else {
+      initials = label.slice(0, 2).toUpperCase();
+    }
+    return '<span class="ork-sc-msg__initials">' + initials + "</span>";
   }
 
   function renderStageChatList(items, opts) {
@@ -397,6 +429,7 @@
         var expanded = Boolean(expandedIds[id]);
         var clamp = textNeedsClamp(it.text) && !expanded;
         var kindCls = it.kind === "human" ? "ork-sc-msg--human" : "ork-sc-msg--agent";
+        var avatarHtml = authorAvatarHtml(it);
         var authorLabel = it.mine ? "Вы" : it.author || "";
         var toggleBtn = "";
         if (textNeedsClamp(it.text)) {
@@ -415,11 +448,15 @@
           '" data-testid="ork-stage-chat-msg" data-sc-msg-id="' +
           esc(id) +
           '">' +
-          '<span class="ork-sc-msg__icon" aria-hidden="true"></span>' +
-          '<div class="ork-sc-msg__body">' +
+          '<div class="ork-sc-msg__layout">' +
+          '<span class="ork-sc-msg__icon" aria-hidden="true">' +
+          avatarHtml +
+          "</span>" +
+          '<div class="ork-sc-msg__stack">' +
           '<div class="ork-sc-msg__meta"><strong class="ork-sc-msg__author">' +
           esc(authorLabel) +
           "</strong>" +
+          '<span class="ork-sc-msg__meta-sep">, </span>' +
           '<time class="ork-sc-msg__time">' +
           esc(formatStamp(it.at)) +
           "</time></div>" +
@@ -429,7 +466,7 @@
           esc(it.text) +
           "</div>" +
           toggleBtn +
-          "</div></li>"
+          "</div></div></li>"
         );
       })
       .join("");
@@ -454,6 +491,7 @@
     defaultStepCode: defaultStepCode,
     canWriteOnStep: canWriteOnStep,
     renderStageChatList: renderStageChatList,
+    renderStageChatFullLink: renderStageChatFullLink,
     textNeedsClamp: textNeedsClamp,
     formatDayMoscow: formatDayMoscow,
   };

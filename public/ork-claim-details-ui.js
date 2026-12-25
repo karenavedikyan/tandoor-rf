@@ -172,6 +172,21 @@
     return rows;
   }
 
+  function detailTileIconHtml(id) {
+    var ui = global.OrkClaimIconsUi;
+    if (ui && ui.detailIcon) return ui.detailIcon(id, 18);
+    return '<span class="' + detailTileGlyphClass(id) + '" aria-hidden="true"></span>';
+  }
+
+  function detailChevronHtml(link, size) {
+    var ui = global.OrkClaimIconsUi;
+    var px = Number(size) > 0 ? Number(size) : 16;
+    if (ui && ui.svg) return ui.svg("chevron-down", px);
+    return link
+      ? '<span class="ork-detail-row__arrow" aria-hidden="true"></span>'
+      : '<span class="ork-detail-row__chev" aria-hidden="true"></span>';
+  }
+
   function detailTileGlyphClass(id) {
     var map = {
       intake: "data",
@@ -205,15 +220,14 @@
     function tileHtml(row) {
       var open = Boolean(openMap[row.id]);
       var subCls = row.attention ? " ork-dtile__sub--attention" : "";
-      var chevCls = row.link ? "ork-dtile__chev ork-dtile__chev--link" : "ork-dtile__chev";
+      var chev = detailChevronHtml(row.link);
       var top =
         '<span class="ork-dtile__top">' +
-        '<span class="ork-dtile__icon-wrap"><span class="' +
-        detailTileGlyphClass(row.id) +
-        '" aria-hidden="true"></span></span>' +
-        '<span class="' +
-        chevCls +
-        '" aria-hidden="true"></span></span>';
+        '<span class="ork-dtile__icon-wrap">' +
+        detailTileIconHtml(row.id) +
+        "</span>" +
+        chev +
+        "</span>";
       var textBlock =
         '<span class="ork-dtile__title ork-detail-row__title">' +
         esc(row.title) +
@@ -306,9 +320,7 @@
       .map(function (row) {
         var open = Boolean(openMap[row.id]);
         var subCls = row.attention ? " ork-detail-row__sub--attention" : "";
-        var chev = row.link
-          ? '<span class="ork-detail-row__arrow" aria-hidden="true"></span>'
-          : '<span class="ork-detail-row__chev" aria-hidden="true"></span>';
+        var chev = detailChevronHtml(row.link, 18);
         var tag = row.link ? "a" : "button";
         var attrs = row.link
           ? ' class="ork-detail-row ork-detail-row--link" href="/ork/chats?claim=' + esc(claimId) + '"'
@@ -319,13 +331,16 @@
             '" aria-controls="ork-detail-body-' +
             esc(row.id) +
             '"';
+        var icon = '<span class="ork-detail-row__icon-wrap" aria-hidden="true">' + detailTileIconHtml(row.id) + "</span>";
         var head =
           "<" +
           tag +
           attrs +
           ' data-testid="ork-detail-' +
           esc(row.id) +
-          '"><span class="ork-detail-row__text"><span class="ork-detail-row__title">' +
+          '">' +
+          icon +
+          '<span class="ork-detail-row__text"><span class="ork-detail-row__title">' +
           esc(row.title) +
           '</span><span class="ork-detail-row__sub' +
           subCls +

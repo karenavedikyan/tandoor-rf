@@ -287,7 +287,12 @@ describe("ORK claim card K5 polish", { concurrency: false }, () => {
       assert.equal(await page.locator('[data-testid="ork-act"]').count(), 0);
       assert.equal(await page.locator(".ork-k4-cards--single").count(), 1);
       const what = await page.locator('[data-testid="ork-sum-what"]').innerText();
-      assert.match(what, /Не хватает:/i);
+      assert.doesNotMatch(what, /Не хватает:/i);
+      const turnMissing = await page.locator('[data-testid="ork-turn"] .ork-now__intake-missing').count();
+      const sumMissing = await page.locator('[data-testid="ork-sum"] .ork-now__intake-missing').count();
+      assert.equal(turnMissing + sumMissing, 0);
+      const intakeTile = await page.locator('[data-testid="ork-detail-intake"] .ork-dtile__sub, [data-testid="ork-detail-intake"] .ork-detail-row__sub').first().innerText();
+      assert.match(intakeTile, /не хватает|данн/i);
       const chatMsgs = await page.locator(".ork-k4-stage-card .ork-sc-msg").count();
       assert.ok(chatMsgs >= 12, `expected 12+ stage chat messages, got ${chatMsgs}`);
       await page.close();
@@ -459,7 +464,7 @@ describe("ORK claim card K5 polish", { concurrency: false }, () => {
     const page = await desktopPage(fx, adminCookie, 1366);
     await page.goto(`${fx.baseUrl}/ork/claims/${claimIdP1Question}`, { waitUntil: "networkidle" });
     await page.waitForSelector("[data-aq-submit]", { timeout: 25_000 });
-    assert.ok((await page.locator("[data-aq-submit] .ork-act-btn-ico--check").count()) >= 1);
+    assert.ok((await page.locator("[data-aq-submit] .ork-act-btn__inner .ork-claim-ico").count()) >= 1);
     const btnText = await page.locator("[data-aq-submit]").innerText();
     assert.doesNotMatch(btnText, /✓/);
     await page.close();
