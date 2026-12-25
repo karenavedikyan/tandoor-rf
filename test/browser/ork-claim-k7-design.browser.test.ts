@@ -41,6 +41,7 @@ describe("ORK claim card K7 design", { concurrency: false }, () => {
   let claimId = "";
   let claimIdP3 = "";
   let claimIdNoChat = "";
+  let claimIdWaitClient = "";
 
   before(async () => {
     mkdirSync(ART, { recursive: true });
@@ -111,6 +112,23 @@ describe("ORK claim card K7 design", { concurrency: false }, () => {
     assert.ok(putEmpty.status === 200 || putEmpty.status === 201, await putEmpty.text());
     claimIdNoChat = (await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id=$1`, [taskEmpty])).rows[0]!.id;
 
+    const taskWait = 1096704;
+    const putWait = await fetch(`${fx.baseUrl}/api/ork/v1/claims/${taskWait}`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${AGENT_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify(
+        claimBody(taskWait, {
+          stage: "P2",
+          waiting_client: { since_at: "2026-12-10T14:00:00+03:00", note: "ждём документы от клиента" },
+          current_agent_code: null,
+          agent_blocks: [],
+        }),
+      ),
+    });
+    assert.ok(putWait.status === 200 || putWait.status === 201, await putWait.text());
+    claimIdWaitClient = (await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id=$1`, [taskWait]))
+      .rows[0]!.id;
+
     await pool.end();
   });
 
@@ -179,6 +197,62 @@ describe("ORK claim card K7 design", { concurrency: false }, () => {
     await page.close();
   });
 
+  it("@1366 wait summary has 3px accent bar; active claim has no wait bar", async () => {
+    const page = await fx.browser.newPage({ viewport: { width: 1366, height: 900 }, extraHTTPHeaders: { Cookie: adminCookie } });
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdWaitClient}`, { waitUntil: "networkidle" });
+    await page.waitForSelector(".ork-sum--stripe-wait", { timeout: 25_000 });
+    const waitBar = await page.evaluate(() => {
+      const sum = document.querySelector(".ork-sum--stripe-wait");
+      const b = sum ? getComputedStyle(sum, "::before") : null;
+      return {
+        stripe: Boolean(sum),
+        width: b ? parseFloat(b.width) : 0,
+        bg: b?.backgroundColor ?? "",
+      };
+    });
+    assert.ok(waitBar.stripe);
+    assert.ok(waitBar.width >= 2.5 && waitBar.width <= 3.5, JSON.stringify(waitBar));
+
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimId}`, { waitUntil: "networkidle" });
+    await page.waitForSelector(".ork-sum", { timeout: 25_000 });
+    const noWait = await page.evaluate(() => {
+      const sums = [...document.querySelectorAll(".ork-sum")];
+      const wait = sums.find((s) => s.classList.contains("ork-sum--stripe-wait"));
+      const anyBar = sums.some((s) => {
+        const b = getComputedStyle(s, "::before");
+        return b.display !== "none" && parseFloat(b.width || "0") >= 2.5;
+      });
+      return { waitClass: Boolean(wait), anyBar };
+    });
+    assert.equal(noWait.waitClass, false);
+    assert.equal(noWait.anyBar, false, JSON.stringify(noWait));
+    await page.close();
+  });
+
+  it("@1366 details tiles grid uses 4 columns", async () => {
+    const page = await fx.browser.newPage({ viewport: { width: 1366, height: 900 }, extraHTTPHeaders: { Cookie: adminCookie } });
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimId}`, { waitUntil: "networkidle" });
+    await page.waitForSelector(".ork-dtiles__row", { timeout: 25_000 });
+    const grid = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll(".ork-dtiles__row")];
+      if (!rows.length) return { err: "no rows" };
+      const colsPerRow = rows.map((row) => getComputedStyle(row).gridTemplateColumns.split(" ").filter(Boolean).length);
+      const card = document.querySelector('[data-testid="ork-details"]');
+      const cardRect = card?.getBoundingClientRect();
+      const gridEl = document.querySelector(".ork-dtiles__grid");
+      const gridRect = gridEl?.getBoundingClientRect();
+      const overflow =
+        cardRect && gridRect ? gridRect.right > cardRect.right + 1 || gridRect.left < cardRect.left - 1 : false;
+      return { colsPerRow, rowCount: rows.length, overflow };
+    });
+    assert.ifError("err" in grid && grid.err ? new Error(String(grid.err)) : null);
+    const g = grid as { colsPerRow: number[]; rowCount: number; overflow: boolean };
+    assert.ok(g.colsPerRow.every((n) => n === 4), JSON.stringify(g));
+    assert.ok(g.rowCount >= 1 && g.rowCount <= 2, JSON.stringify(g));
+    assert.equal(g.overflow, false);
+    await page.close();
+  });
+
   it("@375 vertical stage spine visible under dots", async () => {
     const page = await fx.browser.newPage({ viewport: { width: 375, height: 900 }, extraHTTPHeaders: { Cookie: adminCookie } });
     await page.goto(`${fx.baseUrl}/ork/claims/${claimIdP3}`, { waitUntil: "networkidle" });
@@ -210,22 +284,58 @@ describe("ORK claim card K7 design", { concurrency: false }, () => {
     await page.close();
   });
 
+  it("@375 vertical spine ends at last dot center when last stage open", async () => {
+    const page = await fx.browser.newPage({ viewport: { width: 375, height: 900 }, extraHTTPHeaders: { Cookie: adminCookie } });
+    await page.goto(`${fx.baseUrl}/ork/claims/${claimIdP3}`, { waitUntil: "networkidle" });
+    await page.waitForSelector(".ork-vstage__list", { timeout: 25_000 });
+    const lastBtn = page.locator(".ork-vstage__btn[data-stage-code]").last();
+    const code = await lastBtn.getAttribute("data-stage-code");
+    assert.ok(code);
+    await lastBtn.click();
+    await page.waitForSelector('.ork-vstage__item--open [data-stage-code="' + code + '"]', { timeout: 10_000 });
+    await page.waitForTimeout(80);
+    const end = await page.evaluate(() => {
+      const list = document.querySelector(".ork-vstage__list");
+      const dots = list ? [...list.querySelectorAll(".ork-vstage__dot")] : [];
+      if (!list || !dots.length) return { err: "no spine" };
+      const last = dots[dots.length - 1]!;
+      const before = getComputedStyle(list, "::before");
+      const lRect = list.getBoundingClientRect();
+      const lastCenterY = last.getBoundingClientRect().top + last.getBoundingClientRect().height / 2;
+      const lineTop = lRect.top + parseFloat(before.top || "0");
+      const lineBottom = lineTop + parseFloat(before.height || "0");
+      return { lineBottom, lastCenterY, diff: lineBottom - lastCenterY };
+    });
+    assert.ifError("err" in end && end.err ? new Error(String(end.err)) : null);
+    const e = end as { lineBottom: number; lastCenterY: number; diff: number };
+    assert.ok(e.diff <= 1.5, JSON.stringify(e));
+    assert.ok(e.lineBottom <= e.lastCenterY + 1.5, JSON.stringify(e));
+    await page.close();
+  });
+
   it("@375 compose field min height 44px when chat empty (stage 1)", async () => {
     const page = await fx.browser.newPage({ viewport: { width: 375, height: 900 }, extraHTTPHeaders: { Cookie: adminCookie } });
     await page.goto(`${fx.baseUrl}/ork/claims/${claimIdNoChat}`, { waitUntil: "networkidle" });
     await page.waitForSelector("#ork-stage-chat-input", { timeout: 25_000 });
     const area = await page.locator("#ork-stage-chat-input").evaluate((el) => {
       const ta = el as HTMLTextAreaElement;
+      const hint = ta.closest(".ork-sc-compose")?.querySelector(".ork-sc-compose-hint");
+      const hintRect = hint?.getBoundingClientRect();
       return {
         h: ta.getBoundingClientRect().height,
         scrollH: ta.scrollHeight,
         clientH: ta.clientHeight,
+        fontSize: parseFloat(getComputedStyle(ta).fontSize),
         value: ta.value,
+        hintLines: hintRect ? (hint as HTMLElement).scrollHeight / parseFloat(getComputedStyle(hint!).lineHeight || "18") : 0,
+        hintClipped: hint ? (hint as HTMLElement).scrollWidth > (hint as HTMLElement).clientWidth + 1 : false,
       };
     });
     assert.equal(area.value, "");
     assert.ok(area.h >= 43 && area.h <= 46, `height=${area.h}`);
     assert.ok(area.scrollH <= area.clientH + 1, JSON.stringify(area));
+    assert.ok(area.fontSize >= 15.5 && area.fontSize <= 16.5, `font-size=${area.fontSize}`);
+    assert.ok(area.hintLines <= 1.2, JSON.stringify(area));
     await page.close();
   });
 
@@ -294,17 +404,18 @@ describe("ORK claim card K7 design", { concurrency: false }, () => {
     await page.close();
   });
 
-  it("screenshots 375 and 1920 light and dark themes", async () => {
+  it("screenshots 375, 1100, 1366 light and dark themes", async () => {
     for (const theme of ["light", "dark"] as const) {
       for (const spec of [
-        { w: 375, h: 900, name: "375" },
-        { w: 1920, h: 900, name: "1920" },
+        { w: 375, h: 900, name: "375", claim: claimId },
+        { w: 1100, h: 900, name: "1100", claim: claimId },
+        { w: 1366, h: 900, name: "1366", claim: claimIdWaitClient },
       ] as const) {
         const page = await fx.browser.newPage({
           viewport: { width: spec.w, height: spec.h },
           extraHTTPHeaders: { Cookie: adminCookie },
         });
-        await page.goto(`${fx.baseUrl}/ork/claims/${claimId}`, { waitUntil: "networkidle" });
+        await page.goto(`${fx.baseUrl}/ork/claims/${spec.claim}`, { waitUntil: "networkidle" });
         await page.waitForSelector("#ork-claim.ork-claim-root", { timeout: 25_000 });
         await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
         await page.waitForTimeout(200);

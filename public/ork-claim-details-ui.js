@@ -212,10 +212,9 @@
     var openMap = opts.openMap || {};
     var claimId = opts.claimId || "";
     var list = rows || [];
-    var count = list.length;
-    var perRow = count <= 7 ? count : Math.ceil(count / 2);
-    var row1 = list.slice(0, perRow);
-    var row2 = list.slice(perRow);
+    var cols = 4;
+    var row1 = list.slice(0, cols);
+    var row2 = list.slice(cols);
 
     function tileHtml(row) {
       var open = Boolean(openMap[row.id]);
@@ -286,11 +285,22 @@
     });
 
     function rowHtml(cells) {
+      var padded = cells.slice();
+      if (padded.length > 0) {
+        while (padded.length < cols) padded.push(null);
+      }
       return (
         '<div class="ork-dtiles__row" style="--ork-dtiles-cols:' +
-        cells.length +
+        cols +
         '">' +
-        cells.map(tileHtml).join("") +
+        padded
+          .map(function (row) {
+            if (row === null) {
+              return '<span class="ork-dtile ork-dtile--pad" aria-hidden="true"></span>';
+            }
+            return tileHtml(row);
+          })
+          .join("") +
         "</div>"
       );
     }

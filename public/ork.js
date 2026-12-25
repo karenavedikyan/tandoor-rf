@@ -4805,6 +4805,27 @@
     if (k4 && typeof k4.fitSummaryWhoNames === "function") k4.fitSummaryWhoNames(root);
   }
 
+  function syncVstageVerticalSpine(root) {
+    if (!root || !document.body.classList.contains("ork-claim-page--mobile")) return;
+    var list = root.querySelector(".ork-vstage__list");
+    if (!list) return;
+    var dots = list.querySelectorAll(".ork-vstage__dot");
+    if (!dots.length) {
+      list.style.removeProperty("--ork-vstage-spine-top");
+      list.style.removeProperty("--ork-vstage-spine-height");
+      return;
+    }
+    var lRect = list.getBoundingClientRect();
+    var first = dots[0];
+    var last = dots[dots.length - 1];
+    var fRect = first.getBoundingClientRect();
+    var lastRect = last.getBoundingClientRect();
+    var top = fRect.top + fRect.height / 2 - lRect.top;
+    var bottom = lastRect.top + lastRect.height / 2 - lRect.top;
+    list.style.setProperty("--ork-vstage-spine-top", top + "px");
+    list.style.setProperty("--ork-vstage-spine-height", Math.max(0, bottom - top) + "px");
+  }
+
   function renderNeedYouBlockLegacy(data, c, mine) {
     var ex = data.open_expert_request;
     if (ex && ex.expert_user_id === window.__orkViewerUserId) {
@@ -7855,6 +7876,9 @@
     bindClaimUiDraftInputs(root);
     restoreClaimUiState(root, uiSnap);
     fitK4SummaryWhoNames(root);
+    requestAnimationFrame(function () {
+      syncVstageVerticalSpine(root);
+    });
     if (claimPaneFromUrl() === "chat") {
       var stageChat = root.querySelector('[data-testid="ork-stage-chat-input"], [data-testid="ork-stage-chat"]');
       if (stageChat) stageChat.scrollIntoView({ block: "center", behavior: "smooth" });
