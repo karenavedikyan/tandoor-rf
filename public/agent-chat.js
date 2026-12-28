@@ -925,7 +925,6 @@
         : apiMutate("/api/admin/agent-chat/agents", { method: "POST", headers: jsonHeaders(), body: body });
       req
         .then(function (data) {
-          st.instruction = data.instruction || "";
           st.signalToken = "";
           if (editingId) {
             closeModal();
@@ -933,6 +932,7 @@
             return refresh();
           }
           closeModal();
+          st.instruction = data.instruction || "";
           selectConversation(st, "dm:" + data.code);
           st.pane = wide() ? st.pane : "chat";
           st.modal = {

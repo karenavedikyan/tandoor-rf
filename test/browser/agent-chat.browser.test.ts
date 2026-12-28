@@ -244,6 +244,12 @@ describe("agent chat screen (browser)", { concurrency: false }, () => {
       await page.waitForSelector(".ac-err", { timeout: 3000 });
       const err = await page.locator(".ac-err").innerText();
       assert.match(err, /Введите имя/i);
+      await page.fill("#ac-name", "Технолог браузер");
+      await page.fill("#ac-role", "Проверяет брак по фото");
+      await page.fill("#ac-when", "Когда есть фото дефекта");
+      await page.click('.ac-win button[type="submit"]');
+      await page.waitForSelector("[data-testid=ac-key]", { timeout: 5000 });
+      assert.match(await page.locator("#ac-instr").inputValue({ timeout: 5000 }), /Технолог браузер/);
     });
   });
 

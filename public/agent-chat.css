@@ -658,16 +658,14 @@
   display: grid;
   gap: 14px;
 }
-.ac-connect-f {
-  max-height: min(90vh, 720px);
-  grid-template-rows: minmax(0, 1fr) auto;
-}
-.ac-win-scroll {
-  overflow-y: auto;
+/* без внутренней прокрутки: длинная форма прокручивается вместе с окном */
+.ac-connect-f .ac-win-scroll {
   display: grid;
   gap: 14px;
-  padding-right: 2px;
-  max-height: min(70vh, 560px);
+}
+.ac-connect-f .ac-cks {
+  max-height: none;
+  overflow: visible;
 }
 .ac-root .ac-fg textarea {
   width: 100%;
