@@ -25,9 +25,18 @@
     draft: "",
     err: "",
     name: "",
+    roleNote: "",
+    whenCall: "",
+    perms: {
+      ork_team: true,
+      perm_read_claims: true,
+      perm_write_stage_chat: false,
+      perm_give_conclusion: true,
+    },
     pick: [],
     signalUrl: "",
     signalToken: "",
+    instruction: "",
     loading: false,
     copyFeedback: null,
   };
@@ -217,17 +226,23 @@
     var items = "";
     if (!entity.builtin) {
       items +=
+        '<button type="button" role="menuitem" data-ac-edit="' +
+        esc(entity.id) +
+        '">' +
+        ico("settings-2") +
+        "Изменить</button>";
+      items +=
+        '<button type="button" role="menuitem" data-ac-instr="' +
+        esc(entity.id) +
+        '">' +
+        ico("file-text") +
+        "Инструкция</button>";
+      items +=
         '<button type="button" role="menuitem" data-ac-rekey="' +
         esc(entity.id) +
         '">' +
         ico("key-round") +
         "Новый ключ</button>";
-      items +=
-        '<button type="button" role="menuitem" data-ac-signal="' +
-        esc(entity.id) +
-        '">' +
-        ico("radio-tower") +
-        "Сигнал</button>";
       items +=
         '<button type="button" role="menuitem" class="is-bad" data-ac-rm="' +
         esc(entity.id) +
@@ -354,14 +369,46 @@
     var title = "";
     var body = "";
     var m = st.modal;
-    if (m.t === "agent") {
-      title = "Новый агент";
+    if (m.t === "connect") {
+      title = m.id ? "Подключить агента" : "Подключить агента";
+      if (m.id) title = "Изменить";
+      var p = st.perms || {};
+      function permRow(key, label, on) {
+        return (
+          '<label class="ac-ck' +
+          (on ? " on" : "") +
+          '"><span class="ac-ckn">' +
+          esc(label) +
+          '</span><input type="checkbox" data-ac-perm="' +
+          esc(key) +
+          '"' +
+          (on ? " checked" : "") +
+          '><span class="ac-box">' +
+          (on ? ico("check") : "") +
+          "</span></label>"
+        );
+      }
       body =
-        '<form class="ac-f" data-ac-addform="1"><label class="ac-fg"><span>Имя агента</span><input id="ac-name" type="text" maxlength="40" value="' +
+        '<form class="ac-f ac-connect-f" data-ac-connectform="1"><div class="ac-win-scroll"><label class="ac-fg"><span>Имя</span><input id="ac-name" type="text" maxlength="40" value="' +
         esc(st.name) +
-        '"></label><p class="ac-note">После добавления покажем ключ для подключения. Он виден один раз.</p>' +
+        '"></label><label class="ac-fg"><span>Чем занимается</span><textarea id="ac-role" rows="3" maxlength="2000">' +
+        esc(st.roleNote) +
+        '</textarea></label><label class="ac-fg"><span>Когда его звать</span><textarea id="ac-when" rows="3" maxlength="2000">' +
+        esc(st.whenCall) +
+        '</textarea></label><label class="ac-fg"><span>Адрес сигнала</span><input id="ac-sig-url" type="url" inputmode="url" autocomplete="off" maxlength="2048" placeholder="https://…" value="' +
+        esc(st.signalUrl) +
+        '"></label><label class="ac-fg"><span>Секретный токен</span><input id="ac-sig-token" type="password" autocomplete="new-password" maxlength="512" value="' +
+        esc(st.signalToken) +
+        '"></label><p class="ac-note">Адрес и токен можно заполнить позже. После сохранения не показываются.</p><fieldset class="ac-fg ac-fieldset"><legend>Что разрешено в рекламациях</legend><div class="ac-cks">' +
+        permRow("ork_team", "В команде ОРК", p.ork_team !== false) +
+        permRow("perm_read_claims", "Читать карточки", p.perm_read_claims !== false) +
+        permRow("perm_write_stage_chat", "Писать в чат этапа", !!p.perm_write_stage_chat) +
+        permRow("perm_give_conclusion", "Давать заключение", p.perm_give_conclusion !== false) +
+        '</div><p class="ac-note">Деньги, согласования и сообщения клиентам новым агентам не открываются.</p></fieldset></div>' +
         err +
-        '<div class="ac-acts"><button type="button" data-ac-close="1">Отмена</button><button type="submit" class="primary">Добавить</button></div></form>';
+        '<div class="ac-acts"><button type="button" data-ac-close="1">Отмена</button><button type="submit" class="primary">' +
+        (m.id ? "Сохранить" : "Подключить") +
+        "</button></div></form>";
     } else if (m.t === "group") {
       title = m.id ? "Состав группы" : "Новая группа";
       var picks = st.agents.length
@@ -403,10 +450,28 @@
         esc(m.why) +
         '</p><code class="ac-code" data-testid="ac-key">' +
         esc(m.value) +
-        '</code><p class="ac-note">Ключ показывается один раз. Без сигнала агент читает сообщения через GET /api/agent-chat/v1/messages. Не вставляйте ключ в переписку.</p><div class="ac-acts"><button type="button" class="ac-btn-ico" data-ac-copy="1">' +
+        '</code><p class="ac-note">Ключ показывается один раз. Не вставляйте ключ в переписку.</p>' +
+        (st.instruction
+          ? '<h4 class="ac-subh">Инструкция для агента</h4><textarea class="ac-instr-ta" id="ac-instr" readonly rows="12">' +
+            esc(st.instruction) +
+            '</textarea><div class="ac-acts"><button type="button" class="ac-btn-ico" data-ac-copy-instr="1">' +
+            ico(m.instrCopied ? "check" : "copy") +
+            (m.instrCopied ? "Скопировано" : "Скопировать инструкцию") +
+            "</button></div>"
+          : "") +
+        '<div class="ac-acts"><button type="button" class="ac-btn-ico" data-ac-copy="1">' +
         ico(m.copied ? "check" : "copy") +
-        (m.copied ? "Скопировано" : "Скопировать") +
+        (m.copied ? "Скопировано" : "Скопировать ключ") +
         '</button><button type="button" class="primary" data-ac-keydone="1">Готово</button></div></div>';
+    } else if (m.t === "instr") {
+      title = "Инструкция для «" + esc(m.name) + "»";
+      body =
+        '<div class="ac-f"><textarea class="ac-instr-ta" id="ac-instr" readonly rows="14">' +
+        esc(st.instruction) +
+        '</textarea><div class="ac-acts"><button type="button" class="ac-btn-ico" data-ac-copy-instr="1">' +
+        ico(m.instrCopied ? "check" : "copy") +
+        (m.instrCopied ? "Скопировано" : "Скопировать инструкцию") +
+        '</button><button type="button" data-ac-close="1">Закрыть</button></div></div>';
     } else if (m.t === "signal") {
       title = "Сигнал для «" + esc(m.name) + "»";
       var sigNote = logic.signalStatusLabel(m.signal);
@@ -561,8 +626,17 @@
     st.err = "";
     st.name = "";
     st.pick = [];
+    st.roleNote = "";
+    st.whenCall = "";
+    st.perms = {
+      ork_team: true,
+      perm_read_claims: true,
+      perm_write_stage_chat: false,
+      perm_give_conclusion: true,
+    };
     st.signalUrl = "";
     st.signalToken = "";
+    st.instruction = "";
   }
 
   function toast(text) {
@@ -745,13 +819,27 @@
       var b = rootEl.querySelector(".ac-send");
       if (b) b.disabled = !st.draft.trim();
     } else if (e.target.id === "ac-name" || e.target.id === "ac-gname") st.name = e.target.value;
+    else if (e.target.id === "ac-role") st.roleNote = e.target.value;
+    else if (e.target.id === "ac-when") st.whenCall = e.target.value;
     else if (e.target.id === "ac-sig-url") st.signalUrl = e.target.value;
     else if (e.target.id === "ac-sig-token") st.signalToken = e.target.value;
   });
 
   document.addEventListener("change", function (e) {
     var d = e.target.dataset || {};
-    if (d.acGpick) {
+    if (d.acPerm) {
+      if (!st.perms) st.perms = {};
+      st.perms[d.acPerm] = e.target.checked;
+      var plbl = e.target.closest && e.target.closest(".ac-ck");
+      if (plbl) {
+        plbl.classList.toggle("on", e.target.checked);
+        var pbox = plbl.querySelector(".ac-box");
+        if (pbox) {
+          pbox.innerHTML = e.target.checked ? ico("check") : "";
+          if (window.lucide && window.lucide.createIcons) window.lucide.createIcons({ root: pbox });
+        }
+      }
+    } else if (d.acGpick) {
       if (e.target.checked) st.pick.push(d.acGpick);
       else st.pick = st.pick.filter(function (x) { return x !== d.acGpick; });
       var lbl = e.target.closest && e.target.closest(".ac-ck");
@@ -794,16 +882,56 @@
         st.err = err.message;
         paint("#ac-in");
       });
-    } else if (e.target.matches("[data-ac-addform]")) {
+    } else if (e.target.matches("[data-ac-connectform]")) {
       e.preventDefault();
-      var name = (st.name || "").trim().replace(/\s+/g, " ");
-      if (!name) {
-        st.err = "Введите имя агента.";
+      var cname = (st.name || "").trim().replace(/\s+/g, " ");
+      var role = (st.roleNote || "").trim();
+      var when = (st.whenCall || "").trim();
+      if (!cname) {
+        st.err = "Введите имя.";
         paint("#ac-name");
         return;
       }
-      apiMutate("/api/admin/agent-chat/agents", { method: "POST", headers: jsonHeaders(), body: { name: name } })
+      if (!role) {
+        st.err = "Укажите, чем занимается агент.";
+        paint("#ac-role");
+        return;
+      }
+      if (!when) {
+        st.err = "Укажите, когда его звать.";
+        paint("#ac-when");
+        return;
+      }
+      var body = {
+        name: cname,
+        role_note: role,
+        when_to_call: when,
+        ork_team: st.perms.ork_team !== false,
+        perm_read_claims: st.perms.perm_read_claims !== false,
+        perm_write_stage_chat: !!st.perms.perm_write_stage_chat,
+        perm_give_conclusion: st.perms.perm_give_conclusion !== false,
+      };
+      var surl = (st.signalUrl || "").trim();
+      var stok = (st.signalToken || "").trim();
+      if (surl) body.signal_url = surl;
+      if (stok) body.signal_token = stok;
+      var editingId = st.modal && st.modal.id;
+      var req = editingId
+        ? apiMutate("/api/admin/agent-chat/agents/" + encodeURIComponent(editingId), {
+            method: "PATCH",
+            headers: jsonHeaders(),
+            body: body,
+          })
+        : apiMutate("/api/admin/agent-chat/agents", { method: "POST", headers: jsonHeaders(), body: body });
+      req
         .then(function (data) {
+          st.instruction = data.instruction || "";
+          st.signalToken = "";
+          if (editingId) {
+            closeModal();
+            toast("Агент сохранён.");
+            return refresh();
+          }
           closeModal();
           selectConversation(st, "dm:" + data.code);
           st.pane = wide() ? st.pane : "chat";
@@ -811,7 +939,7 @@
             t: "key",
             name: data.name,
             value: data.api_key,
-            why: "Агент добавлен. Чтобы он подключился к чату, передайте ему этот ключ.",
+            why: "Агент подключён. Передайте ключ и инструкцию исполнителю.",
           };
           return refresh();
         })
@@ -921,8 +1049,51 @@
     } else if (d.acAdd) {
       st.menu = false;
       closeModal();
-      st.modal = { t: "agent" };
+      st.name = "";
+      st.roleNote = "";
+      st.whenCall = "";
+      st.perms = {
+        ork_team: true,
+        perm_read_claims: true,
+        perm_write_stage_chat: false,
+        perm_give_conclusion: true,
+      };
+      st.signalUrl = "";
+      st.signalToken = "";
+      st.modal = { t: "connect" };
       paint("#ac-name");
+    } else if (d.acEdit) {
+      var agEd = st.agents.find(function (a) { return a.id === d.acEdit; });
+      if (!agEd || agEd.builtin) return;
+      st.menu = false;
+      closeModal();
+      st.name = agEd.name;
+      st.roleNote = agEd.role_note || "";
+      st.whenCall = agEd.when_to_call || "";
+      st.perms = {
+        ork_team: agEd.ork_team !== false,
+        perm_read_claims: agEd.perm_read_claims !== false,
+        perm_write_stage_chat: !!agEd.perm_write_stage_chat,
+        perm_give_conclusion: agEd.perm_give_conclusion !== false,
+      };
+      st.signalUrl = "";
+      st.signalToken = "";
+      st.modal = { t: "connect", id: agEd.id };
+      paint("#ac-name");
+    } else if (d.acInstr) {
+      var agIn = st.agents.find(function (a) { return a.id === d.acInstr; });
+      if (!agIn || agIn.builtin) return;
+      st.menu = false;
+      apiMutate("/api/admin/agent-chat/agents/" + encodeURIComponent(agIn.id) + "/instruction", { method: "GET", headers: jsonHeaders() })
+        .then(function (data) {
+          st.instruction = data.instruction || "";
+          st.modal = { t: "instr", id: agIn.id, name: agIn.name };
+          paint("[data-ac-copy-instr]");
+        })
+        .catch(function (err) {
+          st.err = err.message;
+          paint();
+        });
     } else if (d.acGnew) {
       st.menu = false;
       closeModal();
@@ -1047,6 +1218,12 @@
         scheduleCopyFeedbackClear(st.copyFeedback.until);
         paintBackground();
       });
+    } else if (d.acCopyInstr) {
+      try {
+        if (navigator.clipboard && st.instruction) navigator.clipboard.writeText(st.instruction);
+      } catch (err) { /* ignore */ }
+      if (st.modal) st.modal.instrCopied = true;
+      paint("[data-ac-copy-instr]");
     } else if (d.acCopy && st.modal) {
       try {
         if (navigator.clipboard && st.modal.value) navigator.clipboard.writeText(st.modal.value);

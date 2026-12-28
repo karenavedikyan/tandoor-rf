@@ -47,6 +47,57 @@ export function parseGroupMemberCodes(raw: unknown): string[] {
   return codes;
 }
 
+export function parseAgentProfileText(raw: unknown, label: string, max: number, required = false): string {
+  if (raw === undefined || raw === null || raw === "") {
+    if (required) throw new AgentChatValidationError(`Укажите ${label}.`);
+    return "";
+  }
+  const text = String(raw).trim();
+  if (required && !text) throw new AgentChatValidationError(`Укажите ${label}.`);
+  if (text.length > max) throw new AgentChatValidationError(`${label} не длиннее ${max} символов.`);
+  return text;
+}
+
+export function parseConnectPermissions(raw: Record<string, unknown>): {
+  ork_team: boolean;
+  perm_read_claims: boolean;
+  perm_write_stage_chat: boolean;
+  perm_give_conclusion: boolean;
+} {
+  function cb(v: unknown, fallback: boolean): boolean {
+    if (v === undefined || v === null) return fallback;
+    if (typeof v !== "boolean") throw new AgentChatValidationError("Галочки прав: true или false.");
+    return v;
+  }
+  return {
+    ork_team: cb(raw.ork_team, true),
+    perm_read_claims: cb(raw.perm_read_claims, true),
+    perm_write_stage_chat: cb(raw.perm_write_stage_chat, false),
+    perm_give_conclusion: cb(raw.perm_give_conclusion, true),
+  };
+}
+
+export function parseOptionalSignalUrl(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  if (s.length > 2048) throw new AgentChatValidationError("Адрес сигнала не длиннее 2048 символов.");
+  return s;
+}
+
+export function parseOptionalSignalToken(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return null;
+  const token = String(raw).trim();
+  if (!token) return null;
+  if (token.length < 8 || token.length > 512) {
+    throw new AgentChatValidationError("Секретный токен — от 8 до 512 символов.");
+  }
+  if (!/^[\x21-\x7E]+$/.test(token)) {
+    throw new AgentChatValidationError("Секретный токен содержит недопустимые символы.");
+  }
+  return token;
+}
+
 export function parseSignalWebhookToken(raw: unknown): string {
   if (raw === undefined || raw === null) {
     throw new AgentChatValidationError("Укажите секретный токен.");

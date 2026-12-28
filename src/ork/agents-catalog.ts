@@ -72,13 +72,21 @@ export async function syncAgentCatalog(db: Db, items: AgentCatalogItem[]): Promi
       `INSERT INTO ork_agents (code, section, title, responsibility, sort_order, active, stages, categories, last_seen_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())
        ON CONFLICT (code) DO UPDATE SET
-         section = EXCLUDED.section,
-         title = EXCLUDED.title,
-         responsibility = EXCLUDED.responsibility,
-         sort_order = EXCLUDED.sort_order,
-         active = TRUE,
-         stages = CASE WHEN $9::boolean THEN EXCLUDED.stages ELSE ork_agents.stages END,
-         categories = CASE WHEN $10::boolean THEN EXCLUDED.categories ELSE ork_agents.categories END,
+         section = CASE WHEN ork_agents.ui_managed THEN ork_agents.section ELSE EXCLUDED.section END,
+         title = CASE WHEN ork_agents.ui_managed THEN ork_agents.title ELSE EXCLUDED.title END,
+         responsibility = CASE WHEN ork_agents.ui_managed THEN ork_agents.responsibility ELSE EXCLUDED.responsibility END,
+         sort_order = CASE WHEN ork_agents.ui_managed THEN ork_agents.sort_order ELSE EXCLUDED.sort_order END,
+         active = CASE WHEN ork_agents.ui_managed THEN ork_agents.active ELSE TRUE END,
+         stages = CASE
+           WHEN ork_agents.ui_managed THEN ork_agents.stages
+           WHEN $9::boolean THEN EXCLUDED.stages
+           ELSE ork_agents.stages
+         END,
+         categories = CASE
+           WHEN ork_agents.ui_managed THEN ork_agents.categories
+           WHEN $10::boolean THEN EXCLUDED.categories
+           ELSE ork_agents.categories
+         END,
          last_seen_at = NOW(),
          updated_at = NOW()
        RETURNING (xmax = 0) AS inserted`,
@@ -99,7 +107,7 @@ export async function syncAgentCatalog(db: Db, items: AgentCatalogItem[]): Promi
   }
   const off = await db.query(
     `UPDATE ork_agents SET active = FALSE, updated_at = NOW()
-      WHERE code <> ALL($1::text[]) AND active`,
+      WHERE code <> ALL($1::text[]) AND active AND NOT ui_managed`,
     [codes],
   );
   return { created, deactivated: off.rowCount ?? 0 };
