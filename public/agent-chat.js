@@ -26,6 +26,8 @@
     err: "",
     name: "",
     pick: [],
+    signalUrl: "",
+    signalToken: "",
     loading: false,
     copyFeedback: null,
   };
@@ -221,6 +223,12 @@
         ico("key-round") +
         "Новый ключ</button>";
       items +=
+        '<button type="button" role="menuitem" data-ac-signal="' +
+        esc(entity.id) +
+        '">' +
+        ico("radio-tower") +
+        "Сигнал</button>";
+      items +=
         '<button type="button" role="menuitem" class="is-bad" data-ac-rm="' +
         esc(entity.id) +
         '">' +
@@ -395,10 +403,30 @@
         esc(m.why) +
         '</p><code class="ac-code" data-testid="ac-key">' +
         esc(m.value) +
-        '</code><p class="ac-note">Ключ показывается один раз. Агенты из интерфейса читают сообщения только через GET /api/agent-chat/v1/messages — вебхука у них нет. Не вставляйте ключ в переписку.</p><div class="ac-acts"><button type="button" class="ac-btn-ico" data-ac-copy="1">' +
+        '</code><p class="ac-note">Ключ показывается один раз. Без сигнала агент читает сообщения через GET /api/agent-chat/v1/messages. Не вставляйте ключ в переписку.</p><div class="ac-acts"><button type="button" class="ac-btn-ico" data-ac-copy="1">' +
         ico(m.copied ? "check" : "copy") +
         (m.copied ? "Скопировано" : "Скопировать") +
         '</button><button type="button" class="primary" data-ac-keydone="1">Готово</button></div></div>';
+    } else if (m.t === "signal") {
+      title = "Сигнал для «" + esc(m.name) + "»";
+      var sigNote = logic.signalStatusLabel(m.signal);
+      var sigCls = m.signal && m.signal.configured ? " is-on" : "";
+      body =
+        '<form class="ac-f" data-ac-sigform="1"><p class="ac-note ac-sig-st' +
+        sigCls +
+        '">' +
+        esc(sigNote) +
+        '</p><label class="ac-fg"><span>Адрес сигнала</span><input id="ac-sig-url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2048" placeholder="https://…" value="' +
+        esc(st.signalUrl) +
+        '"></label><label class="ac-fg"><span>Секретный токен</span><input id="ac-sig-token" type="password" autocomplete="new-password" maxlength="512" value="' +
+        esc(st.signalToken) +
+        '"></label><p class="ac-note">ЛК отправит POST с событием agent_chat.message при новом сообщении администратора. Токен хранится зашифрованно и не показывается повторно.</p>' +
+        err +
+        '<div class="ac-acts ac-acts-stack"><button type="submit" class="primary">Сохранить</button>' +
+        (m.signal && m.signal.configured
+          ? '<button type="button" class="ac-danger" data-ac-sigoff="' + esc(m.id) + '">Отключить</button>'
+          : "") +
+        '<button type="button" data-ac-close="1">Закрыть</button></div></form>';
     } else if (m.t === "rm-agent") {
       title = "Удалить «" + esc(m.name) + "»?";
       body =
@@ -531,6 +559,8 @@
     st.err = "";
     st.name = "";
     st.pick = [];
+    st.signalUrl = "";
+    st.signalToken = "";
   }
 
   function toast(text) {
@@ -713,6 +743,8 @@
       var b = rootEl.querySelector(".ac-send");
       if (b) b.disabled = !st.draft.trim();
     } else if (e.target.id === "ac-name" || e.target.id === "ac-gname") st.name = e.target.value;
+    else if (e.target.id === "ac-sig-url") st.signalUrl = e.target.value;
+    else if (e.target.id === "ac-sig-token") st.signalToken = e.target.value;
   });
 
   document.addEventListener("change", function (e) {
@@ -785,6 +817,38 @@
         .catch(function (err) {
           st.err = err.message;
           paint("#ac-name");
+        });
+    } else if (e.target.matches("[data-ac-sigform]")) {
+      e.preventDefault();
+      var surl = (st.signalUrl || "").trim();
+      var stok = (st.signalToken || "").trim();
+      if (!surl || !stok) {
+        st.err = "Укажите адрес сигнала и секретный токен.";
+        paint("#ac-sig-url");
+        return;
+      }
+      var sigAgentId = st.modal && st.modal.id;
+      apiMutate("/api/admin/agent-chat/agents/" + encodeURIComponent(sigAgentId) + "/signal", {
+        method: "POST",
+        headers: jsonHeaders(),
+        body: { url: surl, token: stok },
+      })
+        .then(function (data) {
+          st.signalToken = "";
+          st.err = "";
+          if (st.modal) st.modal.signal = data.signal;
+          toast("Сигнал сохранён.");
+          return refresh({ background: true }).then(function () {
+            if (st.modal && st.modal.t === "signal") {
+              var ag = st.agents.find(function (a) { return a.id === st.modal.id; });
+              if (ag && ag.signal) st.modal.signal = ag.signal;
+            }
+            paint("#ac-sig-url");
+          });
+        })
+        .catch(function (err) {
+          st.err = err.message;
+          paint("#ac-sig-url");
         });
     } else if (e.target.matches("[data-ac-gform]")) {
       e.preventDefault();
@@ -911,6 +975,36 @@
         .catch(function (err) {
           st.err = err.message;
           paint();
+        });
+    } else if (d.acSignal) {
+      var agSig = st.agents.find(function (a) { return a.id === d.acSignal; });
+      if (!agSig) return;
+      st.menu = false;
+      closeModal();
+      st.modal = { t: "signal", id: agSig.id, name: agSig.name, signal: agSig.signal || null };
+      st.signalUrl = "";
+      st.signalToken = "";
+      st.err = "";
+      paint("#ac-sig-url");
+    } else if (d.acSigoff) {
+      apiMutate("/api/admin/agent-chat/agents/" + encodeURIComponent(d.acSigoff) + "/signal/disable", {
+        method: "POST",
+        headers: jsonHeaders(),
+        body: {},
+      })
+        .then(function (data) {
+          st.signalUrl = "";
+          st.signalToken = "";
+          st.err = "";
+          if (st.modal && st.modal.id === d.acSigoff) st.modal.signal = data.signal;
+          toast("Сигнал отключён.");
+          return refresh({ background: true }).then(function () {
+            paint("#ac-sig-url");
+          });
+        })
+        .catch(function (err) {
+          st.err = err.message;
+          paint("#ac-sig-url");
         });
     } else if (d.acRekey) {
       var ag3 = st.agents.find(function (a) { return a.id === d.acRekey; });

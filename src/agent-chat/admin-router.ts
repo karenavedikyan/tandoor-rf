@@ -14,6 +14,8 @@ import {
   adminMarkRead,
   adminPostMessage,
   adminRegenerateAgentKey,
+  adminSaveAgentSignal,
+  adminDisableAgentSignal,
   adminUpdateGroup,
   AgentChatConflictError,
   AgentChatGoneError,
@@ -193,6 +195,62 @@ export function createAgentChatAdminRouter(): express.Router {
           name: created.name,
           api_key: created.api_key,
         });
+      } catch (e) {
+        if (handleAgentChatError(res, e)) return;
+        throw e;
+      }
+    })().catch(next);
+  });
+
+  router.post("/agents/:id/signal", csrfProtection, ...chain, (req: AuthenticatedRequest, res, next) => {
+    void (async () => {
+      const pool = getPool();
+      if (!pool) {
+        res.status(503).json(apiError(ERROR_CODES.SERVICE_UNAVAILABLE, "База данных недоступна."));
+        return;
+      }
+      const agentId = String(req.params.id ?? "").trim();
+      if (!agentId) {
+        res.status(404).json(apiError(ERROR_CODES.NOT_FOUND, "Не найдено."));
+        return;
+      }
+      try {
+        const out = await adminSaveAgentSignal(pool, agentId, req.body as { url?: unknown; token?: unknown });
+        await writeAgentChatAudit(pool, {
+          action: "agent_chat.signal_save",
+          actorUserId: req.authUser!.id,
+          target: out.code,
+          details: { name: out.name, configured: out.signal.configured },
+        });
+        res.json({ signal: out.signal, code: out.code, name: out.name });
+      } catch (e) {
+        if (handleAgentChatError(res, e)) return;
+        throw e;
+      }
+    })().catch(next);
+  });
+
+  router.post("/agents/:id/signal/disable", csrfProtection, ...chain, (req: AuthenticatedRequest, res, next) => {
+    void (async () => {
+      const pool = getPool();
+      if (!pool) {
+        res.status(503).json(apiError(ERROR_CODES.SERVICE_UNAVAILABLE, "База данных недоступна."));
+        return;
+      }
+      const agentId = String(req.params.id ?? "").trim();
+      if (!agentId) {
+        res.status(404).json(apiError(ERROR_CODES.NOT_FOUND, "Не найдено."));
+        return;
+      }
+      try {
+        const out = await adminDisableAgentSignal(pool, agentId);
+        await writeAgentChatAudit(pool, {
+          action: "agent_chat.signal_disable",
+          actorUserId: req.authUser!.id,
+          target: out.code,
+          details: { name: out.name },
+        });
+        res.json({ signal: out.signal, code: out.code, name: out.name });
       } catch (e) {
         if (handleAgentChatError(res, e)) return;
         throw e;

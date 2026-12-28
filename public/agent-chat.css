@@ -774,6 +774,23 @@
   gap: 8px;
   flex-wrap: wrap;
 }
+.ac-acts.ac-acts-stack {
+  flex-direction: column;
+  align-items: stretch;
+}
+.ac-acts.ac-acts-stack button {
+  width: 100%;
+  justify-content: center;
+}
+.ac-sig-st {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--ac-soft);
+}
+.ac-sig-st.is-on {
+  border-color: color-mix(in srgb, var(--green) 35%, var(--line));
+}
 .ac-root .ac-acts button {
   min-height: 44px;
   padding: 0 18px;

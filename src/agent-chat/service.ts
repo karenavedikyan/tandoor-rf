@@ -2,7 +2,15 @@ import crypto from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { generateAgentApiKey, hashAgentApiKey } from "./keys";
 import { formatAgentConnectionStatus, isAgentOnline } from "./presence";
+import {
+  encryptAgentChatSignalToken,
+  isAgentChatSignalSecretConfigured,
+  missingAgentChatSignalSecretMessage,
+} from "./signal-crypto";
+import { type AgentSignalState, signalStateFromRow } from "./signal-store";
+import { parseAgentSignalWebhookUrl } from "./signal-url";
 import { deliverAgentChatSoon } from "./webhook";
+import { AgentChatValidationError, parseSignalWebhookToken } from "./validate";
 
 type Db = Pool | PoolClient;
 
@@ -105,13 +113,22 @@ export async function buildAdminState(db: Db, userId: string): Promise<{
     unread: number;
     last_message_text: string | null;
     last_message_at: string | null;
+    signal: AgentSignalState | null;
   }>;
 }> {
   const roomsR = await db.query<{ id: string; code: string; name: string }>(
     `SELECT id::text, code, name FROM agent_chat_rooms WHERE ${ACTIVE_ROOM_SQL} ORDER BY name`,
   );
-  const agentsR = await db.query<AgentRow>(
-    `SELECT id::text, code, name, role_note, builtin, last_seen_at
+  const agentsR = await db.query<
+    AgentRow & {
+      signal_webhook_url: string | null;
+      signal_webhook_token_enc: string | null;
+      signal_last_delivery_at: Date | null;
+      signal_last_delivery_error: string | null;
+    }
+  >(
+    `SELECT id::text, code, name, role_note, builtin, last_seen_at,
+            signal_webhook_url, signal_webhook_token_enc, signal_last_delivery_at, signal_last_delivery_error
        FROM agent_chat_agents WHERE deleted_at IS NULL ORDER BY name`,
   );
   const membersR = await db.query<{ room_id: string; code: string; name: string }>(
@@ -179,6 +196,14 @@ export async function buildAdminState(db: Db, userId: string): Promise<{
       unread: Number(unreadR.rows[0]?.c ?? 0),
       last_message_text: lastR.rows[0]?.text ?? null,
       last_message_at: lastR.rows[0]?.created_at.toISOString() ?? null,
+      signal: a.builtin
+        ? null
+        : signalStateFromRow({
+            signal_webhook_url: a.signal_webhook_url,
+            signal_webhook_token_enc: a.signal_webhook_token_enc,
+            signal_last_delivery_at: a.signal_last_delivery_at,
+            signal_last_delivery_error: a.signal_last_delivery_error,
+          }),
     });
   }
 
@@ -587,8 +612,85 @@ export async function adminDeleteAgent(db: Db, agentId: string): Promise<void> {
   const agent = await getAgentById(db, agentId);
   if (!agent) throw new AgentChatNotFoundError();
   if (agent.builtin) throw new AgentChatConflictError("Встроенного агента удалить нельзя.", 409);
-  await db.query(`UPDATE agent_chat_agents SET deleted_at = NOW(), api_key_hash = NULL WHERE id = $1::uuid`, [agentId]);
+  await db.query(
+    `UPDATE agent_chat_agents
+        SET deleted_at = NOW(),
+            api_key_hash = NULL,
+            signal_webhook_url = NULL,
+            signal_webhook_token_enc = NULL
+      WHERE id = $1::uuid`,
+    [agentId],
+  );
   await db.query(`DELETE FROM agent_chat_room_members WHERE agent_id = $1::uuid`, [agentId]);
+}
+
+export async function loadAgentSignalState(db: Db, agentId: string): Promise<AgentSignalState | null> {
+  const r = await db.query<{
+    builtin: boolean;
+    signal_webhook_url: string | null;
+    signal_webhook_token_enc: string | null;
+    signal_last_delivery_at: Date | null;
+    signal_last_delivery_error: string | null;
+  }>(
+    `SELECT builtin, signal_webhook_url, signal_webhook_token_enc, signal_last_delivery_at, signal_last_delivery_error
+       FROM agent_chat_agents WHERE id = $1::uuid AND deleted_at IS NULL`,
+    [agentId],
+  );
+  const row = r.rows[0];
+  if (!row || row.builtin) return null;
+  return signalStateFromRow(row);
+}
+
+export async function adminSaveAgentSignal(
+  db: Db,
+  agentId: string,
+  body: { url?: unknown; token?: unknown },
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{ code: string; name: string; signal: AgentSignalState }> {
+  if (!isAgentChatSignalSecretConfigured(env)) {
+    throw new AgentChatValidationError(missingAgentChatSignalSecretMessage());
+  }
+  const agent = await getAgentById(db, agentId);
+  if (!agent) throw new AgentChatNotFoundError();
+  if (agent.builtin) throw new AgentChatConflictError("Для встроенного агента сигнал не настраивается.", 409);
+
+  const url = parseAgentSignalWebhookUrl(body.url, env);
+  const token = parseSignalWebhookToken(body.token);
+  let enc: string;
+  try {
+    enc = encryptAgentChatSignalToken(token, env);
+  } catch {
+    throw new AgentChatValidationError(missingAgentChatSignalSecretMessage());
+  }
+
+  await db.query(
+    `UPDATE agent_chat_agents
+        SET signal_webhook_url = $2, signal_webhook_token_enc = $3
+      WHERE id = $1::uuid AND deleted_at IS NULL AND NOT builtin`,
+    [agentId, url, enc],
+  );
+
+  const signal = (await loadAgentSignalState(db, agentId))!;
+  return { code: agent.code, name: agent.name, signal };
+}
+
+export async function adminDisableAgentSignal(
+  db: Db,
+  agentId: string,
+): Promise<{ code: string; name: string; signal: AgentSignalState }> {
+  const agent = await getAgentById(db, agentId);
+  if (!agent) throw new AgentChatNotFoundError();
+  if (agent.builtin) throw new AgentChatConflictError("Для встроенного агента сигнал не настраивается.", 409);
+
+  await db.query(
+    `UPDATE agent_chat_agents
+        SET signal_webhook_url = NULL, signal_webhook_token_enc = NULL
+      WHERE id = $1::uuid AND deleted_at IS NULL AND NOT builtin`,
+    [agentId],
+  );
+
+  const signal = (await loadAgentSignalState(db, agentId))!;
+  return { code: agent.code, name: agent.name, signal };
 }
 
 export async function adminCreateGroup(

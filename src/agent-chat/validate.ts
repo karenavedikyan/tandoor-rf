@@ -46,3 +46,17 @@ export function parseGroupMemberCodes(raw: unknown): string[] {
   if (!codes.length) throw new AgentChatValidationError("Выберите хотя бы одного агента.");
   return codes;
 }
+
+export function parseSignalWebhookToken(raw: unknown): string {
+  if (raw === undefined || raw === null) {
+    throw new AgentChatValidationError("Укажите секретный токен.");
+  }
+  const token = String(raw).trim();
+  if (token.length < 8 || token.length > 512) {
+    throw new AgentChatValidationError("Секретный токен — от 8 до 512 символов.");
+  }
+  if (!/^[\x21-\x7E]+$/.test(token)) {
+    throw new AgentChatValidationError("Секретный токен содержит недопустимые символы.");
+  }
+  return token;
+}

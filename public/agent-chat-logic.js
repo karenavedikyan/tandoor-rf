@@ -54,6 +54,19 @@
   }
 
   /** @param {{ id: string, until: number }|null|undefined} copyFeedback */
+  /**
+   * @param {{ configured?: boolean, last_delivery_ok?: boolean|null, last_delivery_error?: string|null, last_delivery_at?: string|null }|null|undefined} signal
+   */
+  function signalStatusLabel(signal) {
+    if (!signal || !signal.configured) return "Сигнал не подключён.";
+    if (signal.last_delivery_ok === true) return "Последняя отправка: доставлено.";
+    if (signal.last_delivery_ok === false) {
+      var code = signal.last_delivery_error ? String(signal.last_delivery_error) : "ошибка";
+      return "Последняя отправка: ошибка (" + code + ").";
+    }
+    return "Сигнал подключён. Отправок пока не было.";
+  }
+
   function messageCopyButtonHtml(messageId, copyFeedback, nowMs, ico) {
     var copied = messageCopyShowsCopied(messageId, copyFeedback, nowMs);
     var label = copied ? "Скопировано" : "Копировать";
@@ -131,6 +144,7 @@
     messageCopyShowsCopied: messageCopyShowsCopied,
     copyFeedbackAfterClick: copyFeedbackAfterClick,
     messageCopyButtonHtml: messageCopyButtonHtml,
+    signalStatusLabel: signalStatusLabel,
   };
 
   root.AgentChatLogic = api;

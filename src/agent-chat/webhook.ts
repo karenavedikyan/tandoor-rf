@@ -3,6 +3,7 @@ import { AGENT_WEBHOOK_RETRY_MINUTES, AGENT_WEBHOOK_TIMEOUT_MS, loadOrkConfig } 
 import { loadOrkExecutor } from "../ork/executor";
 import { buildDeliveryId } from "../ork/agent-webhook";
 import { loadKbConfig } from "../kb/config";
+import { loadCustomAgentSignalTargets, recordAgentSignalDeliveryOutcome } from "./signal-store";
 
 let fetchOverride: typeof fetch | undefined;
 
@@ -10,18 +11,22 @@ export function setAgentChatWebhookFetchForTests(impl: typeof fetch | undefined)
   fetchOverride = impl;
 }
 
-type WebhookTargets = { url: string | null; token: string | null };
+type WebhookTargets = { url: string | null; token: string | null; customSignal: boolean };
 
-function webhookTargetsForAgentCode(code: string): WebhookTargets {
+async function webhookTargetsForAgent(pool: Pool, code: string): Promise<WebhookTargets> {
   if (code === "ork") {
     const c = loadOrkConfig();
-    return { url: c.agentWebhookUrl, token: c.agentWebhookToken };
+    return { url: c.agentWebhookUrl, token: c.agentWebhookToken, customSignal: false };
   }
   if (code === "kb") {
     const c = loadKbConfig();
-    return { url: c.agentWebhookUrl, token: c.agentWebhookToken };
+    return { url: c.agentWebhookUrl, token: c.agentWebhookToken, customSignal: false };
   }
-  return { url: null, token: null };
+  const custom = await loadCustomAgentSignalTargets(pool, code);
+  if (custom.deleted || custom.builtin) {
+    return { url: null, token: null, customSignal: false };
+  }
+  return { url: custom.url, token: custom.token, customSignal: true };
 }
 
 export type AgentChatWebhookPayload = {
@@ -51,6 +56,7 @@ async function loadDeliveryContext(
   admin_name: string;
   channel: "dm" | "room";
   room_code: string | null;
+  agent_deleted: boolean;
 } | null> {
   const r = await pool.query<{
     delivery_id: string;
@@ -65,10 +71,12 @@ async function loadDeliveryContext(
     dm_agent_id: string | null;
     room_code: string | null;
     author_user_id: string | null;
+    agent_deleted_at: Date | null;
   }>(
     `SELECT d.id::text AS delivery_id, d.message_id::text, a.code AS agent_code, d.attempts,
             m.text, m.needs_reply, m.created_at, u.full_name AS admin_name,
-            m.room_id::text, m.dm_agent_id::text, r.code AS room_code, m.author_user_id::text
+            m.room_id::text, m.dm_agent_id::text, r.code AS room_code, m.author_user_id::text,
+            a.deleted_at AS agent_deleted_at
        FROM agent_chat_deliveries d
        JOIN agent_chat_messages m ON m.id = d.message_id
        JOIN agent_chat_agents a ON a.id = d.agent_id
@@ -91,6 +99,7 @@ async function loadDeliveryContext(
     admin_name: row.admin_name ?? "Администратор",
     channel,
     room_code: row.room_code,
+    agent_deleted: Boolean(row.agent_deleted_at),
   };
 }
 
@@ -132,6 +141,16 @@ export async function attemptAgentChatDelivery(pool: Pool, deliveryId: number): 
     return "skipped";
   }
 
+  if (ctx.agent_deleted) {
+    await pool.query(
+      `UPDATE agent_chat_deliveries
+          SET locked_until = NULL, next_attempt_at = 'infinity'::timestamptz
+        WHERE id = $1`,
+      [deliveryId],
+    );
+    return "skipped";
+  }
+
   if (ctx.agent_code === "ork" && (await loadOrkExecutor(pool)) === "cowork") {
     await pool.query(
       `UPDATE agent_chat_deliveries
@@ -142,21 +161,26 @@ export async function attemptAgentChatDelivery(pool: Pool, deliveryId: number): 
     return "skipped";
   }
 
-  const targets = webhookTargetsForAgentCode(ctx.agent_code);
+  const targets = await webhookTargetsForAgent(pool, ctx.agent_code);
   let httpStatus: number | null = null;
   let error: string | null = null;
   const origin = loadOrkConfig().publicOrigin;
   const payload = buildPayload(ctx, origin);
   const deliveryIdHeader = buildDeliveryId("agent-chat", ctx.message_id, ctx.agent_code);
 
+  const isBuiltin = ctx.agent_code === "ork" || ctx.agent_code === "kb";
+
   if (!targets.url || !targets.token) {
-    if (ctx.agent_code !== "ork" && ctx.agent_code !== "kb") {
+    if (!isBuiltin) {
       await pool.query(
         `UPDATE agent_chat_deliveries
             SET locked_until = NULL, next_attempt_at = 'infinity'::timestamptz
           WHERE id = $1`,
         [deliveryId],
       );
+      if (targets.customSignal && targets.url && !targets.token) {
+        await recordAgentSignalDeliveryOutcome(pool, ctx.agent_code, { ok: false, error: "NOT_CONFIGURED" });
+      }
       return "skipped";
     }
     error = "NOT_CONFIGURED";
@@ -194,10 +218,17 @@ export async function attemptAgentChatDelivery(pool: Pool, deliveryId: number): 
         WHERE id = $1`,
       [deliveryId, attempts],
     );
+    if (targets.customSignal) {
+      await recordAgentSignalDeliveryOutcome(pool, ctx.agent_code, { ok: true, error: null });
+    }
     return "delivered";
   }
 
   const delay = AGENT_WEBHOOK_RETRY_MINUTES[attempts - 1];
+  const finalFail = delay === undefined;
+  if (targets.customSignal && finalFail) {
+    await recordAgentSignalDeliveryOutcome(pool, ctx.agent_code, { ok: false, error });
+  }
   await pool.query(
     `UPDATE agent_chat_deliveries
         SET attempts = $2, locked_until = NULL, status = 'queued',
@@ -209,7 +240,7 @@ export async function attemptAgentChatDelivery(pool: Pool, deliveryId: number): 
     [deliveryId, attempts, delay ?? null],
   );
   void httpStatus;
-  return delay === undefined ? "failed" : "pending";
+  return finalFail ? "failed" : "pending";
 }
 
 export function deliverAgentChatSoon(pool: Pool, deliveryId: number): void {

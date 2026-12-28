@@ -25,6 +25,13 @@ const logic = require("../../public/agent-chat-logic.js") as {
   ) => boolean;
   copyFeedbackAfterClick: (messageId: string | number, nowMs: number) => { id: string; until: number };
   MESSAGE_COPY_FEEDBACK_MS: number;
+  signalStatusLabel: (
+    signal: {
+      configured?: boolean;
+      last_delivery_ok?: boolean | null;
+      last_delivery_error?: string | null;
+    } | null,
+  ) => string;
   deliveryFoot: (
     m: {
       author: { kind: string };
@@ -129,6 +136,18 @@ describe("agent chat logic (public/agent-chat-logic.js)", () => {
 
     logic.selectConversation(state, "dm:b");
     assert.equal(state.copyFeedback, null);
+  });
+
+  it("signalStatusLabel describes connection and last send", () => {
+    assert.match(logic.signalStatusLabel(null), /не подключён/i);
+    assert.match(
+      logic.signalStatusLabel({ configured: true, last_delivery_ok: true }),
+      /доставлено/i,
+    );
+    assert.match(
+      logic.signalStatusLabel({ configured: true, last_delivery_ok: false, last_delivery_error: "HTTP_500" }),
+      /HTTP_500/,
+    );
   });
 
   it("shows delivered status for group message in dm thread", () => {
