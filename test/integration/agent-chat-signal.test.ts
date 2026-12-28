@@ -208,6 +208,8 @@ describe("agent chat signal webhook", { concurrency: false }, () => {
         ).rows[0]!.id,
       ),
     );
+    // Фоновая доставка могла занять строку раньше явного вызова: дожидаемся её запроса.
+    for (let i = 0; i < 200 && orkHookCalls < 1; i += 1) await new Promise((r) => setTimeout(r, 10));
     assert.ok(orkHookCalls >= 1);
 
     const state = await request(app).get("/api/admin/agent-chat/state").set(headers(adminCookie));
