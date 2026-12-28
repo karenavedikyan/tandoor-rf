@@ -18,6 +18,7 @@ import {
   parseOptionalSignalToken,
   parseOptionalSignalUrl,
   parseSignalWebhookToken,
+  validateConnectSignalPair,
 } from "./validate";
 import { buildAgentInstruction } from "./agent-instruction";
 import type { AgentConnectInput, AgentConnectProfile } from "./connect-profile";
@@ -615,14 +616,45 @@ function rowToConnectProfile(
 export function parseConnectFormBody(body: unknown): AgentConnectInput {
   const o = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
   const perms = parseConnectPermissions(o);
+  const signal_url = parseOptionalSignalUrl(o.signal_url ?? o.url);
+  const signal_token = parseOptionalSignalToken(o.signal_token ?? o.token);
+  validateConnectSignalPair(signal_url, signal_token);
   return {
     name: parseAgentName(o.name),
     role_note: parseAgentProfileText(o.role_note, "Чем занимается", 2000, true),
     when_to_call: parseAgentProfileText(o.when_to_call, "Когда его звать", 2000, true),
     ...perms,
-    signal_url: parseOptionalSignalUrl(o.signal_url ?? o.url),
-    signal_token: parseOptionalSignalToken(o.signal_token ?? o.token),
+    signal_url,
+    signal_token,
   };
+}
+
+async function runAgentConnectTx<T>(db: Db, fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  if (typeof (db as Pool).connect === "function") {
+    const client = await (db as Pool).connect();
+    try {
+      await client.query("BEGIN");
+      const out = await fn(client);
+      await client.query("COMMIT");
+      return out;
+    } catch (e) {
+      await client.query("ROLLBACK");
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+  return fn(db as PoolClient);
+}
+
+function prepareConnectSignal(input: AgentConnectInput, env: NodeJS.ProcessEnv): void {
+  validateConnectSignalPair(input.signal_url ?? null, input.signal_token ?? null);
+  if (input.signal_url && input.signal_token) {
+    if (!isAgentChatSignalSecretConfigured(env)) {
+      throw new AgentChatValidationError(missingAgentChatSignalSecretMessage());
+    }
+    parseAgentSignalWebhookUrl(input.signal_url, env);
+  }
 }
 
 export async function buildAgentConnectInstruction(db: Db, agentId: string): Promise<string> {
@@ -663,6 +695,7 @@ export async function adminCreateConnectAgent(
   input: AgentConnectInput,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ id: string; code: string; name: string; api_key: string; agent: AgentConnectProfile }> {
+  prepareConnectSignal(input, env);
   const dup = await db.query(
     `SELECT 1 FROM agent_chat_agents WHERE lower(name) = lower($1) AND deleted_at IS NULL`,
     [input.name],
@@ -672,33 +705,36 @@ export async function adminCreateConnectAgent(
   const apiKey = generateAgentApiKey();
   const code = await newAgentCode(db);
   try {
-    const r = await db.query<{ id: string }>(
-      `INSERT INTO agent_chat_agents (
-         code, name, role_note, when_to_call, builtin, api_key_hash,
-         ork_linked, ork_team, perm_read_claims, perm_write_stage_chat, perm_give_conclusion
-       ) VALUES ($1, $2, $3, $4, false, $5, TRUE, $6, $7, $8, $9)
-       RETURNING id::text`,
-      [
-        code,
-        input.name,
-        input.role_note,
-        input.when_to_call,
-        hashAgentApiKey(apiKey),
-        input.ork_team,
-        input.perm_read_claims,
-        input.perm_write_stage_chat,
-        input.perm_give_conclusion,
-      ],
-    );
-    const id = r.rows[0]!.id;
-    await syncOrkTeamRow(db, code, input.name, input);
-    if (input.signal_url && input.signal_token) {
-      await applyAgentSignal(db, id, input.signal_url, input.signal_token, env);
-    }
-    const agentRow = await getAgentById(db, id);
+    const created = await runAgentConnectTx(db, async (conn) => {
+      const r = await conn.query<{ id: string }>(
+        `INSERT INTO agent_chat_agents (
+           code, name, role_note, when_to_call, builtin, api_key_hash,
+           ork_linked, ork_team, perm_read_claims, perm_write_stage_chat, perm_give_conclusion
+         ) VALUES ($1, $2, $3, $4, false, $5, TRUE, $6, $7, $8, $9)
+         RETURNING id::text`,
+        [
+          code,
+          input.name,
+          input.role_note,
+          input.when_to_call,
+          hashAgentApiKey(apiKey),
+          input.ork_team,
+          input.perm_read_claims,
+          input.perm_write_stage_chat,
+          input.perm_give_conclusion,
+        ],
+      );
+      const id = r.rows[0]!.id;
+      await syncOrkTeamRow(conn, code, input.name, input);
+      if (input.signal_url && input.signal_token) {
+        await applyAgentSignal(conn, id, input.signal_url, input.signal_token, env);
+      }
+      return id;
+    });
+    const agentRow = await getAgentById(db, created);
     if (!agentRow) throw new AgentChatNotFoundError();
     return {
-      id,
+      id: created,
       code,
       name: input.name,
       api_key: apiKey,
@@ -739,6 +775,7 @@ export async function adminUpdateConnectAgent(
   input: AgentConnectInput,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ id: string; code: string; name: string; agent: AgentConnectProfile }> {
+  prepareConnectSignal(input, env);
   const existing = await getAgentById(db, agentId);
   if (!existing) throw new AgentChatNotFoundError();
   if (existing.builtin) throw new AgentChatConflictError("Встроенного агента менять здесь нельзя.", 409);
@@ -748,32 +785,34 @@ export async function adminUpdateConnectAgent(
   );
   if (dup.rowCount) throw new AgentChatConflictError("Агент с таким именем уже есть.", 422);
 
-  await db.query(
-    `UPDATE agent_chat_agents SET
-       name = $2,
-       role_note = $3,
-       when_to_call = $4,
-       ork_linked = TRUE,
-       ork_team = $5,
-       perm_read_claims = $6,
-       perm_write_stage_chat = $7,
-       perm_give_conclusion = $8
-     WHERE id = $1::uuid AND deleted_at IS NULL AND NOT builtin`,
-    [
-      agentId,
-      input.name,
-      input.role_note,
-      input.when_to_call,
-      input.ork_team,
-      input.perm_read_claims,
-      input.perm_write_stage_chat,
-      input.perm_give_conclusion,
-    ],
-  );
-  await syncOrkTeamRow(db, existing.code, input.name, input);
-  if (input.signal_url && input.signal_token) {
-    await applyAgentSignal(db, agentId, input.signal_url, input.signal_token, env);
-  }
+  await runAgentConnectTx(db, async (conn) => {
+    await conn.query(
+      `UPDATE agent_chat_agents SET
+         name = $2,
+         role_note = $3,
+         when_to_call = $4,
+         ork_linked = TRUE,
+         ork_team = $5,
+         perm_read_claims = $6,
+         perm_write_stage_chat = $7,
+         perm_give_conclusion = $8
+       WHERE id = $1::uuid AND deleted_at IS NULL AND NOT builtin`,
+      [
+        agentId,
+        input.name,
+        input.role_note,
+        input.when_to_call,
+        input.ork_team,
+        input.perm_read_claims,
+        input.perm_write_stage_chat,
+        input.perm_give_conclusion,
+      ],
+    );
+    await syncOrkTeamRow(conn, existing.code, input.name, input);
+    if (input.signal_url && input.signal_token) {
+      await applyAgentSignal(conn, agentId, input.signal_url, input.signal_token, env);
+    }
+  });
   const agentRow = await getAgentById(db, agentId);
   if (!agentRow) throw new AgentChatNotFoundError();
   return { id: agentId, code: existing.code, name: input.name, agent: rowToConnectProfile(agentRow) };

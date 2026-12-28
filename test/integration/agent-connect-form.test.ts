@@ -4,6 +4,8 @@ import request from "supertest";
 import { closePool, getPool, resetPoolForTests } from "../../src/db/pool";
 import { resetAgentChatRateLimitForTests } from "../../src/agent-chat/rate-limit";
 import { createTestUser, getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
+import { connectAgentBody } from "../helpers/agent-chat-connect-body";
+import { instructionExampleBodies } from "../../src/agent-chat/agent-instruction";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const PASSWORD = "StrongPass123!";
@@ -37,15 +39,12 @@ async function loginAdmin(): Promise<string> {
 }
 
 async function createConnectedAgent(adminCookie: string, perms: Record<string, boolean> = {}) {
-  const body = {
-    name: `Агент ${Math.random().toString(36).slice(2, 8)}`,
-    role_note: "Тестовая роль",
-    when_to_call: "Всегда в тесте",
+  const body = connectAgentBody({
     ork_team: perms.ork_team ?? true,
     perm_read_claims: perms.perm_read_claims ?? true,
     perm_write_stage_chat: perms.perm_write_stage_chat ?? false,
     perm_give_conclusion: perms.perm_give_conclusion ?? true,
-  };
+  });
   const res = await request(app)
     .post("/api/admin/agent-chat/agents")
     .set(headers(adminCookie))
@@ -53,21 +52,27 @@ async function createConnectedAgent(adminCookie: string, perms: Record<string, b
   assert.equal(res.status, 201, JSON.stringify(res.body));
   assert.ok(res.body.api_key);
   assert.ok(res.body.instruction);
-  assert.doesNotMatch(res.body.instruction, /api_key|токен/i);
+  assert.doesNotMatch(res.body.instruction, /api_key|Bearer\s+[a-z0-9_-]{20}/i);
   return res.body as { id: string; code: string; api_key: string; instruction: string };
 }
 
 describe("agent connect form / ORK API permissions", () => {
+  let databaseUrl = "";
+
   before(async () => {
-    const url = getIntegrationDatabaseUrl();
-    if (!url) {
-      console.log("skip: no DATABASE_URL");
-      return;
-    }
-    setIntegrationEnv(url);
-    await prepareDatabase(url);
+    databaseUrl = getIntegrationDatabaseUrl();
+    setIntegrationEnv(databaseUrl, ORIGIN);
+    process.env.ORK_ENABLED = "true";
+    process.env.ORK_AGENT_API_KEY = ORK_KEY;
+    await prepareDatabase(databaseUrl);
     app = await loadApp();
-    await createTestUser({ email: "admin@example.com", password: PASSWORD, isAdmin: true });
+    await createTestUser({
+      databaseUrl,
+      email: "admin@example.com",
+      password: PASSWORD,
+      fullName: "Админ Connect",
+      role: "admin",
+    });
     const pool = getPool()!;
     await pool.query(`UPDATE ork_settings SET executor = 'agents', global_test_mode = TRUE WHERE id = 1`);
   });
@@ -77,8 +82,6 @@ describe("agent connect form / ORK API permissions", () => {
   });
 
   it("старый ключ чата без ork_linked не открывает ORK API", async () => {
-    const url = getIntegrationDatabaseUrl();
-    if (!url) return;
     const pool = getPool()!;
     const key = "legacy-test-key-32chars-minimum-xxx";
     const { hashAgentApiKey } = await import("../../src/agent-chat/keys");
@@ -92,9 +95,18 @@ describe("agent connect form / ORK API permissions", () => {
     assert.equal(res.status, 401);
   });
 
+  it("без ORK_AGENT_API_KEY неизвестный ключ — 503", async () => {
+    const prev = process.env.ORK_AGENT_API_KEY;
+    delete process.env.ORK_AGENT_API_KEY;
+    await resetPoolForTests();
+    app = await loadApp();
+    const res = await orkAgent("get", "/stages", "totally-unknown-bearer-key-xxxxxxxx");
+    assert.equal(res.status, 503);
+    process.env.ORK_AGENT_API_KEY = prev;
+    app = await loadApp();
+  });
+
   it("ORK_AGENT_API_KEY по-прежнему с координаторскими правами", async () => {
-    const url = getIntegrationDatabaseUrl();
-    if (!url) return;
     const stages = await orkAgent("get", "/stages", ORK_KEY);
     assert.equal(stages.status, 200);
     const agents = await orkAgent("get", "/agents", ORK_KEY);
@@ -103,8 +115,6 @@ describe("agent connect form / ORK API permissions", () => {
   });
 
   it("каждое право: чтение и заключение", async () => {
-    const url = getIntegrationDatabaseUrl();
-    if (!url) return;
     const adminCookie = await loginAdmin();
     const full = await createConnectedAgent(adminCookie);
     const readOff = await createConnectedAgent(adminCookie, { perm_read_claims: false });
@@ -135,8 +145,6 @@ describe("agent connect form / ORK API permissions", () => {
   });
 
   it("чужой agent_code в чате этапа отклоняется", async () => {
-    const url = getIntegrationDatabaseUrl();
-    if (!url) return;
     const adminCookie = await loginAdmin();
     const a1 = await createConnectedAgent(adminCookie, { perm_write_stage_chat: true });
     const a2 = await createConnectedAgent(adminCookie, { perm_write_stage_chat: true });
@@ -163,8 +171,6 @@ describe("agent connect form / ORK API permissions", () => {
   });
 
   it("PUT карточки координатором не затирает блок ui_managed агента", async () => {
-    const url = getIntegrationDatabaseUrl();
-    if (!url) return;
     const pool = getPool()!;
     const adminCookie = await loginAdmin();
     const agent = await createConnectedAgent(adminCookie);
@@ -203,8 +209,6 @@ describe("agent connect form / ORK API permissions", () => {
   });
 
   it("синхронизация команды не отключает ui_managed агента", async () => {
-    const url = getIntegrationDatabaseUrl();
-    if (!url) return;
     const pool = getPool()!;
     const adminCookie = await loginAdmin();
     const agent = await createConnectedAgent(adminCookie, { ork_team: true });
@@ -220,8 +224,6 @@ describe("agent connect form / ORK API permissions", () => {
   });
 
   it("удаление агента отзывает ключ и команду", async () => {
-    const url = getIntegrationDatabaseUrl();
-    if (!url) return;
     const pool = getPool()!;
     const adminCookie = await loginAdmin();
     const agent = await createConnectedAgent(adminCookie);
@@ -232,8 +234,6 @@ describe("agent connect form / ORK API permissions", () => {
   });
 
   it("GET /agents отдаёт when_to_call для координатора", async () => {
-    const url = getIntegrationDatabaseUrl();
-    if (!url) return;
     const adminCookie = await loginAdmin();
     const agent = await createConnectedAgent(adminCookie);
     const list = await orkAgent("get", "/agents", ORK_KEY);
@@ -242,7 +242,135 @@ describe("agent connect form / ORK API permissions", () => {
       (i) => i.code === agent.code,
     );
     assert.ok(item);
-    assert.equal(item!.when_to_call, "Всегда в тесте");
+    assert.equal(item!.when_to_call, "Когда просят в тесте");
     assert.match(item!.responsibility, /Тестовая роль/);
+  });
+
+  it("после удаления агента блок заключения сохраняется при PUT координатора", async () => {
+    const pool = getPool()!;
+    const adminCookie = await loginAdmin();
+    const agent = await createConnectedAgent(adminCookie);
+    const taskId = 991004;
+    await orkAgent("put", `/claims/${taskId}`, ORK_KEY).send({
+      b24_task_id: taskId,
+      claim_no: "991004",
+      b24_url: "https://example.invalid/t/991004",
+      client: { name: "Клиент" },
+      manager: { name: "Менеджер" },
+      test_mode: true,
+      stage: "P1",
+      agent_blocks: [],
+    });
+    await orkAgent("put", `/claims/${taskId}/agent-block`, agent.api_key).send({
+      agent_block: { agent: agent.code, text: "после удаления", task: "t" },
+    });
+    await request(app).delete(`/api/admin/agent-chat/agents/${agent.id}`).set(headers(adminCookie));
+    await orkAgent("put", `/claims/${taskId}`, ORK_KEY).send({
+      b24_task_id: taskId,
+      claim_no: "991004",
+      b24_url: "https://example.invalid/t/991004",
+      client: { name: "Клиент" },
+      manager: { name: "Менеджер" },
+      test_mode: true,
+      stage: "P1",
+      agent_blocks: [{ agent: "coordinator", text: "новый координатор" }],
+    });
+    const blocks = (
+      await pool.query<{ agent_blocks: Array<{ agent: string; text: string }> }>(
+        `SELECT agent_blocks FROM ork_claims WHERE b24_task_id = $1`,
+        [taskId],
+      )
+    ).rows[0]!.agent_blocks;
+    const kept = blocks.find((b) => b.agent === agent.code);
+    assert.ok(kept);
+    assert.equal(kept!.text, "после удаления");
+  });
+
+  it("два параллельных agent-block разных агентов сохраняют оба блока", async () => {
+    const pool = getPool()!;
+    const adminCookie = await loginAdmin();
+    const a1 = await createConnectedAgent(adminCookie);
+    const a2 = await createConnectedAgent(adminCookie);
+    const taskId = 991005;
+    await orkAgent("put", `/claims/${taskId}`, ORK_KEY).send({
+      b24_task_id: taskId,
+      claim_no: "991005",
+      b24_url: "https://example.invalid/t/991005",
+      client: { name: "Клиент" },
+      manager: { name: "Менеджер" },
+      test_mode: true,
+      stage: "P1",
+    });
+    const [r1, r2] = await Promise.all([
+      orkAgent("put", `/claims/${taskId}/agent-block`, a1.api_key).send({
+        agent_block: { agent: a1.code, text: "блок 1", task: "a" },
+      }),
+      orkAgent("put", `/claims/${taskId}/agent-block`, a2.api_key).send({
+        agent_block: { agent: a2.code, text: "блок 2", task: "b" },
+      }),
+    ]);
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
+    const blocks = (
+      await pool.query<{ agent_blocks: Array<{ agent: string; text: string }> }>(
+        `SELECT agent_blocks FROM ork_claims WHERE b24_task_id = $1`,
+        [taskId],
+      )
+    ).rows[0]!.agent_blocks;
+    assert.ok(blocks.some((b) => b.agent === a1.code && b.text === "блок 1"));
+    assert.ok(blocks.some((b) => b.agent === a2.code && b.text === "блок 2"));
+  });
+
+  it("примеры тел из инструкции принимаются API", async () => {
+    const adminCookie = await loginAdmin();
+    const agent = await createConnectedAgent(adminCookie, {
+      perm_write_stage_chat: true,
+      perm_give_conclusion: true,
+    });
+    const profile = {
+      id: agent.id,
+      code: agent.code,
+      name: "x",
+      role_note: "r",
+      when_to_call: "w",
+      builtin: false,
+      ork_linked: true,
+      ork_team: true,
+      perm_read_claims: true,
+      perm_write_stage_chat: true,
+      perm_give_conclusion: true,
+      signal_configured: false,
+    };
+    const ex = instructionExampleBodies(profile);
+    const taskId = 991006;
+    await orkAgent("put", `/claims/${taskId}`, ORK_KEY).send({
+      b24_task_id: taskId,
+      claim_no: "991006",
+      b24_url: "https://example.invalid/t/991006",
+      client: { name: "Клиент" },
+      manager: { name: "Менеджер" },
+      test_mode: true,
+      stage: "P1",
+    });
+    const chat = await orkAgent("post", `/claims/${taskId}/chat`, agent.api_key).send(ex.chatPost);
+    assert.equal(chat.status, 201, JSON.stringify(chat.body));
+    const block = await orkAgent("put", `/claims/${taskId}/agent-block`, agent.api_key).send(ex.agentBlock);
+    assert.equal(block.status, 200, JSON.stringify(block.body));
+  });
+
+  it("создание агента с адресом сигнала без токена — 422 и агент не создаётся", async () => {
+    const adminCookie = await loginAdmin();
+    const before = await getPool()!.query<{ c: string }>(
+      `SELECT COUNT(*)::text AS c FROM agent_chat_agents WHERE deleted_at IS NULL AND builtin = FALSE`,
+    );
+    const res = await request(app)
+      .post("/api/admin/agent-chat/agents")
+      .set(headers(adminCookie))
+      .send(connectAgentBody({ signal_url: "https://example.invalid/hook", signal_token: "" }));
+    assert.equal(res.status, 422);
+    const after = await getPool()!.query<{ c: string }>(
+      `SELECT COUNT(*)::text AS c FROM agent_chat_agents WHERE deleted_at IS NULL AND builtin = FALSE`,
+    );
+    assert.equal(before.rows[0]!.c, after.rows[0]!.c);
   });
 });

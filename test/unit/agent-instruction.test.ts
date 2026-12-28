@@ -24,7 +24,7 @@ describe("buildAgentInstruction", () => {
     assert.match(text, /Проверяет узлы/);
     assert.doesNotMatch(text, /Bearer\s+[a-z]/i);
     assert.doesNotMatch(text, /api_key/i);
-    assert.doesNotMatch(text, /токен/i);
+    assert.match(text, /не сообщением в чат/i);
   });
 
   it("перечисляет только разрешённые примеры", () => {

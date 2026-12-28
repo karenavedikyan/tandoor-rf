@@ -85,6 +85,17 @@ export function parseOptionalSignalUrl(raw: unknown): string | null {
   return s;
 }
 
+export function validateConnectSignalPair(url: string | null, token: string | null): void {
+  const hasUrl = Boolean(url && url.trim());
+  const hasTok = Boolean(token && token.trim());
+  if (hasUrl && !hasTok) {
+    throw new AgentChatValidationError("Укажите секретный токен вместе с адресом сигнала.");
+  }
+  if (hasTok && !hasUrl) {
+    throw new AgentChatValidationError("Укажите адрес сигнала вместе с секретным токеном.");
+  }
+}
+
 export function parseOptionalSignalToken(raw: unknown): string | null {
   if (raw === undefined || raw === null) return null;
   const token = String(raw).trim();

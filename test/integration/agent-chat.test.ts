@@ -15,6 +15,7 @@ import {
 } from "../../src/agent-chat/webhook";
 import { AGENT_WEBHOOK_RETRY_MINUTES } from "../../src/ork/config";
 import { createTestUser, getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
+import { connectAgentBody } from "../helpers/agent-chat-connect-body";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const PASSWORD = "StrongPass123!";
@@ -455,13 +456,13 @@ describe("agent chat part 1", { concurrency: false }, () => {
     const noOrigin = await request(app)
       .post("/api/admin/agent-chat/agents")
       .set({ Cookie: adminCookie, "Content-Type": "application/json" })
-      .send({ name: "Склад" });
+      .send(connectAgentBody({ name: "Склад" }));
     assert.equal(noOrigin.status, 403);
 
     const created = await request(app)
       .post("/api/admin/agent-chat/agents")
       .set(headers(adminCookie))
-      .send({ name: "Склад" });
+      .send(connectAgentBody({ name: "Склад" }));
     assert.equal(created.status, 201);
     const customKey = created.body.api_key as string;
     assert.ok(customKey.length > 20);
@@ -469,7 +470,7 @@ describe("agent chat part 1", { concurrency: false }, () => {
     const dup = await request(app)
       .post("/api/admin/agent-chat/agents")
       .set(headers(adminCookie))
-      .send({ name: "склад" });
+      .send(connectAgentBody({ name: "склад" }));
     assert.equal(dup.status, 422);
 
     const me = await request(app).get("/api/agent-chat/v1/me").set(agentHeaders(customKey));

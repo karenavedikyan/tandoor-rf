@@ -167,7 +167,7 @@ export type ClaimInput = {
   categoryBodyPresent: boolean;
 };
 
-const AGENT_KEYS = /^[a-z_]{2,32}$/;
+const AGENT_KEYS = /^[a-z0-9_]{2,32}$/;
 const DRAFT_KINDS = /^[a-z_]{2,32}$/;
 
 export function parseClaimInput(pathTaskId: string, body: unknown): ClaimInput {
@@ -215,7 +215,7 @@ export function parseClaimInput(pathTaskId: string, body: unknown): ClaimInput {
   const agentBlocks = blocksRaw.map((b, i) => {
     if (!isObj(b)) throw new OrkValidationError(`agent_blocks[${i}] должен быть объектом.`);
     const agent = str(b.agent, `agent_blocks[${i}].agent`, 32, { required: true });
-    if (!AGENT_KEYS.test(agent)) throw new OrkValidationError(`agent_blocks[${i}].agent: латиница и _.`);
+    if (!AGENT_KEYS.test(agent)) throw new OrkValidationError(`agent_blocks[${i}].agent: латиница, цифры и _.`);
     const updated = b.updated_at;
     const taskRaw = b.task;
     const task =
@@ -358,7 +358,7 @@ export function parseClaimInput(pathTaskId: string, body: unknown): ClaimInput {
     testMode: body.test_mode === undefined || body.test_mode === null ? null : bool(body.test_mode, "test_mode", true),
     currentAgentCode: (() => {
       const code = optStr(body.current_agent_code, "current_agent_code", 32);
-      if (code && !AGENT_KEYS.test(code)) throw new OrkValidationError("current_agent_code: латиница и _.");
+      if (code && !AGENT_KEYS.test(code)) throw new OrkValidationError("current_agent_code: латиница, цифры и _.");
       return code;
     })(),
     agentStatus: optStr(body.agent_status, "agent_status", 64),
@@ -646,7 +646,7 @@ export function parseAgentBlockConclusionInput(body: unknown, agentCode: string)
   if (!isObj(blockRaw)) throw new OrkValidationError("agent_block должен быть объектом.");
   const agent = str(blockRaw.agent, "agent_block.agent", 32, { required: true });
   if (agent !== agentCode) throw new OrkValidationError("agent_block.agent должен совпадать с вашим кодом.");
-  if (!AGENT_KEYS.test(agent)) throw new OrkValidationError("agent_block.agent: латиница и _.");
+  if (!AGENT_KEYS.test(agent)) throw new OrkValidationError("agent_block.agent: латиница, цифры и _.");
   const updated = blockRaw.updated_at;
   const taskRaw = blockRaw.task;
   const task =

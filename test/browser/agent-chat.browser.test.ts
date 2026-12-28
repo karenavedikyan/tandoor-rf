@@ -243,7 +243,7 @@ describe("agent chat screen (browser)", { concurrency: false }, () => {
       await page.click('.ac-win button[type="submit"]');
       await page.waitForSelector(".ac-err", { timeout: 3000 });
       const err = await page.locator(".ac-err").innerText();
-      assert.match(err, /имя агента/i);
+      assert.match(err, /Введите имя/i);
     });
   });
 

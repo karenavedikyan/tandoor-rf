@@ -46,27 +46,22 @@ import { listClaimAttachments, streamClaimAttachment } from "./claim-attachments
 import { listClaimChatMessages, postClaimChatByAgent } from "./claim-chat";
 import {
   orkAuthIsCoordinator,
-  requireOrkGiveConclusion,
-  requireOrkReadClaims,
-  requireOrkWriteStageChat,
   resolveOrkApiAuth,
   touchOrkApiAgentLastSeen,
   type OrkApiAuth,
   type RequestWithOrkAuth,
 } from "./agent-api-auth";
+import {
+  authMayUseIdempotencyReplay,
+  claimMissingForAuth,
+  guardOrkAgentRoute,
+  idempotencyScopeRoute,
+} from "./agent-api-route-guard";
 import { listOrkAgentsForAgentApi } from "./agent-api-agents-list";
 import { upsertConnectedAgentClaimBlock } from "./agent-claim-block";
 import { OrkError as OrkHttpError } from "./errors";
 
 type Handler = (pool: Pool, req: Request, auth: OrkApiAuth) => Promise<{ status: number; body: unknown }>;
-
-function forbidUnlessCoordinator(auth: OrkApiAuth): void {
-  if (!orkAuthIsCoordinator(auth)) throw new OrkHttpError(403, "FORBIDDEN", "Недостаточно прав.");
-}
-
-function forbidUnlessRead(auth: OrkApiAuth): void {
-  if (!requireOrkReadClaims(auth)) throw new OrkHttpError(403, "FORBIDDEN", "Чтение карточек не разрешено.");
-}
 
 function sendError(res: Response, status: number, code: string, message: string): void {
   setNoStore(res);
@@ -90,19 +85,34 @@ function run(route: string, handler: Handler) {
         }
         throw error;
       }
-      const scopedRoute = `${req.method} ${req.originalUrl.split("?")[0]}`;
+      const httpRoute = `${req.method} ${req.originalUrl.split("?")[0]}`;
+      const scopedRoute = idempotencyScopeRoute(httpRoute, auth);
       const hash = idempotencyRequestHash(scopedRoute, req.body);
       if (key && mutating) {
-        const prior = await loadIdempotencyReplay(pool, key, scopedRoute, hash);
-        if (prior === "conflict") {
-          return sendError(res, 409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key уже использован с другим телом запроса.");
+        try {
+          guardOrkAgentRoute(route, auth);
+        } catch (permErr) {
+          if (permErr instanceof OrkError || permErr instanceof OrkHttpError) {
+            const e = permErr as OrkError;
+            setNoStore(res);
+            res.status(e.status).json(apiError(e.code, e.message));
+            return;
+          }
+          throw permErr;
         }
-        if (prior) {
-          setNoStore(res);
-          res.set("Idempotent-Replayed", "true");
-          res.status(prior.status).json(prior.body);
-          await writeOrkAudit(pool, { channel: "agent_api", action: `${route}.replay`, statusCode: prior.status, details: { idempotency: true } });
-          return;
+        const mayReplay = await authMayUseIdempotencyReplay(pool, route, auth);
+        if (mayReplay) {
+          const prior = await loadIdempotencyReplay(pool, key, scopedRoute, hash);
+          if (prior === "conflict") {
+            return sendError(res, 409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key уже использован с другим телом запроса.");
+          }
+          if (prior) {
+            setNoStore(res);
+            res.set("Idempotent-Replayed", "true");
+            res.status(prior.status).json(prior.body);
+            await writeOrkAudit(pool, { channel: "agent_api", action: `${route}.replay`, statusCode: prior.status, details: { idempotency: true } });
+            return;
+          }
         }
       }
       let status: number;
@@ -146,8 +156,10 @@ function requireOrkApiAuth(req: Request, res: Response, next: NextFunction): voi
     const auth = await resolveOrkApiAuth(req, pool);
     if (auth === "misconfigured") return sendError(res, 503, "SERVICE_UNAVAILABLE", "API агента не настроено.");
     if (auth === "unauthorized") {
-      void writeOrkAudit(pool, { channel: "agent_api", action: "auth.rejected", statusCode: 401 });
-      return sendError(res, 401, "UNAUTHORIZED", "Неверный ключ API.");
+      const status = config.agentApiKey ? 401 : 503;
+      const msg = config.agentApiKey ? "Неверный ключ API." : "API агента не настроено.";
+      void writeOrkAudit(pool, { channel: "agent_api", action: "auth.rejected", statusCode: status });
+      return sendError(res, status, status === 401 ? "UNAUTHORIZED" : "SERVICE_UNAVAILABLE", msg);
     }
     if (auth.kind === "coordinator" && !config.agentApiKey) {
       return sendError(res, 503, "SERVICE_UNAVAILABLE", "API агента не настроено.");
@@ -180,19 +192,19 @@ export function createOrkAgentApiRouter(): express.Router {
   });
 
   router.get("/executor", run("executor.get", async (pool, _req, auth) => {
-    forbidUnlessCoordinator(auth);
+    guardOrkAgentRoute("executor.get", auth);
     const executor = await loadOrkExecutor(pool);
     return { status: 200, body: { executor, active: executor === "agents" } };
   }));
 
   router.get("/stages", run("stages.list", async (pool, _req, auth) => {
-    forbidUnlessRead(auth);
+    guardOrkAgentRoute("stages.list", auth);
     await ensureOrkStageCache(pool);
     return { status: 200, body: { items: listOrkStagesForAgentApi() } };
   }));
 
   router.get("/agents", run("agents.list", async (pool, _req, auth) => {
-    forbidUnlessCoordinator(auth);
+    guardOrkAgentRoute("agents.list", auth);
     return { status: 200, body: { items: await listOrkAgentsForAgentApi(pool) } };
   }));
 
@@ -208,7 +220,7 @@ export function createOrkAgentApiRouter(): express.Router {
   });
 
   router.get("/claims/:taskId", run("claims.get", async (pool, req, auth) => {
-    forbidUnlessRead(auth);
+    guardOrkAgentRoute("claims.get", auth);
     const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
     if (!taskId) throw new OrkValidationError("Поле b24_task_id обязательно.");
     const includeArchived = req.query.include_archived === "1";
@@ -216,9 +228,8 @@ export function createOrkAgentApiRouter(): express.Router {
       `SELECT id::text, archived_at, deleted_at, test_mode FROM ork_claims WHERE b24_task_id = $1`,
       [taskId],
     );
-    if (!row.rows[0]) throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
     const lc = row.rows[0];
-    if (!includeArchived && (lc.archived_at || lc.deleted_at)) {
+    if (claimMissingForAuth(auth, lc, includeArchived)) {
       throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
     }
     const snapshot = await loadClaimAgentSnapshot(pool, row.rows[0].id);
@@ -240,17 +251,16 @@ export function createOrkAgentApiRouter(): express.Router {
   }));
 
   router.put("/claims/:taskId/agent-block", run("claims.agent_block.put", async (pool, req, auth) => {
-    if (auth.kind === "coordinator") forbidUnlessCoordinator(auth);
-    if (!requireOrkGiveConclusion(auth)) throw new OrkHttpError(403, "FORBIDDEN", "Заключение не разрешено.");
-    if (auth.kind !== "connected") throw new OrkHttpError(403, "FORBIDDEN", "Недостаточно прав.");
+    guardOrkAgentRoute("claims.agent_block.put", auth);
     const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
     if (!taskId) throw new OrkValidationError("Поле b24_task_id обязательно.");
+    if (auth.kind !== "connected") throw new OrkHttpError(403, "FORBIDDEN", "Недостаточно прав.");
     const out = await upsertConnectedAgentClaimBlock(pool, taskId, auth.agentCode, req.body);
     return { status: 200, body: out };
   }));
 
   router.put("/claims/:taskId", run("claims.put", async (pool, req, auth) => {
-    forbidUnlessCoordinator(auth);
+    guardOrkAgentRoute("claims.put", auth);
     const input = parseClaimInput(String(req.params.taskId), req.body);
     const { claimId, created } = await upsertClaim(pool, input);
     const snapshot = await loadClaimAgentSnapshot(pool, claimId);
@@ -261,7 +271,7 @@ export function createOrkAgentApiRouter(): express.Router {
   }));
 
   router.post("/claims/:taskId/log", run("claims.log", async (pool, req, auth) => {
-    forbidUnlessCoordinator(auth);
+    guardOrkAgentRoute("claims.log", auth);
     const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
     const logInput = parseClaimLogInput(req.body);
     const { eventId } = await addClaimLog(pool, taskId!, logInput.text, logInput.agentCode);
@@ -269,14 +279,14 @@ export function createOrkAgentApiRouter(): express.Router {
   }));
 
   router.post("/approvals", run("approvals.create", async (pool, req, auth) => {
-    forbidUnlessCoordinator(auth);
+    guardOrkAgentRoute("approvals.create", auth);
     const input = parseApprovalInput(req.body);
     const created = await createApproval(pool, input);
     return { status: 201, body: { approval_id: created.approvalId, status: created.status } };
   }));
 
   router.get("/approvals", run("approvals.list", async (pool, req, auth) => {
-    forbidUnlessCoordinator(auth);
+    guardOrkAgentRoute("approvals.list", auth);
     const statusRaw = typeof req.query.status === "string" ? req.query.status : "";
     if (statusRaw && !["pending", "decided", "cancelled"].includes(statusRaw)) {
       throw new OrkValidationError("status: pending | decided | cancelled.");
@@ -294,7 +304,7 @@ export function createOrkAgentApiRouter(): express.Router {
   }));
 
   router.post("/approvals/:id/cancel", run("approvals.cancel", async (pool, req, auth) => {
-    forbidUnlessCoordinator(auth);
+    guardOrkAgentRoute("approvals.cancel", auth);
     const id = String(req.params.id);
     if (!/^apr_[A-Za-z0-9]{8,40}$/.test(id)) throw new OrkError(404, "NOT_FOUND", "Запрос не найден.");
     const r = await cancelApproval(pool, id);
@@ -302,7 +312,7 @@ export function createOrkAgentApiRouter(): express.Router {
   }));
 
   router.post("/questions", run("questions.create", async (pool, req, auth) => {
-    forbidUnlessCoordinator(auth);
+    guardOrkAgentRoute("questions.create", auth);
     const input = parseAgentQuestionInput(req.body);
     const created = await createAgentQuestion(pool, input);
     return {
@@ -312,7 +322,7 @@ export function createOrkAgentApiRouter(): express.Router {
   }));
 
   router.get("/questions", run("questions.list", async (pool, req, auth) => {
-    forbidUnlessCoordinator(auth);
+    guardOrkAgentRoute("questions.list", auth);
     const statusRaw = typeof req.query.status === "string" ? req.query.status : "";
     if (statusRaw && !["open", "answered", "cancelled"].includes(statusRaw)) {
       throw new OrkValidationError("status: open | answered | cancelled.");
@@ -335,7 +345,7 @@ export function createOrkAgentApiRouter(): express.Router {
   }));
 
   router.get("/questions/:id", run("questions.get", async (pool, req, auth) => {
-    forbidUnlessCoordinator(auth);
+    guardOrkAgentRoute("questions.get", auth);
     const id = String(req.params.id);
     if (!/^aq_[A-Za-z0-9]{8,40}$/.test(id)) throw new OrkError(404, "NOT_FOUND", "Вопрос не найден.");
     const row = await getAgentQuestionForAgent(pool, id);
@@ -350,7 +360,7 @@ export function createOrkAgentApiRouter(): express.Router {
       const auth = (req as RequestWithOrkAuth).orkApiAuth;
       if (!auth) return sendError(res, 401, "UNAUTHORIZED", "Неверный ключ API.");
       try {
-        forbidUnlessCoordinator(auth);
+        guardOrkAgentRoute("questions.get", auth);
         const id = String(req.params.id);
         const fileId = String(req.params.fileId);
         if (!/^aq_[A-Za-z0-9]{8,40}$/.test(id)) return sendError(res, 404, "NOT_FOUND", "Вопрос не найден.");
@@ -364,7 +374,7 @@ export function createOrkAgentApiRouter(): express.Router {
   });
 
   router.post("/questions/:id/cancel", run("questions.cancel", async (pool, req, auth) => {
-    forbidUnlessCoordinator(auth);
+    guardOrkAgentRoute("questions.cancel", auth);
     const id = String(req.params.id);
     if (!/^aq_[A-Za-z0-9]{8,40}$/.test(id)) throw new OrkError(404, "NOT_FOUND", "Вопрос не найден.");
     const r = await cancelAgentQuestion(pool, id);
@@ -372,7 +382,7 @@ export function createOrkAgentApiRouter(): express.Router {
   }));
 
   router.put("/agents", run("agents.sync", async (pool, req, auth) => {
-    forbidUnlessCoordinator(auth);
+    guardOrkAgentRoute("agents.sync", auth);
     const body = (req.body ?? {}) as Record<string, unknown>;
     const raw = body.items ?? body.agents;
     if (!Array.isArray(raw)) throw new OrkValidationError("Ожидается массив agents/items.");
@@ -398,21 +408,21 @@ export function createOrkAgentApiRouter(): express.Router {
   }));
 
   router.get("/approval-rules", run("approval_rules.list", async (pool, _req, auth) => {
-    forbidUnlessCoordinator(auth);
+    guardOrkAgentRoute("approval_rules.list", auth);
     return { status: 200, body: { items: await listApprovalRulesForAgent(pool) } };
   }));
 
   router.get("/claims/:taskId/attachments", run("claims.attachments.list", async (pool, req, auth) => {
-    forbidUnlessRead(auth);
+    guardOrkAgentRoute("claims.attachments.list", auth);
     const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
     const row = await pool.query<{ id: string; archived_at: Date | null; deleted_at: Date | null }>(
       `SELECT id::text, archived_at, deleted_at FROM ork_claims WHERE b24_task_id = $1`,
       [taskId],
     );
-    if (!row.rows[0] || row.rows[0].archived_at || row.rows[0].deleted_at) {
+    if (claimMissingForAuth(auth, row.rows[0], false)) {
       throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
     }
-    const items = await listClaimAttachments(pool, row.rows[0].id);
+    const items = await listClaimAttachments(pool, row.rows[0]!.id);
     return {
       status: 200,
       body: {
@@ -437,7 +447,7 @@ export function createOrkAgentApiRouter(): express.Router {
       const auth = (req as RequestWithOrkAuth).orkApiAuth;
       if (!auth) return sendError(res, 401, "UNAUTHORIZED", "Неверный ключ API.");
       try {
-        forbidUnlessRead(auth);
+        guardOrkAgentRoute("claims.attachments.list", auth);
       } catch (error) {
         if (error instanceof OrkHttpError) return sendError(res, error.status, error.code, error.message);
         throw error;
@@ -447,21 +457,21 @@ export function createOrkAgentApiRouter(): express.Router {
         `SELECT id::text, archived_at, deleted_at FROM ork_claims WHERE b24_task_id = $1`,
         [taskId],
       );
-      if (!row.rows[0] || row.rows[0].archived_at || row.rows[0].deleted_at) {
+      if (claimMissingForAuth(auth, row.rows[0], false)) {
         return sendError(res, 404, "NOT_FOUND", "Претензия не найдена.");
       }
-      await streamClaimAttachment(pool, row.rows[0].id, String(req.params.id), res);
+      await streamClaimAttachment(pool, row.rows[0]!.id, String(req.params.id), res);
     })().catch(next);
   });
 
   router.get("/claims/:taskId/chat", run("claims.chat.list", async (pool, req, auth) => {
-    forbidUnlessRead(auth);
+    guardOrkAgentRoute("claims.chat.list", auth);
     const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
     const row = await pool.query<{ id: string; archived_at: Date | null; deleted_at: Date | null }>(
       `SELECT id::text, archived_at, deleted_at FROM ork_claims WHERE b24_task_id = $1`,
       [taskId],
     );
-    if (!row.rows[0] || row.rows[0].archived_at || row.rows[0].deleted_at) {
+    if (claimMissingForAuth(auth, row.rows[0], false)) {
       throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
     }
     const afterRaw = typeof req.query.after_id === "string" ? Number(req.query.after_id) : 0;
@@ -481,9 +491,18 @@ export function createOrkAgentApiRouter(): express.Router {
   }));
 
   router.post("/claims/:taskId/chat", run("claims.chat.post", async (pool, req, auth) => {
-    if (!requireOrkWriteStageChat(auth)) throw new OrkHttpError(403, "FORBIDDEN", "Писать в чат этапа не разрешено.");
+    guardOrkAgentRoute("claims.chat.post", auth);
     const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
     if (!taskId) throw new OrkValidationError("Поле b24_task_id обязательно.");
+    if (!orkAuthIsCoordinator(auth)) {
+      const claimRow = await pool.query<{ archived_at: Date | null; deleted_at: Date | null }>(
+        `SELECT archived_at, deleted_at FROM ork_claims WHERE b24_task_id = $1`,
+        [taskId],
+      );
+      if (claimMissingForAuth(auth, claimRow.rows[0], false)) {
+        throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+      }
+    }
     const body = (req.body ?? {}) as Record<string, unknown>;
     const text = parseText(body.text, "text", 8000);
     const agentCode = typeof body.agent_code === "string" ? body.agent_code.trim() : "";
@@ -521,7 +540,7 @@ export function createOrkAgentApiRouter(): express.Router {
       const auth = (req as RequestWithOrkAuth).orkApiAuth;
       if (!auth) return sendError(res, 401, "UNAUTHORIZED", "Неверный ключ API.");
       try {
-        forbidUnlessRead(auth);
+        guardOrkAgentRoute("claims.attachments.list", auth);
       } catch (error) {
         if (error instanceof OrkHttpError) return sendError(res, error.status, error.code, error.message);
         throw error;
@@ -535,7 +554,7 @@ export function createOrkAgentApiRouter(): express.Router {
         `SELECT archived_at, deleted_at FROM ork_claims WHERE b24_task_id = $1`,
         [taskId],
       );
-      if (!claimRow.rows[0] || claimRow.rows[0].archived_at || claimRow.rows[0].deleted_at) {
+      if (claimMissingForAuth(auth, claimRow.rows[0], false)) {
         return sendError(res, 404, "NOT_FOUND", "Претензия не найдена.");
       }
       const linked = await assertB24FileLinkedToTask(pool, taskId, fileId);
@@ -554,7 +573,7 @@ export function createOrkAgentApiRouter(): express.Router {
   });
 
   router.post("/notify", run("notify", async (pool, req, auth) => {
-    forbidUnlessCoordinator(auth);
+    guardOrkAgentRoute("notify", auth);
     const body = (req.body ?? {}) as Record<string, unknown>;
     const b24 = parseB24Id(body.b24_user_id, "b24_user_id");
     if (!b24) throw new OrkValidationError("Поле b24_user_id обязательно.");

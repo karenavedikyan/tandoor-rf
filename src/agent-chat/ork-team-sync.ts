@@ -25,7 +25,7 @@ export async function syncOrkTeamRow(
 
 export async function deactivateOrkTeamRow(db: Db, code: string): Promise<void> {
   await db.query(
-    `UPDATE ork_agents SET active = FALSE, ui_managed = FALSE, updated_at = NOW() WHERE code = $1 AND ui_managed`,
+    `UPDATE ork_agents SET active = FALSE, updated_at = NOW() WHERE code = $1 AND ui_managed`,
     [code],
   );
 }

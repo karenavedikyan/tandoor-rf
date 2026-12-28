@@ -8,6 +8,7 @@ import {
 } from "../../src/agent-chat/webhook";
 import { AGENT_WEBHOOK_RETRY_MINUTES } from "../../src/ork/config";
 import { createTestUser, getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
+import { connectAgentBody } from "../helpers/agent-chat-connect-body";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const PASSWORD = "StrongPass123!";
@@ -81,7 +82,7 @@ describe("agent chat signal webhook", { concurrency: false }, () => {
     const created = await request(app)
       .post("/api/admin/agent-chat/agents")
       .set(headers(adminCookie))
-      .send({ name: "Сигнальный" });
+      .send(connectAgentBody({ name: "Сигнальный" }));
     assert.equal(created.status, 201);
     customAgentId = created.body.id;
     customAgentCode = created.body.code;

@@ -134,6 +134,7 @@ export async function ensureAgentKnown(db: Db, code: string, title?: string): Pr
      VALUES ($1, 'ork', $2, '', 999, TRUE, NOW())
      ON CONFLICT (code) DO UPDATE SET
        title = CASE
+         WHEN ork_agents.ui_managed THEN ork_agents.title
          WHEN EXCLUDED.title <> '' AND EXCLUDED.title IS DISTINCT FROM ork_agents.code THEN EXCLUDED.title
          ELSE ork_agents.title
        END,
