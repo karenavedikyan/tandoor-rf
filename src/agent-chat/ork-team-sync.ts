@@ -32,7 +32,8 @@ export async function deactivateOrkTeamRow(db: Db, code: string): Promise<void> 
 
 export async function loadUiManagedAgentCodes(db: Db): Promise<Set<string>> {
   const r = await db.query<{ code: string }>(
-    `SELECT code FROM ork_agents WHERE ui_managed AND section = 'ork'`,
+    // через to_jsonb: приём карточки работает и до миграции 122
+    `SELECT a.code FROM ork_agents a WHERE to_jsonb(a)->>'ui_managed' = 'true' AND a.section = 'ork'`,
   );
   return new Set(r.rows.map((row) => row.code));
 }

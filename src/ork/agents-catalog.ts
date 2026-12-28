@@ -72,18 +72,18 @@ export async function syncAgentCatalog(db: Db, items: AgentCatalogItem[]): Promi
       `INSERT INTO ork_agents (code, section, title, responsibility, sort_order, active, stages, categories, last_seen_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())
        ON CONFLICT (code) DO UPDATE SET
-         section = CASE WHEN ork_agents.ui_managed THEN ork_agents.section ELSE EXCLUDED.section END,
-         title = CASE WHEN ork_agents.ui_managed THEN ork_agents.title ELSE EXCLUDED.title END,
-         responsibility = CASE WHEN ork_agents.ui_managed THEN ork_agents.responsibility ELSE EXCLUDED.responsibility END,
-         sort_order = CASE WHEN ork_agents.ui_managed THEN ork_agents.sort_order ELSE EXCLUDED.sort_order END,
-         active = CASE WHEN ork_agents.ui_managed THEN ork_agents.active ELSE TRUE END,
+         section = CASE WHEN to_jsonb(ork_agents)->>'ui_managed' = 'true' THEN ork_agents.section ELSE EXCLUDED.section END,
+         title = CASE WHEN to_jsonb(ork_agents)->>'ui_managed' = 'true' THEN ork_agents.title ELSE EXCLUDED.title END,
+         responsibility = CASE WHEN to_jsonb(ork_agents)->>'ui_managed' = 'true' THEN ork_agents.responsibility ELSE EXCLUDED.responsibility END,
+         sort_order = CASE WHEN to_jsonb(ork_agents)->>'ui_managed' = 'true' THEN ork_agents.sort_order ELSE EXCLUDED.sort_order END,
+         active = CASE WHEN to_jsonb(ork_agents)->>'ui_managed' = 'true' THEN ork_agents.active ELSE TRUE END,
          stages = CASE
-           WHEN ork_agents.ui_managed THEN ork_agents.stages
+           WHEN to_jsonb(ork_agents)->>'ui_managed' = 'true' THEN ork_agents.stages
            WHEN $9::boolean THEN EXCLUDED.stages
            ELSE ork_agents.stages
          END,
          categories = CASE
-           WHEN ork_agents.ui_managed THEN ork_agents.categories
+           WHEN to_jsonb(ork_agents)->>'ui_managed' = 'true' THEN ork_agents.categories
            WHEN $10::boolean THEN EXCLUDED.categories
            ELSE ork_agents.categories
          END,
@@ -134,7 +134,7 @@ export async function ensureAgentKnown(db: Db, code: string, title?: string): Pr
      VALUES ($1, 'ork', $2, '', 999, TRUE, NOW())
      ON CONFLICT (code) DO UPDATE SET
        title = CASE
-         WHEN ork_agents.ui_managed THEN ork_agents.title
+         WHEN to_jsonb(ork_agents)->>'ui_managed' = 'true' THEN ork_agents.title
          WHEN EXCLUDED.title <> '' AND EXCLUDED.title IS DISTINCT FROM ork_agents.code THEN EXCLUDED.title
          ELSE ork_agents.title
        END,
