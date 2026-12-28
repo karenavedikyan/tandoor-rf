@@ -149,6 +149,12 @@ describe("agent chat signal webhook", { concurrency: false }, () => {
       .send({ agent: customAgentCode, text: "до сигнала" });
     assert.equal(oldMsg.status, 201);
 
+    const oldDeliveryRow = await getPool()!.query<{ id: string; next: string }>(
+      `SELECT id::text, next_attempt_at::text AS next FROM agent_chat_deliveries WHERE message_id = $1`,
+      [Number(oldMsg.body.id)],
+    );
+    assert.ok(oldDeliveryRow.rows[0]);
+    await attemptAgentChatDelivery(getPool()!, Number(oldDeliveryRow.rows[0]!.id));
     const oldDelivery = await getPool()!.query<{ next: string }>(
       `SELECT next_attempt_at::text AS next FROM agent_chat_deliveries WHERE message_id = $1`,
       [Number(oldMsg.body.id)],
@@ -176,6 +182,11 @@ describe("agent chat signal webhook", { concurrency: false }, () => {
 
     await attemptAgentChatDelivery(getPool()!, deliveryId);
     assert.equal(customCalls, 1);
+    const stateAfterFail = await request(app).get("/api/admin/agent-chat/state").set(headers(adminCookie));
+    const customAfterFail = stateAfterFail.body.agents.find((a: { id: string }) => a.id === customAgentId);
+    assert.equal(customAfterFail.signal.last_delivery_ok, false);
+    assert.equal(customAfterFail.signal.last_delivery_error, "HTTP_500");
+
     await getPool()!.query(`UPDATE agent_chat_deliveries SET next_attempt_at = NOW(), locked_until = NULL WHERE id = $1`, [
       deliveryId,
     ]);
@@ -215,13 +226,40 @@ describe("agent chat signal webhook", { concurrency: false }, () => {
     void AGENT_WEBHOOK_RETRY_MINUTES;
   });
 
-  it("clears signal on delete and disable", async () => {
+  it("clears last delivery status on save and disable", async () => {
+    setAgentChatWebhookFetchForTests(async () => new Response("nope", { status: 500 }));
+    const failMsg = await request(app)
+      .post("/api/admin/agent-chat/messages")
+      .set(headers(adminCookie))
+      .send({ agent: customAgentCode, text: "ошибка для статуса" });
+    const failDeliveryId = Number(
+      (
+        await getPool()!.query<{ id: string }>(
+          `SELECT id::text FROM agent_chat_deliveries WHERE message_id = $1`,
+          [Number(failMsg.body.id)],
+        )
+      ).rows[0]!.id,
+    );
+    await attemptAgentChatDelivery(getPool()!, failDeliveryId);
+
+    const resave = await request(app)
+      .post(`/api/admin/agent-chat/agents/${customAgentId}/signal`)
+      .set(headers(adminCookie))
+      .send({ url: CUSTOM_HOOK, token: CUSTOM_TOKEN });
+    assert.equal(resave.status, 200);
+    assert.equal(resave.body.signal.configured, true);
+    assert.equal(resave.body.signal.last_delivery_at, null);
+    assert.equal(resave.body.signal.last_delivery_ok, null);
+    assert.equal(resave.body.signal.last_delivery_error, null);
+
     const disable = await request(app)
       .post(`/api/admin/agent-chat/agents/${customAgentId}/signal/disable`)
       .set(headers(adminCookie))
       .send({});
     assert.equal(disable.status, 200);
     assert.equal(disable.body.signal.configured, false);
+    assert.equal(disable.body.signal.last_delivery_at, null);
+    assert.equal(disable.body.signal.last_delivery_ok, null);
 
     await request(app)
       .post(`/api/admin/agent-chat/agents/${customAgentId}/signal`)

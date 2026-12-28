@@ -665,7 +665,10 @@ export async function adminSaveAgentSignal(
 
   await db.query(
     `UPDATE agent_chat_agents
-        SET signal_webhook_url = $2, signal_webhook_token_enc = $3
+        SET signal_webhook_url = $2,
+            signal_webhook_token_enc = $3,
+            signal_last_delivery_at = NULL,
+            signal_last_delivery_error = NULL
       WHERE id = $1::uuid AND deleted_at IS NULL AND NOT builtin`,
     [agentId, url, enc],
   );
@@ -684,7 +687,10 @@ export async function adminDisableAgentSignal(
 
   await db.query(
     `UPDATE agent_chat_agents
-        SET signal_webhook_url = NULL, signal_webhook_token_enc = NULL
+        SET signal_webhook_url = NULL,
+            signal_webhook_token_enc = NULL,
+            signal_last_delivery_at = NULL,
+            signal_last_delivery_error = NULL
       WHERE id = $1::uuid AND deleted_at IS NULL AND NOT builtin`,
     [agentId],
   );

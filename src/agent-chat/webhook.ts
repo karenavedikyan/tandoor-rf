@@ -226,7 +226,7 @@ export async function attemptAgentChatDelivery(pool: Pool, deliveryId: number): 
 
   const delay = AGENT_WEBHOOK_RETRY_MINUTES[attempts - 1];
   const finalFail = delay === undefined;
-  if (targets.customSignal && finalFail) {
+  if (targets.customSignal && error) {
     await recordAgentSignalDeliveryOutcome(pool, ctx.agent_code, { ok: false, error });
   }
   await pool.query(
