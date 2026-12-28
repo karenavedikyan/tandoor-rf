@@ -667,7 +667,9 @@
   font-size: 13px;
   font-weight: 500;
 }
-.ac-root .ac-fg input[type="text"] {
+.ac-root .ac-fg input[type="text"],
+.ac-root .ac-fg input[type="url"],
+.ac-root .ac-fg input[type="password"] {
   width: 100%;
   min-height: 46px;
   padding: 4px 14px;

@@ -146,7 +146,7 @@ describe("agent chat logic (public/agent-chat-logic.js)", () => {
     );
     assert.match(
       logic.signalStatusLabel({ configured: true, last_delivery_ok: false, last_delivery_error: "HTTP_500" }),
-      /HTTP_500/,
+      /кодом 500/,
     );
   });
 

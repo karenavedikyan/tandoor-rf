@@ -416,11 +416,13 @@
         sigCls +
         '">' +
         esc(sigNote) +
-        '</p><label class="ac-fg"><span>Адрес сигнала</span><input id="ac-sig-url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2048" placeholder="https://…" value="' +
+        '</p><label class="ac-fg"><span>Адрес сигнала</span><input id="ac-sig-url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2048" placeholder="' +
+        (m.signal && m.signal.configured ? "Сохранён. Новый заменит его" : "https://…") +
+        '" value="' +
         esc(st.signalUrl) +
         '"></label><label class="ac-fg"><span>Секретный токен</span><input id="ac-sig-token" type="password" autocomplete="new-password" maxlength="512" value="' +
         esc(st.signalToken) +
-        '"></label><p class="ac-note">ЛК отправит POST с событием agent_chat.message при новом сообщении администратора. Токен хранится зашифрованно и не показывается повторно.</p>' +
+        '"></label><p class="ac-note">ЛК сообщит агенту о каждом вашем новом сообщении. Адрес и токен после сохранения не показываются.</p>' +
         err +
         '<div class="ac-acts ac-acts-stack"><button type="submit" class="primary">Сохранить</button>' +
         (m.signal && m.signal.configured
