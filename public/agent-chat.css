@@ -658,6 +658,57 @@
   display: grid;
   gap: 14px;
 }
+/* без внутренней прокрутки: длинная форма прокручивается вместе с окном */
+.ac-connect-f .ac-win-scroll {
+  display: grid;
+  gap: 14px;
+}
+.ac-connect-f .ac-cks {
+  max-height: none;
+  overflow: visible;
+}
+.ac-root .ac-fg textarea {
+  width: 100%;
+  min-height: 88px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  line-height: 1.45;
+  resize: vertical;
+}
+.ac-fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.ac-fieldset legend {
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.ac-instr-ta {
+  width: 100%;
+  min-height: 200px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2, var(--surface));
+  color: var(--text);
+  font: 13px/1.45 ui-monospace, monospace;
+  resize: vertical;
+}
+.ac-subh {
+  margin: 8px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.ac-acts .ac-btn-ico {
+  min-height: 44px;
+}
 .ac-fg {
   display: grid;
   gap: 6px;
@@ -667,7 +718,9 @@
   font-size: 13px;
   font-weight: 500;
 }
-.ac-root .ac-fg input[type="text"] {
+.ac-root .ac-fg input[type="text"],
+.ac-root .ac-fg input[type="url"],
+.ac-root .ac-fg input[type="password"] {
   width: 100%;
   min-height: 46px;
   padding: 4px 14px;
@@ -773,6 +826,23 @@
   justify-content: flex-end;
   gap: 8px;
   flex-wrap: wrap;
+}
+.ac-acts.ac-acts-stack {
+  flex-direction: column;
+  align-items: stretch;
+}
+.ac-acts.ac-acts-stack button {
+  width: 100%;
+  justify-content: center;
+}
+.ac-sig-st {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--ac-soft);
+}
+.ac-sig-st.is-on {
+  border-color: color-mix(in srgb, var(--green) 35%, var(--line));
 }
 .ac-root .ac-acts button {
   min-height: 44px;

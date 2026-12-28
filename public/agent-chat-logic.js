@@ -54,6 +54,26 @@
   }
 
   /** @param {{ id: string, until: number }|null|undefined} copyFeedback */
+  /**
+   * @param {{ configured?: boolean, last_delivery_ok?: boolean|null, last_delivery_error?: string|null, last_delivery_at?: string|null }|null|undefined} signal
+   */
+  function signalStatusLabel(signal) {
+    if (!signal || !signal.configured) return "Сигнал не подключён.";
+    if (signal.last_delivery_ok === true) return "Последняя отправка: доставлено.";
+    if (signal.last_delivery_ok === false) {
+      var code = String(signal.last_delivery_error || "");
+      var why =
+        code === "TIMEOUT" ? "агент не ответил вовремя"
+        : code === "NETWORK_ERROR" ? "адрес не отвечает"
+        : code === "NOT_CONFIGURED" ? "токен не читается, сохраните сигнал заново"
+        : /^HTTP_(401|403)$/.test(code) ? "токен не принят"
+        : /^HTTP_\d+$/.test(code) ? "адрес ответил кодом " + code.slice(5)
+        : "причина неизвестна";
+      return "Последняя отправка не прошла: " + why + ".";
+    }
+    return "Сигнал подключён. Отправок пока не было.";
+  }
+
   function messageCopyButtonHtml(messageId, copyFeedback, nowMs, ico) {
     var copied = messageCopyShowsCopied(messageId, copyFeedback, nowMs);
     var label = copied ? "Скопировано" : "Копировать";
@@ -131,6 +151,7 @@
     messageCopyShowsCopied: messageCopyShowsCopied,
     copyFeedbackAfterClick: copyFeedbackAfterClick,
     messageCopyButtonHtml: messageCopyButtonHtml,
+    signalStatusLabel: signalStatusLabel,
   };
 
   root.AgentChatLogic = api;

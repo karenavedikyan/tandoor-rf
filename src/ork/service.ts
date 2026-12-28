@@ -16,6 +16,7 @@ import { enqueueApprovalMessengerDeliveries } from "./messenger/delivery";
 import { editApprovalMessengerDeliveries } from "./messenger/edit-deliveries";
 import { attachClaimClientGuid } from "./claim-client";
 import { ensureAgentKnown, loadOrkAgentTitleCatalog } from "./agents-catalog";
+import { loadUiManagedAgentCodes } from "../agent-chat/ork-team-sync";
 import { OrkError } from "./errors";
 import { EFFECTIVE_USER_B24_SQL } from "../shared/b24-user-id";
 import { maybeNotifyProjectExperts } from "./expert-inform";
@@ -302,13 +303,28 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
       id: string;
       intake_flags: unknown;
       intake_no_data: unknown;
+      agent_blocks: unknown;
     }>(
       `SELECT id::text, drafts, draft_decisions, fields, stage, closed_at, claim_no, client_name, client_inn, client_phone,
-              manager_name, manager_b24_id, category, test_mode, intake_flags, intake_no_data
+              manager_name, manager_b24_id, category, test_mode, intake_flags, intake_no_data, agent_blocks
          FROM ork_claims WHERE b24_task_id = $1 FOR UPDATE`,
       [input.b24TaskId],
     );
     const priorRow = existing.rows[0];
+    let agentBlocks = input.agentBlocks;
+    const managedCodes = await loadUiManagedAgentCodes(db);
+    if (priorRow && managedCodes.size) {
+      const priorBlocks = Array.isArray(priorRow.agent_blocks)
+        ? (priorRow.agent_blocks as ClaimInput["agentBlocks"])
+        : [];
+      const merged = input.agentBlocks.filter((b) => !managedCodes.has(b.agent));
+      for (const block of priorBlocks) {
+        if (managedCodes.has(block.agent) && !merged.some((b) => b.agent === block.agent)) {
+          merged.push(block);
+        }
+      }
+      agentBlocks = merged;
+    }
     const priorStage = priorRow?.stage ?? null;
     const nextStage = input.stage ?? priorStage;
     if (priorRow && priorStage === "P1" && nextStage && nextStage !== "P1") {
@@ -361,7 +377,7 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
         input.b24TaskId, input.claimNo, input.b24Url, input.appealCreatedAt, clientName, clientInn,
         clientPhone, input.client.isTop, input.client.isKey, managerName, managerB24Id,
         JSON.stringify(fieldsJson), categoryVal, input.type, input.stage, JSON.stringify(input.sla),
-        input.amountEstimate, input.repeatOf, JSON.stringify(input.agentBlocks), JSON.stringify(input.drafts), testMode,
+        input.amountEstimate, input.repeatOf, JSON.stringify(agentBlocks), JSON.stringify(input.drafts), testMode,
         agentCode, agentStatus, agentStatusLabel,
       ],
     );

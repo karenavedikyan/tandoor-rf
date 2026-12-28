@@ -7,13 +7,18 @@ import { csrfProtection } from "../middleware/csrf";
 import { apiError, ERROR_CODES } from "../shared/errors";
 import { writeAgentChatAudit } from "./audit";
 import {
-  adminCreateAgent,
+  adminCreateConnectAgent,
   adminCreateGroup,
   adminDeleteAgent,
+  adminUpdateConnectAgent,
+  buildAgentConnectInstruction,
+  parseConnectFormBody,
   adminDeleteGroup,
   adminMarkRead,
   adminPostMessage,
   adminRegenerateAgentKey,
+  adminSaveAgentSignal,
+  adminDisableAgentSignal,
   adminUpdateGroup,
   AgentChatConflictError,
   AgentChatGoneError,
@@ -23,7 +28,6 @@ import {
 } from "./service";
 import {
   AgentChatValidationError,
-  parseAgentName,
   parseGroupMemberCodes,
   parseGroupName,
   parseLimit,
@@ -179,20 +183,139 @@ export function createAgentChatAdminRouter(): express.Router {
         return;
       }
       try {
-        const name = parseAgentName((req.body as { name?: string }).name);
-        const created = await adminCreateAgent(pool, req.authUser!.id, name);
+        const input = parseConnectFormBody(req.body);
+        const created = await adminCreateConnectAgent(pool, input);
         await writeAgentChatAudit(pool, {
           action: "agent_chat.agent_create",
           actorUserId: req.authUser!.id,
           target: created.code,
-          details: { name: created.name },
+          details: {
+            name: created.name,
+            ork_team: input.ork_team,
+            perm_read_claims: input.perm_read_claims,
+            perm_write_stage_chat: input.perm_write_stage_chat,
+            perm_give_conclusion: input.perm_give_conclusion,
+          },
         });
+        const instruction = await buildAgentConnectInstruction(pool, created.id);
         res.status(201).json({
           id: created.id,
           code: created.code,
           name: created.name,
           api_key: created.api_key,
+          instruction,
+          agent: created.agent,
         });
+      } catch (e) {
+        if (handleAgentChatError(res, e)) return;
+        throw e;
+      }
+    })().catch(next);
+  });
+
+  router.patch("/agents/:id", csrfProtection, ...chain, (req: AuthenticatedRequest, res, next) => {
+    void (async () => {
+      const pool = getPool();
+      if (!pool) {
+        res.status(503).json(apiError(ERROR_CODES.SERVICE_UNAVAILABLE, "База данных недоступна."));
+        return;
+      }
+      const agentId = String(req.params.id ?? "").trim();
+      if (!agentId) {
+        res.status(404).json(apiError(ERROR_CODES.NOT_FOUND, "Не найдено."));
+        return;
+      }
+      try {
+        const input = parseConnectFormBody(req.body);
+        const updated = await adminUpdateConnectAgent(pool, agentId, input);
+        await writeAgentChatAudit(pool, {
+          action: "agent_chat.agent_update",
+          actorUserId: req.authUser!.id,
+          target: updated.code,
+          details: {
+            name: updated.name,
+            ork_team: input.ork_team,
+            perm_read_claims: input.perm_read_claims,
+            perm_write_stage_chat: input.perm_write_stage_chat,
+            perm_give_conclusion: input.perm_give_conclusion,
+          },
+        });
+        const instruction = await buildAgentConnectInstruction(pool, agentId);
+        res.json({ ...updated, instruction });
+      } catch (e) {
+        if (handleAgentChatError(res, e)) return;
+        throw e;
+      }
+    })().catch(next);
+  });
+
+  router.get("/agents/:id/instruction", ...chain, (req: AuthenticatedRequest, res, next) => {
+    void (async () => {
+      const pool = getPool();
+      if (!pool) {
+        res.status(503).json(apiError(ERROR_CODES.SERVICE_UNAVAILABLE, "База данных недоступна."));
+        return;
+      }
+      const agentId = String(req.params.id ?? "").trim();
+      try {
+        const instruction = await buildAgentConnectInstruction(pool, agentId);
+        res.json({ instruction });
+      } catch (e) {
+        if (handleAgentChatError(res, e)) return;
+        throw e;
+      }
+    })().catch(next);
+  });
+
+  router.post("/agents/:id/signal", csrfProtection, ...chain, (req: AuthenticatedRequest, res, next) => {
+    void (async () => {
+      const pool = getPool();
+      if (!pool) {
+        res.status(503).json(apiError(ERROR_CODES.SERVICE_UNAVAILABLE, "База данных недоступна."));
+        return;
+      }
+      const agentId = String(req.params.id ?? "").trim();
+      if (!agentId) {
+        res.status(404).json(apiError(ERROR_CODES.NOT_FOUND, "Не найдено."));
+        return;
+      }
+      try {
+        const out = await adminSaveAgentSignal(pool, agentId, req.body as { url?: unknown; token?: unknown });
+        await writeAgentChatAudit(pool, {
+          action: "agent_chat.signal_save",
+          actorUserId: req.authUser!.id,
+          target: out.code,
+          details: { name: out.name, configured: out.signal.configured },
+        });
+        res.json({ signal: out.signal, code: out.code, name: out.name });
+      } catch (e) {
+        if (handleAgentChatError(res, e)) return;
+        throw e;
+      }
+    })().catch(next);
+  });
+
+  router.post("/agents/:id/signal/disable", csrfProtection, ...chain, (req: AuthenticatedRequest, res, next) => {
+    void (async () => {
+      const pool = getPool();
+      if (!pool) {
+        res.status(503).json(apiError(ERROR_CODES.SERVICE_UNAVAILABLE, "База данных недоступна."));
+        return;
+      }
+      const agentId = String(req.params.id ?? "").trim();
+      if (!agentId) {
+        res.status(404).json(apiError(ERROR_CODES.NOT_FOUND, "Не найдено."));
+        return;
+      }
+      try {
+        const out = await adminDisableAgentSignal(pool, agentId);
+        await writeAgentChatAudit(pool, {
+          action: "agent_chat.signal_disable",
+          actorUserId: req.authUser!.id,
+          target: out.code,
+          details: { name: out.name },
+        });
+        res.json({ signal: out.signal, code: out.code, name: out.name });
       } catch (e) {
         if (handleAgentChatError(res, e)) return;
         throw e;
