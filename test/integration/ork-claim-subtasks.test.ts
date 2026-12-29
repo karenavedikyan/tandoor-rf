@@ -10,7 +10,7 @@ import { callBitrix24Method } from "../../src/bitrix24/transport";
 import { hashAgentApiKey } from "../../src/agent-chat/keys";
 import { resetPoolForTests } from "../../src/db/pool";
 import { setOrkB24ReadPinnedRequestForTests, setOrkB24TransportForTests } from "../../src/ork/b24-events/b24-read";
-import { processB24TaskAdded } from "../../src/ork/b24-events/process";
+import { processB24TaskAdded, processB24TaskUpdated } from "../../src/ork/b24-events/process";
 import { getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
 import { createBitrixMockPinnedRequest, createSafePortalResolver, sampleWebhookConfig } from "../helpers/bitrix24-mock-fetch";
 
@@ -371,5 +371,171 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
     assert.equal(list.status, 200);
     assert.ok(list.body.items.length >= 1);
     assert.ok(list.body.items[0].status);
+  });
+
+  it("returns 409 DUPLICATE_SUBTASK for same assignee and title with another Idempotency-Key", async () => {
+    const taskId = 9110301;
+    await seedClaim(taskId);
+    bitrixTaskAdds.length = 0;
+    const body = subtaskBody({ agent_code: "expert_vh" });
+    const first = await agent("post", `/claims/${taskId}/subtasks`).set("Idempotency-Key", "dup-a").send(body);
+    assert.equal(first.status, 201);
+    const second = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "dup-b")
+      .send({ ...body, title: "  ПОДЗАДАЧА   ТЕСТ  " });
+    assert.equal(second.status, 409);
+    assert.equal(second.body.error?.code, "DUPLICATE_SUBTASK");
+    assert.equal(second.body.subtask?.idempotency_key, "dup-a");
+    assert.equal(bitrixTaskAdds.length, 1);
+  });
+
+  it("parallel different Idempotency-Keys for same subtask yield one B24 add", async () => {
+    const taskId = 9110302;
+    await seedClaim(taskId);
+    bitrixTaskAdds.length = 0;
+    const body = subtaskBody({ agent_code: "expert_vh" });
+    const [a, b] = await Promise.all([
+      agent("post", `/claims/${taskId}/subtasks`).set("Idempotency-Key", "par-a").send(body),
+      agent("post", `/claims/${taskId}/subtasks`).set("Idempotency-Key", "par-b").send(body),
+    ]);
+    const statuses = [a.status, b.status].sort();
+    assert.deepEqual(statuses, [201, 409]);
+    assert.equal(bitrixTaskAdds.length, 1);
+  });
+
+  it("allows new key after failed subtask with same title", async () => {
+    const taskId = 9110303;
+    const claimId = await seedClaim(taskId);
+    await db.query(
+      `INSERT INTO ork_claim_subtasks (
+         claim_id, idempotency_key, assignee_b24_user_id, assignee_label, title, description, attachment_ids, status, error_code
+       ) VALUES ($1::uuid, 'failed-old', $2, 'Эксперт', 'Подзадача тест', '', '[]'::jsonb, 'failed', 'API_ERROR')`,
+      [claimId, EXPERT_B24_ID],
+    );
+    bitrixTaskAdds.length = 0;
+    const res = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "after-failed")
+      .send(subtaskBody({ agent_code: "expert_vh" }));
+    assert.equal(res.status, 201);
+    assert.equal(bitrixTaskAdds.length, 1);
+  });
+
+  it("allows duplicate title with different assignee", async () => {
+    const taskId = 9110304;
+    const employeeId = "b2222222-2222-4222-8222-222222222222";
+    await db.query(`DELETE FROM ork_profiles WHERE user_id = $1::uuid`, [employeeId]);
+    await db.query(`DELETE FROM users WHERE id = $1::uuid`, [employeeId]);
+    await db.query(
+      `INSERT INTO users (id, email, password_hash, full_name, role, status, b24_user_id)
+       VALUES ($1::uuid, 'sub-b@test.local', 'x', 'Второй исполнитель', 'staff', 'active', 88166)`,
+      [employeeId],
+    );
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, active, b24_user_id) VALUES ($1::uuid, 'ork_executor', TRUE, NULL)`,
+      [employeeId],
+    );
+    await seedClaim(taskId);
+    bitrixTaskAdds.length = 0;
+    const title = "Общее название";
+    const a = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "diff-asgn-1")
+      .send({ ...subtaskBody({ agent_code: "expert_vh" }), title });
+    assert.equal(a.status, 201);
+    const b = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "diff-asgn-2")
+      .send({ ...subtaskBody({ user_id: employeeId }), title });
+    assert.equal(b.status, 201);
+    assert.equal(bitrixTaskAdds.length, 2);
+  });
+
+  it("deep task under subtask chain does not create claim; unrelated task still does", async () => {
+    const parentTask = 9110400;
+    const subtaskB24 = 9110401;
+    const childTask = 9110402;
+    const strangerTask = 9110403;
+    const claimId = await seedClaim(parentTask);
+    await db.query(
+      `INSERT INTO ork_claim_subtasks (
+         claim_id, idempotency_key, b24_task_id, assignee_b24_user_id, assignee_label, title, description, attachment_ids, status
+       ) VALUES ($1::uuid, 'int-sub', $2, $3, 'Эксперт', 's', '', '[]'::jsonb, 'created')`,
+      [claimId, subtaskB24, EXPERT_B24_ID],
+    );
+    setOrkB24TransportForTests(async (method: Bitrix24AllowedMethod, body: Record<string, unknown>) => {
+      if (method === "tasks.task.get") {
+        const taskId = Number((body as { taskId?: number }).taskId);
+        const parents: Record<number, number | null> = {
+          [childTask]: subtaskB24,
+          [subtaskB24]: parentTask,
+          [strangerTask]: null,
+        };
+        const parent = parents[taskId] ?? null;
+        return {
+          ok: true,
+          result: {
+            task: {
+              ID: String(taskId),
+              PARENT_ID: parent === null ? "0" : String(parent),
+              TITLE: "тест",
+              RESPONSIBLE_ID: String(COORD_B24_ID),
+              CREATED_DATE: "2026-12-10T12:00:00+03:00",
+            },
+          },
+          next: null,
+          total: null,
+        };
+      }
+      return { ok: false, code: "API_ERROR", message: "unexpected", retryable: false };
+    });
+    await processB24TaskAdded(db, childTask);
+    let claim = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id = $1`, [childTask]);
+    assert.equal(claim.rows.length, 0);
+    await processB24TaskUpdated(db, childTask);
+    claim = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id = $1`, [childTask]);
+    assert.equal(claim.rows.length, 0);
+
+    await processB24TaskAdded(db, strangerTask);
+    claim = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id = $1`, [strangerTask]);
+    assert.equal(claim.rows.length, 1);
+    rebuildBitrixTransport();
+  });
+
+  it("GET /assignees: coordinator only, no sensitive fields", async () => {
+    const userId = "a1111111-1111-4111-8111-111111111111";
+    await db.query(`DELETE FROM ork_profiles WHERE user_id = $1::uuid`, [userId]);
+    await db.query(`DELETE FROM users WHERE id = $1::uuid`, [userId]);
+    await db.query(
+      `INSERT INTO users (id, email, password_hash, full_name, role, status, b24_user_id)
+       VALUES ($1::uuid, 'sub-a@test.local', 'x', 'Сотрудник подзадач', 'staff', 'active', 88155)`,
+      [userId],
+    );
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, active, b24_user_id)
+       VALUES ($1::uuid, 'ork_executor', TRUE, NULL)`,
+      [userId],
+    );
+    const ok = await agent("get", "/assignees");
+    assert.equal(ok.status, 200);
+    assert.ok(ok.body.agents.some((a: { agent_code: string }) => a.agent_code === "expert_vh"));
+    assert.ok(!Object.prototype.hasOwnProperty.call(ok.body.agents[0], "b24_user_id"));
+    const emp = ok.body.employees.find((e: { user_id: string }) => e.user_id === userId);
+    assert.ok(emp);
+    assert.equal(emp.name, "Сотрудник подзадач");
+    assert.ok(emp.role);
+    assert.ok(!Object.prototype.hasOwnProperty.call(emp, "email"));
+    assert.ok(!Object.prototype.hasOwnProperty.call(emp, "b24_user_id"));
+    await db.query(`UPDATE ork_agents SET active = FALSE WHERE code = 'expert_vh'`);
+    const noExpert = await agent("get", "/assignees");
+    assert.ok(!noExpert.body.agents.some((a: { agent_code: string }) => a.agent_code === "expert_vh"));
+    await ensureCoordinatorAgent(db);
+
+    const key = "connected-assignee-0123456789012345678901";
+    await db.query(`DELETE FROM agent_chat_agents WHERE code = 'assignee_403'`);
+    await db.query(
+      `INSERT INTO agent_chat_agents (code, name, role_note, builtin, api_key_hash, ork_linked, perm_read_claims, perm_write_stage_chat, perm_give_conclusion)
+       VALUES ('assignee_403', 'Read only', '', FALSE, $1, TRUE, TRUE, TRUE, FALSE)`,
+      [hashAgentApiKey(key)],
+    );
+    const denied = await agent("get", "/assignees", key);
+    assert.equal(denied.status, 403);
   });
 });

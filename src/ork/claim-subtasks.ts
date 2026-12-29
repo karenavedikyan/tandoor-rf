@@ -36,6 +36,11 @@ export type ClaimSubtaskRow = {
 };
 
 const SUBTASK_LOCK_NS = 0x6f726b5f737562; // "ork_sub"
+const SUBTASK_SEMANTIC_LOCK_NS = 0x6f726b5f73656d; // "ork_sem"
+
+export function normalizeSubtaskTitleForDedup(title: string): string {
+  return title.trim().replace(/\s+/g, " ").toLocaleLowerCase("ru");
+}
 
 const DEFINITE_B24_FAILURE_CODES = new Set<Bitrix24TransportErrorCode>([
   "METHOD_NOT_ALLOWED",
@@ -53,7 +58,7 @@ export function subtaskStatusFromB24Failure(code: Bitrix24TransportErrorCode): E
 
 export function subtaskUnknownOutcomeMessage(code: string): string {
   if (code === "STALE_PENDING") {
-    return "Предыдущая попытка создания подзадачи не завершилась; повторите с новым Idempotency-Key или уточните задачу в Битрикс24.";
+    return "Предыдущая попытка создания подзадачи не завершилась; сначала проверьте задачу в Битрикс24.";
   }
   return "Ответ Битрикс24 не получен или неясен; не создавайте дубль с новым ключом, пока не проверите задачу в Битрикс24.";
 }
@@ -72,6 +77,43 @@ function advisoryParts(claimId: string, idempotencyKey: string): [number, number
   const hi = hash.readInt32BE(0);
   const lo = hash.readInt32BE(4);
   return [hi, lo];
+}
+
+function semanticAdvisoryParts(claimId: string, assigneeB24UserId: number, normalizedTitle: string): [number, number] {
+  const hash = crypto
+    .createHash("sha256")
+    .update(`${claimId}\n${assigneeB24UserId}\n${normalizedTitle}`)
+    .digest();
+  const hi = hash.readInt32BE(0);
+  const lo = hash.readInt32BE(4);
+  return [hi, lo];
+}
+
+async function findActiveSemanticDuplicate(
+  db: Db,
+  claimId: string,
+  assigneeB24UserId: number,
+  normalizedTitle: string,
+  forUpdate = false,
+): Promise<ClaimSubtaskRow | null> {
+  const res = await db.query<ClaimSubtaskRow>(
+    `SELECT id::text, claim_id::text, idempotency_key, b24_task_id::text, assignee_b24_user_id::text,
+            assignee_agent_code, assignee_user_id::text, assignee_label, title, description, deadline_at,
+            attachment_ids, status, error_code, error_message, created_at, updated_at
+       FROM ork_claim_subtasks
+      WHERE claim_id = $1::uuid
+        AND assignee_b24_user_id = $2
+        AND lower(trim(regexp_replace(title, E'\\s+', ' ', 'g'))) = $3
+        AND status IN ('pending', 'unknown', 'created')
+      ORDER BY created_at, id
+      LIMIT 1
+      ${forUpdate ? "FOR UPDATE" : ""}`,
+    [claimId, assigneeB24UserId, normalizedTitle],
+  );
+  const row = res.rows[0];
+  if (!row) return null;
+  const attachmentIds = Array.isArray(row.attachment_ids) ? (row.attachment_ids as string[]) : [];
+  return rowFromDb({ ...row, attachment_ids: attachmentIds });
 }
 
 function rowFromDb(r: ClaimSubtaskRow): ClaimSubtaskRow {
@@ -328,16 +370,34 @@ export async function createClaimSubtask(
   const attachmentIdList = attachments.map((a) => a.id);
   const webdav = formatB24SubtaskWebdavFileIds(attachments.map((a) => a.b24_file_id));
 
+  const normalizedTitle = normalizeSubtaskTitleForDedup(input.title);
+  const [semHi, semLo] = semanticAdvisoryParts(claimId, assignee.b24UserId, normalizedTitle);
+  const semLockA = SUBTASK_SEMANTIC_LOCK_NS ^ semHi;
   const [lockHi, lockLo] = advisoryParts(claimId, idempotencyKey);
   const lockA = SUBTASK_LOCK_NS ^ lockHi;
   const client = await pool.connect();
   let finalRow: ClaimSubtaskRow | null = null;
   try {
+    await client.query(`SELECT pg_advisory_lock($1::integer, $2::integer)`, [semLockA, semLo]);
     await client.query(`SELECT pg_advisory_lock($1::integer, $2::integer)`, [lockA, lockLo]);
 
     await client.query("BEGIN");
     let ownsPending = false;
     try {
+      const semanticDup = await findActiveSemanticDuplicate(
+        client,
+        claimId,
+        assignee.b24UserId,
+        normalizedTitle,
+        true,
+      );
+      if (semanticDup && semanticDup.idempotency_key !== idempotencyKey) {
+        await client.query("COMMIT");
+        throw new OrkError(409, "DUPLICATE_SUBTASK", "Подзадача с тем же исполнителем и названием уже создаётся или создана.", {
+          subtask: mapSubtaskToApi(semanticDup),
+        });
+      }
+
       const locked = await loadSubtaskRow(client, claimId, idempotencyKey, true);
       if (!locked) {
         await client.query(
@@ -465,6 +525,7 @@ export async function createClaimSubtask(
     }
   } finally {
     await client.query(`SELECT pg_advisory_unlock($1::integer, $2::integer)`, [lockA, lockLo]).catch(() => undefined);
+    await client.query(`SELECT pg_advisory_unlock($1::integer, $2::integer)`, [semLockA, semLo]).catch(() => undefined);
     client.release();
   }
 

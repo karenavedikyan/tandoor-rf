@@ -68,7 +68,15 @@ export async function processB24TaskAdded(pool: Pool, taskId: number): Promise<v
   const task = await fetchB24Task(pool, taskId, null, { intakeCoordinatorId: coordId });
   if (!task) return;
 
-  if (await isClaimB24SubtaskIntakeBlocked(pool, taskId, task.parentId)) return;
+  if (
+    await isClaimB24SubtaskIntakeBlocked(pool, taskId, task.parentId, {
+      failureMode: "audit_only",
+      singleAttempt: true,
+      transportMaxAttempts: 1,
+    })
+  ) {
+    return;
+  }
 
   if (!isCoordinatorInTask(task, coordId)) return;
 
@@ -103,7 +111,15 @@ export async function processB24TaskUpdated(pool: Pool, taskId: number): Promise
   });
   if (!task) return;
 
-  if (await isClaimB24SubtaskIntakeBlocked(pool, taskId, task.parentId)) return;
+  if (
+    await isClaimB24SubtaskIntakeBlocked(pool, taskId, task.parentId, {
+      failureMode: "audit_only",
+      singleAttempt: true,
+      transportMaxAttempts: 1,
+    })
+  ) {
+    return;
+  }
 
   if (!isCoordinatorInTask(task, coordId)) return;
 

@@ -61,6 +61,7 @@ import { listOrkAgentsForAgentApi } from "./agent-api-agents-list";
 import { upsertConnectedAgentClaimBlock } from "./agent-claim-block";
 import { OrkError as OrkHttpError } from "./errors";
 import { createClaimSubtask, listClaimSubtasksForApi, mapSubtaskToApi } from "./claim-subtasks";
+import { listClaimSubtaskAssigneesForAgentApi } from "./claim-subtask-assignees";
 
 type Handler = (pool: Pool, req: Request, auth: OrkApiAuth) => Promise<{ status: number; body: unknown }>;
 
@@ -411,6 +412,11 @@ export function createOrkAgentApiRouter(): express.Router {
   router.get("/approval-rules", run("approval_rules.list", async (pool, _req, auth) => {
     guardOrkAgentRoute("approval_rules.list", auth);
     return { status: 200, body: { items: await listApprovalRulesForAgent(pool) } };
+  }));
+
+  router.get("/assignees", run("assignees.list", async (pool, _req, auth) => {
+    guardOrkAgentRoute("assignees.list", auth);
+    return { status: 200, body: await listClaimSubtaskAssigneesForAgentApi(pool) };
   }));
 
   router.get("/claims/:taskId/subtasks", run("claims.subtasks.list", async (pool, req, auth) => {
