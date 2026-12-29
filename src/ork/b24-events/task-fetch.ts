@@ -35,7 +35,7 @@ export type FetchedB24Task = {
   attachments: import("../agent-event-types").ClaimB24CommentAttachment[];
 };
 
-function taskRecord(result: unknown): Record<string, unknown> | null {
+export function taskRecord(result: unknown): Record<string, unknown> | null {
   if (!result || typeof result !== "object") return null;
   const top = result as Record<string, unknown>;
   const task = top.task ?? top.TASK ?? top;
