@@ -201,8 +201,6 @@ export async function createAutoClaimFromB24Task(
 }
 
 export async function processB24CommentAdded(pool: Pool, parsed: ParsedB24Webhook): Promise<void> {
-  if (await processKnownSubtaskCommentAdded(pool, parsed)) return;
-
   const taskId = parsed.taskId;
   const commentId = parsed.commentId!;
   const claim = await pool.query<{ id: string; claim_no: string; test_mode: boolean }>(
@@ -210,7 +208,10 @@ export async function processB24CommentAdded(pool: Pool, parsed: ParsedB24Webhoo
     [taskId],
   );
   const row = claim.rows[0];
-  if (!row) return;
+  if (!row) {
+    if (await processKnownSubtaskCommentAdded(pool, parsed)) return;
+    return;
+  }
 
   await backfillTaskAttachmentsIfNeeded(pool, row.id, taskId);
   const { comment, failureCode } = await fetchB24TaskComment(

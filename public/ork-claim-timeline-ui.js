@@ -199,6 +199,78 @@
     return head + ": " + String(title || "").trim();
   }
 
+  var SUBTASK_B24_TIMELINE_KINDS = {
+    b24_subtask_completed: true,
+    b24_subtask_files: true,
+    b24_subtask_created: true,
+    b24_subtask_failed: true,
+  };
+
+  function subtaskB24TaskIdFromPayload(payload) {
+    if (!payload || typeof payload !== "object") return null;
+    var raw = payload.subtask_b24_task_id;
+    if (raw === null || raw === undefined || raw === "") return null;
+    var n = Number(String(raw).trim());
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+
+  /** Whether a claim event row belongs in the «Ход работы» feed (not comments-only mode). */
+  function claimTimelineIncludesEvent(e, commentsOnly, standardKinds) {
+    if (!e || !e.kind) return false;
+    if (commentsOnly) return e.kind === "comment";
+    if (standardKinds && standardKinds[e.kind]) return true;
+    if (e.kind === "b24_comment") return subtaskB24TaskIdFromPayload(e.payload) != null;
+    return Boolean(SUBTASK_B24_TIMELINE_KINDS[e.kind]);
+  }
+
+  function parseSubtaskB24CommentDisplay(e) {
+    var raw = String((e && e.text) || "").trim();
+    var actor = String((e && e.actor_label) || "").trim();
+    var m = raw.match(/^Подзадача «(.+)»: (.+)$/);
+    if (!m) return { title: actor || "Битрикс24", body: raw };
+    var subtaskTitle = m[1];
+    var rest = m[2];
+    var body = rest;
+    if (actor) {
+      var prefix = actor + ":";
+      if (rest.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase()) {
+        body = rest.slice(prefix.length).trim();
+      }
+    }
+    return { title: "Подзадача «" + subtaskTitle + "»", body: body };
+  }
+
+  function timelineEventHeadline(e) {
+    if (!e) return null;
+    if (e.kind === "b24_comment" && subtaskB24TaskIdFromPayload(e.payload) != null) {
+      return parseSubtaskB24CommentDisplay(e).title;
+    }
+    if (e.kind === "b24_subtask_completed" || e.kind === "b24_subtask_files") {
+      return "Битрикс24";
+    }
+    if (e.kind === "b24_subtask_created" || e.kind === "b24_subtask_failed") {
+      var label = String(e.actor_label || "").trim();
+      return label || "ИИ-агент ОРК";
+    }
+    return null;
+  }
+
+  function timelineEventBody(e) {
+    if (!e) return null;
+    if (e.kind === "b24_comment" && subtaskB24TaskIdFromPayload(e.payload) != null) {
+      var actor = String(e.actor_label || "").trim();
+      var parsed = parseSubtaskB24CommentDisplay(e);
+      if (actor && parsed.body && parsed.body.indexOf(actor + ":") !== 0) {
+        return actor + ": " + parsed.body;
+      }
+      return parsed.body;
+    }
+    if (SUBTASK_B24_TIMELINE_KINDS[e.kind]) {
+      return String(e.text || "").trim();
+    }
+    return null;
+  }
+
   var api = {
     ROUTE_MERGE_MS: ROUTE_MERGE_MS,
     pluralRouteChanges: pluralRouteChanges,
@@ -210,6 +282,10 @@
     navAriaLabel: navAriaLabel,
     stageCodeFromEvent: stageCodeFromEvent,
     findApproval: findApproval,
+    claimTimelineIncludesEvent: claimTimelineIncludesEvent,
+    timelineEventHeadline: timelineEventHeadline,
+    timelineEventBody: timelineEventBody,
+    parseSubtaskB24CommentDisplay: parseSubtaskB24CommentDisplay,
   };
   global.OrkClaimTimelineUi = api;
   if (typeof module !== "undefined" && module.exports) {

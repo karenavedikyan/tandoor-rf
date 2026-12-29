@@ -11,7 +11,9 @@ import {
   createSafePortalResolver,
   sampleWebhookConfig,
 } from "../helpers/bitrix24-mock-fetch";
-import { setOrkB24ReadPinnedRequestForTests } from "../../src/ork/b24-events/b24-read";
+import { setOrkB24ReadPinnedRequestForTests, setOrkB24TransportForTests } from "../../src/ork/b24-events/b24-read";
+import { loadBitrix24Config } from "../../src/bitrix24/config";
+import type { Bitrix24AllowedMethod } from "../../src/bitrix24/types";
 import { processB24CommentAdded } from "../../src/ork/b24-events/process";
 import { callBitrix24Method } from "../../src/bitrix24/transport";
 import { OperationDeadline } from "../../src/bitrix24/deadline";
@@ -265,8 +267,19 @@ function rebuildBitrixMock() {
       return handler;
     };
   }
-  const { pinnedRequest } = createBitrixMockPinnedRequest(handlers as never);
-  setOrkB24ReadPinnedRequestForTests(pinnedRequest);
+  const mock = createBitrixMockPinnedRequest(handlers as never);
+  setOrkB24ReadPinnedRequestForTests(mock.pinnedRequest);
+  setOrkB24TransportForTests(async (method: Bitrix24AllowedMethod, body: Record<string, unknown>) => {
+    const loaded = loadBitrix24Config();
+    if (!loaded.ok) return { ok: false, code: "API_ERROR", message: loaded.message, retryable: false };
+    return callBitrix24Method(loaded.config, method, body, {
+      pinnedRequest: mock.pinnedRequest,
+      operation: {
+        deadline: OperationDeadline.fromDuration(loaded.config.requestTimeoutMs),
+        resolvePortalAddresses: createSafePortalResolver(),
+      },
+    });
+  });
 }
 
 async function mergeClaimB24FileIds(taskId: number, fileIds: string[]): Promise<void> {
@@ -302,6 +315,8 @@ async function getClaimFileBytes(taskId: number, fileId: string): Promise<{ stat
 
 describe("ork b24 events integration", { concurrency: false }, () => {
   before(async () => {
+    process.env.NODE_ENV = "test";
+    process.env.PGSSLMODE = "disable";
     db = new Pool({ connectionString: getIntegrationDatabaseUrl(), max: 4 });
     await prepareDatabase(getIntegrationDatabaseUrl());
     setIntegrationEnv(getIntegrationDatabaseUrl(), ORIGIN);
@@ -360,6 +375,7 @@ describe("ork b24 events integration", { concurrency: false }, () => {
 
   after(async () => {
     setOrkWebhookFetchForTests(undefined);
+    setOrkB24TransportForTests(undefined);
     setOrkB24ReadPinnedRequestForTests(undefined);
     resetPoolForTests();
     await db.end();

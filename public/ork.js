@@ -2443,6 +2443,11 @@
   }
 
   function eventHeadline(e, titles, fallbackAgentTitle, approvals) {
+    var tlUi = window.OrkClaimTimelineUi;
+    if (tlUi && typeof tlUi.timelineEventHeadline === "function") {
+      var customHead = tlUi.timelineEventHeadline(e);
+      if (customHead != null && String(customHead).trim()) return customHead;
+    }
     if (e.kind === "approval_created" && window.OrkClaimTimelineUi) {
       return window.OrkClaimTimelineUi.approvalCreatedHeadline(e, approvals);
     }
@@ -2464,6 +2469,11 @@
   }
 
   function eventBody(e) {
+    var tlUi = window.OrkClaimTimelineUi;
+    if (tlUi && typeof tlUi.timelineEventBody === "function") {
+      var customBody = tlUi.timelineEventBody(e);
+      if (customBody != null && String(customBody).trim()) return customBody;
+    }
     if (e.kind === "approval_created" && window.OrkClaimTimelineUi) {
       return window.OrkClaimTimelineUi.approvalCreatedBody(e);
     }
@@ -5159,8 +5169,12 @@
           claim_manual_created: true, claim_manual_taken: true, claim_manual_released: true, claim_compensation: true,
           approval_route_changed: true,
         };
+    var tlUi = window.OrkClaimTimelineUi;
     (events || []).forEach(function (e) {
-      if (!kinds[e.kind]) return;
+      var included = tlUi && typeof tlUi.claimTimelineIncludesEvent === "function"
+        ? tlUi.claimTimelineIncludesEvent(e, commentsOnly, kinds)
+        : Boolean(kinds[e.kind]);
+      if (!included) return;
       var body = eventBody(e);
       if (!commentsOnly) {
         if (e.kind === "approval_decision" && !body) return;

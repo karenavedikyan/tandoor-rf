@@ -782,7 +782,7 @@
 .ork-event { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 4px 12px; align-items: start; }
 .ork-event-time { color: var(--rf-text-muted); font-size: 13px; line-height: 1.35; padding-top: 2px; }
 .ork-event-body { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.ork-event-title { font-size: 14px; line-height: 1.35; }
+.ork-event-title { font-size: 14px; line-height: 1.35; overflow-wrap: anywhere; word-break: break-word; }
 .ork-event-text { color: var(--rf-text-muted); font-size: 14px; line-height: 1.4; white-space: pre-wrap; }
 .ork-claim-layout--manager { grid-template-columns: 1fr; max-width: 36rem; }
 .ork-comment-form .workspace-button { margin-top: 8px; }

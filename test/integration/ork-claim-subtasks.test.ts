@@ -134,6 +134,8 @@ function subtaskBody(assignee: Record<string, unknown>, attachmentIds: string[] 
 
 describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
   before(async () => {
+    process.env.NODE_ENV = "test";
+    process.env.PGSSLMODE = "disable";
     const url = getIntegrationDatabaseUrl();
     db = new Pool({ connectionString: url, max: 4 });
     await prepareDatabase(url);
@@ -620,6 +622,7 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
     const hookBodies: Record<string, unknown>[] = [];
     const subtaskTaskGetCalls = new Map<number, number>();
     const config = sampleWebhookConfig();
+    const envWebhook = { url: process.env.AGENT_WEBHOOK_URL, token: process.env.AGENT_WEBHOOK_TOKEN };
 
     function bumpTaskGet(taskId: number): void {
       subtaskTaskGetCalls.set(taskId, (subtaskTaskGetCalls.get(taskId) ?? 0) + 1);
@@ -719,6 +722,8 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
 
     before(() => {
       hookBodies.length = 0;
+      process.env.AGENT_WEBHOOK_URL = "http://127.0.0.1:9/hook";
+      process.env.AGENT_WEBHOOK_TOKEN = "agent-webhook-token-subtasks-test";
       setOrkWebhookFetchForTests(async (_url, init) => {
         hookBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
         return new Response("ok", { status: 200 });
@@ -727,6 +732,10 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
 
     after(() => {
       setOrkWebhookFetchForTests(undefined);
+      if (envWebhook.url === undefined) delete process.env.AGENT_WEBHOOK_URL;
+      else process.env.AGENT_WEBHOOK_URL = envWebhook.url;
+      if (envWebhook.token === undefined) delete process.env.AGENT_WEBHOOK_TOKEN;
+      else process.env.AGENT_WEBHOOK_TOKEN = envWebhook.token;
       rebuildBitrixTransport();
     });
 
@@ -917,7 +926,11 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
         messageId: null,
         viaTaskChat: false,
       });
-      const cnt = await db.query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM ork_claim_events WHERE kind = 'b24_comment' AND payload->>'subtask_b24_task_id' IS NOT NULL`);
+      const cnt = await db.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ork_claim_events
+          WHERE claim_id = $1::uuid AND kind = 'b24_comment' AND payload->>'subtask_b24_task_id' IS NOT NULL`,
+        [claimId],
+      );
       assert.equal(cnt.rows[0]!.n, "0");
     });
   });
