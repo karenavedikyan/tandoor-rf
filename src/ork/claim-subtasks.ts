@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import { EFFECTIVE_USER_B24_SQL } from "../shared/b24-user-id";
 import { loadIntakeCoordinatorB24UserId } from "./agents-b24-catalog";
 import { orkB24Call } from "./b24-events/b24-read";
+import type { Bitrix24TransportErrorCode, Bitrix24TransportResult } from "../bitrix24/types";
 import { loadOrkConfig } from "./config";
 import { OrkError } from "./errors";
 import { assertClaimWritableByAgent } from "./claim-lifecycle";
@@ -35,6 +36,27 @@ export type ClaimSubtaskRow = {
 };
 
 const SUBTASK_LOCK_NS = 0x6f726b5f737562; // "ork_sub"
+
+const DEFINITE_B24_FAILURE_CODES = new Set<Bitrix24TransportErrorCode>([
+  "METHOD_NOT_ALLOWED",
+  "HOST_BLOCKED",
+  "REDIRECT_BLOCKED",
+  "UNAUTHORIZED",
+  "FORBIDDEN",
+  "API_ERROR",
+]);
+
+/** failed — только явный отказ Б24 или запрос, который точно не ушёл на портал; иначе unknown. */
+export function subtaskStatusFromB24Failure(code: Bitrix24TransportErrorCode): Exclude<ClaimSubtaskStatus, "pending" | "created"> {
+  return DEFINITE_B24_FAILURE_CODES.has(code) ? "failed" : "unknown";
+}
+
+export function subtaskUnknownOutcomeMessage(code: string): string {
+  if (code === "STALE_PENDING") {
+    return "Предыдущая попытка создания подзадачи не завершилась; повторите с новым Idempotency-Key или уточните задачу в Битрикс24.";
+  }
+  return "Ответ Битрикс24 не получен или неясен; не создавайте дубль с новым ключом, пока не проверите задачу в Битрикс24.";
+}
 
 export function formatB24SubtaskWebdavFileIds(diskFileIds: number[]): string[] {
   const out: string[] = [];
@@ -225,6 +247,29 @@ async function assertClaimAllowsSubtasks(db: Db, claimId: string, b24TaskId: num
   void b24TaskId;
 }
 
+async function markStalePendingUnknown(
+  db: Db,
+  claimId: string,
+  row: ClaimSubtaskRow,
+  idempotencyKey: string,
+): Promise<ClaimSubtaskRow> {
+  const message = subtaskUnknownOutcomeMessage("STALE_PENDING");
+  await db.query(
+    `UPDATE ork_claim_subtasks
+        SET status = 'unknown', error_code = 'STALE_PENDING', error_message = $2, updated_at = NOW()
+      WHERE id = $1::uuid AND status = 'pending'`,
+    [row.id, message],
+  );
+  await insertSubtaskEvent(db, claimId, "b24_subtask_failed", "Подзадача в Битрикс24: предыдущая попытка не завершилась.", {
+    subtask_id: row.id,
+    idempotency_key: idempotencyKey,
+    status: "unknown",
+    error_code: "STALE_PENDING",
+  });
+  const updated = await loadSubtaskRow(db, claimId, idempotencyKey);
+  return updated ?? { ...row, status: "unknown", error_code: "STALE_PENDING", error_message: message };
+}
+
 async function insertSubtaskEvent(
   db: Db,
   claimId: string,
@@ -290,16 +335,16 @@ export async function createClaimSubtask(
   try {
     await client.query(`SELECT pg_advisory_lock($1::integer, $2::integer)`, [lockA, lockLo]);
 
-    finalRow = await loadSubtaskRow(client, claimId, idempotencyKey);
-    if (!finalRow) {
-      await client.query("BEGIN");
-      try {
-        const ins = await client.query<{ id: string }>(
+    await client.query("BEGIN");
+    let ownsPending = false;
+    try {
+      const locked = await loadSubtaskRow(client, claimId, idempotencyKey, true);
+      if (!locked) {
+        await client.query(
           `INSERT INTO ork_claim_subtasks (
              claim_id, idempotency_key, assignee_b24_user_id, assignee_agent_code, assignee_user_id, assignee_label,
              title, description, deadline_at, attachment_ids, status
-           ) VALUES ($1::uuid, $2, $3, $4, $5::uuid, $6, $7, $8, $9, $10::jsonb, 'pending')
-           RETURNING id::text`,
+           ) VALUES ($1::uuid, $2, $3, $4, $5::uuid, $6, $7, $8, $9, $10::jsonb, 'pending')`,
           [
             claimId,
             idempotencyKey,
@@ -313,19 +358,26 @@ export async function createClaimSubtask(
             JSON.stringify(attachmentIdList),
           ],
         );
+        ownsPending = true;
+        finalRow = (await loadSubtaskRow(client, claimId, idempotencyKey, true))!;
+      } else if (locked.status === "pending") {
+        finalRow = await markStalePendingUnknown(client, claimId, locked, idempotencyKey);
         await client.query("COMMIT");
-        finalRow = (await loadSubtaskRow(client, claimId, idempotencyKey))!;
-        void ins;
-      } catch (error) {
-        await client.query("ROLLBACK");
-        finalRow = await loadSubtaskRow(client, claimId, idempotencyKey);
-        if (!finalRow) throw error;
+        return { status: 200, body: mapSubtaskToApi(finalRow) };
+      } else {
+        finalRow = locked;
+        await client.query("COMMIT");
+        const httpStatus = finalRow.status === "created" ? 201 : 200;
+        return { status: httpStatus, body: mapSubtaskToApi(finalRow) };
       }
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
     }
 
-    if (finalRow.status !== "pending") {
-      const httpStatus = finalRow.status === "created" ? 201 : 200;
-      return { status: httpStatus, body: mapSubtaskToApi(finalRow) };
+    if (!ownsPending || !finalRow || finalRow.status !== "pending") {
+      throw new OrkError(500, "INTERNAL", "Состояние подзадачи неожиданно.");
     }
 
     const fields: Record<string, unknown> = {
@@ -338,7 +390,12 @@ export async function createClaimSubtask(
     if (input.deadline) fields.DEADLINE = input.deadline;
     if (webdav.length) fields.UF_TASK_WEBDAV_FILES = webdav;
 
-    const b24 = await orkB24Call("tasks.task.add", { fields }, { maxAttempts: 1 });
+    let b24: Bitrix24TransportResult;
+    try {
+      b24 = await orkB24Call("tasks.task.add", { fields }, { maxAttempts: 1 });
+    } catch {
+      b24 = { ok: false, code: "NETWORK_ERROR", message: "transport exception", retryable: true };
+    }
 
     await client.query("BEGIN");
     try {
@@ -381,11 +438,11 @@ export async function createClaimSubtask(
         await client.query("COMMIT");
         finalRow = (await loadSubtaskRow(client, claimId, idempotencyKey)) ?? row;
       } else {
-        const unknown = b24.code === "TIMEOUT" || b24.code === "NETWORK_ERROR";
-        const status: ClaimSubtaskStatus = unknown ? "unknown" : "failed";
-        const message = unknown
-          ? "Ответ Битрикс24 не получен; повторите запрос с тем же Idempotency-Key для проверки состояния."
-          : b24.message || "Ошибка Битрикс24.";
+        const status = subtaskStatusFromB24Failure(b24.code);
+        const message =
+          status === "unknown"
+            ? subtaskUnknownOutcomeMessage(b24.code)
+            : b24.message || "Ошибка Битрикс24.";
         await client.query(
           `UPDATE ork_claim_subtasks
               SET status = $2, error_code = $3, error_message = $4, updated_at = NOW()

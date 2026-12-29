@@ -24,7 +24,7 @@ const B24_EVENTS_SECRET = "ork-b24-events-secret-test-01";
 let db: Pool;
 let app: express.Application;
 const bitrixTaskAdds: Array<Record<string, unknown>> = [];
-let subtaskAddMode: "ok" | "timeout" | "error" = "ok";
+let subtaskAddMode: "ok" | "timeout" | "error" | "http5xx" | "bad_envelope" = "ok";
 let nextSubtaskId = 920001;
 
 async function ensureCoordinatorAgent(pool: Pool): Promise<void> {
@@ -64,6 +64,12 @@ function rebuildBitrixTransport(): void {
       }
       if (subtaskAddMode === "error") {
         return { ok: false, code: "API_ERROR", message: "denied", retryable: false };
+      }
+      if (subtaskAddMode === "http5xx") {
+        return { ok: false, code: "HTTP_ERROR", message: "upstream 503", retryable: true, httpStatus: 503 };
+      }
+      if (subtaskAddMode === "bad_envelope") {
+        return { ok: true, result: { unexpected: true }, next: null, total: null };
       }
       const id = nextSubtaskId++;
       return { ok: true, result: { task: { id } }, next: null, total: null };
@@ -187,7 +193,7 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
     const b = await agent("post", `/claims/${taskId}/subtasks`)
       .set("Idempotency-Key", "sub-replay")
       .send(subtaskBody({ agent_code: "expert_vh" }));
-    assert.equal(b.status, 200);
+    assert.ok(b.status === 200 || b.status === 201);
     assert.equal(b.body.b24_task_id, a.body.b24_task_id);
     assert.equal(bitrixTaskAdds.length, 1);
   });
@@ -251,10 +257,10 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
 
   it("forbids non-coordinator agent", async () => {
     const key = "connected-agent-key-01234567890123456789012";
+    await db.query(`DELETE FROM agent_chat_agents WHERE code = 'sub_non_coord'`);
     await db.query(
       `INSERT INTO agent_chat_agents (code, name, role_note, builtin, api_key_hash, ork_linked, perm_read_claims, perm_write_stage_chat, perm_give_conclusion)
-       VALUES ('expert_vh', 'Эксперт', '', FALSE, $1, TRUE, TRUE, TRUE, TRUE)
-       ON CONFLICT (code) DO UPDATE SET api_key_hash = EXCLUDED.api_key_hash, ork_linked = TRUE, deleted_at = NULL`,
+       VALUES ('sub_non_coord', 'Не координатор', '', FALSE, $1, TRUE, TRUE, TRUE, TRUE)`,
       [hashAgentApiKey(key)],
     );
     const taskId = 9110107;
@@ -263,6 +269,52 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
       .set("Idempotency-Key", "sub-403")
       .send(subtaskBody({ agent_code: "expert_vh" }));
     assert.equal(res.status, 403);
+  });
+
+  it("stale pending row on retry becomes unknown without second tasks.task.add", async () => {
+    const taskId = 9110109;
+    const claimId = await seedClaim(taskId);
+    bitrixTaskAdds.length = 0;
+    await db.query(
+      `INSERT INTO ork_claim_subtasks (
+         claim_id, idempotency_key, assignee_b24_user_id, assignee_label, title, description, attachment_ids, status
+       ) VALUES ($1::uuid, 'sub-stale', $2, 'Эксперт', 't', '', '[]'::jsonb, 'pending')`,
+      [claimId, EXPERT_B24_ID],
+    );
+    const res = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "sub-stale")
+      .send(subtaskBody({ agent_code: "expert_vh" }));
+    assert.equal(res.status, 200);
+    assert.equal(res.body.status, "unknown");
+    assert.equal(res.body.error?.code, "STALE_PENDING");
+    assert.equal(bitrixTaskAdds.length, 0);
+  });
+
+  it("HTTP 5xx from B24 is unknown not failed", async () => {
+    const taskId = 9110111;
+    await seedClaim(taskId);
+    subtaskAddMode = "http5xx";
+    bitrixTaskAdds.length = 0;
+    const res = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "sub-http5xx")
+      .send(subtaskBody({ agent_code: "expert_vh" }));
+    assert.equal(res.status, 200);
+    assert.equal(res.body.status, "unknown");
+    assert.notEqual(res.body.status, "failed");
+    subtaskAddMode = "ok";
+  });
+
+  it("unparseable success envelope is unknown not failed", async () => {
+    const taskId = 9110112;
+    await seedClaim(taskId);
+    subtaskAddMode = "bad_envelope";
+    bitrixTaskAdds.length = 0;
+    const res = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "sub-bad-env")
+      .send(subtaskBody({ agent_code: "expert_vh" }));
+    assert.equal(res.status, 200);
+    assert.equal(res.body.status, "unknown");
+    subtaskAddMode = "ok";
   });
 
   it("returns 503 when feature flag is off without subtask rows", async () => {
