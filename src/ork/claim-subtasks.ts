@@ -38,9 +38,16 @@ export type ClaimSubtaskRow = {
 const SUBTASK_LOCK_NS = 0x6f726b5f737562; // "ork_sub"
 const SUBTASK_SEMANTIC_LOCK_NS = 0x6f726b5f73656d; // "ork_sem"
 
+/** Matches {@link SUBTASK_TITLE_DEDUP_SQL} in Postgres (incl. U+00A0 → space). */
 export function normalizeSubtaskTitleForDedup(title: string): string {
-  return title.trim().replace(/\s+/g, " ").toLocaleLowerCase("ru");
+  return title
+    .replace(/\u00A0/g, " ")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLocaleLowerCase("ru");
 }
+
+const SUBTASK_TITLE_DEDUP_SQL = `lower(trim(regexp_replace(regexp_replace(title, chr(160), ' ', 'g'), E'\\s+', ' ', 'g')))`;
 
 const DEFINITE_B24_FAILURE_CODES = new Set<Bitrix24TransportErrorCode>([
   "METHOD_NOT_ALLOWED",
@@ -103,7 +110,7 @@ async function findActiveSemanticDuplicate(
        FROM ork_claim_subtasks
       WHERE claim_id = $1::uuid
         AND assignee_b24_user_id = $2
-        AND lower(trim(regexp_replace(title, E'\\s+', ' ', 'g'))) = $3
+        AND ${SUBTASK_TITLE_DEDUP_SQL} = $3
         AND status IN ('pending', 'unknown', 'created')
       ORDER BY created_at, id
       LIMIT 1
@@ -384,22 +391,24 @@ export async function createClaimSubtask(
     await client.query("BEGIN");
     let ownsPending = false;
     try {
-      const semanticDup = await findActiveSemanticDuplicate(
-        client,
-        claimId,
-        assignee.b24UserId,
-        normalizedTitle,
-        true,
-      );
-      if (semanticDup && semanticDup.idempotency_key !== idempotencyKey) {
-        await client.query("COMMIT");
-        throw new OrkError(409, "DUPLICATE_SUBTASK", "Подзадача с тем же исполнителем и названием уже создаётся или создана.", {
-          subtask: mapSubtaskToApi(semanticDup),
-        });
-      }
-
       const locked = await loadSubtaskRow(client, claimId, idempotencyKey, true);
       if (!locked) {
+        const semanticDup = await findActiveSemanticDuplicate(
+          client,
+          claimId,
+          assignee.b24UserId,
+          normalizedTitle,
+          true,
+        );
+        if (semanticDup) {
+          await client.query("COMMIT");
+          throw new OrkError(
+            409,
+            "DUPLICATE_SUBTASK",
+            "Подзадача с тем же исполнителем и названием уже создаётся или создана.",
+            { subtask: mapSubtaskToApi(semanticDup) },
+          );
+        }
         await client.query(
           `INSERT INTO ork_claim_subtasks (
              claim_id, idempotency_key, assignee_b24_user_id, assignee_agent_code, assignee_user_id, assignee_label,

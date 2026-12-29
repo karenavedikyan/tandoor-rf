@@ -27,6 +27,8 @@ describe("ork claim subtasks unit", () => {
   it("normalizes subtask titles for dedup", () => {
     assert.equal(normalizeSubtaskTitleForDedup("  Подзадача   тест  "), "подзадача тест");
     assert.equal(normalizeSubtaskTitleForDedup("ABC"), "abc");
+    assert.equal(normalizeSubtaskTitleForDedup("a\u00A0b"), "a b");
+    assert.equal(normalizeSubtaskTitleForDedup("\u00A0Под\u00A0задача\u00A0"), "под задача");
   });
 
   it("STALE_PENDING message asks to check B24 without new idempotency key", () => {

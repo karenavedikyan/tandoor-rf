@@ -186,13 +186,14 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
   it("replays same Idempotency-Key without second B24 call", async () => {
     const taskId = 9110101;
     bitrixTaskAdds.length = 0;
+    const replayTitle = "Повтор idempotency replay";
     const a = await agent("post", `/claims/${taskId}/subtasks`)
       .set("Idempotency-Key", "sub-replay")
-      .send(subtaskBody({ agent_code: "expert_vh" }));
+      .send({ ...subtaskBody({ agent_code: "expert_vh" }), title: replayTitle });
     assert.equal(a.status, 201);
     const b = await agent("post", `/claims/${taskId}/subtasks`)
       .set("Idempotency-Key", "sub-replay")
-      .send(subtaskBody({ agent_code: "expert_vh" }));
+      .send({ ...subtaskBody({ agent_code: "expert_vh" }), title: replayTitle });
     assert.ok(b.status === 200 || b.status === 201);
     assert.equal(b.body.b24_task_id, a.body.b24_task_id);
     assert.equal(bitrixTaskAdds.length, 1);
@@ -373,6 +374,31 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
     assert.ok(list.body.items[0].status);
   });
 
+  it("replays own Idempotency-Key even when another row has same assignee and title", async () => {
+    const taskId = 9110300;
+    const claimId = await seedClaim(taskId);
+    const dedupTitle = "Своя запись при семантическом дубле";
+    bitrixTaskAdds.length = 0;
+    const body = { ...subtaskBody({ agent_code: "expert_vh" }), title: dedupTitle };
+    const first = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "my-own-key")
+      .send(body);
+    assert.equal(first.status, 201);
+    await db.query(
+      `INSERT INTO ork_claim_subtasks (
+         claim_id, idempotency_key, assignee_b24_user_id, assignee_label, title, description, attachment_ids, status
+       ) VALUES ($1::uuid, 'other-key', $2, 'Эксперт', $3, '', '[]'::jsonb, 'created')`,
+      [claimId, EXPERT_B24_ID, dedupTitle],
+    );
+    const second = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "my-own-key")
+      .send(body);
+    assert.ok(second.status === 200 || second.status === 201);
+    assert.equal(second.body.idempotency_key, "my-own-key");
+    assert.equal(second.body.id, first.body.id);
+    assert.equal(bitrixTaskAdds.length, 1);
+  });
+
   it("returns 409 DUPLICATE_SUBTASK for same assignee and title with another Idempotency-Key", async () => {
     const taskId = 9110301;
     await seedClaim(taskId);
@@ -386,6 +412,23 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
     assert.equal(second.status, 409);
     assert.equal(second.body.error?.code, "DUPLICATE_SUBTASK");
     assert.equal(second.body.subtask?.idempotency_key, "dup-a");
+    assert.equal(bitrixTaskAdds.length, 1);
+  });
+
+  it("treats titles with NBSP like ordinary spaces for dedup", async () => {
+    const taskId = 9110305;
+    await seedClaim(taskId);
+    bitrixTaskAdds.length = 0;
+    const plain = "Сводка\u00A0задачи";
+    const first = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "nbsp-a")
+      .send({ ...subtaskBody({ agent_code: "expert_vh" }), title: plain });
+    assert.equal(first.status, 201);
+    const second = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "nbsp-b")
+      .send({ ...subtaskBody({ agent_code: "expert_vh" }), title: "Сводка задачи" });
+    assert.equal(second.status, 409);
+    assert.equal(second.body.error?.code, "DUPLICATE_SUBTASK");
     assert.equal(bitrixTaskAdds.length, 1);
   });
 
@@ -427,7 +470,7 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
     await db.query(`DELETE FROM users WHERE id = $1::uuid`, [employeeId]);
     await db.query(
       `INSERT INTO users (id, email, password_hash, full_name, role, status, b24_user_id)
-       VALUES ($1::uuid, 'sub-b@test.local', 'x', 'Второй исполнитель', 'staff', 'active', 88166)`,
+       VALUES ($1::uuid, 'sub-b@test.local', 'x', 'Второй исполнитель', 'manager', 'active', 88166)`,
       [employeeId],
     );
     await db.query(
@@ -446,6 +489,39 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
       .send({ ...subtaskBody({ user_id: employeeId }), title });
     assert.equal(b.status, 201);
     assert.equal(bitrixTaskAdds.length, 2);
+  });
+
+  it("ONTASKADD without coordinator does not read parent tasks from B24", async () => {
+    const parentTask = 9110410;
+    const childTask = 9110411;
+    await seedClaim(parentTask);
+    let taskGetCalls = 0;
+    setOrkB24TransportForTests(async (method: Bitrix24AllowedMethod, body: Record<string, unknown>) => {
+      if (method === "tasks.task.get") {
+        taskGetCalls++;
+        const taskId = Number((body as { taskId?: number }).taskId);
+        return {
+          ok: true,
+          result: {
+            task: {
+              ID: String(taskId),
+              PARENT_ID: taskId === childTask ? String(parentTask) : "0",
+              TITLE: "без координатора",
+              RESPONSIBLE_ID: "88199",
+              CREATED_DATE: "2026-12-10T12:00:00+03:00",
+            },
+          },
+          next: null,
+          total: null,
+        };
+      }
+      return { ok: false, code: "API_ERROR", message: "unexpected", retryable: false };
+    });
+    await processB24TaskAdded(db, childTask);
+    assert.equal(taskGetCalls, 1, "должно быть одно чтение только самой задачи");
+    const claim = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id = $1`, [childTask]);
+    assert.equal(claim.rows.length, 0);
+    rebuildBitrixTransport();
   });
 
   it("deep task under subtask chain does not create claim; unrelated task still does", async () => {
@@ -505,7 +581,7 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
     await db.query(`DELETE FROM users WHERE id = $1::uuid`, [userId]);
     await db.query(
       `INSERT INTO users (id, email, password_hash, full_name, role, status, b24_user_id)
-       VALUES ($1::uuid, 'sub-a@test.local', 'x', 'Сотрудник подзадач', 'staff', 'active', 88155)`,
+       VALUES ($1::uuid, 'sub-a@test.local', 'x', 'Сотрудник подзадач', 'manager', 'active', 88155)`,
       [userId],
     );
     await db.query(
