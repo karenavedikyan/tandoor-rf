@@ -335,9 +335,12 @@ describe("ORK block1 intake chat integration", { concurrency: false }, () => {
     const taskId = 881001;
     const task: FetchedB24Task = {
       taskId,
+      parentId: null,
       title: "Задача координатора",
       description: "d",
       responsibleId: 88001,
+      accompliceIds: [],
+      auditorIds: [],
       createdAt: "2026-12-10T12:00:00+03:00",
       b24Url: null,
       createdById: 1,

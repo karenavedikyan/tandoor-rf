@@ -684,6 +684,65 @@ export function parseAgentBlockConclusionInput(body: unknown, agentCode: string)
   return { ...row, ...(status !== undefined ? { status } : {}), ...(kind !== undefined ? { kind } : {}) };
 }
 
+export type ParsedClaimSubtaskAssignee =
+  | { kind: "agent"; agent_code: string }
+  | { kind: "user"; user_id: string };
+
+export type ParsedClaimSubtaskInput = {
+  assignee: ParsedClaimSubtaskAssignee;
+  title: string;
+  description: string;
+  deadline: string | null;
+  attachment_ids: string[];
+};
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function parseSubtaskAssignee(v: unknown): ParsedClaimSubtaskAssignee {
+  if (!isObj(v)) throw new OrkValidationError("assignee: ожидается объект с agent_code или user_id.");
+  if ("b24_user_id" in v && v.b24_user_id !== undefined && v.b24_user_id !== null) {
+    throw new OrkValidationError("Произвольный ID Битрикс24 в assignee не принимается.");
+  }
+  const agentCode = typeof v.agent_code === "string" ? v.agent_code.trim() : "";
+  const userId = typeof v.user_id === "string" ? v.user_id.trim() : "";
+  if (agentCode && userId) {
+    throw new OrkValidationError("assignee: укажите только agent_code или user_id.");
+  }
+  if (agentCode) {
+    if (!/^[a-z][a-z0-9_]{1,31}$/.test(agentCode)) {
+      throw new OrkValidationError("assignee.agent_code: латиница, a-z0-9_.");
+    }
+    return { kind: "agent", agent_code: agentCode };
+  }
+  if (userId) {
+    if (!UUID_RE.test(userId)) throw new OrkValidationError("assignee.user_id: ожидается UUID.");
+    return { kind: "user", user_id: userId };
+  }
+  throw new OrkValidationError("assignee: укажите agent_code или user_id сотрудника ЛК.");
+}
+
+export function parseClaimSubtaskInput(body: unknown): ParsedClaimSubtaskInput {
+  if (!isObj(body)) throw new OrkValidationError("Ожидается JSON-объект.");
+  const assignee = parseSubtaskAssignee(body.assignee);
+  const title = str(body.title, "title", 500, { required: true });
+  const description = str(body.description, "description", 20000);
+  const deadline = dateTime(body.deadline, "deadline");
+  const rawAtt = body.attachment_ids;
+  const attachment_ids: string[] = [];
+  if (rawAtt !== undefined && rawAtt !== null) {
+    if (!Array.isArray(rawAtt)) throw new OrkValidationError("attachment_ids: ожидается массив UUID.");
+    for (let i = 0; i < rawAtt.length; i += 1) {
+      const id = String(rawAtt[i] ?? "").trim();
+      if (!UUID_RE.test(id)) throw new OrkValidationError(`attachment_ids[${i}]: ожидается UUID.`);
+      attachment_ids.push(id);
+    }
+  }
+  if (attachment_ids.length > 50) {
+    throw new OrkValidationError("attachment_ids: не больше 50 вложений.");
+  }
+  return { assignee, title, description, deadline, attachment_ids };
+}
+
 export function parseAgentQuestionAnswerText(
   kind: "decision" | "client_text",
   ownText: string,

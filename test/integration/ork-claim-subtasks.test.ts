@@ -1,0 +1,323 @@
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import request from "supertest";
+import { Pool } from "pg";
+import type express from "express";
+import type { Bitrix24AllowedMethod, Bitrix24TransportResult } from "../../src/bitrix24/types";
+import { loadBitrix24Config } from "../../src/bitrix24/config";
+import { OperationDeadline } from "../../src/bitrix24/deadline";
+import { callBitrix24Method } from "../../src/bitrix24/transport";
+import { hashAgentApiKey } from "../../src/agent-chat/keys";
+import { resetPoolForTests } from "../../src/db/pool";
+import { setOrkB24ReadPinnedRequestForTests, setOrkB24TransportForTests } from "../../src/ork/b24-events/b24-read";
+import { processB24TaskAdded } from "../../src/ork/b24-events/process";
+import { getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
+import { createBitrixMockPinnedRequest, createSafePortalResolver, sampleWebhookConfig } from "../helpers/bitrix24-mock-fetch";
+
+const ORIGIN = "http://127.0.0.1:3000";
+const PASSWORD = "StrongPass123!";
+const AGENT_KEY = "test-agent-key-0123456789abcdef-XYZ";
+const COORD_B24_ID = 88100;
+const EXPERT_B24_ID = 88102;
+const B24_EVENTS_SECRET = "ork-b24-events-secret-test-01";
+
+let db: Pool;
+let app: express.Application;
+const bitrixTaskAdds: Array<Record<string, unknown>> = [];
+let subtaskAddMode: "ok" | "timeout" | "error" = "ok";
+let nextSubtaskId = 920001;
+
+async function ensureCoordinatorAgent(pool: Pool): Promise<void> {
+  await pool.query(
+    `INSERT INTO ork_agents (code, section, title, responsibility, sort_order, active, b24_user_id, b24_user_name)
+     VALUES ('coordinator', 'ork', 'Координатор', 'Вести претензию', 1, TRUE, $1, 'Координатор'),
+            ('expert_vh', 'ork', 'Эксперт ВХ', 'зона', 2, TRUE, $2, 'Эксперт')
+     ON CONFLICT (code) DO UPDATE SET b24_user_id = EXCLUDED.b24_user_id, active = TRUE`,
+    [COORD_B24_ID, EXPERT_B24_ID],
+  );
+}
+
+function rebuildBitrixTransport(): void {
+  const config = sampleWebhookConfig();
+  const handlers: Record<string, unknown> = {
+    "tasks.task.get": (body: { taskId: number }) => ({
+      body: {
+        result: {
+          task: {
+            ID: String(body.taskId),
+            PARENT_ID: body.taskId === nextSubtaskId - 1 ? String(body.taskId - 1) : "0",
+            TITLE: "тест",
+            RESPONSIBLE_ID: String(COORD_B24_ID),
+            CREATED_DATE: "2026-12-10T12:00:00+03:00",
+          },
+        },
+      },
+    }),
+  };
+  const mock = createBitrixMockPinnedRequest(handlers as never);
+  setOrkB24ReadPinnedRequestForTests(mock.pinnedRequest);
+  setOrkB24TransportForTests(async (method: Bitrix24AllowedMethod, body: Record<string, unknown>) => {
+    if (method === "tasks.task.add") {
+      bitrixTaskAdds.push(body);
+      if (subtaskAddMode === "timeout") {
+        return { ok: false, code: "TIMEOUT", message: "timeout", retryable: true };
+      }
+      if (subtaskAddMode === "error") {
+        return { ok: false, code: "API_ERROR", message: "denied", retryable: false };
+      }
+      const id = nextSubtaskId++;
+      return { ok: true, result: { task: { id } }, next: null, total: null };
+    }
+    const loaded = loadBitrix24Config();
+    if (!loaded.ok) return { ok: false, code: "API_ERROR", message: loaded.message, retryable: false };
+    return callBitrix24Method(loaded.config, method, body, {
+      pinnedRequest: mock.pinnedRequest,
+      operation: {
+        deadline: OperationDeadline.fromDuration(loaded.config.requestTimeoutMs),
+        resolvePortalAddresses: createSafePortalResolver(),
+      },
+    });
+  });
+}
+
+function agent(method: "put" | "post" | "get", path: string, key = AGENT_KEY) {
+  return request(app)[method](`/api/ork/v1${path}`)
+    .set("Content-Type", "application/json")
+    .set("Authorization", `Bearer ${key}`);
+}
+
+function claimBody(taskId: number) {
+  return {
+    b24_task_id: taskId,
+    claim_no: String(taskId).slice(-4),
+    client: { name: `Клиент ${taskId}` },
+    manager: { name: "Менеджер", b24_id: 88101 },
+    fields: { product: "Дверь" },
+    category: "VH",
+    stage: "P4",
+    test_mode: false,
+  };
+}
+
+async function seedClaim(taskId: number): Promise<string> {
+  const put = await agent("put", `/claims/${taskId}`).send(claimBody(taskId));
+  assert.ok(put.status === 200 || put.status === 201);
+  return put.body.claim_id as string;
+}
+
+async function seedAttachment(claimId: string, b24FileId: number | null): Promise<string> {
+  const r = await db.query<{ id: string }>(
+    `INSERT INTO ork_claim_attachments (claim_id, source, b24_file_id, name, mime_type, byte_size, kind)
+     VALUES ($1::uuid, 'b24_task', $2, 'f.pdf', 'application/pdf', 10, 'doc')
+     RETURNING id::text`,
+    [claimId, b24FileId],
+  );
+  return r.rows[0]!.id;
+}
+
+function subtaskBody(assignee: Record<string, unknown>, attachmentIds: string[] = []) {
+  return {
+    assignee,
+    title: "Подзадача тест",
+    description: "Описание подзадачи",
+    deadline: "2027-01-15T12:00:00+03:00",
+    attachment_ids: attachmentIds,
+  };
+}
+
+describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
+  before(async () => {
+    const url = getIntegrationDatabaseUrl();
+    db = new Pool({ connectionString: url, max: 4 });
+    await prepareDatabase(url);
+    setIntegrationEnv(url, ORIGIN);
+    process.env.ORK_ENABLED = "true";
+    process.env.ORK_AGENT_API_KEY = AGENT_KEY;
+    process.env.ORK_B24_SUBTASKS_ENABLED = "true";
+    process.env.BITRIX24_ENABLED = "true";
+    process.env.BITRIX24_WEBHOOK_URL = sampleWebhookConfig().webhookBaseUrl;
+    process.env.BITRIX24_PORTAL_PUBLIC_URL = "https://example.bitrix24.ru";
+    resetPoolForTests();
+    await db.query(`UPDATE ork_settings SET global_test_mode = FALSE, executor = 'agents' WHERE id = 1`);
+    await ensureCoordinatorAgent(db);
+    rebuildBitrixTransport();
+    const { createApp } = await import("../../src/server");
+    app = createApp();
+  });
+
+  after(async () => {
+    setOrkB24TransportForTests(undefined);
+    setOrkB24ReadPinnedRequestForTests(undefined);
+    resetPoolForTests();
+    await db.end();
+  });
+
+  it("creates subtask in B24 with disk file ids on UF_TASK_WEBDAV_FILES", async () => {
+    bitrixTaskAdds.length = 0;
+    subtaskAddMode = "ok";
+    const taskId = 9110101;
+    const claimId = await seedClaim(taskId);
+    const attId = await seedAttachment(claimId, 70001);
+    const res = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "sub-1")
+      .send(subtaskBody({ agent_code: "expert_vh" }, [attId]));
+    assert.equal(res.status, 201);
+    assert.equal(res.body.status, "created");
+    assert.ok(res.body.b24_task_id);
+    assert.equal(bitrixTaskAdds.length, 1);
+    const fields = (bitrixTaskAdds[0]!.fields ?? {}) as Record<string, unknown>;
+    assert.deepEqual(fields.UF_TASK_WEBDAV_FILES, ["n70001"]);
+    assert.equal(fields.PARENT_ID, taskId);
+    assert.equal(fields.RESPONSIBLE_ID, EXPERT_B24_ID);
+    assert.equal(fields.CREATED_BY, COORD_B24_ID);
+    const ev = await db.query<{ kind: string }>(
+      `SELECT kind FROM ork_claim_events WHERE claim_id = $1::uuid AND kind = 'b24_subtask_created'`,
+      [claimId],
+    );
+    assert.equal(ev.rows.length, 1);
+  });
+
+  it("replays same Idempotency-Key without second B24 call", async () => {
+    const taskId = 9110101;
+    bitrixTaskAdds.length = 0;
+    const a = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "sub-replay")
+      .send(subtaskBody({ agent_code: "expert_vh" }));
+    assert.equal(a.status, 201);
+    const b = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "sub-replay")
+      .send(subtaskBody({ agent_code: "expert_vh" }));
+    assert.equal(b.status, 200);
+    assert.equal(b.body.b24_task_id, a.body.b24_task_id);
+    assert.equal(bitrixTaskAdds.length, 1);
+  });
+
+  it("concurrent same key yields one B24 task.add", async () => {
+    const taskId = 9110102;
+    await seedClaim(taskId);
+    bitrixTaskAdds.length = 0;
+    const body = subtaskBody({ agent_code: "expert_vh" });
+    const [a, b] = await Promise.all([
+      agent("post", `/claims/${taskId}/subtasks`).set("Idempotency-Key", "sub-conc").send(body),
+      agent("post", `/claims/${taskId}/subtasks`).set("Idempotency-Key", "sub-conc").send(body),
+    ]);
+    assert.ok(a.status === 201 || a.status === 200);
+    assert.ok(b.status === 201 || b.status === 200);
+    assert.equal(a.body.b24_task_id, b.body.b24_task_id);
+    assert.equal(bitrixTaskAdds.length, 1);
+  });
+
+  it("timeout leaves unknown and repeat does not call B24 again", async () => {
+    const taskId = 9110103;
+    await seedClaim(taskId);
+    subtaskAddMode = "timeout";
+    bitrixTaskAdds.length = 0;
+    const first = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "sub-timeout")
+      .send(subtaskBody({ agent_code: "expert_vh" }));
+    assert.equal(first.status, 200);
+    assert.equal(first.body.status, "unknown");
+    assert.equal(bitrixTaskAdds.length, 1);
+    const second = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "sub-timeout")
+      .send(subtaskBody({ agent_code: "expert_vh" }));
+    assert.equal(second.body.status, "unknown");
+    assert.equal(bitrixTaskAdds.length, 1);
+    subtaskAddMode = "ok";
+  });
+
+  it("rejects foreign attachment", async () => {
+    const taskId = 9110104;
+    const otherId = 9110105;
+    await seedClaim(taskId);
+    const claimB = await seedClaim(otherId);
+    const foreign = await seedAttachment(claimB, 70002);
+    const res = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "sub-foreign")
+      .send(subtaskBody({ agent_code: "expert_vh" }, [foreign]));
+    assert.equal(res.status, 422);
+  });
+
+  it("rejects assignee without B24 binding", async () => {
+    const taskId = 9110106;
+    await seedClaim(taskId);
+    await db.query(`UPDATE ork_agents SET b24_user_id = NULL WHERE code = 'expert_vh'`);
+    const res = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "sub-unlinked")
+      .send(subtaskBody({ agent_code: "expert_vh" }));
+    assert.equal(res.status, 422);
+    await ensureCoordinatorAgent(db);
+  });
+
+  it("forbids non-coordinator agent", async () => {
+    const key = "connected-agent-key-01234567890123456789012";
+    await db.query(
+      `INSERT INTO agent_chat_agents (code, name, role_note, builtin, api_key_hash, ork_linked, perm_read_claims, perm_write_stage_chat, perm_give_conclusion)
+       VALUES ('expert_vh', 'Эксперт', '', FALSE, $1, TRUE, TRUE, TRUE, TRUE)
+       ON CONFLICT (code) DO UPDATE SET api_key_hash = EXCLUDED.api_key_hash, ork_linked = TRUE, deleted_at = NULL`,
+      [hashAgentApiKey(key)],
+    );
+    const taskId = 9110107;
+    await seedClaim(taskId);
+    const res = await agent("post", `/claims/${taskId}/subtasks`, key)
+      .set("Idempotency-Key", "sub-403")
+      .send(subtaskBody({ agent_code: "expert_vh" }));
+    assert.equal(res.status, 403);
+  });
+
+  it("returns 503 when feature flag is off without subtask rows", async () => {
+    const prev = process.env.ORK_B24_SUBTASKS_ENABLED;
+    process.env.ORK_B24_SUBTASKS_ENABLED = "false";
+    const taskId = 9110108;
+    await seedClaim(taskId);
+    const before = await db.query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM ork_claim_subtasks`);
+    const res = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "sub-off")
+      .send(subtaskBody({ agent_code: "expert_vh" }));
+    assert.equal(res.status, 503);
+    const after = await db.query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM ork_claim_subtasks`);
+    assert.equal(before.rows[0]!.n, after.rows[0]!.n);
+    process.env.ORK_B24_SUBTASKS_ENABLED = prev ?? "true";
+  });
+
+  it("ONTASKADD for child of claim task does not create claim", async () => {
+    const parentTask = 9110200;
+    const childTask = 9110201;
+    await seedClaim(parentTask);
+    setOrkB24TransportForTests(async (method: Bitrix24AllowedMethod, body: Record<string, unknown>) => {
+      if (method === "tasks.task.get") {
+        const taskId = Number((body as { taskId?: number }).taskId);
+        return {
+          ok: true,
+          result: {
+            task: {
+              ID: String(taskId),
+              PARENT_ID: taskId === childTask ? String(parentTask) : "0",
+              TITLE: "дочерняя",
+              RESPONSIBLE_ID: String(COORD_B24_ID),
+              CREATED_DATE: "2026-12-10T12:00:00+03:00",
+            },
+          },
+          next: null,
+          total: null,
+        };
+      }
+      if (method === "tasks.task.add") {
+        return { ok: true, result: { task: { id: 1 } }, next: null, total: null };
+      }
+      return { ok: false, code: "API_ERROR", message: "unexpected", retryable: false };
+    });
+    await processB24TaskAdded(db, childTask);
+    const claim = await db.query(`SELECT 1 FROM ork_claims WHERE b24_task_id = $1`, [childTask]);
+    assert.equal(claim.rows.length, 0);
+    rebuildBitrixTransport();
+  });
+
+  it("lists subtasks with state", async () => {
+    const taskId = 9110101;
+    const list = await agent("get", `/claims/${taskId}/subtasks`);
+    assert.equal(list.status, 200);
+    assert.ok(list.body.items.length >= 1);
+    assert.ok(list.body.items[0].status);
+  });
+});

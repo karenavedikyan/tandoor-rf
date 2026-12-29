@@ -55,6 +55,7 @@ OAuth — **архитектурно отделён**, не реализован
 |-------|--------------|-------------------|
 | `user.get` | [user.get](https://apidocs.bitrix24.com/api-reference/user/user-get.html) | проверка существования выбранного Bitrix user ID |
 | `tasks.task.list` | [tasks.task.list](https://apidocs.bitrix24.com/api-reference/tasks/tasks-task-list.html) | чтение задач **явно выбранного** `RESPONSIBLE_ID` |
+| `tasks.task.add` | [tasks.task.add](https://apidocs.bitrix24.com/api-reference/tasks/tasks-task-add.html) | создание подзадачи под задачей рекламации (только `ORK_B24_SUBTASKS_ENABLED`, координатор) |
 
 Произвольный URL/метод **запрещён**. Redirect **не следуются**. TLS-проверка **не отключается**.
 
