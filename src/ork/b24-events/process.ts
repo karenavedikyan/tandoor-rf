@@ -13,6 +13,7 @@ import { computeClaimIntake } from "../claim-intake";
 import { loadClaimIntakeSource } from "../claim-intake-load";
 import { insertB24ClaimAttachments, backfillTaskAttachmentsIfNeeded } from "../claim-attachments";
 import { notifyB24ReadFailure } from "./b24-read";
+import { isClaimB24SubtaskIntakeBlocked } from "./claim-subtask-intake";
 
 export async function tryClaimInboundDedup(pool: Pool, parsed: ParsedB24Webhook): Promise<boolean> {
   const key = buildDedupKey(parsed);
@@ -67,6 +68,8 @@ export async function processB24TaskAdded(pool: Pool, taskId: number): Promise<v
   const task = await fetchB24Task(pool, taskId, null, { intakeCoordinatorId: coordId });
   if (!task) return;
 
+  if (await isClaimB24SubtaskIntakeBlocked(pool, taskId, task.parentId)) return;
+
   if (!isCoordinatorInTask(task, coordId)) return;
 
   const dedupParsed: ParsedB24Webhook = {
@@ -99,6 +102,8 @@ export async function processB24TaskUpdated(pool: Pool, taskId: number): Promise
     intakeCoordinatorId: coordId,
   });
   if (!task) return;
+
+  if (await isClaimB24SubtaskIntakeBlocked(pool, taskId, task.parentId)) return;
 
   if (!isCoordinatorInTask(task, coordId)) return;
 

@@ -6,6 +6,7 @@ export type OrkConfig = {
   agentWebhookUrl: string | null;
   agentWebhookToken: string | null;
   messengerDeliveryEnabled: boolean;
+  b24SubtasksEnabled: boolean;
   publicOrigin: string;
   webhookWorkerEnabled: boolean;
   reminderWorkerEnabled: boolean;
@@ -44,6 +45,7 @@ export function loadOrkConfig(env: NodeJS.ProcessEnv = process.env): OrkConfig {
     agentWebhookUrl: httpsUrl(env.AGENT_WEBHOOK_URL, env),
     agentWebhookToken: secret(env.AGENT_WEBHOOK_TOKEN, 8),
     messengerDeliveryEnabled: flag(env.ORK_MESSENGER_DELIVERY_ENABLED ?? env.ORK_MAX_DELIVERY_ENABLED),
+    b24SubtasksEnabled: flag(env.ORK_B24_SUBTASKS_ENABLED),
     publicOrigin: (env.ORK_PUBLIC_ORIGIN?.trim() || env.APP_ORIGIN?.trim() || "https://lk.tandoor.ru").replace(/\/$/, ""),
     webhookWorkerEnabled: flag(env.ORK_AGENT_WEBHOOK_WORKER_ENABLED, true),
     reminderWorkerEnabled: flag(env.ORK_APPROVAL_REMINDER_WORKER_ENABLED, true),

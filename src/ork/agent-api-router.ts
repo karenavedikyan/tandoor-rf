@@ -60,6 +60,7 @@ import {
 import { listOrkAgentsForAgentApi } from "./agent-api-agents-list";
 import { upsertConnectedAgentClaimBlock } from "./agent-claim-block";
 import { OrkError as OrkHttpError } from "./errors";
+import { createClaimSubtask, listClaimSubtasksForApi, mapSubtaskToApi } from "./claim-subtasks";
 
 type Handler = (pool: Pool, req: Request, auth: OrkApiAuth) => Promise<{ status: number; body: unknown }>;
 
@@ -410,6 +411,37 @@ export function createOrkAgentApiRouter(): express.Router {
   router.get("/approval-rules", run("approval_rules.list", async (pool, _req, auth) => {
     guardOrkAgentRoute("approval_rules.list", auth);
     return { status: 200, body: { items: await listApprovalRulesForAgent(pool) } };
+  }));
+
+  router.get("/claims/:taskId/subtasks", run("claims.subtasks.list", async (pool, req, auth) => {
+    guardOrkAgentRoute("claims.subtasks.list", auth);
+    const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
+    if (!taskId) throw new OrkValidationError("Поле b24_task_id обязательно.");
+    const row = await pool.query<{ id: string; archived_at: Date | null; deleted_at: Date | null }>(
+      `SELECT id::text, archived_at, deleted_at FROM ork_claims WHERE b24_task_id = $1`,
+      [taskId],
+    );
+    if (claimMissingForAuth(auth, row.rows[0], false)) {
+      throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    }
+    const items = await listClaimSubtasksForApi(pool, row.rows[0]!.id);
+    return { status: 200, body: { items: items.map((s) => mapSubtaskToApi(s)) } };
+  }));
+
+  router.post("/claims/:taskId/subtasks", run("claims.subtasks.create", async (pool, req, auth) => {
+    guardOrkAgentRoute("claims.subtasks.create", auth);
+    const keyHeader = req.header("idempotency-key")?.trim() ?? "";
+    if (!keyHeader) throw new OrkValidationError("Заголовок Idempotency-Key обязателен.");
+    const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
+    if (!taskId) throw new OrkValidationError("Поле b24_task_id обязательно.");
+    const claimRow = await pool.query<{ id: string; archived_at: Date | null; deleted_at: Date | null }>(
+      `SELECT id::text, archived_at, deleted_at FROM ork_claims WHERE b24_task_id = $1`,
+      [taskId],
+    );
+    if (claimMissingForAuth(auth, claimRow.rows[0], false)) {
+      throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    }
+    return createClaimSubtask(pool, taskId, keyHeader, req.body);
   }));
 
   router.get("/claims/:taskId/attachments", run("claims.attachments.list", async (pool, req, auth) => {

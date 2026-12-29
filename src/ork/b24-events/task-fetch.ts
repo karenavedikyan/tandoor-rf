@@ -21,6 +21,7 @@ export type FetchB24TaskFailureMode = "notify" | "audit_only";
 
 export type FetchedB24Task = {
   taskId: number;
+  parentId: number | null;
   title: string;
   responsibleId: number | null;
   accompliceIds: number[];
@@ -40,6 +41,13 @@ function taskRecord(result: unknown): Record<string, unknown> | null {
   const task = top.task ?? top.TASK ?? top;
   if (!task || typeof task !== "object") return null;
   return task as Record<string, unknown>;
+}
+
+function parseParentTaskId(record: Record<string, unknown>): number | null {
+  const raw = readField(record, ["parentId", "PARENT_ID", "parent_id"]);
+  if (raw === null || raw === undefined || raw === "") return null;
+  const n = Number(String(raw).trim());
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
 function parseResponsible(record: Record<string, unknown>): number | null {
@@ -70,6 +78,7 @@ function descriptionFromRecord(record: Record<string, unknown>): string {
 function buildTaskFromRecord(taskId: number, record: Record<string, unknown>): FetchedB24Task {
   const titleRaw = readField(record, ["title", "TITLE"]);
   const title = typeof titleRaw === "string" ? titleRaw.trim() : String(titleRaw ?? "").trim();
+  const parentId = parseParentTaskId(record);
   const responsibleId = parseResponsible(record);
   const createdRaw = readField(record, ["createdDate", "CREATED_DATE"]);
   const createdAt = typeof createdRaw === "string" ? createdRaw : null;
@@ -81,6 +90,7 @@ function buildTaskFromRecord(taskId: number, record: Record<string, unknown>): F
       : null;
   return {
     taskId,
+    parentId,
     title,
     responsibleId,
     accompliceIds: parseUserIdList(record, ["accomplices", "ACCOMPLICES"]),
@@ -167,7 +177,19 @@ export async function fetchB24Task(
 
   const res = await b24Call("tasks.task.get", {
     taskId,
-    select: ["ID", "TITLE", "RESPONSIBLE_ID", "ACCOMPLICES", "AUDITORS", "CREATED_DATE", "DESCRIPTION", "CREATED_BY", "UF_CRM_TASK", "UF_TASK_WEBDAV_FILES"],
+    select: [
+      "ID",
+      "PARENT_ID",
+      "TITLE",
+      "RESPONSIBLE_ID",
+      "ACCOMPLICES",
+      "AUDITORS",
+      "CREATED_DATE",
+      "DESCRIPTION",
+      "CREATED_BY",
+      "UF_CRM_TASK",
+      "UF_TASK_WEBDAV_FILES",
+    ],
   });
   if (!res.ok) {
     await reportTaskGetFailure(db, taskId, claimId, res.code, failureMode);

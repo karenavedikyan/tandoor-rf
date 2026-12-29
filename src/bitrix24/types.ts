@@ -12,6 +12,7 @@ export const BITRIX24_ALLOWED_METHODS = [
   "im.dialog.messages.get",
   "disk.attachedObject.get",
   "disk.file.get",
+  "tasks.task.add",
 ] as const;
 
 export type Bitrix24AllowedMethod = (typeof BITRIX24_ALLOWED_METHODS)[number];
