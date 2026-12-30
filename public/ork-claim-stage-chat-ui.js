@@ -463,7 +463,9 @@
           '<div class="ork-sc-msg__text' +
           (clamp ? " ork-sc-msg__text--clamp" : "") +
           '">' +
-          esc(it.text) +
+          (global.OrkTextLinks && global.OrkTextLinks.linkifyDisplayText
+            ? global.OrkTextLinks.linkifyDisplayText(it.text, esc)
+            : esc(it.text)) +
           "</div>" +
           toggleBtn +
           "</div></div></li>"

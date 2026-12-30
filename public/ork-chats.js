@@ -9,6 +9,11 @@
   if (!api || !shell || !rootEl || !logic) return;
 
   var esc = shell.escapeHtml;
+  function escLink(v) {
+    var tl = window.OrkTextLinks;
+    if (tl && typeof tl.linkifyDisplayText === "function") return tl.linkifyDisplayText(v, esc);
+    return esc(v);
+  }
   var ORIGIN = window.location.origin;
   var pollTimer = null;
   var copyFeedbackClearTimer = null;
@@ -1041,7 +1046,7 @@
       '</span><div class="oc-stack"><div class="oc-b"><span class="oc-from">' +
       esc(title) +
       '</span><span class="oc-work-tag">работа агента</span><div class="oc-text">' +
-      esc(row.text) +
+      escLink(row.text) +
       '</div></div><div class="oc-foot"><span class="oc-time">' +
       esc(formatTime(row.created_at)) +
       "</span>" +
@@ -1060,7 +1065,7 @@
       '">' +
       head +
       '<span class="oc-sys-text">' +
-      esc(row.text) +
+      escLink(row.text) +
       '</span><span class="oc-sys-time">' +
       esc(formatTime(row.created_at)) +
       "</span></div>"
@@ -1072,7 +1077,7 @@
       '<div class="oc-sys oc-sys-group" data-testid="oc-group-system" data-msg-id="' +
       esc(String(m.id)) +
       '"><span class="oc-sys-text">' +
-      esc(m.text) +
+      escLink(m.text) +
       '</span><span class="oc-sys-time">' +
       esc(formatTime(m.created_at)) +
       "</span></div>"
@@ -1104,7 +1109,7 @@
       '<div class="oc-stack"><div class="oc-b">' +
       who +
       '<div class="oc-text">' +
-      esc(m.text) +
+      escLink(m.text) +
       '</div></div><div class="oc-foot"><span class="oc-time">' +
       esc(formatTime(m.created_at)) +
       "</span>" +
@@ -2567,6 +2572,13 @@
       navHtml() +
       chatSectionHtml() +
       '</div><div id="oc-overlay-host"></div>';
+    if (!rootEl.dataset.orkTextLinkBound) {
+      rootEl.dataset.orkTextLinkBound = "1";
+      rootEl.addEventListener("click", function (ev) {
+        var a = ev.target && ev.target.closest && ev.target.closest("a.ork-text-link");
+        if (a) ev.stopPropagation();
+      });
+    }
     st.footMode = footModeNow();
     st.renderedFootClaimId = st.claimId;
     st.renderedRouteKey = logic.chatRouteKey(st.route);

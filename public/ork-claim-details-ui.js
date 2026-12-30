@@ -39,9 +39,11 @@
     return full.replace(/^Согласования · /, "") || "пока не было";
   }
 
-  function documentsDetailSubtitle(mediaCount) {
+  function documentsDetailSubtitle(mediaCount, b24FilesInTask) {
     var n = mediaCount || 0;
-    return n ? "файлов: " + n : "пока не было";
+    if (n) return "файлов: " + n;
+    if (b24FilesInTask) return "файлы в задаче Битрикс24";
+    return "пока не было";
   }
 
   function draftsDetailSubtitle(drafts) {
@@ -67,6 +69,7 @@
     if (!sui) return [];
     var hasDrafts = (input.enriched_drafts || []).length > 0;
     var agentWork = input.hasAgentWork;
+    var b24FilesInTask = Boolean(input.b24FilesInTask);
     var sections = sui.defaultSections({
       intake: input.intake,
       chat: input.chat,
@@ -98,7 +101,7 @@
         rows.push({
           id: "documents",
           title: "Документы",
-          subtitle: documentsDetailSubtitle(input.mediaCount),
+          subtitle: documentsDetailSubtitle(input.mediaCount, b24FilesInTask),
           attention: attention,
         });
         return;

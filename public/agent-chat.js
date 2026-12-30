@@ -8,7 +8,17 @@
   var accessEl = document.getElementById("ac-access");
   if (!api || !shell || !rootEl || !logic) return;
 
+  rootEl.addEventListener("click", function (ev) {
+    var a = ev.target && ev.target.closest && ev.target.closest("a.ork-text-link");
+    if (a) ev.stopPropagation();
+  });
+
   var esc = shell.escapeHtml;
+  function escLink(v) {
+    var tl = window.OrkTextLinks;
+    if (tl && typeof tl.linkifyDisplayText === "function") return tl.linkifyDisplayText(v, esc);
+    return esc(v);
+  }
   var ORIGIN = window.location.origin;
   var pollTimer = null;
   var scrollLogToBottomNext = false;
@@ -195,7 +205,7 @@
       from +
       '<div class="ac-text">' +
       grp +
-      esc(m.text) +
+      escLink(m.text) +
       "</div></div>" +
       '<div class="ac-foot"><span class="ac-time">' +
       esc(formatTime(m.created_at)) +
