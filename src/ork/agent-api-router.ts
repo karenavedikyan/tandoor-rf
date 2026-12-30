@@ -60,6 +60,7 @@ import {
 import { listOrkAgentsForAgentApi } from "./agent-api-agents-list";
 import { upsertConnectedAgentClaimBlock } from "./agent-claim-block";
 import { OrkError as OrkHttpError } from "./errors";
+import { createClaimB24Message } from "./claim-b24-messages";
 import { createClaimSubtask, listClaimSubtasksForApi, mapSubtaskToApi } from "./claim-subtasks";
 import { listClaimSubtaskAssigneesForAgentApi } from "./claim-subtask-assignees";
 
@@ -104,7 +105,8 @@ function run(route: string, handler: Handler) {
         }
         const mayReplay = await authMayUseIdempotencyReplay(pool, route, auth);
         // Subtask create: always check conflict; grant retry lives in createClaimSubtask, not HTTP replay.
-        const skipHttpIdempotencyReplay = route === "claims.subtasks.create";
+        const skipHttpIdempotencyReplay =
+          route === "claims.subtasks.create" || route === "claims.messages.create";
         if (mayReplay) {
           const prior = await loadIdempotencyReplay(pool, key, scopedRoute, hash);
           if (prior === "conflict") {
@@ -138,12 +140,22 @@ function run(route: string, handler: Handler) {
       if (key && mutating) {
         await storeIdempotency(pool, key, scopedRoute, hash, status, body);
       }
+      const auditDetails: Record<string, unknown> = { idempotency: Boolean(key) };
+      if (
+        status >= 400 &&
+        (route === "claims.subtasks.create" || route === "claims.messages.create") &&
+        body &&
+        typeof body === "object"
+      ) {
+        const code = (body as { error?: { code?: string } }).error?.code;
+        if (code) auditDetails.code = code;
+      }
       await writeOrkAudit(pool, {
         channel: "agent_api",
         action: route,
         target: typeof req.params.id === "string" ? req.params.id : typeof req.params.taskId === "string" ? req.params.taskId : null,
         statusCode: status,
-        details: { idempotency: Boolean(key) },
+        details: auditDetails,
       });
       setNoStore(res);
       res.status(status).json(body);
@@ -457,6 +469,22 @@ export function createOrkAgentApiRouter(): express.Router {
       throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
     }
     return createClaimSubtask(pool, taskId, keyHeader, req.body);
+  }));
+
+  router.post("/claims/:taskId/messages", run("claims.messages.create", async (pool, req, auth) => {
+    guardOrkAgentRoute("claims.messages.create", auth);
+    const keyHeader = req.header("idempotency-key")?.trim() ?? "";
+    if (!keyHeader) throw new OrkValidationError("Заголовок Idempotency-Key обязателен.");
+    const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
+    if (!taskId) throw new OrkValidationError("Поле b24_task_id обязательно.");
+    const claimRow = await pool.query<{ id: string; archived_at: Date | null; deleted_at: Date | null }>(
+      `SELECT id::text, archived_at, deleted_at FROM ork_claims WHERE b24_task_id = $1`,
+      [taskId],
+    );
+    if (claimMissingForAuth(auth, claimRow.rows[0], false)) {
+      throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
+    }
+    return createClaimB24Message(pool, taskId, keyHeader, req.body);
   }));
 
   router.get("/claims/:taskId/attachments", run("claims.attachments.list", async (pool, req, auth) => {

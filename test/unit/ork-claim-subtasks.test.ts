@@ -12,6 +12,7 @@ import {
   subtaskStatusFromB24Failure,
   subtaskUnknownOutcomeMessage,
 } from "../../src/ork/claim-subtasks";
+import { normalizeB24MessageTextForDedup } from "../../src/ork/claim-b24-messages";
 
 describe("ork claim subtasks unit", () => {
   it("formats UF_TASK_WEBDAV_FILES from Disk file object ids with n prefix", () => {
@@ -28,6 +29,11 @@ describe("ork claim subtasks unit", () => {
     assert.equal(subtaskStatusFromB24Failure("FORBIDDEN"), "failed");
     assert.equal(subtaskStatusFromB24Failure("API_ERROR"), "failed");
     assert.equal(subtaskStatusFromB24Failure("METHOD_NOT_ALLOWED"), "failed");
+  });
+
+  it("normalizes B24 message text for dedup", () => {
+    assert.equal(normalizeB24MessageTextForDedup("  Привет\u00A0мир  "), "привет мир");
+    assert.equal(normalizeB24MessageTextForDedup("A"), "a");
   });
 
   it("normalizes subtask titles for dedup", () => {

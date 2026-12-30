@@ -166,6 +166,23 @@
 
 Список исполнителей для подзадач (агенты ОРК + сотрудники ЛК с Б24); без email и сырого `b24_user_id`. Только координатор.
 
+### `POST /api/ork/v1/claims/{b24_task_id}/messages`
+
+Тот же флаг `ORK_B24_SUBTASKS_ENABLED` и права, что у подзадач. Заголовок `Idempotency-Key` (1–128 символов), обязателен.
+
+| Поле | Тип | Описание |
+|------|-----|----------|
+| `text` | string | Текст комментария (1–4000) |
+| `subtask_b24_task_id` | number, опционально | Номер подзадачи этой рекламации, созданной через кабинет; без поля комментарий в задачу рекламации |
+
+Запись в Битрикс24: `task.commentitem.add`, поля `POST_MESSAGE` и `AUTHOR_ID` координатора (сообщение не от имени сотрудника). Повтор с тем же `Idempotency-Key` — прежний результат; тот же текст в ту же задачу с другим ключом — `409 DUPLICATE_MESSAGE`. При неясном исходе (`unknown`) повторной записи нет.
+
+Ответ (201 при первом `posted`, 200 при повторе или `unknown`/`failed`): `id`, `idempotency_key`, `status` (`pending` | `posted` | `failed` | `unknown`), `b24_comment_id`, `text`, `target_b24_task_id`, `subtask_b24_task_id`, `error`, таймстемпы.
+
+В «Ход работы»: «Сообщение в задачу Битрикс24: …» или «Сообщение в подзадачу Б24 №…: …». Событие `ONTASKCOMMENTADD` по своему комментарию не создаёт `b24_comment` и не шлёт `claim.b24_comment` агенту.
+
+Ошибки: как у подзадач (`CLAIM_CLOSED`, `CLAIM_TEST_MODE`, `claim_archived`, `claim_deleted`, `503 FEATURE_DISABLED`, …); `422 SUBTASK_NOT_FOUND` — чужой или не созданный номер подзадачи; `502` при явном отказе Б24 (`failed`).
+
 Пример события в группе:
 
 ```json

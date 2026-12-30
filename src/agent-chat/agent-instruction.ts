@@ -58,7 +58,15 @@ export function buildAgentInstruction(
   lines.push("Запрещено:");
   lines.push("• пересылать ключ в чат или в переписку;");
   lines.push("• подставлять чужой agent_code;");
+  lines.push("• писать в задачи и комментарии Битрикс24 в обход ЛК (только через API кабинета);");
   lines.push("• PUT /api/ork/v1/claims (полная карточка), согласования, уведомления клиентам, синхронизация команды.");
+  if (profile.code === "coordinator") {
+    lines.push("");
+    lines.push("Координатор — сообщения и подзадачи в Битрикс24:");
+    lines.push(`• POST ${base}/api/ork/v1/claims/<b24_task_id>/messages с заголовком Idempotency-Key и телом {"text":"..."} или {"text":"...","subtask_b24_task_id":<номер>}`);
+    lines.push(`• POST ${base}/api/ork/v1/claims/<b24_task_id>/subtasks — исполнитель только {"assignee":{"agent_code":"..."}} или {"assignee":{"user_id":"<uuid>"}} из GET ${base}/api/ork/v1/assignees`);
+    lines.push("• При отказе API (4xx/5xx) сообщите ошибку пользователю; повторяйте только с тем же Idempotency-Key, не обходите кабинет.");
+  }
   return lines.join("\n");
 }
 

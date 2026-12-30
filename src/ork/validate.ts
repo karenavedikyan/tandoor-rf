@@ -726,6 +726,24 @@ function parseSubtaskAssignee(v: unknown): ParsedClaimSubtaskAssignee {
   throw new OrkValidationError("assignee: укажите agent_code или user_id сотрудника ЛК.");
 }
 
+export type ParsedClaimB24MessageInput = {
+  text: string;
+  subtask_b24_task_id: number | null;
+};
+
+export function parseClaimB24MessageInput(body: unknown): ParsedClaimB24MessageInput {
+  if (!isObj(body)) throw new OrkValidationError("Ожидается JSON-объект.");
+  const text = str(body.text, "text", 4000, { required: true });
+  let subtask_b24_task_id: number | null = null;
+  if (body.subtask_b24_task_id !== undefined && body.subtask_b24_task_id !== null && body.subtask_b24_task_id !== "") {
+    subtask_b24_task_id = parseB24Id(body.subtask_b24_task_id, "subtask_b24_task_id");
+    if (!subtask_b24_task_id) {
+      throw new OrkValidationError("Поле subtask_b24_task_id должно быть положительным.");
+    }
+  }
+  return { text, subtask_b24_task_id };
+}
+
 export function parseClaimSubtaskInput(body: unknown): ParsedClaimSubtaskInput {
   if (!isObj(body)) throw new OrkValidationError("Ожидается JSON-объект.");
   const assignee = parseSubtaskAssignee(body.assignee);
