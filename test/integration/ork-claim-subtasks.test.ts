@@ -938,8 +938,43 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
       assert.match(ev.rows[0]!.text, /^Сообщение в задачу Битрикс24:/);
     });
 
-    it("replays idempotency key and returns 409 for duplicate text", async () => {
+    it("replays same Idempotency-Key and text without second B24 add", async () => {
       const taskId = 9130101;
+      await seedClaim(taskId);
+      bitrixCommentAdds.length = 0;
+      messageAddMode = "ok";
+      const body = { text: "Один и тот же текст" };
+      const first = await agent("post", `/claims/${taskId}/messages`)
+        .set("Idempotency-Key", "msg-dup-a")
+        .send(body);
+      assert.equal(first.status, 201);
+      const replay = await agent("post", `/claims/${taskId}/messages`)
+        .set("Idempotency-Key", "msg-dup-a")
+        .send(body);
+      assert.equal(replay.status, 201);
+      assert.equal(replay.body.id, first.body.id);
+      assert.equal(bitrixCommentAdds.length, 1);
+    });
+
+    it("returns 409 IDEMPOTENCY_CONFLICT for same key with different text", async () => {
+      const taskId = 9130108;
+      await seedClaim(taskId);
+      bitrixCommentAdds.length = 0;
+      messageAddMode = "ok";
+      const first = await agent("post", `/claims/${taskId}/messages`)
+        .set("Idempotency-Key", "msg-key-mix")
+        .send({ text: "Первый текст" });
+      assert.equal(first.status, 201);
+      const conflict = await agent("post", `/claims/${taskId}/messages`)
+        .set("Idempotency-Key", "msg-key-mix")
+        .send({ text: "Другой текст" });
+      assert.equal(conflict.status, 409);
+      assert.equal(conflict.body.error?.code, "IDEMPOTENCY_CONFLICT");
+      assert.equal(bitrixCommentAdds.length, 1);
+    });
+
+    it("returns 409 DUPLICATE_MESSAGE for same text with another Idempotency-Key", async () => {
+      const taskId = 9130109;
       await seedClaim(taskId);
       bitrixCommentAdds.length = 0;
       messageAddMode = "ok";
@@ -947,12 +982,6 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
         .set("Idempotency-Key", "msg-dup-a")
         .send({ text: "Один и тот же текст" });
       assert.equal(first.status, 201);
-      const replay = await agent("post", `/claims/${taskId}/messages`)
-        .set("Idempotency-Key", "msg-dup-a")
-        .send({ text: "Другой текст" });
-      assert.equal(replay.status, 201);
-      assert.equal(replay.body.id, first.body.id);
-      assert.equal(bitrixCommentAdds.length, 1);
       const conflict = await agent("post", `/claims/${taskId}/messages`)
         .set("Idempotency-Key", "msg-dup-b")
         .send({ text: "  один   и тот же   текст  " });
