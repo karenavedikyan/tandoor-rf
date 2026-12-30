@@ -28,6 +28,47 @@ let bitrixHandlers: Record<string, (body?: Record<string, unknown>) => { body: u
 const FILE_OK = "8101";
 const FILE_LATE = "8102";
 
+function defaultBitrixHandlers(): Record<
+  string,
+  (body?: Record<string, unknown>) => { body: unknown; status?: number }
+> {
+  return {
+    "tasks.task.get": (body: { taskId: number }) => ({
+      body: {
+        result: {
+          task: {
+            ID: String(body.taskId),
+            TITLE: "T",
+            chatId: 1489,
+            UF_TASK_WEBDAV_FILES: [],
+          },
+        },
+      },
+    }),
+    "disk.file.get": (body: { id?: string }) => {
+      const id = String(body?.id ?? "");
+      if (id === FILE_OK || id === FILE_LATE) {
+        return {
+          body: {
+            result: {
+              ID: id,
+              NAME: id === FILE_OK ? "a.jpg" : "b.jpg",
+              SIZE: 128,
+              CONTENT_TYPE: "image/jpeg",
+            },
+          },
+        };
+      }
+      return { body: { error: "NOT_FOUND" }, status: 404 };
+    },
+  };
+}
+
+function resetBitrixHandlersToDefaults(): void {
+  bitrixHandlers = defaultBitrixHandlers();
+  rebuildBitrixMock();
+}
+
 function rebuildBitrixMock(): void {
   const config = sampleWebhookConfig();
   const handlers: Record<string, unknown> = {};
@@ -119,36 +160,7 @@ before(async () => {
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
   });
 
-  bitrixHandlers = {
-    "tasks.task.get": (body: { taskId: number }) => ({
-      body: {
-        result: {
-          task: {
-            ID: String(body.taskId),
-            TITLE: "T",
-            chatId: 1489,
-            UF_TASK_WEBDAV_FILES: [],
-          },
-        },
-      },
-    }),
-    "disk.file.get": (body: { id?: string }) => {
-      const id = String(body?.id ?? "");
-      if (id === FILE_OK || id === FILE_LATE) {
-        return {
-          body: {
-            result: {
-              ID: id,
-              NAME: id === FILE_OK ? "a.jpg" : "b.jpg",
-              SIZE: 128,
-              CONTENT_TYPE: "image/jpeg",
-            },
-          },
-        };
-      }
-      return { body: { error: "NOT_FOUND" }, status: 404 };
-    },
-  };
+  bitrixHandlers = defaultBitrixHandlers();
   rebuildBitrixMock();
 
   await db.query(
@@ -204,7 +216,7 @@ describe("ork b24 attachment retry queue", () => {
     resetBitrixHandlersToDefaults();
   });
 
-  it("enqueues retry when chat attachments are unresolved on first intake (retry enabled)", async () => {
+  it("does not enqueue retry on first intake when retry flag is enabled", async () => {
     process.env.ORK_B24_ATTACHMENT_RETRY_ENABLED = "1";
     hookBodies.length = 0;
     const taskId = 920001;
@@ -231,14 +243,17 @@ describe("ork b24 attachment retry queue", () => {
       viaTaskChat: true,
     });
     await flushAgentWebhook();
-    assert.equal(hookBodies.filter((b) => b.event === "claim.b24_comment").length, 1);
+    const ev = hookBodies.find((b) => b.event === "claim.b24_comment");
+    assert.ok(ev);
+    assert.equal((ev!.attachments as unknown[]).length, 0);
+    assert.equal(ev!.files_in_b24_task, true);
 
-    const queue = await db.query<{ status: string }>(
-      `SELECT status FROM ork_b24_comment_attachment_retry WHERE b24_task_id=$1 AND comment_id=$2`,
+    const queue = await db.query(
+      `SELECT 1 FROM ork_b24_comment_attachment_retry WHERE b24_task_id=$1 AND comment_id=$2`,
       [taskId, messageId],
     );
-    assert.equal(queue.rows.length, 1);
-    assert.equal(queue.rows[0]!.status, "pending");
+    assert.equal(queue.rows.length, 0);
+    resetBitrixHandlersToDefaults();
   });
 
   it("retry worker loads files once and emits attachments_loaded without second b24_comment", async () => {

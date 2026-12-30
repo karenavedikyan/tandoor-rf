@@ -5569,12 +5569,16 @@
     if (showB24Link) {
       var b24Label = "Файлы в задаче Битрикс24";
       var b24Inner = c.b24_url
-        ? '<a href="' + esc(c.b24_url) + '" target="_blank" rel="noopener noreferrer">' + esc(b24Label) + "</a>"
+        ? '<a class="ork-claim-link-strong" href="' +
+          esc(c.b24_url) +
+          '" target="_blank" rel="noopener noreferrer">' +
+          esc(b24Label) +
+          " ↗</a>"
         : esc(b24Label);
       b24LinkRow =
-        '<li class="ork-attach-row"><span class="ork-attach-icon" aria-hidden="true"></span><span>' +
+        '<li class="ork-attach-row ork-attach-row--b24-task"><span class="ork-attach-icon" aria-hidden="true"></span><span>' +
         b24Inner +
-        '</span><span class="ork-muted"> · Битрикс24</span></li>';
+        "</span></li>";
     }
     var rows = items
       .map(function (a) {

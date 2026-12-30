@@ -63,7 +63,7 @@ describe("ORK claim attachments B24 link (browser)", { concurrency: false }, () 
     });
     assert.ok(put.status === 200 || put.status === 201);
     const putBody = (await put.json()) as { claim_id: string };
-    claimUrl = `${fx.baseUrl}/ork/claims/${putBody.claim_id}`;
+    claimUrl = `${fx.baseUrl}/ork/claims/${putBody.claim_id}?pane=docs`;
     await insertB24ClaimAttachments(pool, putBody.claim_id, "b24_comment", [
       { file_id: "7001", name: "hidden.pdf", mime: "application/pdf", size: 200, kind: "document" },
     ]);
@@ -99,6 +99,7 @@ describe("ORK claim attachments B24 link (browser)", { concurrency: false }, () 
         assert.match(text, /Файлы в задаче Битрикс24/);
         assert.match(text, /visible-lk\.txt/);
         assert.doesNotMatch(text, /hidden\.pdf/);
+        assert.doesNotMatch(text, /·\s*Битрикс24/u);
         await shotAttachments(page, `ork-b24-link-${width}-${theme}.png`);
         await page.close();
       });

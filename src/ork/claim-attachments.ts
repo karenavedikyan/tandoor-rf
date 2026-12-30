@@ -74,20 +74,11 @@ export async function claimHasB24UnresolvedMediaSignal(db: Db, claimId: string):
   return Boolean(r.rows[0]?.ok);
 }
 
-export function agentWebhookAttachmentsForB24Comment(
-  attachments: ClaimB24CommentAttachment[],
+export function b24CommentFilesInTaskForWebhook(
+  resolvedCount: number,
   unresolvedCount: number,
-): ClaimB24CommentAttachment[] {
-  if (attachments.length === 0 && unresolvedCount <= 0) return [];
-  return [
-    {
-      file_id: "0",
-      name: ORK_B24_ATTACHMENTS_IN_TASK_LABEL,
-      size: 0,
-      mime: "application/octet-stream",
-      kind: "other",
-    },
-  ];
+): boolean {
+  return resolvedCount > 0 || unresolvedCount > 0;
 }
 
 export async function listClaimAttachmentsVisibleInLk(db: Db, claimId: string) {

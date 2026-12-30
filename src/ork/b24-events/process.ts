@@ -12,7 +12,7 @@ import { loadIntakeCoordinatorB24UserId, isOrkAgentB24User } from "../agents-b24
 import { computeClaimIntake } from "../claim-intake";
 import { loadClaimIntakeSource } from "../claim-intake-load";
 import {
-  agentWebhookAttachmentsForB24Comment,
+  b24CommentFilesInTaskForWebhook,
   insertB24ClaimAttachments,
   backfillTaskAttachmentsIfNeeded,
 } from "../claim-attachments";
@@ -298,7 +298,8 @@ export async function processB24CommentAdded(pool: Pool, parsed: ParsedB24Webhoo
       author: { b24_user_id: comment.authorB24Id, name: comment.authorName },
       text: comment.text,
       created_at: comment.createdAt ? toMskIso(new Date(comment.createdAt)) : toMskIso(new Date()),
-      attachments: agentWebhookAttachmentsForB24Comment(comment.attachments, unresolvedCount),
+      attachments: [],
+      files_in_b24_task: b24CommentFilesInTaskForWebhook(attachmentCount, unresolvedCount),
     });
   });
 

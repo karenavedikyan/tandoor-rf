@@ -2,7 +2,7 @@ import type { Pool, PoolClient } from "pg";
 import { mapBitrixTaskStatus } from "../../bitrix24/normalize-task";
 import type { ClaimB24CommentAttachment } from "../agent-event-types";
 import { buildDeliveryId, deliverSoon, enqueueAgentEvent } from "../agent-webhook";
-import { agentWebhookAttachmentsForB24Comment, insertB24ClaimAttachments } from "../claim-attachments";
+import { b24CommentFilesInTaskForWebhook, insertB24ClaimAttachments } from "../claim-attachments";
 import { toMskIso } from "../format";
 import { withTx } from "../service";
 import { writeOrkAudit } from "../audit";
@@ -248,7 +248,8 @@ export async function processKnownSubtaskCommentAdded(pool: Pool, parsed: Parsed
       author: { b24_user_id: comment.authorB24Id, name: comment.authorName },
       text: comment.text,
       created_at: comment.createdAt ? toMskIso(new Date(comment.createdAt)) : toMskIso(new Date()),
-      attachments: agentWebhookAttachmentsForB24Comment(comment.attachments, unresolvedCount),
+      attachments: [],
+      files_in_b24_task: b24CommentFilesInTaskForWebhook(attachmentCount, unresolvedCount),
       subtask: {
         b24_task_id: ctx.subtaskB24TaskId,
         title: ctx.title,
