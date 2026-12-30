@@ -47,6 +47,14 @@
     return "Сообщений пока нет.";
   }
 
+  function linkMsgText(text, esc) {
+    var tl = global.OrkTextLinks;
+    if (tl && typeof tl.linkifyDisplayText === "function") {
+      return tl.linkifyDisplayText(text, esc);
+    }
+    return esc(text);
+  }
+
   function renderChatMessageHtml(m, esc, prevStage) {
     var dividers = "";
     if (m.stage_title && prevStage && prevStage !== m.stage_title) {
@@ -69,7 +77,7 @@
       "</span>" +
       (when ? '<span class="ork-chat-msg__time">' + esc(when) + "</span>" : "") +
       '</div><div class="ork-chat-msg__text">' +
-      esc(m.text) +
+      linkMsgText(m.text, esc) +
       "</div></div>"
     );
   }

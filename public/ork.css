@@ -41,6 +41,24 @@
 }
 .ork-claim-back-link:hover { text-decoration: none; opacity: 0.9; }
 .ork-claim-link-strong { color: var(--rf-primary-hover, #507f22); font-weight: 700; text-decoration: none; }
+a.ork-text-link {
+  color: var(--rf-primary-hover, #507f22);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+a.ork-text-link:hover { opacity: 0.9; }
+.ork-event-text a.ork-text-link,
+.ork-chat-msg__text a.ork-text-link,
+.ork-sc-msg__text a.ork-text-link,
+.ork-agent-work-row__text-body a.ork-text-link,
+.ork-now__quote a.ork-text-link,
+.ork-pre a.ork-text-link,
+.oc-text a.ork-text-link {
+  display: inline;
+}
 .ork-claim-flags { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .ork-claim-flag {
   font-size: 11px; font-weight: 700; letter-spacing: 0.04em; color: var(--rf-text-muted);

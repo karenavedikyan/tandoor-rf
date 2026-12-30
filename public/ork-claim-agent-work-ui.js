@@ -121,7 +121,9 @@
         '"><span class="ork-agent-work-row__text-label">' +
         esc(label) +
         ':</span> <span class="ork-agent-work-row__text-body">' +
-        esc(text) +
+        (global.OrkTextLinks && global.OrkTextLinks.linkifyDisplayText
+          ? global.OrkTextLinks.linkifyDisplayText(text, esc)
+          : esc(text)) +
         "</span></div>";
       if (textNeedsClamp(text)) {
         textBody +=
