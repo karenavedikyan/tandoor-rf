@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
 import { after, before, describe, it } from "node:test";
 import { Pool } from "pg";
 import type { Page } from "playwright";
@@ -20,6 +21,39 @@ async function shot(page: Page, name: string, selector: string) {
   await el.screenshot({ path: `${ARTIFACTS}/${name}` });
 }
 
+async function openClaimTimeline(page: Page) {
+  await page.locator('[data-claim-detail-toggle="timeline"]').click();
+  await page.waitForFunction(() => {
+    const panel = document.getElementById("ork-detail-body-timeline");
+    const card = document.getElementById("ork-timeline-card");
+    if (!panel || !card) return false;
+    if (panel.classList.contains("clients-hidden")) return false;
+    return Boolean(card.querySelector("a.ork-text-link"));
+  }, { timeout: 30_000 });
+}
+
+async function openClaimDocuments(page: Page) {
+  await page.locator('[data-claim-detail-toggle="documents"]').click();
+  await page.waitForFunction(() => {
+    const panel = document.getElementById("ork-detail-body-documents");
+    return Boolean(panel && !panel.classList.contains("clients-hidden") && panel.querySelector(".ork-kv"));
+  }, { timeout: 30_000 });
+}
+
+async function openChatsLog(page: Page, width: number) {
+  if (width < 761) {
+    const commonRow = page.locator('[data-testid="oc-common-row"], [data-oc-thread="common"]').first();
+    await commonRow.waitFor({ state: "visible", timeout: 30_000 });
+    await commonRow.click();
+  }
+  await page.waitForFunction(() => {
+    const log = document.getElementById("oc-log");
+    if (!log) return false;
+    const link = log.querySelector(".oc-text a.ork-text-link");
+    return Boolean(link && (link as HTMLElement).offsetParent !== null);
+  }, { timeout: 30_000 });
+}
+
 describe("ORK cabinet text links (browser)", { concurrency: false }, () => {
   let fx: BrowserHttpFixture;
   let pool: Pool;
@@ -28,6 +62,7 @@ describe("ORK cabinet text links (browser)", { concurrency: false }, () => {
   let claimId: string;
 
   before(async () => {
+    mkdirSync(ARTIFACTS, { recursive: true });
     fx = await startBrowserHttpFixture({
       attachmentsDir: FIXTURE_ATTACH,
       extraEnv: {
@@ -116,43 +151,50 @@ describe("ORK cabinet text links (browser)", { concurrency: false }, () => {
           viewport: { width, height: 900 },
           extraHTTPHeaders: { Cookie: cookieOrk },
         });
-        await page.goto(claimUrl, { waitUntil: "networkidle" });
+        await page.goto(claimUrl, { waitUntil: "domcontentloaded" });
         await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
-        await page.waitForSelector("#ork-timeline-card", { timeout: 30_000 });
-        const timelineToggle = page.locator('[data-claim-detail-toggle="timeline"]');
-        if (await timelineToggle.count()) await timelineToggle.first().click();
-        const docsToggle = page.locator('[data-claim-detail-toggle="documents"]');
-        if (await docsToggle.count()) await docsToggle.first().click();
-        const b24Link = page.locator('#ork-timeline-card a.ork-text-link[href*="9150099"]');
-        await b24Link.first().waitFor({ timeout: 15_000 });
-        const href = await b24Link.first().getAttribute("href");
+        await page.waitForSelector('[data-testid="ork-details"]', { timeout: 30_000 });
+
+        const docsTile = page.locator('[data-testid="ork-detail-documents"]');
+        await docsTile.waitFor({ state: "visible" });
+        const docsSub = docsTile.locator(".ork-dtile__sub, .ork-detail-row__sub").first();
+        const subText = await docsSub.innerText();
+        assert.match(subText, /файлы в задаче Битрикс24/i);
+
+        await openClaimTimeline(page);
+        const b24Link = page.locator('#ork-timeline-card a.ork-text-link[href*="9150099"]').first();
+        await b24Link.waitFor({ state: "visible" });
+        const href = await b24Link.getAttribute("href");
         assert.ok(href && href.includes("/view/9150099/"));
-        const rel = await b24Link.first().getAttribute("rel");
+        assert.doesNotMatch(href, /&quot|&gt|&#39/);
+        const rel = await b24Link.getAttribute("rel");
         assert.match(rel ?? "", /noopener/);
-        const appealLink = page.locator('.ork-kv a.ork-text-link[href^="https://example.com"]');
-        assert.ok((await appealLink.count()) >= 1);
-        const docsSub = page.locator('[data-testid="ork-detail-documents"] .ork-detail-row__sub, [data-testid="ork-detail-documents"] .ork-dtile__sub');
-        if (await docsSub.count()) {
-          const subText = await docsSub.first().innerText();
-          assert.match(subText, /файлы в задаче Битрикс24/i);
-        }
         await shot(page, `ork-text-links-claim-${width}-${theme}.png`, "#ork-timeline-card");
+
+        await openClaimDocuments(page);
+        const appealLink = page.locator('#ork-detail-body-documents a.ork-text-link[href^="https://example.com"]').first();
+        await appealLink.waitFor({ state: "visible" });
         await page.close();
       });
     }
   }
 
-  it("chats section link 375px light", async () => {
-    const page = await fx.browser.newPage({
-      viewport: { width: 375, height: 900 },
-      extraHTTPHeaders: { Cookie: cookieOrk },
-    });
-    await page.goto(`${fx.baseUrl}/ork/chats?claim=${claimId}`, { waitUntil: "networkidle" });
-    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
-    await page.waitForSelector('[data-testid="oc-msg"]', { timeout: 30_000 });
-    const chatLink = page.locator('.oc-text a.ork-text-link[href^="https://example.com"]');
-    await chatLink.first().waitFor();
-    await shot(page, "ork-text-links-chat-375-light.png", "#oc-log");
-    await page.close();
-  });
+  for (const theme of ["light", "dark"] as const) {
+    for (const width of [375, 1366]) {
+      it(`chats section link ${width}px ${theme}`, async () => {
+        const page = await fx.browser.newPage({
+          viewport: { width, height: 900 },
+          extraHTTPHeaders: { Cookie: cookieOrk },
+        });
+        await page.goto(`${fx.baseUrl}/ork/chats?claim=${claimId}`, { waitUntil: "domcontentloaded" });
+        await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+        await page.waitForSelector("#oc-root:not(.clients-hidden)", { timeout: 30_000 });
+        await openChatsLog(page, width);
+        const chatLink = page.locator('.oc-text a.ork-text-link[href^="https://example.com"]').first();
+        await chatLink.waitFor({ state: "visible" });
+        await shot(page, `ork-text-links-chat-${width}-${theme}.png`, "#oc-log");
+        await page.close();
+      });
+    }
+  }
 });

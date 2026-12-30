@@ -7759,6 +7759,9 @@
     var draftsInner = renderDraftsSection(data);
     var approvalsInner = renderApprovalsSection(data);
     var hasDrafts = (data.enriched_drafts || []).length > 0;
+    var lkAttachCountLegacy = (data.claim_attachments || []).filter(function (a) {
+      return a && a.source === "lk";
+    }).length;
     var sections = sui
       ? sui.defaultSections({
           intake: data.intake,
@@ -7766,9 +7769,8 @@
           agent_work: data.agent_work,
           approvals: data.approvals,
           events: data.events,
-          mediaCount:
-            ((data.claim_attachments && data.claim_attachments.length) || 0) +
-            (((c.fields && c.fields.media) || []).length),
+          mediaCount: lkAttachCountLegacy + (((c.fields && c.fields.media) || []).length),
+          b24FilesInTask: Boolean(data.b24_files_in_task),
           claim: c,
           hasExpert: Boolean(data.open_expert_request),
           hasDrafts: hasDrafts,

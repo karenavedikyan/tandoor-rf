@@ -42,9 +42,11 @@
     return n ? "Ход работы · " + pluralRecords(n) : "Ход работы";
   }
 
-  function documentsSummary(count) {
+  function documentsSummary(count, b24FilesInTask) {
     var n = count || 0;
-    return n ? "Документы · файлов: " + n : "Документы";
+    if (n) return "Документы · файлов: " + n;
+    if (b24FilesInTask) return "Документы · файлы в задаче Битрикс24";
+    return "Документы";
   }
 
   function metaSummary(c) {
@@ -83,7 +85,11 @@
     }
     sections.push({ id: "timeline", title: timelineSummary(input.events), defaultOpen: false });
     sections.push({ id: "analysis", title: "Анализ", defaultOpen: false });
-    sections.push({ id: "documents", title: documentsSummary(input.mediaCount), defaultOpen: false });
+    sections.push({
+      id: "documents",
+      title: documentsSummary(input.mediaCount, input.b24FilesInTask),
+      defaultOpen: false,
+    });
     sections.push({ id: "meta", title: metaSummary(input.claim), defaultOpen: false });
     if (input.hasExpert) sections.push({ id: "expert", title: "Запрос эксперту", defaultOpen: false });
     if (input.hasDrafts) sections.push({ id: "drafts", title: "Черновики агентов", defaultOpen: false });

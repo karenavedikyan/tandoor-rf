@@ -1,11 +1,12 @@
 (function (global) {
   "use strict";
 
-  var TRAILING_URL_PUNCT = /[.,;)\]"»''«]+$/;
-  var URL_IN_ESCAPED = /https?:\/\/[^\s<]+/gi;
+  var URL_START = /https?:\/\//gi;
   var SUBTASK_B24_RE = /(Подзадача Б24 №)(\d+)/g;
   var SUBTASK_B24_ACC_RE = /(подзадачу Б24 №)(\d+)/g;
   var B24_ATTACHMENTS_LINE = "вложения в задаче Битрикс24";
+
+  var TRAILING_ENTITY_SUFFIXES = ["&quot;", "&quot", "&#39;", "&#39", "&gt;", "&gt", "&lt;", "&lt"];
 
   function buildSubtaskB24Url(b24Url, taskId) {
     if (!b24Url || taskId === null || taskId === undefined) return null;
@@ -21,14 +22,56 @@
     return null;
   }
 
-  function splitTrailingPunct(segment) {
-    var url = segment;
+  function stripTrailingEntityDelimiters(url) {
+    var out = url;
     var suffix = "";
-    while (url.length && TRAILING_URL_PUNCT.test(url.slice(-1))) {
-      suffix = url.slice(-1) + suffix;
-      url = url.slice(0, -1);
+    var changed = true;
+    while (changed) {
+      changed = false;
+      for (var i = 0; i < TRAILING_ENTITY_SUFFIXES.length; i++) {
+        var ent = TRAILING_ENTITY_SUFFIXES[i];
+        if (out.length >= ent.length && out.slice(-ent.length) === ent) {
+          suffix = ent + suffix;
+          out = out.slice(0, -ent.length);
+          changed = true;
+          break;
+        }
+      }
     }
-    return { url: url, suffix: suffix };
+    return { url: out, suffix: suffix };
+  }
+
+  function stripTrailingPunctuation(url) {
+    var out = url;
+    var suffix = "";
+    var changed = true;
+    while (changed) {
+      changed = false;
+      if (out.length && /[.,;]/.test(out.slice(-1))) {
+        suffix = out.slice(-1) + suffix;
+        out = out.slice(0, -1);
+        changed = true;
+        continue;
+      }
+      if (out.slice(-1) === ")") {
+        var opens = (out.match(/\(/g) || []).length;
+        var closes = (out.match(/\)/g) || []).length;
+        if (closes > opens) {
+          suffix = ")" + suffix;
+          out = out.slice(0, -1);
+          changed = true;
+        }
+      }
+    }
+    return { url: out, suffix: suffix };
+  }
+
+  function splitEscapedUrlTail(raw) {
+    var url = String(raw || "");
+    var ent = stripTrailingEntityDelimiters(url);
+    url = ent.url;
+    var punct = stripTrailingPunctuation(url);
+    return { url: punct.url, suffix: ent.suffix + punct.suffix };
   }
 
   function linkTag(href, label) {
@@ -42,11 +85,28 @@
   }
 
   function wrapUrlsInEscaped(escaped) {
-    return String(escaped || "").replace(URL_IN_ESCAPED, function (raw) {
-      var parts = splitTrailingPunct(raw);
-      if (!parts.url || !/^https?:\/\//i.test(parts.url)) return raw;
-      return linkTag(parts.url, parts.url) + parts.suffix;
-    });
+    var s = String(escaped || "");
+    var out = "";
+    var last = 0;
+    var m;
+    URL_START.lastIndex = 0;
+    while ((m = URL_START.exec(s)) !== null) {
+      var start = m.index;
+      out += s.slice(last, start);
+      var i = start;
+      while (i < s.length && !/\s/.test(s[i])) i += 1;
+      var raw = s.slice(start, i);
+      var parts = splitEscapedUrlTail(raw);
+      if (!parts.url || !/^https?:\/\//i.test(parts.url)) {
+        out += raw;
+      } else {
+        out += linkTag(parts.url, parts.url) + parts.suffix;
+      }
+      last = start + raw.length;
+      URL_START.lastIndex = last;
+    }
+    out += s.slice(last);
+    return out;
   }
 
   function replaceB24Phrases(escaped, b24Url, esc) {
@@ -100,6 +160,7 @@
   var api = {
     linkifyDisplayText: linkifyDisplayText,
     wrapUrlsInEscaped: wrapUrlsInEscaped,
+    splitEscapedUrlTail: splitEscapedUrlTail,
     buildSubtaskB24Url: buildSubtaskB24Url,
     b24InTaskLabelHtml: b24InTaskLabelHtml,
     B24_ATTACHMENTS_IN_TASK_LABEL: B24_ATTACHMENTS_LINE,
