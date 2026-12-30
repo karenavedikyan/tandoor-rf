@@ -45,11 +45,11 @@
 
 ## Вебхук агенту
 
-События: `approval.decided`, `approval.cancelled`, `approval.requested_by_human`, `approval.overdue` (один раз при первом пересечении `due_at`; поля `approval_id`, `claim_b24_task_id`, `stage`, `due_at`, `pending_roles`), `claim.created` (поля `claim_b24_task_id`, `claim_no`, `claim_id`, `lk_url`, `test_mode`, `source` — `b24` | `lk`, `created_at` МСК; для `lk` — ещё `author`), `claim.b24_comment` (поля `claim_b24_task_id`, `claim_no`, `test_mode`, `comment_id`, `author` { `b24_user_id`, `name` }, `text` до 4000, `created_at` МСК, `attachments[]` { `file_id`, `name`, `size`, `mime`, `kind` }; для ответа в подзадаче — `subtask` { `b24_task_id`, `title`, `assignee_label` }), `claim.b24_attachments_loaded` (догрузка вложений комментария/чата после повторного чтения Б24: `claim_b24_task_id`, `claim_no`, `test_mode`, `comment_id`, `file_count`, `file_ids[]`; для подзадачи — `subtask` { `b24_task_id`, `title`, `assignee_label` }; не дублирует `claim.b24_comment`), `claim.b24_subtask_completed` (поля `claim_b24_task_id`, `claim_no`, `test_mode`, `completed_at` МСК, `subtask` { `b24_task_id`, `title`, `assignee_label` }), `claim.comment` (поля `text`, `category`, `author`, `claim_b24_task_id`, `claim_no`, `test_mode`, время МСК), `claim.updated_by_human` (поля `changes`, `comment`, `author`, `claim_b24_task_id`, `claim_no`, `test_mode`), `claim.assigned`, `claim.expert_requested`, `claim.expert_answered`, `claim.draft_decided`. Во всех `claim.*` — `test_mode`. Повторы доставки: 1/5/30 мин, `x-pplx-webhook-delivery-id` стабилен на повторах (`claim.created` из Б24 — из номера задачи; `claim.b24_comment` — из номера комментария). Пользовательский повтор: `POST /api/ork/agent-link/retry`. Статус строки связи: `GET /api/ork/agent-link`.
+События: `approval.decided`, `approval.cancelled`, `approval.requested_by_human`, `approval.overdue` (один раз при первом пересечении `due_at`; поля `approval_id`, `claim_b24_task_id`, `stage`, `due_at`, `pending_roles`), `claim.created` (поля `claim_b24_task_id`, `claim_no`, `claim_id`, `lk_url`, `test_mode`, `source` — `b24` | `lk`, `created_at` МСК; для `lk` — ещё `author`), `claim.b24_comment` (поля `claim_b24_task_id`, `claim_no`, `test_mode`, `comment_id`, `author` { `b24_user_id`, `name` }, `text` до 4000, `created_at` МСК, `attachments` — всегда `[]` для комментариев Б24, `files_in_b24_task` — `true`, если в сообщении были вложения (в т.ч. не прочитанные); для ответа в подзадаче — `subtask` { `b24_task_id`, `title`, `assignee_label` }), `claim.b24_attachments_loaded` (исторические события после старого повторного чтения; новые не создаются), `claim.b24_subtask_completed` (поля `claim_b24_task_id`, `claim_no`, `test_mode`, `completed_at` МСК, `subtask` { `b24_task_id`, `title`, `assignee_label` }), `claim.comment` (поля `text`, `category`, `author`, `claim_b24_task_id`, `claim_no`, `test_mode`, время МСК), `claim.updated_by_human` (поля `changes`, `comment`, `author`, `claim_b24_task_id`, `claim_no`, `test_mode`), `claim.assigned`, `claim.expert_requested`, `claim.expert_answered`, `claim.draft_decided`. Во всех `claim.*` — `test_mode`. Повторы доставки: 1/5/30 мин, `x-pplx-webhook-delivery-id` стабилен на повторах (`claim.created` из Б24 — из номера задачи; `claim.b24_comment` — из номера комментария). Пользовательский повтор: `POST /api/ork/agent-link/retry`. Статус строки связи: `GET /api/ork/agent-link`.
 
-Очередь повторного чтения вложений Б24 (`ork_b24_comment_attachment_retry`, миграция 125): при `unresolved_attachment_count` в комментарии/чате фоновый воркер (как outbox агента) повторяет чтение через ~1/5/15/60 мин и 6 ч; успех — запись в «Ход работы» `b24_attachments_loaded` и `claim.b24_attachments_loaded`; исчерпание — `b24_attachments_failed` и аудит `b24.attachments_retry_exhausted`.
+В ЛК карточки файлы с `source` `b24_task` / `b24_comment` / `b24_task_chat` не показываются: ссылка «Файлы в задаче Битрикс24» (поле `b24_url` в карточке и в `GET /api/ork/v1/claims/{taskId}`). Записи в `ork_claim_attachments` из Б24 по-прежнему пишутся для приёма и колонок списка; повторное чтение вложений из Б24 отключено (таблица `ork_b24_comment_attachment_retry`, миграция 125, не используется).
 
-Входящие события Б24: `POST /api/ork/b24/events/:secret` (`ORK_B24_EVENTS_SECRET`), тела `ONTASKADD` / `ONTASKUPDATE` / `ONTASKCOMMENTADD`. Файлы вложений для агента: `GET /api/ork/v1/claims/{taskId}/b24-files/{fileId}` (поток из Б24, до 20 МБ, без URL с токенами в событиях и журнале).
+Входящие события Б24: `POST /api/ork/b24/events/:secret` (`ORK_B24_EVENTS_SECRET`), тела `ONTASKADD` / `ONTASKUPDATE` / `ONTASKCOMMENTADD`. `GET /api/ork/v1/claims/{taskId}/attachments` и скачивание по `id` отдают только файлы, загруженные в ЛК (`source=lk`). Поток `GET /api/ork/v1/claims/{taskId}/b24-files/{fileId}` остаётся для сценариев с прямым `fileId` Б24 (без дублирования в списке вложений карточки).
 
 ## Напоминания по согласованиям (этап 2)
 
@@ -125,7 +125,46 @@
 - PUT `/claims/:taskId`: `intake_flags`, `waiting_client`, `fields.client_contact`; пустые `client`/`manager`/`category` не затирают значения.
 - `waiting_client` передаётся агентом только пока рекламация действительно ждёт клиента; при смене ожидания (фабрика, согласование и т.д.) агент присылает новую `agent_status_label` и `waiting_client: null`. Поле не должно оставаться в БД после смены контекста — иначе колонка «Чей ход» в списке устареет. При смене этапа сервер сбрасывает `waiting_client` и старую строку статуса, если в том же запросе не пришла новая.
 - Ответ `409` `INTAKE_INCOMPLETE` при смене этапа с P1 без данных.
-- ЛК: `PATCH /api/ork/claims/:id/intake`, вложения, чат; агент: `GET/POST .../attachments`, `GET/POST .../chat`.
+- ЛК: `PATCH /api/ork/claims/:id/intake`, вложения (только ЛК + строка ссылки на задачу Б24 при `b24_files_in_task`), чат; агент: `GET/POST .../attachments` (только ЛК), `GET/POST .../chat`.
+
+## Подзадачи Битрикс24 (координатор)
+
+Флаг `ORK_B24_SUBTASKS_ENABLED`. Координатор создаёт подзадачи под задачей рекламации; текст агента и дедупликация по исполнителю+названию без изменений.
+
+### `POST /api/ork/v1/claims/{b24_task_id}/subtasks`
+
+Заголовок `Idempotency-Key` (1–128 символов), обязателен. Тело:
+
+| Поле | Тип | Описание |
+|------|-----|----------|
+| `assignee` | `{ "agent_code": string }` или `{ "user_id": uuid }` | Исполнитель с привязкой к Б24 |
+| `title` | string | Название (1–500) |
+| `description` | string | Текст агента (до 20000); в Б24 после него дописывается строка ссылок на материалы |
+| `deadline` | ISO datetime, опционально | Срок подзадачи |
+| `attachment_ids` | uuid[] | Вложения рекламации, уже на Диске Б24 (`b24_file_id`) |
+
+В описании задачи Б24 после текста агента отдельной строкой (портал из `BITRIX24_PORTAL_PUBLIC_URL` / хост webhook, без хардкода):
+
+`Все материалы: https://<портал>/company/personal/user/<id исполнителя>/tasks/task/view/<номер задачи рекламации>/`
+
+После успешного `tasks.task.add` исполнитель добавляется **наблюдателем** в задачу рекламации (если ещё не постановщик, ответственный, соисполнитель или наблюдатель): `tasks.task.get` → `tasks.task.update` только с полем `AUDITORS` (прежние + новый). Ошибка доступа не откатывает подзадачу и не меняет HTTP-код ответа; в «Ход работы» — `Не удалось дать доступ к задаче рекламации: <имя>`, плюс аудит.
+
+Ответ (201 при первом `created`, 200 при повторе того же ключа или `unknown`/`failed`):
+
+- поля записи подзадачи: `id`, `idempotency_key`, `status` (`pending` | `created` | `failed` | `unknown`), `b24_task_id`, `title`, `description` (только текст агента, без строки материалов), `deadline_at`, `assignee`, `attachment_ids`, `error`, `completed_at`, таймстемпы;
+- `claim_task_access` — при `status: created`: `already` | `granted` | `failed`.
+
+Повтор с тем же `Idempotency-Key`: подзадача не создаётся заново; если доступ ранее не выдан (`failed`), попытка выдачи повторяется.
+
+Ошибки: `404` нет рекламации; `409` `CLAIM_CLOSED`, `CLAIM_TEST_MODE`, `DUPLICATE_SUBTASK` (тот же исполнитель+название, другой ключ); `422` `ASSIGNEE_UNLINKED`, `ATTACHMENT_NOT_FOUND`, `ATTACHMENT_NOT_ON_DISK`; `503` `FEATURE_DISABLED`, `B24_COORDINATOR_MISSING`; `502` при явном отказе Б24 на создание (`failed`).
+
+### `GET /api/ork/v1/claims/{b24_task_id}/subtasks`
+
+`{ "items": [ … ] }` — те же поля элемента, что в POST (без `claim_task_access`).
+
+### `GET /api/ork/v1/assignees`
+
+Список исполнителей для подзадач (агенты ОРК + сотрудники ЛК с Б24); без email и сырого `b24_user_id`. Только координатор.
 
 Пример события в группе:
 

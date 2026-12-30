@@ -39,11 +39,11 @@ describe("claim timeline B24 subtask filter", () => {
       kind: "b24_comment",
       actor_label: "Исполнитель Пётр",
       text: "Подзадача «Очень длинное название подзадачи для переноса строк»: Исполнитель Пётр: Текст ответа (вложений: 1)",
-      payload: { subtask_b24_task_id: 1 },
+      payload: { subtask_b24_task_id: 1, attachment_count: 1 },
     };
     assert.equal(ui.timelineEventHeadline(e), "Подзадача «Очень длинное название подзадачи для переноса строк»");
     const body = ui.timelineEventBody(e);
-    assert.equal(body, "Исполнитель Пётр: Текст ответа (вложений: 1)");
+    assert.equal(body, "Исполнитель Пётр: Текст ответа\nвложения в задаче Битрикс24");
     assert.notEqual(ui.timelineEventHeadline(e), "Исполнитель Пётр");
   });
 });

@@ -42,7 +42,7 @@ import {
 import { ensureOrkStageCache, listOrkStagesForAgentApi } from "./stage-registry";
 import { assertB24FileLinkedToTask, streamB24FileToResponse } from "./b24-events/files";
 import { loadClaimAgentIntakeBundle } from "./claim-agent-intake-api";
-import { listClaimAttachments, streamClaimAttachment } from "./claim-attachments";
+import { listClaimAttachmentsVisibleInLk, streamClaimAttachment } from "./claim-attachments";
 import { listClaimChatMessages, postClaimChatByAgent } from "./claim-chat";
 import {
   orkAuthIsCoordinator,
@@ -103,12 +103,14 @@ function run(route: string, handler: Handler) {
           throw permErr;
         }
         const mayReplay = await authMayUseIdempotencyReplay(pool, route, auth);
+        // Subtask create: always check conflict; grant retry lives in createClaimSubtask, not HTTP replay.
+        const skipHttpIdempotencyReplay = route === "claims.subtasks.create";
         if (mayReplay) {
           const prior = await loadIdempotencyReplay(pool, key, scopedRoute, hash);
           if (prior === "conflict") {
             return sendError(res, 409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key уже использован с другим телом запроса.");
           }
-          if (prior) {
+          if (prior && !skipHttpIdempotencyReplay) {
             setNoStore(res);
             res.set("Idempotent-Replayed", "true");
             res.status(prior.status).json(prior.body);
@@ -226,8 +228,14 @@ export function createOrkAgentApiRouter(): express.Router {
     const taskId = parseB24Id(String(req.params.taskId), "b24_task_id");
     if (!taskId) throw new OrkValidationError("Поле b24_task_id обязательно.");
     const includeArchived = req.query.include_archived === "1";
-    const row = await pool.query<{ id: string; archived_at: Date | null; deleted_at: Date | null; test_mode: boolean }>(
-      `SELECT id::text, archived_at, deleted_at, test_mode FROM ork_claims WHERE b24_task_id = $1`,
+    const row = await pool.query<{
+      id: string;
+      archived_at: Date | null;
+      deleted_at: Date | null;
+      test_mode: boolean;
+      b24_url: string | null;
+    }>(
+      `SELECT id::text, archived_at, deleted_at, test_mode, b24_url FROM ork_claims WHERE b24_task_id = $1`,
       [taskId],
     );
     const lc = row.rows[0];
@@ -242,6 +250,7 @@ export function createOrkAgentApiRouter(): express.Router {
       body: {
         claim_id: row.rows[0].id,
         lk_url: claimLkUrl(row.rows[0].id),
+        b24_url: row.rows[0].b24_url,
         test_mode: row.rows[0].test_mode,
         stage: summary?.stage ?? null,
         stage_title: summary?.stage_title ?? "",
@@ -460,7 +469,7 @@ export function createOrkAgentApiRouter(): express.Router {
     if (claimMissingForAuth(auth, row.rows[0], false)) {
       throw new OrkError(404, "NOT_FOUND", "Претензия не найдена.");
     }
-    const items = await listClaimAttachments(pool, row.rows[0]!.id);
+    const items = await listClaimAttachmentsVisibleInLk(pool, row.rows[0]!.id);
     return {
       status: 200,
       body: {

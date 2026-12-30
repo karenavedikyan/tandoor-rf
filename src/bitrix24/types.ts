@@ -13,6 +13,7 @@ export const BITRIX24_ALLOWED_METHODS = [
   "disk.attachedObject.get",
   "disk.file.get",
   "tasks.task.add",
+  "tasks.task.update",
 ] as const;
 
 export type Bitrix24AllowedMethod = (typeof BITRIX24_ALLOWED_METHODS)[number];

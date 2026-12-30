@@ -11,11 +11,14 @@ import type { FetchedB24Task } from "./task-fetch";
 import { loadIntakeCoordinatorB24UserId, isOrkAgentB24User } from "../agents-b24-catalog";
 import { computeClaimIntake } from "../claim-intake";
 import { loadClaimIntakeSource } from "../claim-intake-load";
-import { insertB24ClaimAttachments, backfillTaskAttachmentsIfNeeded } from "../claim-attachments";
+import {
+  b24CommentFilesInTaskForWebhook,
+  insertB24ClaimAttachments,
+  backfillTaskAttachmentsIfNeeded,
+} from "../claim-attachments";
 import { notifyB24ReadFailure } from "./b24-read";
 import { isClaimB24SubtaskIntakeBlocked } from "./claim-subtask-intake";
 import { processKnownSubtaskCommentAdded, processKnownSubtaskTaskUpdated } from "./claim-subtask-sync";
-import { enqueueB24CommentAttachmentRetry } from "./attachment-retry";
 
 export { tryClaimInboundDedup } from "./inbound-dedup";
 
@@ -260,13 +263,7 @@ export async function processB24CommentAdded(pool: Pool, parsed: ParsedB24Webhoo
     });
   }
 
-  const attachmentNote = attachmentCount
-    ? ` (вложений: ${attachmentCount})`
-    : unresolvedCount > 0
-      ? ` (вложений: ${unresolvedCount} (не удалось прочитать))`
-      : "";
-  const textLimit = attachmentNote ? 300 : 400;
-  const timeline = `${comment.authorName || "Б24"}: ${comment.text.slice(0, textLimit)}${attachmentNote}`;
+  const timeline = `${comment.authorName || "Б24"}: ${comment.text.slice(0, 400)}`;
   const attachmentFileIds = comment.attachments.map((a) => a.file_id);
 
   const source = parsed.viaTaskChat ? "b24_task_chat" : "b24_comment";
@@ -301,22 +298,12 @@ export async function processB24CommentAdded(pool: Pool, parsed: ParsedB24Webhoo
       author: { b24_user_id: comment.authorB24Id, name: comment.authorName },
       text: comment.text,
       created_at: comment.createdAt ? toMskIso(new Date(comment.createdAt)) : toMskIso(new Date()),
-      attachments: comment.attachments,
+      attachments: [],
+      files_in_b24_task: b24CommentFilesInTaskForWebhook(attachmentCount, unresolvedCount),
     });
   });
 
   deliverSoon(pool, outboxId);
-
-  if (unresolvedCount > 0) {
-    await enqueueB24CommentAttachmentRetry(pool, {
-      claimId: row.id,
-      b24TaskId: taskId,
-      commentId,
-      commentItemId: parsed.commentItemId,
-      messageId: parsed.messageId,
-      viaTaskChat: parsed.viaTaskChat,
-    });
-  }
 }
 
 export async function processB24Inbound(pool: Pool, parsed: ParsedB24Webhook): Promise<void> {

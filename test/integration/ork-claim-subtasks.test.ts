@@ -25,8 +25,62 @@ const B24_EVENTS_SECRET = "ork-b24-events-secret-test-01";
 let db: Pool;
 let app: express.Application;
 const bitrixTaskAdds: Array<Record<string, unknown>> = [];
+const bitrixTaskUpdates: Array<Record<string, unknown>> = [];
 let subtaskAddMode: "ok" | "timeout" | "error" | "http5xx" | "bad_envelope" = "ok";
+let claimTaskGetMode: "ok" | "fail" = "ok";
+let claimTaskUpdateMode: "ok" | "fail" = "ok";
+let claimTaskGetOmitFields: { auditors?: boolean; accomplices?: boolean } = {};
+let claimTaskGetParticipantShape: "map" | "array" = "map";
 let nextSubtaskId = 920001;
+
+type ClaimTaskParticipantState = {
+  createdBy: number;
+  responsibleId: number;
+  accomplices: number[];
+  auditors: number[];
+};
+
+const claimTaskParticipantState = new Map<number, ClaimTaskParticipantState>();
+
+function defaultClaimParticipants(_taskId: number): ClaimTaskParticipantState {
+  return { createdBy: COORD_B24_ID, responsibleId: COORD_B24_ID, accomplices: [], auditors: [] };
+}
+
+function getClaimParticipants(taskId: number): ClaimTaskParticipantState {
+  let st = claimTaskParticipantState.get(taskId);
+  if (!st) {
+    st = defaultClaimParticipants(taskId);
+    claimTaskParticipantState.set(taskId, st);
+  }
+  return st;
+}
+
+function idsToB24Map(ids: number[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const id of ids) out[String(id)] = String(id);
+  return out;
+}
+
+function buildClaimTaskGetResult(taskId: number, parentId: string | null = null) {
+  const st = getClaimParticipants(taskId);
+  const task: Record<string, unknown> = {
+    ID: String(taskId),
+    PARENT_ID: parentId ?? "0",
+    TITLE: "тест",
+    CREATED_BY: String(st.createdBy),
+    RESPONSIBLE_ID: String(st.responsibleId),
+    CREATED_DATE: "2026-12-10T12:00:00+03:00",
+  };
+  if (!claimTaskGetOmitFields.accomplices) {
+    task.ACCOMPLICES =
+      claimTaskGetParticipantShape === "array" ? st.accomplices.map(String) : idsToB24Map(st.accomplices);
+  }
+  if (!claimTaskGetOmitFields.auditors) {
+    task.AUDITORS =
+      claimTaskGetParticipantShape === "array" ? st.auditors.map(String) : idsToB24Map(st.auditors);
+  }
+  return { task };
+}
 
 async function ensureCoordinatorAgent(pool: Pool): Promise<void> {
   await pool.query(
@@ -43,21 +97,48 @@ function rebuildBitrixTransport(): void {
   const handlers: Record<string, unknown> = {
     "tasks.task.get": (body: { taskId: number }) => ({
       body: {
-        result: {
-          task: {
-            ID: String(body.taskId),
-            PARENT_ID: body.taskId === nextSubtaskId - 1 ? String(body.taskId - 1) : "0",
-            TITLE: "тест",
-            RESPONSIBLE_ID: String(COORD_B24_ID),
-            CREATED_DATE: "2026-12-10T12:00:00+03:00",
-          },
-        },
+        result: buildClaimTaskGetResult(body.taskId),
       },
     }),
+    "tasks.task.update": (body: { taskId: number; fields?: { AUDITORS?: number[] } }) => {
+      bitrixTaskUpdates.push(body as Record<string, unknown>);
+      if (claimTaskUpdateMode === "fail") {
+        return { body: { error: "ACCESS_DENIED", error_description: "denied" } };
+      }
+      const st = getClaimParticipants(body.taskId);
+      const auditors = body.fields?.AUDITORS;
+      if (Array.isArray(auditors)) {
+        st.auditors = auditors.filter((id) => Number.isSafeInteger(id) && id > 0);
+        claimTaskParticipantState.set(body.taskId, st);
+      }
+      return { body: { result: { task: { id: body.taskId } } } };
+    },
   };
   const mock = createBitrixMockPinnedRequest(handlers as never);
   setOrkB24ReadPinnedRequestForTests(mock.pinnedRequest);
   setOrkB24TransportForTests(async (method: Bitrix24AllowedMethod, body: Record<string, unknown>) => {
+    if (method === "tasks.task.get") {
+      const taskId = Number((body as { taskId?: number }).taskId);
+      if (claimTaskGetMode === "fail") {
+        return { ok: false, code: "API_ERROR", message: "read denied", retryable: false };
+      }
+      const payload = buildClaimTaskGetResult(taskId);
+      return { ok: true, result: payload, next: null, total: null };
+    }
+    if (method === "tasks.task.update") {
+      const taskId = Number((body as { taskId?: number }).taskId);
+      const fields = (body as { fields?: { AUDITORS?: number[] } }).fields;
+      bitrixTaskUpdates.push(body);
+      if (claimTaskUpdateMode === "fail") {
+        return { ok: false, code: "API_ERROR", message: "update denied", retryable: false };
+      }
+      const st = getClaimParticipants(taskId);
+      if (fields && Array.isArray(fields.AUDITORS)) {
+        st.auditors = fields.AUDITORS.filter((id) => Number.isSafeInteger(id) && id > 0);
+        claimTaskParticipantState.set(taskId, st);
+      }
+      return { ok: true, result: { task: { id: taskId } }, next: null, total: null };
+    }
     if (method === "tasks.task.add") {
       bitrixTaskAdds.push(body);
       if (subtaskAddMode === "timeout") {
@@ -163,6 +244,9 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
 
   it("creates subtask in B24 with disk file ids on UF_TASK_WEBDAV_FILES", async () => {
     bitrixTaskAdds.length = 0;
+    bitrixTaskUpdates.length = 0;
+    claimTaskGetMode = "ok";
+    claimTaskUpdateMode = "ok";
     subtaskAddMode = "ok";
     const taskId = 9110101;
     const claimId = await seedClaim(taskId);
@@ -179,11 +263,182 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
     assert.equal(fields.PARENT_ID, taskId);
     assert.equal(fields.RESPONSIBLE_ID, EXPERT_B24_ID);
     assert.equal(fields.CREATED_BY, COORD_B24_ID);
+    const desc = String(fields.DESCRIPTION ?? "");
+    assert.match(desc, /Описание подзадачи/);
+    assert.match(desc, /Все материалы: https:\/\/example\.bitrix24\.ru\/company\/personal\/user\/88102\/tasks\/task\/view\/9110101\//);
+    assert.equal(res.body.claim_task_access, "granted");
+    assert.equal(bitrixTaskUpdates.length, 1);
+    assert.deepEqual(getClaimParticipants(taskId).auditors, [EXPERT_B24_ID]);
     const ev = await db.query<{ kind: string }>(
       `SELECT kind FROM ork_claim_events WHERE claim_id = $1::uuid AND kind = 'b24_subtask_created'`,
       [claimId],
     );
     assert.equal(ev.rows.length, 1);
+  });
+
+  it("returns 409 IDEMPOTENCY_CONFLICT when same key is reused with different body", async () => {
+    const taskId = 9110155;
+    await seedClaim(taskId);
+    bitrixTaskAdds.length = 0;
+    const key = "sub-idem-conflict";
+    const first = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", key)
+      .send({ ...subtaskBody({ agent_code: "expert_vh" }), title: "Первая версия" });
+    assert.equal(first.status, 201);
+    const conflict = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", key)
+      .send({ ...subtaskBody({ agent_code: "expert_vh" }), title: "Другая версия" });
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.body.error?.code, "IDEMPOTENCY_CONFLICT");
+    assert.equal(bitrixTaskAdds.length, 1);
+  });
+
+  it("does not call tasks.task.update when task.get omits auditors field", async () => {
+    const taskId = 9110156;
+    await seedClaim(taskId);
+    bitrixTaskAdds.length = 0;
+    bitrixTaskUpdates.length = 0;
+    claimTaskGetOmitFields = { auditors: true };
+    try {
+      const res = await agent("post", `/claims/${taskId}/subtasks`)
+        .set("Idempotency-Key", "sub-missing-auditors")
+        .send({ ...subtaskBody({ agent_code: "expert_vh" }), title: "Без поля AUDITORS" });
+      assert.equal(res.status, 201);
+      assert.equal(res.body.claim_task_access, "failed");
+      assert.equal(bitrixTaskUpdates.length, 0);
+    } finally {
+      claimTaskGetOmitFields = {};
+    }
+  });
+
+  it("preserves prior auditors when tasks.task.get returns auditor arrays", async () => {
+    const taskId = 9110157;
+    await seedClaim(taskId);
+    getClaimParticipants(taskId).auditors = [88001, 88002];
+    bitrixTaskAdds.length = 0;
+    bitrixTaskUpdates.length = 0;
+    claimTaskGetParticipantShape = "array";
+    try {
+      const res = await agent("post", `/claims/${taskId}/subtasks`)
+        .set("Idempotency-Key", "sub-auditor-array")
+        .send({ ...subtaskBody({ agent_code: "expert_vh" }), title: "Массив наблюдателей" });
+      assert.equal(res.status, 201);
+      assert.equal(res.body.claim_task_access, "granted");
+      assert.equal(bitrixTaskUpdates.length, 1);
+      const fields = (bitrixTaskUpdates[0]!.fields ?? {}) as { AUDITORS?: number[] };
+      assert.deepEqual(fields.AUDITORS?.sort((a, b) => a - b), [88001, 88002, EXPERT_B24_ID].sort((a, b) => a - b));
+    } finally {
+      claimTaskGetParticipantShape = "map";
+    }
+  });
+
+  it("does not call tasks.task.update when assignee is already participant", async () => {
+    const taskId = 9110150;
+    await seedClaim(taskId);
+    getClaimParticipants(taskId).auditors = [EXPERT_B24_ID];
+    bitrixTaskAdds.length = 0;
+    bitrixTaskUpdates.length = 0;
+    const res = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "sub-already-auditor")
+      .send(subtaskBody({ agent_code: "expert_vh" }));
+    assert.equal(res.status, 201);
+    assert.equal(res.body.claim_task_access, "already");
+    assert.equal(bitrixTaskUpdates.length, 0);
+  });
+
+  it("records failure when claim task read fails and retries access on same key", async () => {
+    const taskId = 9110151;
+    const claimId = await seedClaim(taskId);
+    bitrixTaskAdds.length = 0;
+    bitrixTaskUpdates.length = 0;
+    claimTaskGetMode = "fail";
+    const first = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "sub-access-retry")
+      .send({ ...subtaskBody({ agent_code: "expert_vh" }), title: "Доступ повтор" });
+    assert.equal(first.status, 201);
+    assert.equal(first.body.claim_task_access, "failed");
+    assert.equal(bitrixTaskUpdates.length, 0);
+    const ev = await db.query<{ text: string }>(
+      `SELECT text FROM ork_claim_events WHERE claim_id = $1::uuid AND kind = 'agent_log' ORDER BY id DESC LIMIT 1`,
+      [claimId],
+    );
+    assert.match(ev.rows[0]!.text, /Не удалось дать доступ к задаче рекламации/);
+
+    claimTaskGetMode = "ok";
+    bitrixTaskUpdates.length = 0;
+    const second = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "sub-access-retry")
+      .send({ ...subtaskBody({ agent_code: "expert_vh" }), title: "Доступ повтор" });
+    assert.ok(second.status === 200 || second.status === 201);
+    assert.equal(second.body.claim_task_access, "granted");
+    assert.equal(bitrixTaskAdds.length, 1);
+    assert.equal(bitrixTaskUpdates.length, 1);
+  });
+
+  it("records failure on tasks.task.update without failing subtask create", async () => {
+    const taskId = 9110152;
+    await seedClaim(taskId);
+    bitrixTaskAdds.length = 0;
+    bitrixTaskUpdates.length = 0;
+    claimTaskGetMode = "ok";
+    claimTaskUpdateMode = "fail";
+    const res = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", "sub-access-update-fail")
+      .send({ ...subtaskBody({ agent_code: "expert_vh" }), title: "Ошибка update" });
+    assert.equal(res.status, 201);
+    assert.equal(res.body.status, "created");
+    assert.equal(res.body.claim_task_access, "failed");
+    claimTaskUpdateMode = "ok";
+  });
+
+  it("parallel subtasks merge auditors on claim task", async () => {
+    const taskId = 9110153;
+    const employeeId = "c3333333-3333-4333-8333-333333333333";
+    await db.query(`DELETE FROM ork_profiles WHERE user_id = $1::uuid`, [employeeId]);
+    await db.query(`DELETE FROM users WHERE id = $1::uuid`, [employeeId]);
+    await db.query(
+      `INSERT INTO users (id, email, password_hash, full_name, role, status, b24_user_id)
+       VALUES ($1::uuid, 'par@test.local', 'x', 'Параллельный', 'manager', 'active', 88167)`,
+      [employeeId],
+    );
+    await db.query(
+      `INSERT INTO ork_profiles (user_id, ork_role, active, b24_user_id) VALUES ($1::uuid, 'ork_executor', TRUE, NULL)`,
+      [employeeId],
+    );
+    await seedClaim(taskId);
+    claimTaskParticipantState.set(taskId, defaultClaimParticipants(taskId));
+    bitrixTaskAdds.length = 0;
+    bitrixTaskUpdates.length = 0;
+    const titleA = "Параллель A";
+    const titleB = "Параллель B";
+    const [a, b] = await Promise.all([
+      agent("post", `/claims/${taskId}/subtasks`)
+        .set("Idempotency-Key", "par-access-a")
+        .send({ ...subtaskBody({ agent_code: "expert_vh" }), title: titleA }),
+      agent("post", `/claims/${taskId}/subtasks`)
+        .set("Idempotency-Key", "par-access-b")
+        .send({ ...subtaskBody({ user_id: employeeId }), title: titleB }),
+    ]);
+    assert.equal(a.status, 201);
+    assert.equal(b.status, 201);
+    const auditors = getClaimParticipants(taskId).auditors.sort((x, y) => x - y);
+    assert.deepEqual(auditors, [88167, EXPERT_B24_ID].sort((x, y) => x - y));
+    assert.equal(bitrixTaskUpdates.length, 2);
+  });
+
+  it("ONTASKUPDATE on claim task after auditor change does not create duplicate claims", async () => {
+    const taskId = 9110154;
+    await seedClaim(taskId);
+    getClaimParticipants(taskId).auditors = [EXPERT_B24_ID];
+    const before = await db.query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM ork_claims WHERE b24_task_id = $1`, [
+      taskId,
+    ]);
+    await processB24TaskUpdated(db, taskId);
+    const after = await db.query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM ork_claims WHERE b24_task_id = $1`, [
+      taskId,
+    ]);
+    assert.equal(before.rows[0]!.n, after.rows[0]!.n);
+    assert.equal(after.rows[0]!.n, "1");
   });
 
   it("replays same Idempotency-Key without second B24 call", async () => {
