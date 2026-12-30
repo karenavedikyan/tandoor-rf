@@ -127,6 +127,45 @@
 - Ответ `409` `INTAKE_INCOMPLETE` при смене этапа с P1 без данных.
 - ЛК: `PATCH /api/ork/claims/:id/intake`, вложения (только ЛК + строка ссылки на задачу Б24 при `b24_files_in_task`), чат; агент: `GET/POST .../attachments` (только ЛК), `GET/POST .../chat`.
 
+## Подзадачи Битрикс24 (координатор)
+
+Флаг `ORK_B24_SUBTASKS_ENABLED`. Координатор создаёт подзадачи под задачей рекламации; текст агента и дедупликация по исполнителю+названию без изменений.
+
+### `POST /api/ork/v1/claims/{b24_task_id}/subtasks`
+
+Заголовок `Idempotency-Key` (1–128 символов), обязателен. Тело:
+
+| Поле | Тип | Описание |
+|------|-----|----------|
+| `assignee` | `{ "agent_code": string }` или `{ "user_id": uuid }` | Исполнитель с привязкой к Б24 |
+| `title` | string | Название (1–500) |
+| `description` | string | Текст агента (до 20000); в Б24 после него дописывается строка ссылок на материалы |
+| `deadline` | ISO datetime, опционально | Срок подзадачи |
+| `attachment_ids` | uuid[] | Вложения рекламации, уже на Диске Б24 (`b24_file_id`) |
+
+В описании задачи Б24 после текста агента отдельной строкой (портал из `BITRIX24_PORTAL_PUBLIC_URL` / хост webhook, без хардкода):
+
+`Все материалы: https://<портал>/company/personal/user/<id исполнителя>/tasks/task/view/<номер задачи рекламации>/`
+
+После успешного `tasks.task.add` исполнитель добавляется **наблюдателем** в задачу рекламации (если ещё не постановщик, ответственный, соисполнитель или наблюдатель): `tasks.task.get` → `tasks.task.update` только с полем `AUDITORS` (прежние + новый). Ошибка доступа не откатывает подзадачу и не меняет HTTP-код ответа; в «Ход работы» — `Не удалось дать доступ к задаче рекламации: <имя>`, плюс аудит.
+
+Ответ (201 при первом `created`, 200 при повторе того же ключа или `unknown`/`failed`):
+
+- поля записи подзадачи: `id`, `idempotency_key`, `status` (`pending` | `created` | `failed` | `unknown`), `b24_task_id`, `title`, `description` (только текст агента, без строки материалов), `deadline_at`, `assignee`, `attachment_ids`, `error`, `completed_at`, таймстемпы;
+- `claim_task_access` — при `status: created`: `already` | `granted` | `failed`.
+
+Повтор с тем же `Idempotency-Key`: подзадача не создаётся заново; если доступ ранее не выдан (`failed`), попытка выдачи повторяется.
+
+Ошибки: `404` нет рекламации; `409` `CLAIM_CLOSED`, `CLAIM_TEST_MODE`, `DUPLICATE_SUBTASK` (тот же исполнитель+название, другой ключ); `422` `ASSIGNEE_UNLINKED`, `ATTACHMENT_NOT_FOUND`, `ATTACHMENT_NOT_ON_DISK`; `503` `FEATURE_DISABLED`, `B24_COORDINATOR_MISSING`; `502` при явном отказе Б24 на создание (`failed`).
+
+### `GET /api/ork/v1/claims/{b24_task_id}/subtasks`
+
+`{ "items": [ … ] }` — те же поля элемента, что в POST (без `claim_task_access`).
+
+### `GET /api/ork/v1/assignees`
+
+Список исполнителей для подзадач (агенты ОРК + сотрудники ЛК с Б24); без email и сырого `b24_user_id`. Только координатор.
+
 Пример события в группе:
 
 ```json
