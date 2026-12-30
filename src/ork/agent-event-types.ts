@@ -68,6 +68,8 @@ export type ClaimB24CommentEvent = {
   text: string;
   created_at: string;
   attachments: ClaimB24CommentAttachment[];
+  /** Файлы есть в задаче/чате Б24; скачивание через список вложений ЛК не предлагается. */
+  files_in_b24_task: boolean;
   subtask?: { b24_task_id: number; title: string; assignee_label: string };
 };
 

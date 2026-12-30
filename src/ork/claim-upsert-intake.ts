@@ -2,6 +2,7 @@ import type { PoolClient } from "pg";
 import type { ClaimInput } from "./validate";
 import { computeClaimIntake } from "./claim-intake";
 import { parseIntakeJsonFields, assertIntakeCompleteForStageLeave } from "./claim-intake-guard";
+import { claimHasB24UnresolvedMediaSignal } from "./claim-attachments";
 import { OrkError } from "./errors";
 
 type PriorRow = {
@@ -39,6 +40,7 @@ export async function assertIntakeCompleteForUpsert(
     [claimId],
   );
   const attachment_kinds = new Set(kinds.rows.map((k) => k.kind));
+  const has_b24_unresolved_media = await claimHasB24UnresolvedMediaSignal(db, claimId);
   const intake = computeClaimIntake({
     client_name,
     client_phone,
@@ -49,6 +51,7 @@ export async function assertIntakeCompleteForUpsert(
     intake_flags: flags,
     attachment_kinds,
     has_media_links: Array.isArray(mergedFields.media) && mergedFields.media.length > 0,
+    has_b24_unresolved_media,
     closed: Boolean(prior.closed_at),
   });
   if (intake.missing.length) {

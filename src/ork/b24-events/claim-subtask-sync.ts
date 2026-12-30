@@ -2,7 +2,7 @@ import type { Pool, PoolClient } from "pg";
 import { mapBitrixTaskStatus } from "../../bitrix24/normalize-task";
 import type { ClaimB24CommentAttachment } from "../agent-event-types";
 import { buildDeliveryId, deliverSoon, enqueueAgentEvent } from "../agent-webhook";
-import { insertB24ClaimAttachments } from "../claim-attachments";
+import { b24CommentFilesInTaskForWebhook, insertB24ClaimAttachments } from "../claim-attachments";
 import { toMskIso } from "../format";
 import { withTx } from "../service";
 import { writeOrkAudit } from "../audit";
@@ -14,7 +14,6 @@ import { tryClaimInboundDedup } from "./inbound-dedup";
 import { taskRecord } from "./task-fetch";
 import { fetchB24TaskAttachments } from "./task-attachments";
 import { orkB24Call } from "./b24-read";
-import { enqueueB24CommentAttachmentRetry } from "./attachment-retry";
 
 type Db = Pool | PoolClient;
 
@@ -212,14 +211,8 @@ export async function processKnownSubtaskCommentAdded(pool: Pool, parsed: Parsed
   }
 
   const author = comment.authorName || "Б24";
-  const attachmentNote = attachmentCount
-    ? ` (вложений: ${attachmentCount})`
-    : unresolvedCount > 0
-      ? ` (вложений: ${unresolvedCount} (не удалось прочитать))`
-      : "";
-  const textLimit = attachmentNote ? 300 : 400;
-  const bodyText = comment.text.slice(0, textLimit);
-  const timeline = `Подзадача «${ctx.title.slice(0, 120)}»: ${author}: ${bodyText}${attachmentNote}`;
+  const bodyText = comment.text.slice(0, 400);
+  const timeline = `Подзадача «${ctx.title.slice(0, 120)}»: ${author}: ${bodyText}`;
   const attachmentFileIds = comment.attachments.map((a) => a.file_id);
   const source = parsed.viaTaskChat ? "b24_task_chat" : "b24_comment";
 
@@ -255,7 +248,8 @@ export async function processKnownSubtaskCommentAdded(pool: Pool, parsed: Parsed
       author: { b24_user_id: comment.authorB24Id, name: comment.authorName },
       text: comment.text,
       created_at: comment.createdAt ? toMskIso(new Date(comment.createdAt)) : toMskIso(new Date()),
-      attachments: comment.attachments,
+      attachments: [],
+      files_in_b24_task: b24CommentFilesInTaskForWebhook(attachmentCount, unresolvedCount),
       subtask: {
         b24_task_id: ctx.subtaskB24TaskId,
         title: ctx.title,
@@ -265,19 +259,6 @@ export async function processKnownSubtaskCommentAdded(pool: Pool, parsed: Parsed
   });
 
   deliverSoon(pool, outboxId);
-
-  if (unresolvedCount > 0) {
-    await enqueueB24CommentAttachmentRetry(pool, {
-      claimId: ctx.claimId,
-      b24TaskId: parsed.taskId,
-      commentId,
-      commentItemId: parsed.commentItemId,
-      messageId: parsed.messageId,
-      viaTaskChat: parsed.viaTaskChat,
-      subtaskB24TaskId: ctx.subtaskB24TaskId,
-      subtaskTitle: ctx.title,
-    });
-  }
   return true;
 }
 

@@ -103,11 +103,20 @@ export async function mcpOrkClaimGet(pool: Pool, args: Record<string, unknown>):
   if (gate) return gate;
   const taskId = parseB24Id(args.b24_task_id ?? args.task_id, "b24_task_id");
   if (!taskId) return { error: { code: "VALIDATION_ERROR", message: "Поле b24_task_id обязательно." } };
-  const row = await pool.query<{ id: string }>(`SELECT id::text FROM ork_claims WHERE b24_task_id = $1`, [taskId]);
+  const row = await pool.query<{ id: string; b24_url: string | null }>(
+    `SELECT id::text, b24_url FROM ork_claims WHERE b24_task_id = $1`,
+    [taskId],
+  );
   if (!row.rows[0]) return { error: { code: "NOT_FOUND", message: "Претензия не найдена." } };
   const snapshot = await loadClaimAgentSnapshot(pool, row.rows[0].id);
   const b24_task_description = await loadB24TaskDescription(pool, row.rows[0].id);
-  return { claim_id: row.rows[0].id, lk_url: claimLkUrl(row.rows[0].id), ...snapshot, b24_task_description };
+  return {
+    claim_id: row.rows[0].id,
+    lk_url: claimLkUrl(row.rows[0].id),
+    b24_url: row.rows[0].b24_url,
+    ...snapshot,
+    b24_task_description,
+  };
 }
 
 export async function mcpOrkClaimUpsert(pool: Pool, _session: McpSession, args: Record<string, unknown>): Promise<unknown> {

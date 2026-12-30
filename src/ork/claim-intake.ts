@@ -43,6 +43,7 @@ export type ClaimIntakeSource = {
   intake_flags: Record<string, IntakeFlagEntry>;
   attachment_kinds: Set<string>;
   has_media_links: boolean;
+  has_b24_unresolved_media?: boolean;
   closed: boolean;
   filled_by?: Partial<Record<IntakeFieldKey, string | null>>;
 };
@@ -95,7 +96,12 @@ function fieldValueText(key: IntakeFieldKey, src: ClaimIntakeSource): string {
     case "defect":
       return str(f.defect_reason) || str(f.defect);
     case "photo":
-      if (src.has_media_links || src.attachment_kinds.has("image") || src.attachment_kinds.has("video")) {
+      if (
+        src.has_media_links
+        || src.attachment_kinds.has("image")
+        || src.attachment_kinds.has("video")
+        || src.has_b24_unresolved_media
+      ) {
         return "есть файлы";
       }
       return "";

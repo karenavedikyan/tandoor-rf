@@ -225,6 +225,29 @@
     return Boolean(SUBTASK_B24_TIMELINE_KINDS[e.kind]);
   }
 
+  var B24_ATTACHMENTS_IN_TASK_LABEL = "вложения в задаче Битрикс24";
+
+  function b24EventHasAttachmentSignals(e) {
+    var p = e && e.payload;
+    if (!p || typeof p !== "object") return false;
+    var ac = Number(p.attachment_count || 0);
+    var uc = Number(p.unresolved_attachment_count || 0);
+    return (Number.isFinite(ac) && ac > 0) || (Number.isFinite(uc) && uc > 0);
+  }
+
+  function stripB24AttachmentNote(text) {
+    return String(text || "")
+      .replace(/\s*\(вложений:[^)]*\)\s*$/u, "")
+      .trim();
+  }
+
+  function withB24AttachmentsInTaskLine(body, e) {
+    if (!b24EventHasAttachmentSignals(e)) return body;
+    if (!body) return B24_ATTACHMENTS_IN_TASK_LABEL;
+    if (body.indexOf(B24_ATTACHMENTS_IN_TASK_LABEL) >= 0) return body;
+    return body + "\n" + B24_ATTACHMENTS_IN_TASK_LABEL;
+  }
+
   function parseSubtaskB24CommentDisplay(e) {
     var raw = String((e && e.text) || "").trim();
     var actor = String((e && e.actor_label) || "").trim();
@@ -239,6 +262,8 @@
         body = rest.slice(prefix.length).trim();
       }
     }
+    body = stripB24AttachmentNote(body);
+    body = withB24AttachmentsInTaskLine(body, e);
     return { title: "Подзадача «" + subtaskTitle + "»", body: body };
   }
 
@@ -264,6 +289,10 @@
 
   function timelineEventBody(e) {
     if (!e) return null;
+    if (e.kind === "b24_comment" && subtaskB24TaskIdFromPayload(e.payload) == null) {
+      var mainText = stripB24AttachmentNote(String(e.text || "").trim());
+      return withB24AttachmentsInTaskLine(mainText, e);
+    }
     if (e.kind === "b24_comment" && subtaskB24TaskIdFromPayload(e.payload) != null) {
       var actor = String(e.actor_label || "").trim();
       var parsed = parseSubtaskB24CommentDisplay(e);

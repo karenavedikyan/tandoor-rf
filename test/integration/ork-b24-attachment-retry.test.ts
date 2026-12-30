@@ -28,6 +28,47 @@ let bitrixHandlers: Record<string, (body?: Record<string, unknown>) => { body: u
 const FILE_OK = "8101";
 const FILE_LATE = "8102";
 
+function defaultBitrixHandlers(): Record<
+  string,
+  (body?: Record<string, unknown>) => { body: unknown; status?: number }
+> {
+  return {
+    "tasks.task.get": (body: { taskId: number }) => ({
+      body: {
+        result: {
+          task: {
+            ID: String(body.taskId),
+            TITLE: "T",
+            chatId: 1489,
+            UF_TASK_WEBDAV_FILES: [],
+          },
+        },
+      },
+    }),
+    "disk.file.get": (body: { id?: string }) => {
+      const id = String(body?.id ?? "");
+      if (id === FILE_OK || id === FILE_LATE) {
+        return {
+          body: {
+            result: {
+              ID: id,
+              NAME: id === FILE_OK ? "a.jpg" : "b.jpg",
+              SIZE: 128,
+              CONTENT_TYPE: "image/jpeg",
+            },
+          },
+        };
+      }
+      return { body: { error: "NOT_FOUND" }, status: 404 };
+    },
+  };
+}
+
+function resetBitrixHandlersToDefaults(): void {
+  bitrixHandlers = defaultBitrixHandlers();
+  rebuildBitrixMock();
+}
+
 function rebuildBitrixMock(): void {
   const config = sampleWebhookConfig();
   const handlers: Record<string, unknown> = {};
@@ -53,8 +94,34 @@ function rebuildBitrixMock(): void {
   });
 }
 
-async function flushAgentWebhook(): Promise<void> {
-  await deliverDueAgentEvents(db, 30);
+async function waitFor<T>(fn: () => Promise<T | null | undefined | false>, ms = 10_000): Promise<T> {
+  const start = Date.now();
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() - start > ms) throw new Error("waitFor timeout");
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+/** Drains agent outbox and waits until a matching webhook body appears in hookBodies. */
+async function waitForAgentHook(
+  event: string,
+  match?: (body: Record<string, unknown>) => boolean,
+): Promise<Record<string, unknown>> {
+  return waitFor(async () => {
+    await deliverDueAgentEvents(db, 30);
+    const hit = hookBodies.find((b) => b.event === event && (!match || match(b)));
+    return hit ?? null;
+  });
+}
+
+/** Drains outbox until predicate holds (e.g. expected hooks arrived, no stray events). */
+async function waitForAgentHooksSettled(predicate: () => boolean): Promise<void> {
+  await waitFor(async () => {
+    await deliverDueAgentEvents(db, 30);
+    return predicate() ? true : null;
+  });
 }
 
 /** Same INSERT as server/migrations/125_ork_b24_attachment_retry.sql (for events added after migrate). */
@@ -102,6 +169,7 @@ before(async () => {
   const url = getIntegrationDatabaseUrl();
   setIntegrationEnv(url);
   process.env.ORK_ENABLED = "true";
+  process.env.ORK_B24_ATTACHMENT_RETRY_ENABLED = "1";
   process.env.AGENT_WEBHOOK_URL = "https://example.test/agent-hook";
   process.env.AGENT_WEBHOOK_TOKEN = AGENT_TOKEN;
   process.env.ORK_AGENT_WEBHOOK_WORKER_ENABLED = "true";
@@ -118,36 +186,7 @@ before(async () => {
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
   });
 
-  bitrixHandlers = {
-    "tasks.task.get": (body: { taskId: number }) => ({
-      body: {
-        result: {
-          task: {
-            ID: String(body.taskId),
-            TITLE: "T",
-            chatId: 1489,
-            UF_TASK_WEBDAV_FILES: [],
-          },
-        },
-      },
-    }),
-    "disk.file.get": (body: { id?: string }) => {
-      const id = String(body?.id ?? "");
-      if (id === FILE_OK || id === FILE_LATE) {
-        return {
-          body: {
-            result: {
-              ID: id,
-              NAME: id === FILE_OK ? "a.jpg" : "b.jpg",
-              SIZE: 128,
-              CONTENT_TYPE: "image/jpeg",
-            },
-          },
-        };
-      }
-      return { body: { error: "NOT_FOUND" }, status: 404 };
-    },
-  };
+  bitrixHandlers = defaultBitrixHandlers();
   rebuildBitrixMock();
 
   await db.query(
@@ -165,7 +204,46 @@ after(async () => {
 });
 
 describe("ork b24 attachment retry queue", () => {
-  it("enqueues retry when chat attachments are unresolved on first intake", async () => {
+  it("does not enqueue retry when retry worker is disabled", async () => {
+    delete process.env.ORK_B24_ATTACHMENT_RETRY_ENABLED;
+    hookBodies.length = 0;
+    const taskId = 9200999;
+    const messageId = 88099;
+    bitrixHandlers["im.dialog.messages.get"] = (body: { CHAT_ID?: number }) => ({
+      body: {
+        result: {
+          chat_id: body.CHAT_ID ?? 1489,
+          messages: [{ id: messageId, author_id: 1, text: "фото", params: { FILE_ID: [FILE_OK] } }],
+          users: [{ id: 1, name: "Менеджер" }],
+          files: {},
+        },
+      },
+    });
+    bitrixHandlers["disk.file.get"] = () => ({ body: { error: "NOT_FOUND" }, status: 404 });
+    rebuildBitrixMock();
+    await db.query(
+      `INSERT INTO ork_claims (b24_task_id, claim_no, appeal_created_at, client_name, fields, stage, test_mode, lk_source)
+       VALUES ($1, '2099', NOW(), 'Клиент', '{}'::jsonb, 'P1', TRUE, 'b24') ON CONFLICT (b24_task_id) DO NOTHING`,
+      [taskId],
+    );
+    await processB24CommentAdded(db, {
+      kind: "ONTASKCOMMENTADD",
+      taskId,
+      commentId: messageId,
+      commentItemId: null,
+      messageId,
+      viaTaskChat: true,
+    });
+    const queue = await db.query(
+      `SELECT 1 FROM ork_b24_comment_attachment_retry WHERE b24_task_id=$1 AND comment_id=$2`,
+      [taskId, messageId],
+    );
+    assert.equal(queue.rows.length, 0);
+    resetBitrixHandlersToDefaults();
+  });
+
+  it("does not enqueue retry on first intake when retry flag is enabled", async () => {
+    process.env.ORK_B24_ATTACHMENT_RETRY_ENABLED = "1";
     hookBodies.length = 0;
     const taskId = 920001;
     const messageId = 88001;
@@ -190,15 +268,19 @@ describe("ork b24 attachment retry queue", () => {
       messageId,
       viaTaskChat: true,
     });
-    await flushAgentWebhook();
-    assert.equal(hookBodies.filter((b) => b.event === "claim.b24_comment").length, 1);
+    const ev = await waitForAgentHook(
+      "claim.b24_comment",
+      (b) => Number(b.comment_id) === messageId,
+    );
+    assert.equal((ev.attachments as unknown[]).length, 0);
+    assert.equal(ev.files_in_b24_task, true);
 
-    const queue = await db.query<{ status: string }>(
-      `SELECT status FROM ork_b24_comment_attachment_retry WHERE b24_task_id=$1 AND comment_id=$2`,
+    const queue = await db.query(
+      `SELECT 1 FROM ork_b24_comment_attachment_retry WHERE b24_task_id=$1 AND comment_id=$2`,
       [taskId, messageId],
     );
-    assert.equal(queue.rows.length, 1);
-    assert.equal(queue.rows[0]!.status, "pending");
+    assert.equal(queue.rows.length, 0);
+    resetBitrixHandlersToDefaults();
   });
 
   it("retry worker loads files once and emits attachments_loaded without second b24_comment", async () => {
@@ -244,7 +326,12 @@ describe("ork b24 attachment retry queue", () => {
     rebuildBitrixMock();
 
     await runB24AttachmentRetryByIdForTests(db, Number(ins.rows[0]!.id));
-    await flushAgentWebhook();
+
+    await waitForAgentHooksSettled(() => {
+      const loaded = hookBodies.filter((b) => b.event === "claim.b24_attachments_loaded").length;
+      const comments = hookBodies.filter((b) => b.event === "claim.b24_comment").length;
+      return loaded === 1 && comments === 0;
+    });
 
     const attachments = await db.query(
       `SELECT b24_file_id::text FROM ork_claim_attachments
@@ -314,11 +401,9 @@ describe("ork b24 attachment retry queue", () => {
     rebuildBitrixMock();
 
     await runB24AttachmentRetryByIdForTests(db, Number(ins.rows[0]!.id));
-    await flushAgentWebhook();
 
-    const ev = hookBodies.find((b) => b.event === "claim.b24_attachments_loaded");
-    assert.ok(ev);
-    const sub = ev!.subtask as { assignee_label: string; b24_task_id: number };
+    const ev = await waitForAgentHook("claim.b24_attachments_loaded");
+    const sub = ev.subtask as { assignee_label: string; b24_task_id: number };
     assert.equal(sub.assignee_label, "Пётр Исполнитель");
     assert.equal(sub.b24_task_id, subtaskTaskId);
   });

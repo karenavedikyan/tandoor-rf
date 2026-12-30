@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { computeClaimIntake } from "./claim-intake";
 import { loadClaimIntakeSource } from "./claim-intake-load";
-import { listClaimAttachments } from "./claim-attachments";
+import { listClaimAttachmentsVisibleInLk } from "./claim-attachments";
 
 type Db = Pool | PoolClient;
 
@@ -37,7 +37,7 @@ export async function loadClaimAgentIntakeBundle(db: Db, claimId: string) {
   const c = row.rows[0];
   if (!c) return null;
   const intake = computeClaimIntake(await loadClaimIntakeSource(db, claimId));
-  const attachments = await listClaimAttachments(db, claimId);
+  const attachments = await listClaimAttachmentsVisibleInLk(db, claimId);
   return {
     intake,
     client: { name: c.client_name, inn: c.client_inn, phone: c.client_phone },
