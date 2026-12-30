@@ -77,6 +77,20 @@ type RetryRow = {
   attempts: number;
 };
 
+async function loadSubtaskAgentMeta(
+  db: Db,
+  subtaskB24TaskId: number | null,
+): Promise<{ title: string; assignee_label: string } | null> {
+  if (!subtaskB24TaskId || !Number.isSafeInteger(subtaskB24TaskId) || subtaskB24TaskId <= 0) return null;
+  const r = await db.query<{ title: string; assignee_label: string }>(
+    `SELECT title, assignee_label FROM ork_claim_subtasks WHERE b24_task_id = $1 LIMIT 1`,
+    [subtaskB24TaskId],
+  );
+  const row = r.rows[0];
+  if (!row) return null;
+  return { title: row.title ?? "", assignee_label: row.assignee_label ?? "" };
+}
+
 async function loadClaimRetryContext(
   db: Db,
   claimId: string,
@@ -251,11 +265,14 @@ export async function processB24CommentAttachmentRetry(pool: Pool, row: RetryRow
           }),
         ],
       );
+      const subtaskMeta = row.subtask_b24_task_id
+        ? await loadSubtaskAgentMeta(db, Number(row.subtask_b24_task_id))
+        : null;
       const subtaskPayload = row.subtask_b24_task_id
         ? {
-            b24_task_id: row.subtask_b24_task_id,
-            title: row.subtask_title,
-            assignee_label: "",
+            b24_task_id: Number(row.subtask_b24_task_id),
+            title: (row.subtask_title || subtaskMeta?.title || "").slice(0, 500),
+            assignee_label: subtaskMeta?.assignee_label ?? "",
           }
         : undefined;
       return enqueueAgentEvent(

@@ -57,6 +57,45 @@ async function flushAgentWebhook(): Promise<void> {
   await deliverDueAgentEvents(db, 30);
 }
 
+/** Same INSERT as server/migrations/125_ork_b24_attachment_retry.sql (for events added after migrate). */
+async function runMigration125Backfill(pool: Pool): Promise<void> {
+  await pool.query(`
+    INSERT INTO ork_b24_comment_attachment_retry (
+      claim_id, b24_task_id, comment_id, message_id, via_task_chat,
+      subtask_b24_task_id, subtask_title, status, next_attempt_at
+    )
+    SELECT
+      e.claim_id,
+      CASE
+        WHEN COALESCE(e.payload ->> 'subtask_b24_task_id', '') ~ '^[0-9]+$'
+        THEN (e.payload ->> 'subtask_b24_task_id')::bigint
+        ELSE c.b24_task_id
+      END,
+      (e.payload ->> 'comment_id')::bigint,
+      CASE
+        WHEN COALESCE(e.payload ->> 'message_id', '') ~ '^[0-9]+$' THEN (e.payload ->> 'message_id')::bigint
+        ELSE NULL
+      END,
+      COALESCE(e.payload ->> 'source', '') = 'b24_task_chat',
+      CASE
+        WHEN COALESCE(e.payload ->> 'subtask_b24_task_id', '') ~ '^[0-9]+$' THEN (e.payload ->> 'subtask_b24_task_id')::bigint
+        ELSE NULL
+      END,
+      COALESCE(s.title, ''),
+      'pending',
+      NOW()
+    FROM ork_claim_events e
+    JOIN ork_claims c ON c.id = e.claim_id
+    LEFT JOIN ork_claim_subtasks s ON s.b24_task_id = (e.payload ->> 'subtask_b24_task_id')::bigint
+    WHERE e.kind = 'b24_comment'
+      AND COALESCE((e.payload ->> 'unresolved_attachment_count')::int, 0) > 0
+      AND c.deleted_at IS NULL
+      AND c.archived_at IS NULL
+      AND COALESCE(e.payload ->> 'comment_id', '') ~ '^[0-9]+$'
+    ON CONFLICT (b24_task_id, comment_id) DO NOTHING
+  `);
+}
+
 before(async () => {
   process.env.NODE_ENV = "test";
   process.env.PGSSLMODE = "disable";
@@ -220,6 +259,70 @@ describe("ork b24 attachment retry queue", () => {
     assert.equal(done.rows[0]!.status, "completed");
   });
 
+  it("attachments_loaded includes subtask assignee_label from ork_claim_subtasks", async () => {
+    hookBodies.length = 0;
+    const claimTaskId = 9200030;
+    const subtaskTaskId = 9200031;
+    const messageId = 88031;
+    const claim = await db.query<{ id: string }>(
+      `INSERT INTO ork_claims (b24_task_id, claim_no, appeal_created_at, client_name, fields, stage, test_mode, lk_source)
+       VALUES ($1, $2, NOW(), 'Клиент', '{}'::jsonb, 'P1', FALSE, 'b24')
+       RETURNING id::text`,
+      [claimTaskId, String(claimTaskId)],
+    );
+    await db.query(
+      `INSERT INTO ork_claim_subtasks (
+         claim_id, idempotency_key, b24_task_id, assignee_b24_user_id, assignee_label, title, status
+       ) VALUES ($1::uuid, 'sub-retry-assignee', $2, 88001, 'Пётр Исполнитель', 'Фото объекта', 'created')`,
+      [claim.rows[0]!.id, subtaskTaskId],
+    );
+    const ins = await db.query<{ id: string }>(
+      `INSERT INTO ork_b24_comment_attachment_retry (
+         claim_id, b24_task_id, comment_id, message_id, via_task_chat, subtask_b24_task_id, subtask_title, status, next_attempt_at
+       ) VALUES ($1::uuid, $2, $3, $3, TRUE, $2, 'Фото объекта', 'pending', NOW() - INTERVAL '1 second')
+       RETURNING id::text`,
+      [claim.rows[0]!.id, subtaskTaskId, messageId],
+    );
+
+    bitrixHandlers["tasks.task.get"] = (body: { taskId: number }) => ({
+      body: {
+        result: {
+          task: {
+            ID: String(body.taskId),
+            TITLE: "Подзадача",
+            chatId: 1489,
+            UF_TASK_WEBDAV_FILES: [],
+          },
+        },
+      },
+    });
+    bitrixHandlers["im.dialog.messages.get"] = (body: { CHAT_ID?: number }) => ({
+      body: {
+        result: {
+          chat_id: body.CHAT_ID ?? 1489,
+          messages: [{ id: messageId, author_id: 1, text: "фото", params: { FILE_ID: [FILE_OK] } }],
+          users: [{ id: 1, name: "М" }],
+          files: {},
+        },
+      },
+    });
+    bitrixHandlers["disk.file.get"] = (body: { id?: string }) => ({
+      body: {
+        result: { ID: String(body?.id ?? FILE_OK), NAME: "f.jpg", SIZE: 1, CONTENT_TYPE: "image/jpeg" },
+      },
+    });
+    rebuildBitrixMock();
+
+    await runB24AttachmentRetryByIdForTests(db, Number(ins.rows[0]!.id));
+    await flushAgentWebhook();
+
+    const ev = hookBodies.find((b) => b.event === "claim.b24_attachments_loaded");
+    assert.ok(ev);
+    const sub = ev!.subtask as { assignee_label: string; b24_task_id: number };
+    assert.equal(sub.assignee_label, "Пётр Исполнитель");
+    assert.equal(sub.b24_task_id, subtaskTaskId);
+  });
+
   it("continues partial reads until resolved or attempts exhausted", async () => {
     const taskId = 920002;
     await db.query(
@@ -341,37 +444,80 @@ describe("ork b24 attachment retry queue", () => {
     assert.ok(audit.rows[0]);
   });
 
-  it("migration backfill enqueues historical unresolved b24_comment events", async () => {
-    const taskId = 920004;
+  it("migration 125 backfill uses claim task id for main-task comments", async () => {
+    const claimTaskId = 9200400;
+    const commentId = 7400;
     const claim = await db.query<{ id: string }>(
       `INSERT INTO ork_claims (b24_task_id, claim_no, appeal_created_at, client_name, fields, stage, test_mode, lk_source)
        VALUES ($1, $2, NOW(), 'Клиент', '{}'::jsonb, 'P1', FALSE, 'b24')
        RETURNING id::text`,
-      [taskId, String(taskId)],
+      [claimTaskId, String(claimTaskId)],
     );
     await db.query(
       `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, payload)
        VALUES ($1::uuid, 'b24_comment', 'тест', 'Б24', $2::jsonb)`,
       [
         claim.rows[0]!.id,
-        JSON.stringify({ comment_id: 7004, unresolved_attachment_count: 3, source: "b24_task_chat", message_id: 7004 }),
+        JSON.stringify({
+          comment_id: commentId,
+          unresolved_attachment_count: 2,
+          source: "b24_task_chat",
+          message_id: commentId,
+        }),
       ],
     );
-    const before = await db.query(`SELECT COUNT(*)::int AS n FROM ork_b24_comment_attachment_retry WHERE b24_task_id=$1`, [
-      taskId,
-    ]);
-    if (before.rows[0]!.n === 0) {
-      await db.query(
-        `INSERT INTO ork_b24_comment_attachment_retry (
-           claim_id, b24_task_id, comment_id, message_id, via_task_chat, status, next_attempt_at
-         ) VALUES ($1::uuid, $2, 7004, 7004, TRUE, 'pending', NOW())
-         ON CONFLICT (b24_task_id, comment_id) DO NOTHING`,
-        [claim.rows[0]!.id, taskId],
-      );
-    }
-    const after = await db.query(`SELECT status FROM ork_b24_comment_attachment_retry WHERE b24_task_id=$1`, [taskId]);
-    assert.equal(after.rows.length, 1);
-    assert.equal(after.rows[0]!.status, "pending");
+    await runMigration125Backfill(db);
+    const row = await db.query<{ b24_task_id: string; subtask_b24_task_id: string | null }>(
+      `SELECT b24_task_id::text, subtask_b24_task_id::text
+         FROM ork_b24_comment_attachment_retry WHERE comment_id = $1`,
+      [commentId],
+    );
+    assert.equal(row.rows.length, 1);
+    assert.equal(row.rows[0]!.b24_task_id, String(claimTaskId));
+    assert.equal(row.rows[0]!.subtask_b24_task_id, null);
+  });
+
+  it("migration 125 backfill uses subtask b24 task id for subtask comments", async () => {
+    const claimTaskId = 9200401;
+    const subtaskTaskId = 9200499;
+    const commentId = 7401;
+    const claim = await db.query<{ id: string }>(
+      `INSERT INTO ork_claims (b24_task_id, claim_no, appeal_created_at, client_name, fields, stage, test_mode, lk_source)
+       VALUES ($1, $2, NOW(), 'Клиент', '{}'::jsonb, 'P1', FALSE, 'b24')
+       RETURNING id::text`,
+      [claimTaskId, String(claimTaskId)],
+    );
+    await db.query(
+      `INSERT INTO ork_claim_subtasks (
+         claim_id, idempotency_key, b24_task_id, assignee_b24_user_id, assignee_label, title, status
+       ) VALUES ($1::uuid, 'sub-backfill-retry', $2, 88002, 'Исполнитель', 'Подзадача backfill', 'created')`,
+      [claim.rows[0]!.id, subtaskTaskId],
+    );
+    await db.query(
+      `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, payload)
+       VALUES ($1::uuid, 'b24_comment', 'тест подзадачи', 'Б24', $2::jsonb)`,
+      [
+        claim.rows[0]!.id,
+        JSON.stringify({
+          comment_id: commentId,
+          unresolved_attachment_count: 1,
+          source: "b24_task_chat",
+          message_id: commentId,
+          subtask_b24_task_id: subtaskTaskId,
+        }),
+      ],
+    );
+    await runMigration125Backfill(db);
+    const row = await db.query<{ b24_task_id: string; subtask_b24_task_id: string | null; subtask_title: string }>(
+      `SELECT b24_task_id::text, subtask_b24_task_id::text, subtask_title
+         FROM ork_b24_comment_attachment_retry WHERE comment_id = $1`,
+      [commentId],
+    );
+    assert.equal(row.rows.length, 1);
+    assert.equal(row.rows[0]!.b24_task_id, String(subtaskTaskId));
+    assert.notEqual(row.rows[0]!.b24_task_id, String(claimTaskId));
+    assert.equal(row.rows[0]!.subtask_b24_task_id, String(subtaskTaskId));
+    assert.equal(row.rows[0]!.subtask_title, "Подзадача backfill");
   });
 
   it("skips archived claims during retry processing", async () => {

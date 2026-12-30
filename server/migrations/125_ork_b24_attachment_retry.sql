@@ -56,7 +56,11 @@ INSERT INTO ork_b24_comment_attachment_retry (
 )
 SELECT
   e.claim_id,
-  c.b24_task_id,
+  CASE
+    WHEN COALESCE(e.payload ->> 'subtask_b24_task_id', '') ~ '^[0-9]+$'
+    THEN (e.payload ->> 'subtask_b24_task_id')::bigint
+    ELSE c.b24_task_id
+  END,
   (e.payload ->> 'comment_id')::bigint,
   CASE
     WHEN COALESCE(e.payload ->> 'message_id', '') ~ '^[0-9]+$' THEN (e.payload ->> 'message_id')::bigint
