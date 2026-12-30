@@ -54,6 +54,7 @@ import { createKbAgentApiRouter } from "./kb/agent-api-router";
 import { createKbLkRouter, kbFileUploadHandler } from "./kb/lk-router";
 import { kbAdminHtmlAccess } from "./kb/page-access";
 import { startOrkAgentWebhookWorker } from "./ork/agent-webhook";
+import { startB24AttachmentRetryWorker } from "./ork/b24-events/attachment-retry";
 import { startOrkApprovalReminderWorker } from "./ork/reminder-scheduler";
 import { startOrkClaimPurgeWorker } from "./ork/claim-lifecycle";
 import { loadOrkConfig } from "./ork/config";
@@ -554,6 +555,7 @@ let stopTanbotOutboxWorker: (() => void) | null = null;
 let stopTanbotMaxOutboxWorker: (() => void) | null = null;
 let stopAutomaticReceiptWorker: (() => void) | null = null;
 let stopOrkAgentWebhookWorker: (() => void) | null = null;
+let stopB24AttachmentRetryWorker: (() => void) | null = null;
 let stopOrkApprovalReminderWorker: (() => void) | null = null;
 let stopOrkClaimPurgeWorker: (() => void) | null = null;
 let stopAdminTasksWorker: (() => void) | null = null;
@@ -620,6 +622,7 @@ export function startServer(): ReturnType<express.Application["listen"]> {
       const ork = loadOrkConfig();
       if (ork.enabled && ork.webhookWorkerEnabled) {
         stopOrkAgentWebhookWorker = startOrkAgentWebhookWorker(pool).stop;
+        stopB24AttachmentRetryWorker = startB24AttachmentRetryWorker(pool).stop;
         console.log("ORK agent webhook worker enabled");
       }
       if (ork.enabled && ork.reminderWorkerEnabled) {
@@ -646,6 +649,7 @@ export function startServer(): ReturnType<express.Application["listen"]> {
     stopTanbotMaxOutboxWorker?.();
     stopAutomaticReceiptWorker?.();
     stopOrkAgentWebhookWorker?.();
+    stopB24AttachmentRetryWorker?.();
     stopOrkApprovalReminderWorker?.();
     stopOrkClaimPurgeWorker?.();
     stopAdminTasksWorker?.();

@@ -14,6 +14,7 @@ import { tryClaimInboundDedup } from "./inbound-dedup";
 import { taskRecord } from "./task-fetch";
 import { fetchB24TaskAttachments } from "./task-attachments";
 import { orkB24Call } from "./b24-read";
+import { enqueueB24CommentAttachmentRetry } from "./attachment-retry";
 
 type Db = Pool | PoolClient;
 
@@ -264,6 +265,19 @@ export async function processKnownSubtaskCommentAdded(pool: Pool, parsed: Parsed
   });
 
   deliverSoon(pool, outboxId);
+
+  if (unresolvedCount > 0) {
+    await enqueueB24CommentAttachmentRetry(pool, {
+      claimId: ctx.claimId,
+      b24TaskId: parsed.taskId,
+      commentId,
+      commentItemId: parsed.commentItemId,
+      messageId: parsed.messageId,
+      viaTaskChat: parsed.viaTaskChat,
+      subtaskB24TaskId: ctx.subtaskB24TaskId,
+      subtaskTitle: ctx.title,
+    });
+  }
   return true;
 }
 

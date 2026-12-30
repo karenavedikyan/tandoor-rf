@@ -79,3 +79,14 @@ export type ClaimB24SubtaskCompletedEvent = {
   completed_at: string;
   subtask: { b24_task_id: number; title: string; assignee_label: string };
 };
+
+export type ClaimB24AttachmentsLoadedEvent = {
+  event: "claim.b24_attachments_loaded";
+  claim_b24_task_id: number;
+  claim_no: string;
+  test_mode: boolean;
+  comment_id: number;
+  file_count: number;
+  file_ids: string[];
+  subtask?: { b24_task_id: number; title: string; assignee_label: string };
+};

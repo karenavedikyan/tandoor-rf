@@ -15,6 +15,7 @@ import { insertB24ClaimAttachments, backfillTaskAttachmentsIfNeeded } from "../c
 import { notifyB24ReadFailure } from "./b24-read";
 import { isClaimB24SubtaskIntakeBlocked } from "./claim-subtask-intake";
 import { processKnownSubtaskCommentAdded, processKnownSubtaskTaskUpdated } from "./claim-subtask-sync";
+import { enqueueB24CommentAttachmentRetry } from "./attachment-retry";
 
 export { tryClaimInboundDedup } from "./inbound-dedup";
 
@@ -305,6 +306,17 @@ export async function processB24CommentAdded(pool: Pool, parsed: ParsedB24Webhoo
   });
 
   deliverSoon(pool, outboxId);
+
+  if (unresolvedCount > 0) {
+    await enqueueB24CommentAttachmentRetry(pool, {
+      claimId: row.id,
+      b24TaskId: taskId,
+      commentId,
+      commentItemId: parsed.commentItemId,
+      messageId: parsed.messageId,
+      viaTaskChat: parsed.viaTaskChat,
+    });
+  }
 }
 
 export async function processB24Inbound(pool: Pool, parsed: ParsedB24Webhook): Promise<void> {
