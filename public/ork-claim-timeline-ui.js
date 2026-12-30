@@ -204,6 +204,8 @@
     b24_subtask_files: true,
     b24_subtask_created: true,
     b24_subtask_failed: true,
+    b24_attachments_loaded: true,
+    b24_attachments_failed: true,
   };
 
   function subtaskB24TaskIdFromPayload(payload) {
@@ -245,7 +247,12 @@
     if (e.kind === "b24_comment" && subtaskB24TaskIdFromPayload(e.payload) != null) {
       return parseSubtaskB24CommentDisplay(e).title;
     }
-    if (e.kind === "b24_subtask_completed" || e.kind === "b24_subtask_files") {
+    if (
+      e.kind === "b24_subtask_completed" ||
+      e.kind === "b24_subtask_files" ||
+      e.kind === "b24_attachments_loaded" ||
+      e.kind === "b24_attachments_failed"
+    ) {
       return "Битрикс24";
     }
     if (e.kind === "b24_subtask_created" || e.kind === "b24_subtask_failed") {
