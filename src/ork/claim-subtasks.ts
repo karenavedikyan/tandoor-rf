@@ -138,13 +138,27 @@ function taskRecordHasField(record: Record<string, unknown>, keys: string[]): bo
   return false;
 }
 
-function parseTaskUserIdList(record: Record<string, unknown>, keys: string[]): number[] {
-  const raw = readTaskField(record, keys);
+/** null — значение поля не массив и не объект (нельзя безопасно делать update). */
+function parseTaskUserIdListValue(raw: unknown): number[] | null {
   if (raw === null || raw === undefined) return [];
-  if (typeof raw !== "object" || Array.isArray(raw)) return [];
-  return Object.values(raw as Record<string, unknown>)
-    .map((v) => parseTaskUserId(v))
-    .filter((n): n is number => n !== null);
+  if (Array.isArray(raw)) {
+    const out: number[] = [];
+    for (const item of raw) {
+      const n = parseTaskUserId(item);
+      if (n !== null) out.push(n);
+    }
+    return out;
+  }
+  if (typeof raw === "object") {
+    return Object.values(raw as Record<string, unknown>)
+      .map((v) => parseTaskUserId(v))
+      .filter((n): n is number => n !== null);
+  }
+  return null;
+}
+
+function parseTaskUserIdList(record: Record<string, unknown>, keys: string[]): number[] | null {
+  return parseTaskUserIdListValue(readTaskField(record, keys));
 }
 
 type ClaimTaskParticipants = {
@@ -160,11 +174,14 @@ export function parseClaimTaskParticipantsFromRecord(
 ): ClaimTaskParticipants | null {
   if (!taskRecordHasField(record, ["accomplices", "ACCOMPLICES"])) return null;
   if (!taskRecordHasField(record, ["auditors", "AUDITORS"])) return null;
+  const accompliceIds = parseTaskUserIdList(record, ["accomplices", "ACCOMPLICES"]);
+  const auditorIds = parseTaskUserIdList(record, ["auditors", "AUDITORS"]);
+  if (accompliceIds === null || auditorIds === null) return null;
   return {
     createdById: parseTaskUserId(readTaskField(record, ["createdBy", "CREATED_BY"])),
     responsibleId: parseTaskUserId(readTaskField(record, ["responsibleId", "RESPONSIBLE_ID"])),
-    accompliceIds: parseTaskUserIdList(record, ["accomplices", "ACCOMPLICES"]),
-    auditorIds: parseTaskUserIdList(record, ["auditors", "AUDITORS"]),
+    accompliceIds,
+    auditorIds,
   };
 }
 

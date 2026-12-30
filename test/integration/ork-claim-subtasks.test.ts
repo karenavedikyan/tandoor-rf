@@ -30,6 +30,7 @@ let subtaskAddMode: "ok" | "timeout" | "error" | "http5xx" | "bad_envelope" = "o
 let claimTaskGetMode: "ok" | "fail" = "ok";
 let claimTaskUpdateMode: "ok" | "fail" = "ok";
 let claimTaskGetOmitFields: { auditors?: boolean; accomplices?: boolean } = {};
+let claimTaskGetParticipantShape: "map" | "array" = "map";
 let nextSubtaskId = 920001;
 
 type ClaimTaskParticipantState = {
@@ -70,8 +71,14 @@ function buildClaimTaskGetResult(taskId: number, parentId: string | null = null)
     RESPONSIBLE_ID: String(st.responsibleId),
     CREATED_DATE: "2026-12-10T12:00:00+03:00",
   };
-  if (!claimTaskGetOmitFields.accomplices) task.ACCOMPLICES = idsToB24Map(st.accomplices);
-  if (!claimTaskGetOmitFields.auditors) task.AUDITORS = idsToB24Map(st.auditors);
+  if (!claimTaskGetOmitFields.accomplices) {
+    task.ACCOMPLICES =
+      claimTaskGetParticipantShape === "array" ? st.accomplices.map(String) : idsToB24Map(st.accomplices);
+  }
+  if (!claimTaskGetOmitFields.auditors) {
+    task.AUDITORS =
+      claimTaskGetParticipantShape === "array" ? st.auditors.map(String) : idsToB24Map(st.auditors);
+  }
   return { task };
 }
 
@@ -301,6 +308,27 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
       assert.equal(bitrixTaskUpdates.length, 0);
     } finally {
       claimTaskGetOmitFields = {};
+    }
+  });
+
+  it("preserves prior auditors when tasks.task.get returns auditor arrays", async () => {
+    const taskId = 9110157;
+    await seedClaim(taskId);
+    getClaimParticipants(taskId).auditors = [88001, 88002];
+    bitrixTaskAdds.length = 0;
+    bitrixTaskUpdates.length = 0;
+    claimTaskGetParticipantShape = "array";
+    try {
+      const res = await agent("post", `/claims/${taskId}/subtasks`)
+        .set("Idempotency-Key", "sub-auditor-array")
+        .send({ ...subtaskBody({ agent_code: "expert_vh" }), title: "Массив наблюдателей" });
+      assert.equal(res.status, 201);
+      assert.equal(res.body.claim_task_access, "granted");
+      assert.equal(bitrixTaskUpdates.length, 1);
+      const fields = (bitrixTaskUpdates[0]!.fields ?? {}) as { AUDITORS?: number[] };
+      assert.deepEqual(fields.AUDITORS?.sort((a, b) => a - b), [88001, 88002, EXPERT_B24_ID].sort((a, b) => a - b));
+    } finally {
+      claimTaskGetParticipantShape = "map";
     }
   });
 

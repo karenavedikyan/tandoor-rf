@@ -69,6 +69,42 @@ describe("ork claim subtasks unit", () => {
     assert.equal(parseClaimTaskParticipantsFromRecord({ CREATED_BY: "1", RESPONSIBLE_ID: "2", AUDITORS: {} }), null);
   });
 
+  it("parses auditors and accomplices from Bitrix array or object shapes", () => {
+    const fromArray = parseClaimTaskParticipantsFromRecord({
+      CREATED_BY: "1",
+      RESPONSIBLE_ID: "2",
+      auditors: ["88001", "88002"],
+      accomplices: [],
+    });
+    assert.deepEqual(fromArray!.auditorIds, [88001, 88002]);
+    assert.deepEqual(fromArray!.accompliceIds, []);
+    const fromObject = parseClaimTaskParticipantsFromRecord({
+      CREATED_BY: "1",
+      RESPONSIBLE_ID: "2",
+      AUDITORS: { "88001": "88001", "88002": "88002" },
+      ACCOMPLICES: {},
+    });
+    assert.deepEqual(fromObject!.auditorIds, [88001, 88002]);
+    assert.equal(
+      parseClaimTaskParticipantsFromRecord({
+        CREATED_BY: "1",
+        RESPONSIBLE_ID: "2",
+        AUDITORS: "88001",
+        ACCOMPLICES: [],
+      }),
+      null,
+    );
+    assert.equal(
+      parseClaimTaskParticipantsFromRecord({
+        CREATED_BY: "1",
+        RESPONSIBLE_ID: "2",
+        AUDITORS: [],
+        ACCOMPLICES: 42,
+      }),
+      null,
+    );
+  });
+
   it("detects existing claim task participants and merges auditors", () => {
     assert.equal(assigneeHasClaimTaskAccess(5, 1, 2, [3], [4]), false);
     assert.equal(assigneeHasClaimTaskAccess(2, 1, 2, [3], [4]), true);
