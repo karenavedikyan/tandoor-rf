@@ -94,8 +94,34 @@ function rebuildBitrixMock(): void {
   });
 }
 
-async function flushAgentWebhook(): Promise<void> {
-  await deliverDueAgentEvents(db, 30);
+async function waitFor<T>(fn: () => Promise<T | null | undefined | false>, ms = 10_000): Promise<T> {
+  const start = Date.now();
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() - start > ms) throw new Error("waitFor timeout");
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+/** Drains agent outbox and waits until a matching webhook body appears in hookBodies. */
+async function waitForAgentHook(
+  event: string,
+  match?: (body: Record<string, unknown>) => boolean,
+): Promise<Record<string, unknown>> {
+  return waitFor(async () => {
+    await deliverDueAgentEvents(db, 30);
+    const hit = hookBodies.find((b) => b.event === event && (!match || match(b)));
+    return hit ?? null;
+  });
+}
+
+/** Drains outbox until predicate holds (e.g. expected hooks arrived, no stray events). */
+async function waitForAgentHooksSettled(predicate: () => boolean): Promise<void> {
+  await waitFor(async () => {
+    await deliverDueAgentEvents(db, 30);
+    return predicate() ? true : null;
+  });
 }
 
 /** Same INSERT as server/migrations/125_ork_b24_attachment_retry.sql (for events added after migrate). */
@@ -242,11 +268,12 @@ describe("ork b24 attachment retry queue", () => {
       messageId,
       viaTaskChat: true,
     });
-    await flushAgentWebhook();
-    const ev = hookBodies.find((b) => b.event === "claim.b24_comment");
-    assert.ok(ev);
-    assert.equal((ev!.attachments as unknown[]).length, 0);
-    assert.equal(ev!.files_in_b24_task, true);
+    const ev = await waitForAgentHook(
+      "claim.b24_comment",
+      (b) => Number(b.comment_id) === messageId,
+    );
+    assert.equal((ev.attachments as unknown[]).length, 0);
+    assert.equal(ev.files_in_b24_task, true);
 
     const queue = await db.query(
       `SELECT 1 FROM ork_b24_comment_attachment_retry WHERE b24_task_id=$1 AND comment_id=$2`,
@@ -299,7 +326,12 @@ describe("ork b24 attachment retry queue", () => {
     rebuildBitrixMock();
 
     await runB24AttachmentRetryByIdForTests(db, Number(ins.rows[0]!.id));
-    await flushAgentWebhook();
+
+    await waitForAgentHooksSettled(() => {
+      const loaded = hookBodies.filter((b) => b.event === "claim.b24_attachments_loaded").length;
+      const comments = hookBodies.filter((b) => b.event === "claim.b24_comment").length;
+      return loaded === 1 && comments === 0;
+    });
 
     const attachments = await db.query(
       `SELECT b24_file_id::text FROM ork_claim_attachments
@@ -369,11 +401,9 @@ describe("ork b24 attachment retry queue", () => {
     rebuildBitrixMock();
 
     await runB24AttachmentRetryByIdForTests(db, Number(ins.rows[0]!.id));
-    await flushAgentWebhook();
 
-    const ev = hookBodies.find((b) => b.event === "claim.b24_attachments_loaded");
-    assert.ok(ev);
-    const sub = ev!.subtask as { assignee_label: string; b24_task_id: number };
+    const ev = await waitForAgentHook("claim.b24_attachments_loaded");
+    const sub = ev.subtask as { assignee_label: string; b24_task_id: number };
     assert.equal(sub.assignee_label, "Пётр Исполнитель");
     assert.equal(sub.b24_task_id, subtaskTaskId);
   });
