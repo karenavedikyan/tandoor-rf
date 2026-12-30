@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import type { ClaimIntakeSource, IntakeFlagEntry, IntakeNoDataEntry } from "./claim-intake";
+import { claimHasB24UnresolvedMediaSignal } from "./claim-attachments";
 import { parseIntakeJsonFields } from "./claim-intake-guard";
 
 type Db = Pool | PoolClient;
@@ -27,6 +28,7 @@ export async function loadClaimIntakeSource(db: Db, claimId: string): Promise<Cl
     [claimId],
   );
   const attachment_kinds = new Set(kinds.rows.map((k) => k.kind));
+  const has_b24_unresolved_media = await claimHasB24UnresolvedMediaSignal(db, claimId);
   const fields = (row.fields ?? {}) as Record<string, unknown>;
   const filledRaw = fields.intake_filled_by;
   const filled_by =
@@ -46,6 +48,7 @@ export async function loadClaimIntakeSource(db: Db, claimId: string): Promise<Cl
     filled_by,
     attachment_kinds,
     has_media_links,
+    has_b24_unresolved_media,
     closed: Boolean(row.closed_at),
   };
 }

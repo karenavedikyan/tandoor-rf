@@ -102,6 +102,7 @@ before(async () => {
   const url = getIntegrationDatabaseUrl();
   setIntegrationEnv(url);
   process.env.ORK_ENABLED = "true";
+  process.env.ORK_B24_ATTACHMENT_RETRY_ENABLED = "1";
   process.env.AGENT_WEBHOOK_URL = "https://example.test/agent-hook";
   process.env.AGENT_WEBHOOK_TOKEN = AGENT_TOKEN;
   process.env.ORK_AGENT_WEBHOOK_WORKER_ENABLED = "true";
@@ -165,7 +166,46 @@ after(async () => {
 });
 
 describe("ork b24 attachment retry queue", () => {
-  it("enqueues retry when chat attachments are unresolved on first intake", async () => {
+  it("does not enqueue retry when retry worker is disabled", async () => {
+    delete process.env.ORK_B24_ATTACHMENT_RETRY_ENABLED;
+    hookBodies.length = 0;
+    const taskId = 9200999;
+    const messageId = 88099;
+    bitrixHandlers["im.dialog.messages.get"] = (body: { CHAT_ID?: number }) => ({
+      body: {
+        result: {
+          chat_id: body.CHAT_ID ?? 1489,
+          messages: [{ id: messageId, author_id: 1, text: "фото", params: { FILE_ID: [FILE_OK] } }],
+          users: [{ id: 1, name: "Менеджер" }],
+          files: {},
+        },
+      },
+    });
+    bitrixHandlers["disk.file.get"] = () => ({ body: { error: "NOT_FOUND" }, status: 404 });
+    rebuildBitrixMock();
+    await db.query(
+      `INSERT INTO ork_claims (b24_task_id, claim_no, appeal_created_at, client_name, fields, stage, test_mode, lk_source)
+       VALUES ($1, '2099', NOW(), 'Клиент', '{}'::jsonb, 'P1', TRUE, 'b24') ON CONFLICT (b24_task_id) DO NOTHING`,
+      [taskId],
+    );
+    await processB24CommentAdded(db, {
+      kind: "ONTASKCOMMENTADD",
+      taskId,
+      commentId: messageId,
+      commentItemId: null,
+      messageId,
+      viaTaskChat: true,
+    });
+    const queue = await db.query(
+      `SELECT 1 FROM ork_b24_comment_attachment_retry WHERE b24_task_id=$1 AND comment_id=$2`,
+      [taskId, messageId],
+    );
+    assert.equal(queue.rows.length, 0);
+    resetBitrixHandlersToDefaults();
+  });
+
+  it("enqueues retry when chat attachments are unresolved on first intake (retry enabled)", async () => {
+    process.env.ORK_B24_ATTACHMENT_RETRY_ENABLED = "1";
     hookBodies.length = 0;
     const taskId = 920001;
     const messageId = 88001;

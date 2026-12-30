@@ -556,12 +556,12 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     });
     assert.equal(eventRow!.payload.attachment_count, 1);
     assert.deepEqual(eventRow!.payload.attachment_file_ids, [fileId]);
-    assert.match(eventRow!.text, /вложений: 1\)/);
+    assert.doesNotMatch(eventRow!.text, /вложений:/);
     await flushAgentWebhook();
     const ev = hookBodies.find((b) => b.event === "claim.b24_comment" && b.comment_id === messageId);
     assert.ok(ev);
     assert.equal((ev!.attachments as unknown[]).length, 1);
-    assert.equal((ev!.attachments as { file_id: string }[])[0]!.file_id, fileId);
+    assert.equal((ev!.attachments as { name: string }[])[0]!.name, "вложения в задаче Битрикс24");
     resetBitrixHandlersToDefaults();
   });
 
@@ -607,7 +607,8 @@ describe("ork b24 events integration", { concurrency: false }, () => {
     assert.equal(eventRow!.payload.attachment_count, 2);
     await flushAgentWebhook();
     const ev = hookBodies.find((b) => b.comment_id === messageId);
-    assert.equal((ev!.attachments as unknown[]).length, 2);
+    assert.equal((ev!.attachments as unknown[]).length, 1);
+    assert.equal((ev!.attachments as { name: string }[])[0]!.name, "вложения в задаче Битрикс24");
     resetBitrixHandlersToDefaults();
   });
 

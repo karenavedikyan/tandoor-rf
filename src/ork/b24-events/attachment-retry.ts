@@ -9,6 +9,11 @@ import { b24CommentAttachmentRetryTableExists } from "./attachment-retry-schema"
 
 type Db = Pool | PoolClient;
 
+/** Повторное чтение вложений Б24 в ЛК отключено (в тестах: ORK_B24_ATTACHMENT_RETRY_ENABLED=1). */
+export function isB24CommentAttachmentRetryEnabled(): boolean {
+  return process.env.ORK_B24_ATTACHMENT_RETRY_ENABLED === "1";
+}
+
 /** Minutes after a failed retry before the next attempt (five retries). */
 export const B24_ATTACHMENT_RETRY_MINUTES = [1, 5, 15, 60, 360] as const;
 
@@ -27,6 +32,7 @@ export async function enqueueB24CommentAttachmentRetry(
   db: Db,
   input: B24CommentAttachmentRetryEnqueue,
 ): Promise<void> {
+  if (!isB24CommentAttachmentRetryEnabled()) return;
   if (!(await b24CommentAttachmentRetryTableExists(db))) return;
 
   await db.query(
@@ -336,6 +342,7 @@ async function recordAttachmentRetryExhausted(pool: Pool, row: RetryRow, attempt
 }
 
 export async function deliverDueB24AttachmentRetries(pool: Pool, limit = 10): Promise<number> {
+  if (!isB24CommentAttachmentRetryEnabled()) return 0;
   if (!(await b24CommentAttachmentRetryTableExists(pool))) return 0;
 
   const claimed = await pool.query<RetryRow>(

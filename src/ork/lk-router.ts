@@ -126,7 +126,8 @@ import { canActOnClaimIntake } from "./claim-intake-access";
 import { computeClaimIntake, intakeSectionSubtitle, type ClaimIntakeResult } from "./claim-intake";
 import { loadClaimIntakeSource } from "./claim-intake-load";
 import {
-  listClaimAttachments,
+  claimHasB24FilesInTask,
+  listClaimAttachmentsVisibleInLk,
   streamClaimAttachment,
 } from "./claim-attachments";
 import {
@@ -1933,7 +1934,9 @@ export function createOrkLkRouter(): express.Router {
   router.get("/claims/:id/attachments", handle(async ({ pool, actor, req }) => {
     const id = parseClaimRouteId(String(req.params.id));
     await resolveClaimForSubroute(pool, actor, id);
-    return { items: await listClaimAttachments(pool, id) };
+    const items = await listClaimAttachmentsVisibleInLk(pool, id);
+    const b24_files_in_task = await claimHasB24FilesInTask(pool, id);
+    return { items, b24_files_in_task };
   }, { orkMemberOnly: false }));
 
   router.get("/claims/:id/attachments/:attId", handle(async ({ pool, actor, req, res }) => {

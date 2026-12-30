@@ -30,6 +30,71 @@ import { loadOrkSettings, withTx } from "./service";
 
 type Db = Pool | PoolClient;
 
+export const ORK_B24_ATTACHMENT_SOURCES = ["b24_task", "b24_comment", "b24_task_chat"] as const;
+
+export const ORK_B24_ATTACHMENTS_IN_TASK_LABEL = "вложения в задаче Битрикс24";
+
+export const ORK_B24_FILES_IN_TASK_LINK_LABEL = "Файлы в задаче Битрикс24";
+
+export function isOrkB24AttachmentSource(source: string): boolean {
+  return (ORK_B24_ATTACHMENT_SOURCES as readonly string[]).includes(source);
+}
+
+export async function claimHasB24FilesInTask(db: Db, claimId: string): Promise<boolean> {
+  const r = await db.query<{ ok: boolean }>(
+    `SELECT (
+       EXISTS (
+         SELECT 1 FROM ork_claim_attachments
+         WHERE claim_id = $1::uuid AND source = ANY($2::text[])
+       )
+       OR EXISTS (
+         SELECT 1 FROM ork_claim_events
+         WHERE claim_id = $1::uuid
+           AND kind = 'b24_comment'
+           AND (
+             COALESCE((payload->>'unresolved_attachment_count')::int, 0) > 0
+             OR COALESCE((payload->>'attachment_count')::int, 0) > 0
+           )
+       )
+     ) AS ok`,
+    [claimId, ORK_B24_ATTACHMENT_SOURCES],
+  );
+  return Boolean(r.rows[0]?.ok);
+}
+
+export async function claimHasB24UnresolvedMediaSignal(db: Db, claimId: string): Promise<boolean> {
+  const r = await db.query<{ ok: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM ork_claim_events
+       WHERE claim_id = $1::uuid
+         AND COALESCE((payload->>'unresolved_attachment_count')::int, 0) > 0
+     ) AS ok`,
+    [claimId],
+  );
+  return Boolean(r.rows[0]?.ok);
+}
+
+export function agentWebhookAttachmentsForB24Comment(
+  attachments: ClaimB24CommentAttachment[],
+  unresolvedCount: number,
+): ClaimB24CommentAttachment[] {
+  if (attachments.length === 0 && unresolvedCount <= 0) return [];
+  return [
+    {
+      file_id: "0",
+      name: ORK_B24_ATTACHMENTS_IN_TASK_LABEL,
+      size: 0,
+      mime: "application/octet-stream",
+      kind: "other",
+    },
+  ];
+}
+
+export async function listClaimAttachmentsVisibleInLk(db: Db, claimId: string) {
+  const all = await listClaimAttachments(db, claimId);
+  return all.filter((a) => a.source === "lk");
+}
+
 export const ORK_CLAIM_MAX_ATTACHMENTS = 50;
 export const ORK_CLAIM_MAX_FILE_BYTES = 20 * 1024 * 1024;
 
@@ -134,6 +199,9 @@ export async function streamClaimAttachment(
   );
   const row = r.rows[0];
   if (!row) throw new OrkError(404, "NOT_FOUND", "Файл не найден.");
+  if (isOrkB24AttachmentSource(row.source)) {
+    throw new OrkError(404, "NOT_FOUND", "Файл не найден.");
+  }
   if (row.source === "lk") {
     if (!row.content) throw new OrkError(404, "NOT_FOUND", "Файл не найден.");
     res.setHeader("Content-Type", row.mime_type);

@@ -5550,9 +5550,12 @@
   }
 
   function renderClaimAttachmentsBlock(data, c) {
-    var items = data.claim_attachments || [];
+    var items = (data.claim_attachments || []).filter(function (a) {
+      return a && a.source === "lk";
+    });
     var media = (c.fields && c.fields.media) || [];
-    var total = items.length + media.length;
+    var showB24Link = Boolean(data.b24_files_in_task);
+    var total = items.length + media.length + (showB24Link ? 1 : 0);
     var head =
       '<div class="ork-card-head-split"><h2 class="ork-h2">Вложения</h2>' +
       (total ? '<span class="ork-muted">' + total + "</span>" : "") +
@@ -5562,33 +5565,36 @@
         ? '<button type="button" class="workspace-button workspace-button--secondary ork-attach-upload" id="ork-attach-upload">Приложить файл</button>' +
           '<input type="file" id="ork-attach-file-input" class="clients-hidden" aria-hidden="true">'
         : "";
+    var b24LinkRow = "";
+    if (showB24Link) {
+      var b24Label = "Файлы в задаче Битрикс24";
+      var b24Inner = c.b24_url
+        ? '<a href="' + esc(c.b24_url) + '" target="_blank" rel="noopener noreferrer">' + esc(b24Label) + "</a>"
+        : esc(b24Label);
+      b24LinkRow =
+        '<li class="ork-attach-row"><span class="ork-attach-icon" aria-hidden="true"></span><span>' +
+        b24Inner +
+        '</span><span class="ork-muted"> · Битрикс24</span></li>';
+    }
     var rows = items
       .map(function (a) {
-        var src = attachmentSourceLabel(a.source);
         var size = formatFileSize(a.byte_size);
-        var meta = src + (size ? " · " + size : "");
-        if (a.source === "lk" && a.uploaded_by_name) meta += " · " + a.uploaded_by_name;
-        var link;
-        if (a.kind === "video" && a.source !== "lk") {
-          link =
-            esc(a.name) +
-            ' <span class="ork-muted">· видео, смотреть в Битрикс24</span>' +
-            (c.b24_url ? ' · <a href="' + esc(c.b24_url) + '" target="_blank" rel="noopener noreferrer">задача</a>' : "");
-        } else if (a.id) {
-          link =
-            '<a href="/api/ork/claims/' +
-            esc(c.id) +
-            "/attachments/" +
-            esc(a.id) +
-            '" target="_blank" rel="noopener noreferrer">' +
-            esc(a.name) +
-            "</a>";
-        } else {
-          link = esc(a.name);
-        }
+        var meta = "ЛК" + (size ? " · " + size : "");
+        if (a.uploaded_by_name) meta += " · " + a.uploaded_by_name;
+        var link =
+          a.id
+            ? '<a href="/api/ork/claims/' +
+              esc(c.id) +
+              "/attachments/" +
+              esc(a.id) +
+              '" target="_blank" rel="noopener noreferrer">' +
+              esc(a.name) +
+              "</a>"
+            : esc(a.name);
         return '<li class="ork-attach-row"><span class="ork-attach-icon" aria-hidden="true"></span><span>' + link + '</span><span class="ork-muted"> · ' + esc(meta) + "</span></li>";
       })
       .join("");
+    rows = b24LinkRow + rows;
     media.forEach(function (m) {
       var name = m.name || m.url || "Файл";
       var link = m.url
@@ -7948,10 +7954,12 @@
         return request("/api/ork/claims/" + encodeURIComponent(id) + "/attachments")
           .then(function (att) {
             data.claim_attachments = (att && att.items) || [];
+            data.b24_files_in_task = Boolean(att && att.b24_files_in_task);
             return data;
           })
           .catch(function () {
             data.claim_attachments = [];
+            data.b24_files_in_task = false;
             return data;
           });
       })
