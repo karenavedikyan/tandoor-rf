@@ -1,8 +1,10 @@
 import crypto from "crypto";
 import type { Pool, PoolClient } from "pg";
+import { buildTaskPortalUrl } from "../bitrix24/tasks/portal-url";
 import { EFFECTIVE_USER_B24_SQL } from "../shared/b24-user-id";
 import { loadIntakeCoordinatorB24UserId } from "./agents-b24-catalog";
-import { orkB24Call } from "./b24-events/b24-read";
+import { loadedBitrixConfig, orkB24Call } from "./b24-events/b24-read";
+import { taskRecord } from "./b24-events/task-fetch";
 import type { Bitrix24TransportErrorCode, Bitrix24TransportResult } from "../bitrix24/types";
 import { loadOrkConfig } from "./config";
 import { OrkError } from "./errors";
@@ -10,6 +12,7 @@ import { assertClaimWritableByAgent } from "./claim-lifecycle";
 import { assertAgentMayWriteClaim } from "./claim-manual-lead";
 import { loadOrkSettings } from "./service";
 import { parseClaimSubtaskInput, type ParsedClaimSubtaskInput } from "./validate";
+import { writeOrkAudit } from "./audit";
 
 type Db = Pool | PoolClient;
 
@@ -38,6 +41,11 @@ export type ClaimSubtaskRow = {
 
 const SUBTASK_LOCK_NS = 0x6f726b5f737562; // "ork_sub"
 const SUBTASK_SEMANTIC_LOCK_NS = 0x6f726b5f73656d; // "ork_sem"
+const CLAIM_TASK_ACCESS_LOCK_NS = 0x6f726b5f6361; // "ork_ca"
+
+export type ClaimTaskAccess = "already" | "granted" | "failed";
+
+export const CLAIM_MATERIALS_LINE_PREFIX = "Все материалы: ";
 
 /** Matches {@link SUBTASK_TITLE_DEDUP_SQL} in Postgres (incl. U+00A0 → space). */
 export function normalizeSubtaskTitleForDedup(title: string): string {
@@ -97,6 +105,221 @@ function semanticAdvisoryParts(claimId: string, assigneeB24UserId: number, norma
   return [hi, lo];
 }
 
+function claimAccessLockParts(claimId: string): [number, number] {
+  const hash = crypto.createHash("sha256").update(claimId).digest();
+  return [CLAIM_TASK_ACCESS_LOCK_NS ^ hash.readInt32BE(0), hash.readInt32BE(4)];
+}
+
+function readTaskField(record: Record<string, unknown>, keys: string[]): unknown {
+  for (const key of keys) {
+    if (key in record) return record[key];
+    const lower = key.toLowerCase();
+    if (lower in record) return record[lower];
+    const upper = key.toUpperCase();
+    if (upper in record) return record[upper];
+  }
+  return undefined;
+}
+
+function parseTaskUserId(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const n = Number(String(raw).trim());
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+function parseTaskUserIdList(record: Record<string, unknown>, keys: string[]): number[] {
+  const raw = readTaskField(record, keys);
+  if (!raw || typeof raw !== "object") return [];
+  return Object.values(raw as Record<string, unknown>)
+    .map((v) => parseTaskUserId(v))
+    .filter((n): n is number => n !== null);
+}
+
+export function buildClaimMaterialsPortalLine(
+  claimB24TaskId: number,
+  assigneeB24UserId: number,
+): string | null {
+  const config = loadedBitrixConfig();
+  const portalPublic = process.env.BITRIX24_PORTAL_PUBLIC_URL?.trim() ?? null;
+  if (!config) return null;
+  const url = buildTaskPortalUrl(
+    config.portalHost,
+    portalPublic,
+    String(claimB24TaskId),
+    String(assigneeB24UserId),
+  );
+  if (!url) return null;
+  return `${CLAIM_MATERIALS_LINE_PREFIX}${url}`;
+}
+
+export function appendClaimMaterialsToSubtaskDescription(
+  agentDescription: string,
+  claimB24TaskId: number,
+  assigneeB24UserId: number,
+): string {
+  const line = buildClaimMaterialsPortalLine(claimB24TaskId, assigneeB24UserId);
+  if (!line) return agentDescription;
+  const base = agentDescription.trimEnd();
+  return base ? `${base}\n${line}` : line;
+}
+
+export function assigneeHasClaimTaskAccess(
+  assigneeB24UserId: number,
+  createdById: number | null,
+  responsibleId: number | null,
+  accompliceIds: number[],
+  auditorIds: number[],
+): boolean {
+  if (createdById === assigneeB24UserId) return true;
+  if (responsibleId === assigneeB24UserId) return true;
+  if (accompliceIds.includes(assigneeB24UserId)) return true;
+  if (auditorIds.includes(assigneeB24UserId)) return true;
+  return false;
+}
+
+export function mergeAuditorIds(existing: number[], assigneeB24UserId: number): number[] {
+  const out = [...existing];
+  if (!out.includes(assigneeB24UserId)) out.push(assigneeB24UserId);
+  return out;
+}
+
+type ClaimTaskParticipants = {
+  createdById: number | null;
+  responsibleId: number | null;
+  accompliceIds: number[];
+  auditorIds: number[];
+};
+
+async function fetchClaimTaskParticipants(claimB24TaskId: number): Promise<ClaimTaskParticipants | null> {
+  const res = await orkB24Call(
+    "tasks.task.get",
+    {
+      taskId: claimB24TaskId,
+      select: ["ID", "CREATED_BY", "RESPONSIBLE_ID", "ACCOMPLICES", "AUDITORS"],
+    },
+    { maxAttempts: 1 },
+  );
+  if (!res.ok) return null;
+  const record = taskRecord(res.result);
+  if (!record) return null;
+  return {
+    createdById: parseTaskUserId(readTaskField(record, ["createdBy", "CREATED_BY"])),
+    responsibleId: parseTaskUserId(readTaskField(record, ["responsibleId", "RESPONSIBLE_ID"])),
+    accompliceIds: parseTaskUserIdList(record, ["accomplices", "ACCOMPLICES"]),
+    auditorIds: parseTaskUserIdList(record, ["auditors", "AUDITORS"]),
+  };
+}
+
+async function insertClaimTaskAccessFailureEvent(
+  db: Db,
+  claimId: string,
+  assigneeLabel: string,
+  assigneeB24UserId: number,
+  claimB24TaskId: number,
+  reason: string,
+): Promise<void> {
+  const text = `Не удалось дать доступ к задаче рекламации: ${assigneeLabel}`;
+  await db.query(
+    `INSERT INTO ork_claim_events (claim_id, kind, text, actor_label, payload, agent_code)
+     VALUES ($1::uuid, 'agent_log', $2, 'ИИ-агент ОРК', $3::jsonb, 'coordinator')`,
+    [
+      claimId,
+      text.slice(0, 4000),
+      JSON.stringify({
+        claim_task_access: "failed",
+        assignee_b24_user_id: assigneeB24UserId,
+        claim_b24_task_id: claimB24TaskId,
+        reason: reason.slice(0, 200),
+      }),
+    ],
+  );
+}
+
+async function grantAssigneeAccessToClaimTask(
+  db: Db,
+  claimId: string,
+  claimB24TaskId: number,
+  assigneeB24UserId: number,
+  assigneeLabel: string,
+): Promise<ClaimTaskAccess> {
+  const participants = await fetchClaimTaskParticipants(claimB24TaskId);
+  if (!participants) {
+    await insertClaimTaskAccessFailureEvent(db, claimId, assigneeLabel, assigneeB24UserId, claimB24TaskId, "read_failed");
+    await writeOrkAudit(db, {
+      channel: "agent_api",
+      action: "b24.claim_task_access_failed",
+      target: String(claimB24TaskId),
+      details: { claim_id: claimId, assignee_b24_user_id: assigneeB24UserId, stage: "read" },
+    });
+    return "failed";
+  }
+  if (
+    assigneeHasClaimTaskAccess(
+      assigneeB24UserId,
+      participants.createdById,
+      participants.responsibleId,
+      participants.accompliceIds,
+      participants.auditorIds,
+    )
+  ) {
+    return "already";
+  }
+  const auditors = mergeAuditorIds(participants.auditorIds, assigneeB24UserId);
+  const update = await orkB24Call(
+    "tasks.task.update",
+    { taskId: claimB24TaskId, fields: { AUDITORS: auditors } },
+    { maxAttempts: 1 },
+  );
+  if (!update.ok) {
+    await insertClaimTaskAccessFailureEvent(
+      db,
+      claimId,
+      assigneeLabel,
+      assigneeB24UserId,
+      claimB24TaskId,
+      update.code,
+    );
+    await writeOrkAudit(db, {
+      channel: "agent_api",
+      action: "b24.claim_task_access_failed",
+      target: String(claimB24TaskId),
+      details: { claim_id: claimId, assignee_b24_user_id: assigneeB24UserId, stage: "update", code: update.code },
+    });
+    return "failed";
+  }
+  await writeOrkAudit(db, {
+    channel: "agent_api",
+    action: "b24.claim_task_access_granted",
+    target: String(claimB24TaskId),
+    details: { claim_id: claimId, assignee_b24_user_id: assigneeB24UserId },
+  });
+  return "granted";
+}
+
+async function withClaimTaskAccessLock<T>(client: PoolClient, claimId: string, fn: () => Promise<T>): Promise<T> {
+  const [hi, lo] = claimAccessLockParts(claimId);
+  await client.query(`SELECT pg_advisory_lock($1::integer, $2::integer)`, [hi, lo]);
+  try {
+    return await fn();
+  } finally {
+    await client.query(`SELECT pg_advisory_unlock($1::integer, $2::integer)`, [hi, lo]).catch(() => undefined);
+  }
+}
+
+async function ensureAssigneeClaimTaskAccess(
+  client: PoolClient,
+  claimId: string,
+  claimB24TaskId: number,
+  row: ClaimSubtaskRow,
+): Promise<ClaimTaskAccess | null> {
+  if (row.status !== "created") return null;
+  const assigneeId = Number(row.assignee_b24_user_id);
+  if (!Number.isSafeInteger(assigneeId) || assigneeId <= 0) return "failed";
+  return withClaimTaskAccessLock(client, claimId, () =>
+    grantAssigneeAccessToClaimTask(client, claimId, claimB24TaskId, assigneeId, row.assignee_label),
+  );
+}
+
 async function findActiveSemanticDuplicate(
   db: Db,
   claimId: string,
@@ -153,7 +376,7 @@ async function loadSubtaskRow(
   return rowFromDb({ ...row, attachment_ids: attachmentIds });
 }
 
-export function mapSubtaskToApi(row: ClaimSubtaskRow) {
+export function mapSubtaskToApi(row: ClaimSubtaskRow, claimTaskAccess?: ClaimTaskAccess | null) {
   return {
     id: row.id,
     idempotency_key: row.idempotency_key,
@@ -169,6 +392,7 @@ export function mapSubtaskToApi(row: ClaimSubtaskRow) {
       label: row.assignee_label,
     },
     attachment_ids: row.attachment_ids,
+    ...(claimTaskAccess ? { claim_task_access: claimTaskAccess } : {}),
     error:
       row.status === "failed" || row.status === "unknown"
         ? { code: row.error_code ?? row.status, message: row.error_message ?? "" }
@@ -386,6 +610,7 @@ export async function createClaimSubtask(
   const lockA = SUBTASK_LOCK_NS ^ lockHi;
   const client = await pool.connect();
   let finalRow: ClaimSubtaskRow | null = null;
+  let claimTaskAccess: ClaimTaskAccess | null = null;
   try {
     await client.query(`SELECT pg_advisory_lock($1::integer, $2::integer)`, [semLockA, semLo]);
     await client.query(`SELECT pg_advisory_lock($1::integer, $2::integer)`, [lockA, lockLo]);
@@ -438,8 +663,9 @@ export async function createClaimSubtask(
       } else {
         finalRow = locked;
         await client.query("COMMIT");
+        claimTaskAccess = await ensureAssigneeClaimTaskAccess(client, claimId, b24TaskId, finalRow);
         const httpStatus = finalRow.status === "created" ? 201 : 200;
-        return { status: httpStatus, body: mapSubtaskToApi(finalRow) };
+        return { status: httpStatus, body: mapSubtaskToApi(finalRow, claimTaskAccess) };
       }
       await client.query("COMMIT");
     } catch (error) {
@@ -453,7 +679,7 @@ export async function createClaimSubtask(
 
     const fields: Record<string, unknown> = {
       TITLE: input.title,
-      DESCRIPTION: input.description,
+      DESCRIPTION: appendClaimMaterialsToSubtaskDescription(input.description, b24TaskId, assignee.b24UserId),
       RESPONSIBLE_ID: assignee.b24UserId,
       PARENT_ID: b24TaskId,
       CREATED_BY: coordinatorB24,
@@ -534,6 +760,10 @@ export async function createClaimSubtask(
       await client.query("ROLLBACK");
       throw error;
     }
+
+    if (finalRow) {
+      claimTaskAccess = await ensureAssigneeClaimTaskAccess(client, claimId, b24TaskId, finalRow);
+    }
   } finally {
     await client.query(`SELECT pg_advisory_unlock($1::integer, $2::integer)`, [lockA, lockLo]).catch(() => undefined);
     await client.query(`SELECT pg_advisory_unlock($1::integer, $2::integer)`, [semLockA, semLo]).catch(() => undefined);
@@ -542,5 +772,5 @@ export async function createClaimSubtask(
 
   if (!finalRow) throw new OrkError(500, "INTERNAL", "Запись подзадачи не найдена.");
   const httpStatus = finalRow.status === "created" ? 201 : finalRow.status === "failed" ? 502 : 200;
-  return { status: httpStatus, body: mapSubtaskToApi(finalRow) };
+  return { status: httpStatus, body: mapSubtaskToApi(finalRow, claimTaskAccess) };
 }

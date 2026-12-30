@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  appendClaimMaterialsToSubtaskDescription,
+  assigneeHasClaimTaskAccess,
+  buildClaimMaterialsPortalLine,
+  CLAIM_MATERIALS_LINE_PREFIX,
   formatB24SubtaskWebdavFileIds,
+  mergeAuditorIds,
   normalizeSubtaskTitleForDedup,
   subtaskStatusFromB24Failure,
   subtaskUnknownOutcomeMessage,
@@ -35,6 +40,26 @@ describe("ork claim subtasks unit", () => {
     const msg = subtaskUnknownOutcomeMessage("STALE_PENDING");
     assert.match(msg, /проверьте задачу в Битрикс24/i);
     assert.doesNotMatch(msg, /Idempotency-Key/i);
+  });
+
+  it("builds claim materials portal line for assignee and claim task", () => {
+    process.env.BITRIX24_ENABLED = "true";
+    process.env.BITRIX24_WEBHOOK_URL = "https://example.bitrix24.ru/rest/1/secret/";
+    process.env.BITRIX24_PORTAL_PUBLIC_URL = "https://example.bitrix24.ru";
+    const line = buildClaimMaterialsPortalLine(9110101, 88102);
+    assert.ok(line);
+    assert.ok(line!.startsWith(CLAIM_MATERIALS_LINE_PREFIX));
+    assert.match(line!, /\/company\/personal\/user\/88102\/tasks\/task\/view\/9110101\//);
+    const desc = appendClaimMaterialsToSubtaskDescription("Текст агента", 9110101, 88102);
+    assert.match(desc, /^Текст агента\nВсе материалы: /);
+  });
+
+  it("detects existing claim task participants and merges auditors", () => {
+    assert.equal(assigneeHasClaimTaskAccess(5, 1, 2, [3], [4]), false);
+    assert.equal(assigneeHasClaimTaskAccess(2, 1, 2, [3], [4]), true);
+    assert.equal(assigneeHasClaimTaskAccess(4, 1, 2, [3], [4]), true);
+    assert.deepEqual(mergeAuditorIds([10, 20], 30), [10, 20, 30]);
+    assert.deepEqual(mergeAuditorIds([10, 20], 10), [10, 20]);
   });
 
   it("disk.file.get ID is the value stored as b24_file_id and sent with n prefix", () => {
