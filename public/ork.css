@@ -56,8 +56,26 @@ a.ork-text-link:hover { opacity: 0.9; }
 .ork-agent-work-row__text-body a.ork-text-link,
 .ork-now__quote a.ork-text-link,
 .ork-pre a.ork-text-link,
-.oc-text a.ork-text-link {
+.oc-text a.ork-text-link,
+.ac-text a.ork-text-link {
   display: inline;
+}
+.oc-msg.is-me .oc-text a.ork-text-link,
+.ac-msg.is-me .ac-text a.ork-text-link {
+  color: inherit;
+  font-weight: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.oc-msg.is-me .oc-text a.ork-text-link:hover,
+.ac-msg.is-me .ac-text a.ork-text-link:hover {
+  opacity: 0.92;
+}
+.ork-chat-msg--human .ork-chat-msg__text a.ork-text-link {
+  color: inherit;
+  font-weight: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .ork-claim-flags { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .ork-claim-flag {

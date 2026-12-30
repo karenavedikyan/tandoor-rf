@@ -13,11 +13,23 @@ const FIXTURE_ATTACH = "test/browser/.attachments-ork-text-links";
 const TASK_ID = 9150001;
 const B24_URL = `https://portal.example.ru/company/personal/user/1/tasks/task/view/${TASK_ID}/`;
 const LONG_URL = "https://example.com/very/long/path/for/wrapping-check/segment-one/segment-two/end";
+const ME_BUBBLE_URL = "https://example.com/mine-bubble-link";
+
+async function assertLinkColorMatchesBubble(link: import("playwright").Locator) {
+  const colors = await link.evaluate((el) => {
+    const bubble = el.closest(".oc-text, .ac-text") as HTMLElement | null;
+    if (!bubble) return { link: "", bubble: "" };
+    return {
+      link: getComputedStyle(el).color,
+      bubble: getComputedStyle(bubble).color,
+    };
+  });
+  assert.equal(colors.link, colors.bubble, `link color ${colors.link} vs bubble ${colors.bubble}`);
+}
 
 async function shot(page: Page, name: string, selector: string) {
   const el = page.locator(selector);
-  await el.scrollIntoViewIfNeeded();
-  await page.waitForTimeout(200);
+  await el.waitFor({ state: "visible", timeout: 30_000 });
   await el.screenshot({ path: `${ARTIFACTS}/${name}` });
 }
 
@@ -40,6 +52,16 @@ async function openClaimDocuments(page: Page) {
   }, { timeout: 30_000 });
 }
 
+async function openAgentChatDm(page: Page, baseUrl: string, width: number) {
+  await page.goto(`${baseUrl}/admin/agent-chat`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector('[data-testid="ac-root"]:not(.clients-hidden)', { timeout: 30_000 });
+  await page.locator('[data-ac-sel="dm:ork"]').click();
+  if (width < 761) {
+    await page.waitForSelector(".ac-shell.is-chat", { timeout: 15_000 });
+  }
+  await page.waitForSelector(".ac-msg.is-me .ac-text a.ork-text-link", { timeout: 30_000 });
+}
+
 async function openChatsLog(page: Page, width: number) {
   if (width < 761) {
     const commonRow = page.locator('[data-testid="oc-common-row"], [data-oc-thread="common"]').first();
@@ -49,7 +71,7 @@ async function openChatsLog(page: Page, width: number) {
   await page.waitForFunction(() => {
     const log = document.getElementById("oc-log");
     if (!log) return false;
-    const link = log.querySelector(".oc-text a.ork-text-link");
+    const link = log.querySelector(".oc-msg.is-me .oc-text a.ork-text-link");
     return Boolean(link && (link as HTMLElement).offsetParent !== null);
   }, { timeout: 30_000 });
 }
@@ -134,9 +156,19 @@ describe("ORK cabinet text links (browser)", { concurrency: false }, () => {
         Cookie: cookieOrk,
         Origin: fx.baseUrl,
       },
-      body: JSON.stringify({ text: `См. ${LONG_URL}` }),
+      body: JSON.stringify({ text: `См. ${ME_BUBBLE_URL}` }),
     });
     assert.equal(chatPost.status, 200, await chatPost.text());
+    const agentChatPost = await fetch(`${fx.baseUrl}/api/admin/agent-chat/messages`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: cookieOrk,
+        Origin: fx.baseUrl,
+      },
+      body: JSON.stringify({ agent: "ork", text: `Админ: ${ME_BUBBLE_URL}` }),
+    });
+    assert.equal(agentChatPost.status, 201, await agentChatPost.text());
   });
 
   after(async () => {
@@ -190,9 +222,40 @@ describe("ORK cabinet text links (browser)", { concurrency: false }, () => {
         await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
         await page.waitForSelector("#oc-root:not(.clients-hidden)", { timeout: 30_000 });
         await openChatsLog(page, width);
-        const chatLink = page.locator('.oc-text a.ork-text-link[href^="https://example.com"]').first();
-        await chatLink.waitFor({ state: "visible" });
+        const meLink = page.locator('.oc-msg.is-me .oc-text a.ork-text-link[href*="mine-bubble"]').first();
+        await meLink.waitFor({ state: "visible" });
+        await assertLinkColorMatchesBubble(meLink);
         await shot(page, `ork-text-links-chat-${width}-${theme}.png`, "#oc-log");
+        await page.close();
+      });
+    }
+  }
+
+  for (const theme of ["light", "dark"] as const) {
+    for (const width of [375, 1366]) {
+      it(`agent chat link ${width}px ${theme}`, async () => {
+        const page = await fx.browser.newPage({
+          viewport: { width, height: 900 },
+          extraHTTPHeaders: { Cookie: cookieOrk },
+        });
+        await page.addInitScript((t) => {
+          document.documentElement.setAttribute("data-theme", t);
+        }, theme);
+        await openAgentChatDm(page, fx.baseUrl, width);
+        const meLink = page.locator('.ac-msg.is-me .ac-text a.ork-text-link[href*="mine-bubble"]').first();
+        await meLink.waitFor({ state: "visible" });
+        await assertLinkColorMatchesBubble(meLink);
+        const clip = await meLink.evaluate((el) => {
+          const bubble = el.closest(".ac-text") as HTMLElement | null;
+          if (!bubble) return null;
+          const r = bubble.getBoundingClientRect();
+          return { x: r.x, y: r.y, width: r.width, height: r.height };
+        });
+        assert.ok(clip && clip.width > 0 && clip.height > 0);
+        await page.screenshot({
+          path: `${ARTIFACTS}/ork-text-links-agent-chat-${width}-${theme}.png`,
+          clip: clip!,
+        });
         await page.close();
       });
     }
