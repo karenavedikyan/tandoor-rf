@@ -10,7 +10,8 @@ import { callBitrix24Method } from "../../src/bitrix24/transport";
 import { hashAgentApiKey } from "../../src/agent-chat/keys";
 import { resetPoolForTests } from "../../src/db/pool";
 import { setOrkB24ReadPinnedRequestForTests, setOrkB24TransportForTests } from "../../src/ork/b24-events/b24-read";
-import { processB24TaskAdded, processB24TaskUpdated } from "../../src/ork/b24-events/process";
+import { deliverDueAgentEvents, setOrkWebhookFetchForTests } from "../../src/ork/agent-webhook";
+import { processB24CommentAdded, processB24TaskAdded, processB24TaskUpdated } from "../../src/ork/b24-events/process";
 import { getIntegrationDatabaseUrl, prepareDatabase, setIntegrationEnv } from "../helpers/test-db";
 import { createBitrixMockPinnedRequest, createSafePortalResolver, sampleWebhookConfig } from "../helpers/bitrix24-mock-fetch";
 
@@ -133,6 +134,8 @@ function subtaskBody(assignee: Record<string, unknown>, attachmentIds: string[] 
 
 describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
   before(async () => {
+    process.env.NODE_ENV = "test";
+    process.env.PGSSLMODE = "disable";
     const url = getIntegrationDatabaseUrl();
     db = new Pool({ connectionString: url, max: 4 });
     await prepareDatabase(url);
@@ -613,5 +616,322 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
     );
     const denied = await agent("get", "/assignees", key);
     assert.equal(denied.status, 403);
+  });
+
+  describe("subtask sync to parent claim", () => {
+    const hookBodies: Record<string, unknown>[] = [];
+    const subtaskTaskGetCalls = new Map<number, number>();
+    const config = sampleWebhookConfig();
+    const envWebhook = { url: process.env.AGENT_WEBHOOK_URL, token: process.env.AGENT_WEBHOOK_TOKEN };
+
+    function bumpTaskGet(taskId: number): void {
+      subtaskTaskGetCalls.set(taskId, (subtaskTaskGetCalls.get(taskId) ?? 0) + 1);
+    }
+
+    function installB24Handlers(
+      subtaskB24Id: number,
+      opts: {
+        status?: number;
+        webdav?: string[];
+        commentList?: Record<string, unknown>[];
+        chatMessage?: { id: number; text: string; author_id?: number; file_id?: string };
+      } = {},
+    ): void {
+      const status = opts.status ?? 3;
+      const webdav = opts.webdav ?? [];
+      const handlers: Record<string, unknown> = {
+        [`${config.webhookBaseUrl}tasks.task.get`]: (body: { taskId: number }) => {
+          bumpTaskGet(body.taskId);
+          return {
+            body: {
+              result: {
+                task: {
+                  ID: String(body.taskId),
+                  TITLE: "Подзадача эксперт",
+                  REAL_STATUS: String(status),
+                  UF_TASK_WEBDAV_FILES: webdav,
+                  chatId: 9001,
+                },
+              },
+            },
+          };
+        },
+        [`${config.webhookBaseUrl}task.commentitem.getlist`]: () => ({
+          body: { result: opts.commentList ?? [] },
+        }),
+        [`${config.webhookBaseUrl}im.dialog.messages.get`]: () => ({
+          body: {
+            result: {
+              chat_id: 9001,
+              messages: opts.chatMessage
+                ? [
+                    {
+                      id: opts.chatMessage.id,
+                      author_id: opts.chatMessage.author_id ?? 88177,
+                      text: opts.chatMessage.text,
+                      date: "2026-12-10T13:00:00+03:00",
+                      params: opts.chatMessage.file_id ? { FILE_ID: opts.chatMessage.file_id } : {},
+                    },
+                  ]
+                : [],
+              users: [{ id: 88177, name: "Исполнитель" }],
+            },
+          },
+        }),
+        [`${config.webhookBaseUrl}disk.attachedObject.get`]: () => ({
+          body: { result: { OBJECT_ID: "obj-42" } },
+        }),
+        [`${config.webhookBaseUrl}disk.file.get`]: () => ({
+          body: { result: { ID: "88042", NAME: "new.pdf", SIZE: "100", CONTENT_TYPE: "application/pdf" } },
+        }),
+      };
+      const mock = createBitrixMockPinnedRequest(handlers as never);
+      setOrkB24ReadPinnedRequestForTests(mock.pinnedRequest);
+      setOrkB24TransportForTests(async (method, body) => {
+        if (method === "tasks.task.add") {
+          return { ok: true, result: { task: { id: subtaskB24Id } }, next: null, total: null };
+        }
+        const loaded = loadBitrix24Config();
+        if (!loaded.ok) return { ok: false, code: "API_ERROR", message: loaded.message, retryable: false };
+        return callBitrix24Method(loaded.config, method, body, {
+          pinnedRequest: mock.pinnedRequest,
+          operation: {
+            deadline: OperationDeadline.fromDuration(loaded.config.requestTimeoutMs),
+            resolvePortalAddresses: createSafePortalResolver(),
+          },
+        });
+      });
+    }
+
+    async function seedSubtask(
+      parentTaskId: number,
+      subtaskB24Id: number,
+      title = "Подзадача эксперт",
+    ): Promise<{ claimId: string; subtaskId: string }> {
+      const claimId = await seedClaim(parentTaskId);
+      const ins = await db.query<{ id: string }>(
+        `INSERT INTO ork_claim_subtasks (
+           claim_id, idempotency_key, b24_task_id, assignee_b24_user_id, assignee_label,
+           title, description, attachment_ids, status
+         ) VALUES ($1::uuid, 'sync-test', $2, $3, 'Эксперт', $4, '', '[]'::jsonb, 'created')
+         RETURNING id::text`,
+        [claimId, subtaskB24Id, EXPERT_B24_ID, title],
+      );
+      return { claimId, subtaskId: ins.rows[0]!.id };
+    }
+
+    before(() => {
+      hookBodies.length = 0;
+      process.env.AGENT_WEBHOOK_URL = "http://127.0.0.1:9/hook";
+      process.env.AGENT_WEBHOOK_TOKEN = "agent-webhook-token-subtasks-test";
+      setOrkWebhookFetchForTests(async (_url, init) => {
+        hookBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return new Response("ok", { status: 200 });
+      });
+    });
+
+    after(() => {
+      setOrkWebhookFetchForTests(undefined);
+      if (envWebhook.url === undefined) delete process.env.AGENT_WEBHOOK_URL;
+      else process.env.AGENT_WEBHOOK_URL = envWebhook.url;
+      if (envWebhook.token === undefined) delete process.env.AGENT_WEBHOOK_TOKEN;
+      else process.env.AGENT_WEBHOOK_TOKEN = envWebhook.token;
+      rebuildBitrixTransport();
+    });
+
+    it("records subtask comment on parent claim with subtask webhook field", async () => {
+      hookBodies.length = 0;
+      subtaskTaskGetCalls.clear();
+      const parentTask = 9120100;
+      const subtaskB24 = 9120101;
+      const { claimId } = await seedSubtask(parentTask, subtaskB24);
+      installB24Handlers(subtaskB24, {
+        commentList: [
+          { ID: "501", AUTHOR_ID: "88177", POST_MESSAGE: "Ответ эксперта", UF_FORUM_MESSAGE_DOC: [] },
+        ],
+      });
+      await processB24CommentAdded(db, {
+        kind: "ONTASKCOMMENTADD",
+        taskId: subtaskB24,
+        commentId: 501,
+        commentItemId: 501,
+        messageId: null,
+        viaTaskChat: false,
+      });
+      assert.equal(subtaskTaskGetCalls.get(subtaskB24) ?? 0, 0, "backfill must not read subtask");
+      const ev = await db.query<{ text: string; payload: { subtask_b24_task_id: number } }>(
+        `SELECT text, payload FROM ork_claim_events WHERE claim_id = $1::uuid AND kind = 'b24_comment'`,
+        [claimId],
+      );
+      assert.equal(ev.rows.length, 1);
+      assert.match(ev.rows[0]!.text, /Подзадача «Подзадача эксперт»/);
+      assert.equal(ev.rows[0]!.payload.subtask_b24_task_id, subtaskB24);
+      await deliverDueAgentEvents(db);
+      const hook = hookBodies.find((b) => b.event === "claim.b24_comment");
+      assert.ok(hook);
+      assert.equal(hook!.claim_b24_task_id, parentTask);
+      assert.equal((hook!.subtask as { b24_task_id: number }).b24_task_id, subtaskB24);
+    });
+
+    it("records subtask chat message and comment with attachment without duplicate on dedup", async () => {
+      hookBodies.length = 0;
+      const parentTask = 9120102;
+      const subtaskB24 = 9120103;
+      await seedSubtask(parentTask, subtaskB24, "Чат подзадача");
+      installB24Handlers(subtaskB24, {
+        chatMessage: { id: 6001, text: "Из чата", file_id: "att-1" },
+      });
+      const parsed = {
+        kind: "ONTASKCOMMENTADD" as const,
+        taskId: subtaskB24,
+        commentId: 6001,
+        commentItemId: null,
+        messageId: 6001,
+        viaTaskChat: true,
+      };
+      await processB24CommentAdded(db, parsed);
+      await processB24CommentAdded(db, parsed);
+      const cnt = await db.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ork_claim_events e
+         JOIN ork_claims c ON c.id = e.claim_id
+         WHERE c.b24_task_id = $1 AND e.kind = 'b24_comment'`,
+        [parentTask],
+      );
+      assert.equal(cnt.rows[0]!.n, "1");
+      const att = await db.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ork_claim_attachments a
+         JOIN ork_claims c ON c.id = a.claim_id
+         WHERE c.b24_task_id = $1 AND a.b24_file_id = 88042`,
+        [parentTask],
+      );
+      assert.equal(att.rows[0]!.n, "1");
+    });
+
+    it("skips system and agent-authored subtask comments", async () => {
+      const parentTask = 9120104;
+      const subtaskB24 = 9120105;
+      await seedSubtask(parentTask, subtaskB24);
+      installB24Handlers(subtaskB24, {
+        commentList: [{ ID: "601", AUTHOR_ID: "1", POST_MESSAGE: "system", MESSAGE_TYPE: "S" }],
+      });
+      await processB24CommentAdded(db, {
+        kind: "ONTASKCOMMENTADD",
+        taskId: subtaskB24,
+        commentId: 601,
+        commentItemId: 601,
+        messageId: null,
+        viaTaskChat: false,
+      });
+      installB24Handlers(subtaskB24, {
+        commentList: [{ ID: "602", AUTHOR_ID: String(COORD_B24_ID), POST_MESSAGE: "агент", MESSAGE_TYPE: "1" }],
+      });
+      await processB24CommentAdded(db, {
+        kind: "ONTASKCOMMENTADD",
+        taskId: subtaskB24,
+        commentId: 602,
+        commentItemId: 602,
+        messageId: null,
+        viaTaskChat: false,
+      });
+      const cnt = await db.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ork_claim_events e
+         JOIN ork_claims c ON c.id = e.claim_id WHERE c.b24_task_id = $1 AND e.kind = 'b24_comment'`,
+        [parentTask],
+      );
+      assert.equal(cnt.rows[0]!.n, "0");
+    });
+
+    it("completes subtask once, ignores duplicate update, reopens and completes again", async () => {
+      hookBodies.length = 0;
+      subtaskTaskGetCalls.clear();
+      const parentTask = 9120200;
+      const subtaskB24 = 9120201;
+      const { claimId } = await seedSubtask(parentTask, subtaskB24);
+      installB24Handlers(subtaskB24, { status: 5 });
+      await processB24TaskUpdated(db, subtaskB24);
+      await processB24TaskUpdated(db, subtaskB24);
+      assert.ok((subtaskTaskGetCalls.get(subtaskB24) ?? 0) >= 1);
+      let done = await db.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ork_claim_events WHERE claim_id = $1::uuid AND kind = 'b24_subtask_completed'`,
+        [claimId],
+      );
+      assert.equal(done.rows[0]!.n, "1");
+      installB24Handlers(subtaskB24, { status: 3 });
+      await processB24TaskUpdated(db, subtaskB24);
+      installB24Handlers(subtaskB24, { status: 5 });
+      await processB24TaskUpdated(db, subtaskB24);
+      done = await db.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ork_claim_events WHERE claim_id = $1::uuid AND kind = 'b24_subtask_completed'`,
+        [claimId],
+      );
+      assert.equal(done.rows[0]!.n, "2");
+      const list = await agent("get", `/claims/${parentTask}/subtasks`);
+      assert.ok(list.body.items[0].completed_at);
+      await deliverDueAgentEvents(db);
+      assert.equal(hookBodies.filter((b) => b.event === "claim.b24_subtask_completed").length, 2);
+    });
+
+    it("ingests new subtask files once and skips lk initial attachments", async () => {
+      const parentTask = 9120300;
+      const subtaskB24 = 9120301;
+      const claimId = await seedClaim(parentTask);
+      const initialAtt = await seedAttachment(claimId, 70010);
+      await db.query(
+        `INSERT INTO ork_claim_subtasks (
+           claim_id, idempotency_key, b24_task_id, assignee_b24_user_id, assignee_label,
+           title, description, attachment_ids, status
+         ) VALUES ($1::uuid, 'files', $2, $3, 'Эксперт', 'Файлы', '', $4::jsonb, 'created')`,
+        [claimId, subtaskB24, EXPERT_B24_ID, JSON.stringify([initialAtt])],
+      );
+      installB24Handlers(subtaskB24, { status: 3, webdav: ["n70010", "n70011"] });
+      await processB24TaskUpdated(db, subtaskB24);
+      await processB24TaskUpdated(db, subtaskB24);
+      const filesEv = await db.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ork_claim_events WHERE claim_id = $1::uuid AND kind = 'b24_subtask_files'`,
+        [claimId],
+      );
+      assert.equal(filesEv.rows[0]!.n, "1");
+      const att = await db.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ork_claim_attachments WHERE claim_id = $1::uuid AND b24_file_id = 88042`,
+        [claimId],
+      );
+      assert.equal(att.rows[0]!.n, "1");
+    });
+
+    it("ignores subtask events for archived claim and unrelated task comment", async () => {
+      const parentTask = 9120400;
+      const subtaskB24 = 9120401;
+      const claimId = await seedSubtask(parentTask, subtaskB24).then((x) => x.claimId);
+      await db.query(`UPDATE ork_claims SET archived_at = NOW(), archive_reason = 't' WHERE id = $1::uuid`, [claimId]);
+      installB24Handlers(subtaskB24, {
+        commentList: [{ ID: "701", AUTHOR_ID: "88177", POST_MESSAGE: "x" }],
+      });
+      await processB24CommentAdded(db, {
+        kind: "ONTASKCOMMENTADD",
+        taskId: subtaskB24,
+        commentId: 701,
+        commentItemId: 701,
+        messageId: null,
+        viaTaskChat: false,
+      });
+      const stranger = 9120499;
+      installB24Handlers(stranger, {
+        commentList: [{ ID: "702", AUTHOR_ID: "88177", POST_MESSAGE: "чужая" }],
+      });
+      await processB24CommentAdded(db, {
+        kind: "ONTASKCOMMENTADD",
+        taskId: stranger,
+        commentId: 702,
+        commentItemId: 702,
+        messageId: null,
+        viaTaskChat: false,
+      });
+      const cnt = await db.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ork_claim_events
+          WHERE claim_id = $1::uuid AND kind = 'b24_comment' AND payload->>'subtask_b24_task_id' IS NOT NULL`,
+        [claimId],
+      );
+      assert.equal(cnt.rows[0]!.n, "0");
+    });
   });
 });

@@ -33,6 +33,7 @@ export type ClaimSubtaskRow = {
   error_message: string | null;
   created_at: Date;
   updated_at: Date;
+  completed_at: Date | null;
 };
 
 const SUBTASK_LOCK_NS = 0x6f726b5f737562; // "ork_sub"
@@ -106,7 +107,7 @@ async function findActiveSemanticDuplicate(
   const res = await db.query<ClaimSubtaskRow>(
     `SELECT id::text, claim_id::text, idempotency_key, b24_task_id::text, assignee_b24_user_id::text,
             assignee_agent_code, assignee_user_id::text, assignee_label, title, description, deadline_at,
-            attachment_ids, status, error_code, error_message, created_at, updated_at
+            attachment_ids, status, error_code, error_message, created_at, updated_at, completed_at
        FROM ork_claim_subtasks
       WHERE claim_id = $1::uuid
         AND assignee_b24_user_id = $2
@@ -136,7 +137,7 @@ async function loadSubtaskRow(
   const res = await db.query<ClaimSubtaskRow>(
     `SELECT id::text, claim_id::text, idempotency_key, b24_task_id::text, assignee_b24_user_id::text,
             assignee_agent_code, assignee_user_id::text, assignee_label, title, description, deadline_at,
-            attachment_ids, status, error_code, error_message, created_at, updated_at
+            attachment_ids, status, error_code, error_message, created_at, updated_at, completed_at
        FROM ork_claim_subtasks
       WHERE claim_id = $1::uuid AND idempotency_key = $2
       ${forUpdate ? "FOR UPDATE" : ""}`,
@@ -172,6 +173,7 @@ export function mapSubtaskToApi(row: ClaimSubtaskRow) {
       row.status === "failed" || row.status === "unknown"
         ? { code: row.error_code ?? row.status, message: row.error_message ?? "" }
         : null,
+    completed_at: row.completed_at ? row.completed_at.toISOString() : null,
     created_at: row.created_at.toISOString(),
     updated_at: row.updated_at.toISOString(),
   };
@@ -337,7 +339,7 @@ export async function listClaimSubtasksForApi(db: Db, claimId: string): Promise<
   const r = await db.query<ClaimSubtaskRow>(
     `SELECT id::text, claim_id::text, idempotency_key, b24_task_id::text, assignee_b24_user_id::text,
             assignee_agent_code, assignee_user_id::text, assignee_label, title, description, deadline_at,
-            attachment_ids, status, error_code, error_message, created_at, updated_at
+            attachment_ids, status, error_code, error_message, created_at, updated_at, completed_at
        FROM ork_claim_subtasks WHERE claim_id = $1::uuid ORDER BY created_at, id`,
     [claimId],
   );

@@ -68,4 +68,14 @@ export type ClaimB24CommentEvent = {
   text: string;
   created_at: string;
   attachments: ClaimB24CommentAttachment[];
+  subtask?: { b24_task_id: number; title: string; assignee_label: string };
+};
+
+export type ClaimB24SubtaskCompletedEvent = {
+  event: "claim.b24_subtask_completed";
+  claim_b24_task_id: number;
+  claim_no: string;
+  test_mode: boolean;
+  completed_at: string;
+  subtask: { b24_task_id: number; title: string; assignee_label: string };
 };

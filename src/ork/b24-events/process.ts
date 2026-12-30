@@ -4,7 +4,7 @@ import { claimLkUrl, loadOrkSettings, withTx } from "../service";
 import { toMskIso } from "../format";
 import { writeOrkAudit } from "../audit";
 import type { ParsedB24Webhook } from "./parse";
-import { buildDedupKey } from "./parse";
+import { tryClaimInboundDedup } from "./inbound-dedup";
 import { fetchB24Task, isCoordinatorInTask } from "./task-fetch";
 import { fetchB24TaskComment } from "./comments";
 import type { FetchedB24Task } from "./task-fetch";
@@ -14,18 +14,9 @@ import { loadClaimIntakeSource } from "../claim-intake-load";
 import { insertB24ClaimAttachments, backfillTaskAttachmentsIfNeeded } from "../claim-attachments";
 import { notifyB24ReadFailure } from "./b24-read";
 import { isClaimB24SubtaskIntakeBlocked } from "./claim-subtask-intake";
+import { processKnownSubtaskCommentAdded, processKnownSubtaskTaskUpdated } from "./claim-subtask-sync";
 
-export async function tryClaimInboundDedup(pool: Pool, parsed: ParsedB24Webhook): Promise<boolean> {
-  const key = buildDedupKey(parsed);
-  const ins = await pool.query(
-    `INSERT INTO ork_b24_inbound_dedup (dedup_key, event_kind, b24_task_id)
-     VALUES ($1, $2, $3)
-     ON CONFLICT (dedup_key) DO NOTHING
-     RETURNING dedup_key`,
-    [key, parsed.kind, parsed.taskId],
-  );
-  return Boolean(ins.rows[0]);
-}
+export { tryClaimInboundDedup } from "./inbound-dedup";
 
 /** Claims the owner deleted for good on 24.12.2026: never create them again from Bitrix events. */
 const PURGED_B24_TASK_IDS: ReadonlySet<number> = new Set([
@@ -99,6 +90,7 @@ export async function processB24TaskAdded(pool: Pool, taskId: number): Promise<v
 export async function processB24TaskUpdated(pool: Pool, taskId: number): Promise<void> {
   if (PURGED_B24_TASK_IDS.has(taskId)) return;
   if (await claimExistsForB24Task(pool, taskId)) return;
+  if (await processKnownSubtaskTaskUpdated(pool, taskId)) return;
 
   const coordId = await loadIntakeCoordinatorB24UserId(pool);
   if (!coordId) return;
@@ -216,7 +208,10 @@ export async function processB24CommentAdded(pool: Pool, parsed: ParsedB24Webhoo
     [taskId],
   );
   const row = claim.rows[0];
-  if (!row) return;
+  if (!row) {
+    if (await processKnownSubtaskCommentAdded(pool, parsed)) return;
+    return;
+  }
 
   await backfillTaskAttachmentsIfNeeded(pool, row.id, taskId);
   const { comment, failureCode } = await fetchB24TaskComment(
