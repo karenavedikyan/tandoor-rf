@@ -26,7 +26,10 @@ let db: Pool;
 let app: express.Application;
 const bitrixTaskAdds: Array<Record<string, unknown>> = [];
 const bitrixTaskUpdates: Array<Record<string, unknown>> = [];
+const bitrixCommentAdds: Array<Record<string, unknown>> = [];
 let subtaskAddMode: "ok" | "timeout" | "error" | "http5xx" | "bad_envelope" = "ok";
+let messageAddMode: "ok" | "timeout" | "error" | "http5xx" | "bad_envelope" = "ok";
+let nextCommentId = 930001;
 let claimTaskGetMode: "ok" | "fail" = "ok";
 let claimTaskUpdateMode: "ok" | "fail" = "ok";
 let claimTaskGetOmitFields: { auditors?: boolean; accomplices?: boolean } = {};
@@ -155,6 +158,23 @@ function rebuildBitrixTransport(): void {
       }
       const id = nextSubtaskId++;
       return { ok: true, result: { task: { id } }, next: null, total: null };
+    }
+    if (method === "task.commentitem.add") {
+      bitrixCommentAdds.push(body);
+      if (messageAddMode === "timeout") {
+        return { ok: false, code: "TIMEOUT", message: "timeout", retryable: true };
+      }
+      if (messageAddMode === "error") {
+        return { ok: false, code: "API_ERROR", message: "denied", retryable: false };
+      }
+      if (messageAddMode === "http5xx") {
+        return { ok: false, code: "HTTP_ERROR", message: "upstream 503", retryable: true, httpStatus: 503 };
+      }
+      if (messageAddMode === "bad_envelope") {
+        return { ok: true, result: { unexpected: true }, next: null, total: null };
+      }
+      const id = nextCommentId++;
+      return { ok: true, result: id, next: null, total: null };
     }
     const loaded = loadBitrix24Config();
     if (!loaded.ok) return { ok: false, code: "API_ERROR", message: loaded.message, retryable: false };
@@ -871,6 +891,278 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
     );
     const denied = await agent("get", "/assignees", key);
     assert.equal(denied.status, 403);
+  });
+
+  describe("claim task messages in Bitrix24", () => {
+    const hookBodies: Record<string, unknown>[] = [];
+    const envWebhook = { url: process.env.AGENT_WEBHOOK_URL, token: process.env.AGENT_WEBHOOK_TOKEN };
+
+    before(() => {
+      process.env.AGENT_WEBHOOK_URL = "http://127.0.0.1:9/hook";
+      process.env.AGENT_WEBHOOK_TOKEN = "agent-webhook-token-messages-test";
+      setOrkWebhookFetchForTests(async (_url, init) => {
+        hookBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return new Response("ok", { status: 200 });
+      });
+    });
+
+    after(() => {
+      setOrkWebhookFetchForTests(undefined);
+      if (envWebhook.url === undefined) delete process.env.AGENT_WEBHOOK_URL;
+      else process.env.AGENT_WEBHOOK_URL = envWebhook.url;
+      if (envWebhook.token === undefined) delete process.env.AGENT_WEBHOOK_TOKEN;
+      else process.env.AGENT_WEBHOOK_TOKEN = envWebhook.token;
+      rebuildBitrixTransport();
+    });
+
+    it("posts comment to claim task with coordinator AUTHOR_ID", async () => {
+      hookBodies.length = 0;
+      bitrixCommentAdds.length = 0;
+      messageAddMode = "ok";
+      const taskId = 9130100;
+      const claimId = await seedClaim(taskId);
+      const res = await agent("post", `/claims/${taskId}/messages`)
+        .set("Idempotency-Key", "msg-1")
+        .send({ text: "Статус для коллег в Б24" });
+      assert.equal(res.status, 201);
+      assert.equal(res.body.status, "posted");
+      assert.ok(res.body.b24_comment_id);
+      assert.equal(bitrixCommentAdds.length, 1);
+      const fields = (bitrixCommentAdds[0] as { FIELDS?: { AUTHOR_ID?: number; POST_MESSAGE?: string } }).FIELDS;
+      assert.equal(fields?.AUTHOR_ID, COORD_B24_ID);
+      assert.equal(fields?.POST_MESSAGE, "Статус для коллег в Б24");
+      const ev = await db.query<{ text: string }>(
+        `SELECT text FROM ork_claim_events WHERE claim_id = $1::uuid AND kind = 'agent_log' ORDER BY id DESC LIMIT 1`,
+        [claimId],
+      );
+      assert.match(ev.rows[0]!.text, /^Сообщение в задачу Битрикс24:/);
+    });
+
+    it("replays same Idempotency-Key and text without second B24 add", async () => {
+      const taskId = 9130101;
+      await seedClaim(taskId);
+      bitrixCommentAdds.length = 0;
+      messageAddMode = "ok";
+      const body = { text: "Один и тот же текст" };
+      const first = await agent("post", `/claims/${taskId}/messages`)
+        .set("Idempotency-Key", "msg-dup-a")
+        .send(body);
+      assert.equal(first.status, 201);
+      const replay = await agent("post", `/claims/${taskId}/messages`)
+        .set("Idempotency-Key", "msg-dup-a")
+        .send(body);
+      assert.equal(replay.status, 201);
+      assert.equal(replay.body.id, first.body.id);
+      assert.equal(bitrixCommentAdds.length, 1);
+    });
+
+    it("returns 409 IDEMPOTENCY_CONFLICT for same key with different text", async () => {
+      const taskId = 9130108;
+      await seedClaim(taskId);
+      bitrixCommentAdds.length = 0;
+      messageAddMode = "ok";
+      const first = await agent("post", `/claims/${taskId}/messages`)
+        .set("Idempotency-Key", "msg-key-mix")
+        .send({ text: "Первый текст" });
+      assert.equal(first.status, 201);
+      const conflict = await agent("post", `/claims/${taskId}/messages`)
+        .set("Idempotency-Key", "msg-key-mix")
+        .send({ text: "Другой текст" });
+      assert.equal(conflict.status, 409);
+      assert.equal(conflict.body.error?.code, "IDEMPOTENCY_CONFLICT");
+      assert.equal(bitrixCommentAdds.length, 1);
+    });
+
+    it("returns 409 DUPLICATE_MESSAGE for same text with another Idempotency-Key", async () => {
+      const taskId = 9130109;
+      await seedClaim(taskId);
+      bitrixCommentAdds.length = 0;
+      messageAddMode = "ok";
+      const first = await agent("post", `/claims/${taskId}/messages`)
+        .set("Idempotency-Key", "msg-dup-a")
+        .send({ text: "Один и тот же текст" });
+      assert.equal(first.status, 201);
+      const conflict = await agent("post", `/claims/${taskId}/messages`)
+        .set("Idempotency-Key", "msg-dup-b")
+        .send({ text: "  один   и тот же   текст  " });
+      assert.equal(conflict.status, 409);
+      assert.equal(conflict.body.error?.code, "DUPLICATE_MESSAGE");
+      assert.equal(bitrixCommentAdds.length, 1);
+    });
+
+    it("rejects foreign subtask_b24_task_id with 422", async () => {
+      const taskId = 9130102;
+      await seedClaim(taskId);
+      const res = await agent("post", `/claims/${taskId}/messages`)
+        .set("Idempotency-Key", "msg-bad-sub")
+        .send({ text: "x", subtask_b24_task_id: 9999999 });
+      assert.equal(res.status, 422);
+      assert.equal(res.body.error?.code, "SUBTASK_NOT_FOUND");
+    });
+
+    it("unknown outcome on timeout does not post twice", async () => {
+      const taskId = 9130103;
+      await seedClaim(taskId);
+      bitrixCommentAdds.length = 0;
+      messageAddMode = "timeout";
+      const first = await agent("post", `/claims/${taskId}/messages`)
+        .set("Idempotency-Key", "msg-timeout")
+        .send({ text: "неясный исход" });
+      assert.equal(first.status, 200);
+      assert.equal(first.body.status, "unknown");
+      const second = await agent("post", `/claims/${taskId}/messages`)
+        .set("Idempotency-Key", "msg-timeout")
+        .send({ text: "неясный исход" });
+      assert.equal(second.body.status, "unknown");
+      assert.equal(bitrixCommentAdds.length, 1);
+      messageAddMode = "ok";
+    });
+
+    it("inbound ONTASKCOMMENTADD for own message does not create b24_comment on claim task", async () => {
+      hookBodies.length = 0;
+      const taskId = 9130104;
+      const claimId = await seedClaim(taskId);
+      bitrixCommentAdds.length = 0;
+      messageAddMode = "ok";
+      const post = await agent("post", `/claims/${taskId}/messages`)
+        .set("Idempotency-Key", "msg-echo-claim")
+        .send({ text: "Эхо тест задачи" });
+      const commentId = post.body.b24_comment_id as number;
+      const config = sampleWebhookConfig();
+      const handlers: Record<string, unknown> = {
+        [`${config.webhookBaseUrl}task.commentitem.getlist`]: () => ({
+          body: {
+            result: [
+              {
+                ID: String(commentId),
+                AUTHOR_ID: String(COORD_B24_ID),
+                POST_MESSAGE: "Эхо тест задачи",
+                MESSAGE_TYPE: "1",
+              },
+            ],
+          },
+        }),
+      };
+      const mock = createBitrixMockPinnedRequest(handlers as never);
+      setOrkB24ReadPinnedRequestForTests(mock.pinnedRequest);
+      setOrkB24TransportForTests(async (method, body) => {
+        if (method === "task.commentitem.add") {
+          bitrixCommentAdds.push(body);
+          return { ok: true, result: commentId, next: null, total: null };
+        }
+        const loaded = loadBitrix24Config();
+        if (!loaded.ok) return { ok: false, code: "API_ERROR", message: loaded.message, retryable: false };
+        return callBitrix24Method(loaded.config, method, body, {
+          pinnedRequest: mock.pinnedRequest,
+          operation: {
+            deadline: OperationDeadline.fromDuration(loaded.config.requestTimeoutMs),
+            resolvePortalAddresses: createSafePortalResolver(),
+          },
+        });
+      });
+      await processB24CommentAdded(db, {
+        kind: "ONTASKCOMMENTADD",
+        taskId,
+        commentId,
+        commentItemId: commentId,
+        messageId: null,
+        viaTaskChat: false,
+      });
+      const cnt = await db.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ork_claim_events WHERE claim_id = $1::uuid AND kind = 'b24_comment'`,
+        [claimId],
+      );
+      assert.equal(cnt.rows[0]!.n, "0");
+      await deliverDueAgentEvents(db);
+      assert.equal(hookBodies.filter((b) => b.event === "claim.b24_comment").length, 0);
+      rebuildBitrixTransport();
+    });
+
+    it("inbound event for own subtask message is skipped", async () => {
+      hookBodies.length = 0;
+      const parentTask = 9130105;
+      const subtaskB24 = 9130106;
+      const claimId = await seedClaim(parentTask);
+      await db.query(
+        `INSERT INTO ork_claim_subtasks (
+           claim_id, idempotency_key, b24_task_id, assignee_b24_user_id, assignee_label,
+           title, description, attachment_ids, status
+         ) VALUES ($1::uuid, 'sub-echo', $2, $3, 'Эксперт', 'Эхо подзадача', '', '[]'::jsonb, 'created')`,
+        [claimId, subtaskB24, EXPERT_B24_ID],
+      );
+      bitrixCommentAdds.length = 0;
+      messageAddMode = "ok";
+      const post = await agent("post", `/claims/${parentTask}/messages`)
+        .set("Idempotency-Key", "msg-echo-sub")
+        .send({ text: "В подзадачу", subtask_b24_task_id: subtaskB24 });
+      const commentId = post.body.b24_comment_id as number;
+      installB24HandlersForSubtaskEcho(subtaskB24, commentId, "В подзадачу");
+      await processB24CommentAdded(db, {
+        kind: "ONTASKCOMMENTADD",
+        taskId: subtaskB24,
+        commentId,
+        commentItemId: commentId,
+        messageId: null,
+        viaTaskChat: false,
+      });
+      const cnt = await db.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM ork_claim_events WHERE claim_id = $1::uuid AND kind = 'b24_comment'`,
+        [claimId],
+      );
+      assert.equal(cnt.rows[0]!.n, "0");
+      rebuildBitrixTransport();
+    });
+
+    it("records refusal in audit with error code only", async () => {
+      const taskId = 9130107;
+      await seedClaim(taskId);
+      await db.query(`UPDATE ork_claims SET closed_at = NOW() WHERE b24_task_id = $1`, [taskId]);
+      const res = await agent("post", `/claims/${taskId}/messages`)
+        .set("Idempotency-Key", "msg-closed")
+        .send({ text: "поздно" });
+      assert.equal(res.status, 409);
+      assert.equal(res.body.error?.code, "CLAIM_CLOSED");
+      const audit = await db.query<{ details: { code?: string }; action: string }>(
+        `SELECT action, details FROM ork_audit_log WHERE channel = 'agent_api' AND action = 'claims.messages.create' ORDER BY id DESC LIMIT 1`,
+      );
+      assert.equal(audit.rows[0]!.details.code, "CLAIM_CLOSED");
+      await db.query(`UPDATE ork_claims SET closed_at = NULL WHERE b24_task_id = $1`, [taskId]);
+    });
+
+    function installB24HandlersForSubtaskEcho(subtaskB24Id: number, commentId: number, text: string): void {
+      const config = sampleWebhookConfig();
+      const handlers: Record<string, unknown> = {
+        [`${config.webhookBaseUrl}task.commentitem.getlist`]: () => ({
+          body: {
+            result: [
+              {
+                ID: String(commentId),
+                AUTHOR_ID: String(COORD_B24_ID),
+                POST_MESSAGE: text,
+                MESSAGE_TYPE: "1",
+              },
+            ],
+          },
+        }),
+      };
+      const mock = createBitrixMockPinnedRequest(handlers as never);
+      setOrkB24ReadPinnedRequestForTests(mock.pinnedRequest);
+      setOrkB24TransportForTests(async (method, body) => {
+        if (method === "task.commentitem.add") {
+          bitrixCommentAdds.push(body);
+          return { ok: true, result: commentId, next: null, total: null };
+        }
+        const loaded = loadBitrix24Config();
+        if (!loaded.ok) return { ok: false, code: "API_ERROR", message: loaded.message, retryable: false };
+        return callBitrix24Method(loaded.config, method, body, {
+          pinnedRequest: mock.pinnedRequest,
+          operation: {
+            deadline: OperationDeadline.fromDuration(loaded.config.requestTimeoutMs),
+            resolvePortalAddresses: createSafePortalResolver(),
+          },
+        });
+      });
+    }
   });
 
   describe("subtask sync to parent claim", () => {

@@ -1,0 +1,1 @@
+DROP TABLE IF EXISTS ork_claim_b24_messages;

@@ -57,6 +57,7 @@ OAuth — **архитектурно отделён**, не реализован
 | `tasks.task.list` | [tasks.task.list](https://apidocs.bitrix24.com/api-reference/tasks/tasks-task-list.html) | чтение задач **явно выбранного** `RESPONSIBLE_ID` |
 | `tasks.task.add` | [tasks.task.add](https://apidocs.bitrix24.com/api-reference/tasks/tasks-task-add.html) | создание подзадачи под задачей рекламации (только `ORK_B24_SUBTASKS_ENABLED`, координатор) |
 | `tasks.task.update` | [tasks.task.update](https://apidocs.bitrix24.com/api-reference/tasks/tasks-task-update.html) | наблюдатель подзадачи на задаче рекламации (только поле `AUDITORS`, координатор) |
+| `task.commentitem.add` | [task.commentitem.add](https://apidocs.bitrix24.com/api-reference/tasks/comment-item/task-comment-item-add.html) | комментарий в задачу рекламации или подзадачу от имени координатора (`ORK_B24_SUBTASKS_ENABLED`) |
 
 Произвольный URL/метод **запрещён**. Redirect **не следуются**. TLS-проверка **не отключается**.
 

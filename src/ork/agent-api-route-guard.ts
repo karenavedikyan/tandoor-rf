@@ -36,6 +36,7 @@ export function guardOrkAgentRoute(logicalRoute: string, auth: OrkApiAuth): void
     case "notify":
     case "claims.subtasks.create":
     case "claims.subtasks.list":
+    case "claims.messages.create":
     case "assignees.list":
       if (!orkAuthIsCoordinator(auth)) forbid403();
       break;

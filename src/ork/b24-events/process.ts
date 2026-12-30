@@ -8,6 +8,7 @@ import { tryClaimInboundDedup } from "./inbound-dedup";
 import { fetchB24Task, isCoordinatorInTask } from "./task-fetch";
 import { fetchB24TaskComment } from "./comments";
 import type { FetchedB24Task } from "./task-fetch";
+import { isCabinetOutboundB24Comment } from "../claim-b24-messages";
 import { loadIntakeCoordinatorB24UserId, isOrkAgentB24User } from "../agents-b24-catalog";
 import { computeClaimIntake } from "../claim-intake";
 import { loadClaimIntakeSource } from "../claim-intake-load";
@@ -243,6 +244,7 @@ export async function processB24CommentAdded(pool: Pool, parsed: ParsedB24Webhoo
     return;
   }
   if (comment.isSystem) return;
+  if (await isCabinetOutboundB24Comment(pool, taskId, commentId)) return;
   if (comment.authorB24Id && (await isOrkAgentB24User(pool, comment.authorB24Id))) return;
 
   const dedup = await tryClaimInboundDedup(pool, parsed);

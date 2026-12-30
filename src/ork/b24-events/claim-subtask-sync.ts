@@ -6,6 +6,7 @@ import { b24CommentFilesInTaskForWebhook, insertB24ClaimAttachments } from "../c
 import { toMskIso } from "../format";
 import { withTx } from "../service";
 import { writeOrkAudit } from "../audit";
+import { isCabinetOutboundB24Comment } from "../claim-b24-messages";
 import { isOrkAgentB24User } from "../agents-b24-catalog";
 import { fetchB24TaskComment } from "./comments";
 import { notifyB24ReadFailure } from "./b24-read";
@@ -189,6 +190,7 @@ export async function processKnownSubtaskCommentAdded(pool: Pool, parsed: Parsed
     return true;
   }
   if (comment.isSystem) return true;
+  if (await isCabinetOutboundB24Comment(pool, parsed.taskId, commentId)) return true;
   if (comment.authorB24Id && (await isOrkAgentB24User(pool, comment.authorB24Id))) return true;
 
   const dedup = await tryClaimInboundDedup(pool, parsed);

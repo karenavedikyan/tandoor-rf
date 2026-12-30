@@ -9,6 +9,7 @@ export const BITRIX24_ALLOWED_METHODS = [
   "task.checklistitem.getlist",
   "task.commentitem.get",
   "task.commentitem.getlist",
+  "task.commentitem.add",
   "im.dialog.messages.get",
   "disk.attachedObject.get",
   "disk.file.get",

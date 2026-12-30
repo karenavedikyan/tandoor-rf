@@ -373,7 +373,7 @@ describe("ork b24 events integration", { concurrency: false }, () => {
   it("rejects disallowed Bitrix write method", async () => {
     const config = sampleWebhookConfig();
     const { pinnedRequest } = createBitrixMockPinnedRequest({});
-    const result = await callBitrix24Method(config, "task.commentitem.add" as "user.get", {}, {
+    const result = await callBitrix24Method(config, "tasks.task.delete" as "user.get", {}, {
       pinnedRequest,
       operation: { deadline: OperationDeadline.fromDuration(5000), resolvePortalAddresses: createSafePortalResolver() },
     });
