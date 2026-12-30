@@ -8,6 +8,7 @@ import {
   formatB24SubtaskWebdavFileIds,
   mergeAuditorIds,
   normalizeSubtaskTitleForDedup,
+  parseClaimTaskParticipantsFromRecord,
   subtaskStatusFromB24Failure,
   subtaskUnknownOutcomeMessage,
 } from "../../src/ork/claim-subtasks";
@@ -52,6 +53,20 @@ describe("ork claim subtasks unit", () => {
     assert.match(line!, /\/company\/personal\/user\/88102\/tasks\/task\/view\/9110101\//);
     const desc = appendClaimMaterialsToSubtaskDescription("Текст агента", 9110101, 88102);
     assert.match(desc, /^Текст агента\nВсе материалы: /);
+  });
+
+  it("requires auditors and accomplices keys on task record before update", () => {
+    const full = parseClaimTaskParticipantsFromRecord({
+      CREATED_BY: "1",
+      RESPONSIBLE_ID: "2",
+      ACCOMPLICES: {},
+      AUDITORS: {},
+    });
+    assert.ok(full);
+    assert.deepEqual(full!.auditorIds, []);
+    assert.deepEqual(full!.accompliceIds, []);
+    assert.equal(parseClaimTaskParticipantsFromRecord({ CREATED_BY: "1", RESPONSIBLE_ID: "2", ACCOMPLICES: {} }), null);
+    assert.equal(parseClaimTaskParticipantsFromRecord({ CREATED_BY: "1", RESPONSIBLE_ID: "2", AUDITORS: {} }), null);
   });
 
   it("detects existing claim task participants and merges auditors", () => {

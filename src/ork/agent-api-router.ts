@@ -103,14 +103,14 @@ function run(route: string, handler: Handler) {
           throw permErr;
         }
         const mayReplay = await authMayUseIdempotencyReplay(pool, route, auth);
-        // Subtask create replays grant inside createClaimSubtask; HTTP replay would skip access retry.
+        // Subtask create: always check conflict; grant retry lives in createClaimSubtask, not HTTP replay.
         const skipHttpIdempotencyReplay = route === "claims.subtasks.create";
-        if (mayReplay && !skipHttpIdempotencyReplay) {
+        if (mayReplay) {
           const prior = await loadIdempotencyReplay(pool, key, scopedRoute, hash);
           if (prior === "conflict") {
             return sendError(res, 409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key уже использован с другим телом запроса.");
           }
-          if (prior) {
+          if (prior && !skipHttpIdempotencyReplay) {
             setNoStore(res);
             res.set("Idempotent-Replayed", "true");
             res.status(prior.status).json(prior.body);

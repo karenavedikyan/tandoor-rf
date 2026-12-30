@@ -29,6 +29,7 @@ const bitrixTaskUpdates: Array<Record<string, unknown>> = [];
 let subtaskAddMode: "ok" | "timeout" | "error" | "http5xx" | "bad_envelope" = "ok";
 let claimTaskGetMode: "ok" | "fail" = "ok";
 let claimTaskUpdateMode: "ok" | "fail" = "ok";
+let claimTaskGetOmitFields: { auditors?: boolean; accomplices?: boolean } = {};
 let nextSubtaskId = 920001;
 
 type ClaimTaskParticipantState = {
@@ -61,18 +62,17 @@ function idsToB24Map(ids: number[]): Record<string, string> {
 
 function buildClaimTaskGetResult(taskId: number, parentId: string | null = null) {
   const st = getClaimParticipants(taskId);
-  return {
-    task: {
-      ID: String(taskId),
-      PARENT_ID: parentId ?? "0",
-      TITLE: "тест",
-      CREATED_BY: String(st.createdBy),
-      RESPONSIBLE_ID: String(st.responsibleId),
-      ACCOMPLICES: idsToB24Map(st.accomplices),
-      AUDITORS: idsToB24Map(st.auditors),
-      CREATED_DATE: "2026-12-10T12:00:00+03:00",
-    },
+  const task: Record<string, unknown> = {
+    ID: String(taskId),
+    PARENT_ID: parentId ?? "0",
+    TITLE: "тест",
+    CREATED_BY: String(st.createdBy),
+    RESPONSIBLE_ID: String(st.responsibleId),
+    CREATED_DATE: "2026-12-10T12:00:00+03:00",
   };
+  if (!claimTaskGetOmitFields.accomplices) task.ACCOMPLICES = idsToB24Map(st.accomplices);
+  if (!claimTaskGetOmitFields.auditors) task.AUDITORS = idsToB24Map(st.auditors);
+  return { task };
 }
 
 async function ensureCoordinatorAgent(pool: Pool): Promise<void> {
@@ -267,6 +267,41 @@ describe("ORK claim Bitrix24 subtasks", { concurrency: false }, () => {
       [claimId],
     );
     assert.equal(ev.rows.length, 1);
+  });
+
+  it("returns 409 IDEMPOTENCY_CONFLICT when same key is reused with different body", async () => {
+    const taskId = 9110155;
+    await seedClaim(taskId);
+    bitrixTaskAdds.length = 0;
+    const key = "sub-idem-conflict";
+    const first = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", key)
+      .send({ ...subtaskBody({ agent_code: "expert_vh" }), title: "Первая версия" });
+    assert.equal(first.status, 201);
+    const conflict = await agent("post", `/claims/${taskId}/subtasks`)
+      .set("Idempotency-Key", key)
+      .send({ ...subtaskBody({ agent_code: "expert_vh" }), title: "Другая версия" });
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.body.error?.code, "IDEMPOTENCY_CONFLICT");
+    assert.equal(bitrixTaskAdds.length, 1);
+  });
+
+  it("does not call tasks.task.update when task.get omits auditors field", async () => {
+    const taskId = 9110156;
+    await seedClaim(taskId);
+    bitrixTaskAdds.length = 0;
+    bitrixTaskUpdates.length = 0;
+    claimTaskGetOmitFields = { auditors: true };
+    try {
+      const res = await agent("post", `/claims/${taskId}/subtasks`)
+        .set("Idempotency-Key", "sub-missing-auditors")
+        .send({ ...subtaskBody({ agent_code: "expert_vh" }), title: "Без поля AUDITORS" });
+      assert.equal(res.status, 201);
+      assert.equal(res.body.claim_task_access, "failed");
+      assert.equal(bitrixTaskUpdates.length, 0);
+    } finally {
+      claimTaskGetOmitFields = {};
+    }
   });
 
   it("does not call tasks.task.update when assignee is already participant", async () => {

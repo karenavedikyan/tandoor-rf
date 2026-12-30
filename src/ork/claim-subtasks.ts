@@ -127,12 +127,45 @@ function parseTaskUserId(raw: unknown): number | null {
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
+function taskRecordHasField(record: Record<string, unknown>, keys: string[]): boolean {
+  for (const key of keys) {
+    if (key in record) return true;
+    const lower = key.toLowerCase();
+    if (lower in record) return true;
+    const upper = key.toUpperCase();
+    if (upper in record) return true;
+  }
+  return false;
+}
+
 function parseTaskUserIdList(record: Record<string, unknown>, keys: string[]): number[] {
   const raw = readTaskField(record, keys);
-  if (!raw || typeof raw !== "object") return [];
+  if (raw === null || raw === undefined) return [];
+  if (typeof raw !== "object" || Array.isArray(raw)) return [];
   return Object.values(raw as Record<string, unknown>)
     .map((v) => parseTaskUserId(v))
     .filter((n): n is number => n !== null);
+}
+
+type ClaimTaskParticipants = {
+  createdById: number | null;
+  responsibleId: number | null;
+  accompliceIds: number[];
+  auditorIds: number[];
+};
+
+/** Returns null when auditor/accomplice lists are absent from the task record (unsafe to update). */
+export function parseClaimTaskParticipantsFromRecord(
+  record: Record<string, unknown>,
+): ClaimTaskParticipants | null {
+  if (!taskRecordHasField(record, ["accomplices", "ACCOMPLICES"])) return null;
+  if (!taskRecordHasField(record, ["auditors", "AUDITORS"])) return null;
+  return {
+    createdById: parseTaskUserId(readTaskField(record, ["createdBy", "CREATED_BY"])),
+    responsibleId: parseTaskUserId(readTaskField(record, ["responsibleId", "RESPONSIBLE_ID"])),
+    accompliceIds: parseTaskUserIdList(record, ["accomplices", "ACCOMPLICES"]),
+    auditorIds: parseTaskUserIdList(record, ["auditors", "AUDITORS"]),
+  };
 }
 
 export function buildClaimMaterialsPortalLine(
@@ -183,13 +216,6 @@ export function mergeAuditorIds(existing: number[], assigneeB24UserId: number): 
   return out;
 }
 
-type ClaimTaskParticipants = {
-  createdById: number | null;
-  responsibleId: number | null;
-  accompliceIds: number[];
-  auditorIds: number[];
-};
-
 async function fetchClaimTaskParticipants(claimB24TaskId: number): Promise<ClaimTaskParticipants | null> {
   const res = await orkB24Call(
     "tasks.task.get",
@@ -202,12 +228,7 @@ async function fetchClaimTaskParticipants(claimB24TaskId: number): Promise<Claim
   if (!res.ok) return null;
   const record = taskRecord(res.result);
   if (!record) return null;
-  return {
-    createdById: parseTaskUserId(readTaskField(record, ["createdBy", "CREATED_BY"])),
-    responsibleId: parseTaskUserId(readTaskField(record, ["responsibleId", "RESPONSIBLE_ID"])),
-    accompliceIds: parseTaskUserIdList(record, ["accomplices", "ACCOMPLICES"]),
-    auditorIds: parseTaskUserIdList(record, ["auditors", "AUDITORS"]),
-  };
+  return parseClaimTaskParticipantsFromRecord(record);
 }
 
 async function insertClaimTaskAccessFailureEvent(
