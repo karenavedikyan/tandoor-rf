@@ -64,6 +64,8 @@
     newClaimOpen: false, newClaimClientQ: "", newClaimClientPick: null, newClaimStatus: "",
     viewMenuOpen: false,
     refreshListener: false,
+    autoRefreshBound: false,
+    refreshInFlight: false,
   };
   var allRowsCache = [];
   var listCapabilities = { archive_actions: false, manage_deleted: false };
@@ -682,6 +684,42 @@
     writeStore(store);
   }
 
+  function claimsListRefreshPaused() {
+    if (ui.lifecycleModal) return true;
+    if (selectedIds().length > 0) return true;
+    if (ui.viewMenuOpen) return true;
+    if (ui.panel) return true;
+    if (ui.colPop) return true;
+    if (ui.newClaimOpen) return true;
+    return false;
+  }
+
+  function fetchClaimsListPayload(ctx) {
+    return Promise.all([
+      ctx.request("/api/ork/claims"),
+      ctx.request("/api/ork/agent-questions/open").catch(function () {
+        return { items: [] };
+      }),
+    ]).then(function (parts) {
+      var data = parts[0];
+      data.open_agent_questions = (parts[1] && parts[1].items) || [];
+      return data;
+    });
+  }
+
+  function bindClaimsListAutoRefresh(ctx) {
+    if (ui.autoRefreshBound) return;
+    ui.autoRefreshBound = true;
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden || !window.__orkClaimsListCtx || !window.OrkClaimsList) return;
+      window.OrkClaimsList.refresh(window.__orkClaimsListCtx);
+    });
+    setInterval(function () {
+      if (document.hidden || !window.__orkClaimsListCtx || !window.OrkClaimsList) return;
+      window.OrkClaimsList.refresh(window.__orkClaimsListCtx);
+    }, 60000);
+  }
+
   function condCountOf(state) {
     return Object.keys(state.cond || {}).length;
   }
@@ -769,7 +807,8 @@
   }
 
   window.OrkClaimsList = {
-    load: function (ctx) {
+    load: function (ctx, opts) {
+      opts = opts || {};
       var root = document.getElementById("ork-claims");
       if (!root) return Promise.resolve();
       try {
@@ -781,18 +820,32 @@
       } catch (e) { /* ignore */ }
       var preserveViewMenu = ui.viewMenuOpen;
       var hadShell = Boolean(root.querySelector(".ork-cl-shell, .ork-cl-shell--fs"));
-      if (!hadShell) root.innerHTML = '<p class="ork-muted">Загрузка списка…</p>';
-      return Promise.all([
-        ctx.request("/api/ork/claims"),
-        ctx.request("/api/ork/agent-questions/open").catch(function () {
-          return { items: [] };
-        }),
-      ]).then(function (parts) {
-        var data = parts[0];
-        data.open_agent_questions = (parts[1] && parts[1].items) || [];
+      if (!hadShell && !opts.soft) root.innerHTML = '<p class="ork-muted">Загрузка списка…</p>';
+      return fetchClaimsListPayload(ctx).then(function (data) {
         ui.viewMenuOpen = preserveViewMenu;
         window.OrkClaimsList.render(ctx, data);
+        bindClaimsListAutoRefresh(ctx);
       });
+    },
+    refresh: function (ctx) {
+      var root = document.getElementById("ork-claims");
+      if (!root) return Promise.resolve();
+      if (claimsListRefreshPaused() || ui.refreshInFlight) return Promise.resolve();
+      if (!root.querySelector(".ork-cl-shell, .ork-cl-shell--fs")) {
+        return window.OrkClaimsList.load(ctx, { soft: true });
+      }
+      var scrollY = listScrollTop();
+      var preserveViewMenu = ui.viewMenuOpen;
+      ui.refreshInFlight = true;
+      return fetchClaimsListPayload(ctx)
+        .then(function (data) {
+          ui.viewMenuOpen = preserveViewMenu;
+          window.OrkClaimsList.render(ctx, data);
+          setTimeout(function () { setListScrollTop(scrollY); }, 0);
+        })
+        .finally(function () {
+          ui.refreshInFlight = false;
+        });
     },
     render: function (ctx, data) {
       var root = document.getElementById("ork-claims");
@@ -841,7 +894,7 @@
         ui.refreshListener = true;
         window.addEventListener("ork-claims-soft-refresh", function () {
           if (window.__orkClaimsListCtx && window.OrkClaimsList) {
-            window.OrkClaimsList.load(window.__orkClaimsListCtx);
+            window.OrkClaimsList.refresh(window.__orkClaimsListCtx);
           }
         });
       }
@@ -1148,7 +1201,7 @@
           if (id === "client") return "<td>" + window.OrkClaimsList.clientCell(esc, row) + "</td>";
           if (id === "stage") return "<td>" + window.OrkClaimsList.stageCell(esc, row) + "</td>";
           if (id === "due") return "<td class=\"ork-td-nowrap\">" + window.OrkClaimsList.slaHtml(row, fmtRub) + "</td>";
-          if (id === "status") return "<td class=\"ork-td-nowrap\">" + window.OrkClaimsList.statusCell(esc, row, state.tab) + "</td>";
+          if (id === "status") return "<td class=\"ork-td-status\">" + window.OrkClaimsList.statusCell(esc, row, state.tab) + "</td>";
           var val = fieldDisplayVal(row, fields[id] || { id: id });
           return "<td>" + esc(val) + "</td>";
         }).join("");
@@ -1278,7 +1331,7 @@
           ? '<div class="ork-mcard__line2">' + window.OrkClaimsList.clientCell(esc, row) + "</div>"
           : "") +
         (meta ? '<div class="ork-mcard__line3">' + meta + "</div>" : "") +
-        (turnHtml ? '<div class="ork-mcard__line4">' + turnHtml + "</div>" : "") +
+        (turnHtml ? '<div class="ork-mcard__line4 ork-mcard__line4--status">' + turnHtml + "</div>" : "") +
         "</article>"
       );
     },

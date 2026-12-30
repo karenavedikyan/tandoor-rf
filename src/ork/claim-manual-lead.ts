@@ -488,7 +488,7 @@ export async function markClaimCompensationReceived(
     }
     const nextStage = "F5";
     await db.query(
-      `UPDATE ork_claims SET stage = $2, fields = jsonb_set(
+      `UPDATE ork_claims SET stage = $2, waiting_client = NULL, agent_status_label = '', fields = jsonb_set(
             jsonb_set(fields, '{compensation_marked}', 'true'::jsonb, true),
             '{compensation_amount}', to_jsonb($3::float8), true
           ), updated_at = NOW()

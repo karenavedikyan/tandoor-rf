@@ -90,9 +90,9 @@ export function computeListStatus(input: {
   if (input.closed) return "Закрыта";
   if (input.waitingMe) return "Ждёт вас";
   if (input.waitingOthers) return "Ждёт согласования";
-  if (input.waitingClient) return "Ждём: клиент";
   const label = (input.agentStatusLabel || "").trim();
   if (label) return label;
+  if (input.waitingClient) return "Ждём: клиент";
   return "В работе";
 }
 

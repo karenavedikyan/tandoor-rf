@@ -121,6 +121,7 @@
 - ЛК: `GET /api/ork/claims/:id/chat/threads`; `GET|POST .../chat?agent=<код>` — личная переписка; `GET ...?thread_id=` — личная (админ) или **группа** (участник/админ); `GET|PATCH .../chat/members` — состав общей группы; `GET .../chat/candidates`; `POST/PATCH/DELETE .../chat/groups`.
 - Агент: `GET|POST .../chat` — для личной переписки или группы обязательны `thread_id` и `agent_code` в `GET` (иначе 403 для группы не-участника); в `POST` необязательный `thread_id`. Ответ с `reply_to` на сообщение группы попадает в группу; ответ «в общую» по `reply_to` группы — 422.
 - PUT `/claims/:taskId`: `intake_flags`, `waiting_client`, `fields.client_contact`; пустые `client`/`manager`/`category` не затирают значения.
+- `waiting_client` передаётся агентом только пока рекламация действительно ждёт клиента; при смене ожидания (фабрика, согласование и т.д.) агент присылает новую `agent_status_label` и `waiting_client: null`. Поле не должно оставаться в БД после смены контекста — иначе колонка «Чей ход» в списке устареет. При смене этапа сервер сбрасывает `waiting_client` и старую строку статуса, если в том же запросе не пришла новая.
 - Ответ `409` `INTAKE_INCOMPLETE` при смене этапа с P1 без данных.
 - ЛК: `PATCH /api/ork/claims/:id/intake`, вложения, чат; агент: `GET/POST .../attachments`, `GET/POST .../chat`.
 

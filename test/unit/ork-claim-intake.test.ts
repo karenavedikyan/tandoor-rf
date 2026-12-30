@@ -112,14 +112,27 @@ describe("computeClaimIntake", () => {
 });
 
 describe("list and waiting presentation", () => {
-  it("computeListStatus prefers waiting client after approvals", () => {
+  it("computeListStatus prefers agent label over stale waiting_client", () => {
     assert.equal(
       computeListStatus({
         closed: false,
         waitingMe: false,
         waitingOthers: false,
         waitingClient: true,
-        agentStatusLabel: "Агент",
+        agentStatusLabel: "Ждём фабрику до 30.12",
+      }),
+      "Ждём фабрику до 30.12",
+    );
+  });
+
+  it("computeListStatus shows waiting client when no agent label", () => {
+    assert.equal(
+      computeListStatus({
+        closed: false,
+        waitingMe: false,
+        waitingOthers: false,
+        waitingClient: true,
+        agentStatusLabel: "",
       }),
       "Ждём: клиент",
     );
@@ -177,7 +190,7 @@ describe("list and waiting presentation", () => {
     );
   });
 
-  it("computeListStatus priority: client before agent label", () => {
+  it("computeListStatus priority: agent label before waiting client", () => {
     assert.equal(
       computeListStatus({
         closed: false,
@@ -186,7 +199,7 @@ describe("list and waiting presentation", () => {
         waitingClient: true,
         agentStatusLabel: "Координатор думает",
       }),
-      "Ждём: клиент",
+      "Координатор думает",
     );
   });
 

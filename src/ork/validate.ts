@@ -146,6 +146,7 @@ export type ClaimInput = {
   currentAgentCode: string | null;
   agentStatus: string | null;
   agentStatusLabel: string | null;
+  agentStatusLabelSet: boolean;
   srv: {
     contractorId: string | null;
     contractorName: string;
@@ -362,7 +363,11 @@ export function parseClaimInput(pathTaskId: string, body: unknown): ClaimInput {
       return code;
     })(),
     agentStatus: optStr(body.agent_status, "agent_status", 64),
-    agentStatusLabel: optStr(body.agent_status_label, "agent_status_label", 120),
+    agentStatusLabel: (() => {
+      if (body.agent_status_label === undefined) return null;
+      return optStr(body.agent_status_label, "agent_status_label", 120);
+    })(),
+    agentStatusLabelSet: body.agent_status_label !== undefined,
     srv,
     agentMetaPatch,
     clientExtPatch,

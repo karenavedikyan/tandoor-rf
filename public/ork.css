@@ -1326,6 +1326,9 @@ html[data-theme="dark"] .ork-cl-wait-you { color: #f0c060; }
 .ork-ico-bell { width: 12px; height: 12px; background: currentColor; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='black' d='M12 22a2 2 0 0 0 2-2h-4a2 2 0 0 0 2 2zm6-6v-5a6 6 0 0 0-5-5.91V4h-2v1.09A6 6 0 0 0 6 11v5l-2 2v1h16v-1l-2-2z'/%3E%3C/svg%3E") center / contain no-repeat; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='black' d='M12 22a2 2 0 0 0 2-2h-4a2 2 0 0 0 2 2zm6-6v-5a6 6 0 0 0-5-5.91V4h-2v1.09A6 6 0 0 0 6 11v5l-2 2v1h16v-1l-2-2z'/%3E%3C/svg%3E") center / contain no-repeat; }
 .ork-sla { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
 .ork-cl-table .ork-td-nowrap { white-space: nowrap; }
+.ork-cl-table .ork-td-status { vertical-align: top; overflow-wrap: anywhere; word-break: break-word; }
+.ork-cl-status-txt { overflow-wrap: anywhere; word-break: break-word; }
+.ork-mcard__line4--status { overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
 .ork-sla__dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .ork-sla--late { color: #c43c3c; } .ork-sla--late .ork-sla__dot { background: #c43c3c; }
 .ork-sla--warn { color: #a67c00; } .ork-sla--warn .ork-sla__dot { background: #d4a800; }

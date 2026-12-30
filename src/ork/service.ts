@@ -281,7 +281,7 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
     const testMode = input.testMode ?? settings.globalTestMode;
     const agentCode = input.currentAgentCode;
     const agentStatus = input.agentStatus ?? "";
-    const agentStatusLabel = input.agentStatusLabel ?? "";
+    const agentStatusLabel = input.agentStatusLabelSet ? (input.agentStatusLabel ?? "") : "";
     if (agentCode) {
       const fromBlock = input.agentBlocks.find((b) => b.agent === agentCode)?.title;
       await ensureAgentKnown(db, agentCode, fromBlock ?? undefined);
@@ -395,7 +395,22 @@ export async function upsertClaim(pool: Pool, input: ClaimInput): Promise<{ clai
       ]);
     }
     if (priorRow && priorStage && input.stage && priorStage !== input.stage) {
-      await db.query(`UPDATE ork_claims SET waiting_client = NULL, updated_at = NOW() WHERE id = $1::uuid`, [row.id]);
+      if (input.agentStatusLabelSet) {
+        await db.query(
+          `UPDATE ork_claims SET waiting_client = NULL, agent_status_label = $2, updated_at = NOW() WHERE id = $1::uuid`,
+          [row.id, input.agentStatusLabel ?? ""],
+        );
+      } else {
+        await db.query(
+          `UPDATE ork_claims SET waiting_client = NULL, agent_status_label = '', updated_at = NOW() WHERE id = $1::uuid`,
+          [row.id],
+        );
+      }
+    } else if (input.agentStatusLabelSet && !agentCode) {
+      await db.query(`UPDATE ork_claims SET agent_status_label = $2, updated_at = NOW() WHERE id = $1::uuid`, [
+        row.id,
+        input.agentStatusLabel ?? "",
+      ]);
     }
     if (JSON.stringify(priorDrafts) !== JSON.stringify(input.drafts)) {
       await db.query(`UPDATE ork_claims SET draft_decisions = $2::jsonb, updated_at = NOW() WHERE id = $1::uuid`, [

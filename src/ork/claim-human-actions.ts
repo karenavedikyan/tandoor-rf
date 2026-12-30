@@ -225,6 +225,7 @@ export async function patchClaimStageByHuman(
       setParts.push(
         `stage=$${n}`,
         `waiting_client = NULL`,
+        `agent_status_label = ''`,
         `closed_at = CASE WHEN $${n} = 'P7' THEN COALESCE(closed_at, NOW()) WHEN closed_at IS NOT NULL AND $${n} <> 'P7' THEN NULL ELSE closed_at END`,
       );
       values.push(stage);
