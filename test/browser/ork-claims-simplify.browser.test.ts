@@ -366,9 +366,17 @@ describe("ORK claims simplify (A–Г)", { concurrency: false }, () => {
     const longStatus =
       "Ждём фабрику до 30.12.2026 — уточняем комплектацию и срок отгрузки со склада производителя";
     const row = await pool.query<{ id: string }>("SELECT id::text FROM ork_claims WHERE b24_task_id=$1", [1066301]);
+    const claimId = row.rows[0]!.id;
+    await pool.query(
+      `DELETE FROM ork_approval_approvers WHERE approval_id IN (
+         SELECT a.id FROM ork_approvals a WHERE a.claim_id = $1::uuid AND a.status = 'pending'
+       )`,
+      [claimId],
+    );
+    await pool.query(`DELETE FROM ork_approvals WHERE claim_id = $1::uuid AND status = 'pending'`, [claimId]);
     await pool.query(
       `UPDATE ork_claims SET agent_status_label = $2, waiting_client = $3::jsonb WHERE id = $1::uuid`,
-      [row.rows[0]!.id, longStatus, JSON.stringify({ since_at: "2026-12-10T12:00:00+03:00", note: "ждём" })],
+      [claimId, longStatus, JSON.stringify({ since_at: "2026-12-10T12:00:00+03:00", note: "ждём" })],
     );
     for (const spec of [
       { w: 1366, h: 900, light: "ork-list-turn-1366-light.png", dark: "ork-list-turn-1366-dark.png" },
@@ -376,12 +384,19 @@ describe("ORK claims simplify (A–Г)", { concurrency: false }, () => {
     ] as const) {
       const page = await newAuthedPage(adminCookie, spec.w, spec.h);
       const w = await openClaims(page, spec.w, spec.h, adminCookie);
-      const bodyText = await page.locator("#ork-claims").innerText();
-      assert.ok(bodyText.includes("Ждём фабрику до 30.12"), bodyText.slice(0, 400));
-      assert.ok(!bodyText.includes("Ждём: клиент"), "stale waiting_client must not override agent label");
-      await page.locator('[data-cl-quick="sla"]').click();
-      await page.waitForTimeout(200);
+      const claimRow = page
+        .locator(".ork-claim-row, .ork-mcard--compact")
+        .filter({ hasText: `№${claimListNum}` })
+        .first();
+      const rowText = await claimRow.innerText();
+      assert.ok(rowText.includes("Ждём фабрику до 30.12"), rowText.slice(0, 400));
+      assert.ok(!rowText.includes("Ждём: клиент"), "stale waiting_client must not override agent label");
+      assert.ok(!rowText.includes("Ждёт согласования"), "this claim has no pending approvals; column shows agent label");
+      const search = page.locator("[data-cl-search]");
+      await search.fill(claimListNum);
+      await page.waitForTimeout(350);
       const urlFiltered = page.url();
+      assert.ok(urlFiltered.includes("q="), `search should sync to URL: ${urlFiltered}`);
       await page.evaluate(() => window.dispatchEvent(new CustomEvent("ork-claims-soft-refresh")));
       await page.waitForTimeout(900);
       assert.equal(page.url(), urlFiltered);
